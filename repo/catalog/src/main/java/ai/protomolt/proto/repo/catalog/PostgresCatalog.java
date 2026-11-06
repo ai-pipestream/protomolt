@@ -1295,6 +1295,119 @@ public final class PostgresCatalog implements Catalog {
         });
     }
 
+    @Override public List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit) {
+        requireAdminPage(accountId, limit);
+        Objects.requireNonNull(afterGrantId).ifPresent(PostgresCatalog::requireAdminScope);
+        return inTransaction("Administrative grant listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT snapshot, snapshot_sha256, revoked FROM catalog_writer_grants
+                    WHERE account_id = ?""" + (afterGrantId.isPresent() ? " AND grant_id COLLATE \"C\" > ?" : "")
+                    + " ORDER BY grant_id COLLATE \"C\" LIMIT ?")) {
+                select.setString(1, accountId);
+                int index = 2;
+                if (afterGrantId.isPresent()) select.setString(index++, afterGrantId.get());
+                select.setInt(index, limit);
+                var result = new ArrayList<Grant>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) result.add(grant(rows.getBytes(1), rows.getString(2), rows.getBoolean(3)));
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    @Override public List<CatalogRecords.ListedCredential> listCredentials(
+            String issuer, Optional<UUID> afterCredentialId, int limit) {
+        requireAdminPage(issuer, limit);
+        Objects.requireNonNull(afterCredentialId);
+        return inTransaction("Administrative credential listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT credential_id, generation, principal, revoked FROM catalog_credential_authorities
+                    WHERE issuer = ?""" + (afterCredentialId.isPresent() ? " AND credential_id > ?" : "")
+                    + " ORDER BY credential_id LIMIT ?")) {
+                select.setString(1, issuer);
+                int index = 2;
+                if (afterCredentialId.isPresent()) select.setObject(index++, afterCredentialId.get());
+                select.setInt(index, limit);
+                var result = new ArrayList<CatalogRecords.ListedCredential>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) result.add(new CatalogRecords.ListedCredential(rows.getObject(1, UUID.class),
+                            new Credential(rows.getLong(2), rows.getString(3), rows.getBoolean(4))));
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    @Override public List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId,
+            CatalogRecords.OutcomeFilter filter, Optional<CatalogRecords.OutcomeCursor> after, int limit) {
+        requireAdminPage(accountId, limit);
+        Objects.requireNonNull(after);
+        String selection = switch (Objects.requireNonNull(filter)) {
+            case ALL -> "";
+            case REJECTED -> " AND document_id IS NULL";
+            case SUCCEEDED -> " AND document_id IS NOT NULL";
+        };
+        return inTransaction("Administrative outcome listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT intent_sha256, outcome, rejection_address, rejection_create, rejection_issuer,
+                        rejection_credential_id, operation_id, recorded_at, document_id
+                    FROM catalog_operation_outcomes WHERE account_id = ?""" + selection
+                    + (after.isPresent() ? " AND (recorded_at < ? OR (recorded_at = ? AND operation_id COLLATE \"C\" > ?))" : "")
+                    + " ORDER BY recorded_at DESC, operation_id COLLATE \"C\" LIMIT ?")) {
+                select.setString(1, accountId);
+                int index = 2;
+                if (after.isPresent()) {
+                    var cursor = after.get();
+                    select.setTimestamp(index++, Timestamp.from(cursor.recordedAt()));
+                    select.setTimestamp(index++, Timestamp.from(cursor.recordedAt()));
+                    select.setString(index++, cursor.operationId());
+                }
+                select.setInt(index, limit);
+                var result = new ArrayList<CatalogRecords.ListedOutcome>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) {
+                        Outcome value = readOutcome(rows);
+                        if (value.outcome().getResultCase() == RecordedOutcome.ResultCase.RESULT_NOT_SET
+                                || value.outcome().hasRejection() != (rows.getObject(9) == null))
+                            throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
+                        result.add(new CatalogRecords.ListedOutcome(value, new CatalogRecords.OutcomeCursor(
+                                rows.getTimestamp(8).toInstant(), rows.getString(7))));
+                    }
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    @Override public CatalogRecords.OutboxSummary outboxSummary(String accountId) {
+        requireAdminScope(accountId);
+        return inTransaction("Administrative outbox summary", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT count(*), min(o.created_at), statement_timestamp()
+                    FROM catalog_outbox o JOIN catalog_documents d ON d.document_id = o.document_id
+                    WHERE d.account_id = ? AND o.relayed_at IS NULL""")) {
+                select.setString(1, accountId);
+                try (var rows = select.executeQuery()) {
+                    rows.next();
+                    Timestamp oldest = rows.getTimestamp(2);
+                    return new CatalogRecords.OutboxSummary(rows.getLong(1),
+                            Optional.ofNullable(oldest).map(Timestamp::toInstant), rows.getTimestamp(3).toInstant());
+                }
+            }
+        });
+    }
+
+    private static void requireAdminPage(String scope, int limit) {
+        requireAdminScope(scope);
+        if (limit < 1 || limit > MAX_ADMIN_PAGE_SIZE)
+            throw new IllegalArgumentException("Administrative page size must be between 1 and " + MAX_ADMIN_PAGE_SIZE);
+    }
+
+    private static void requireAdminScope(String scope) {
+        if (scope == null || scope.isBlank()) throw new IllegalArgumentException("Administrative scope must not be blank");
+    }
+
     // ------------------------------------------------------------------ outbox
 
     /** Unrelayed events in commit order. */
@@ -1430,20 +1543,25 @@ public final class PostgresCatalog implements Catalog {
             select.setString(2, operationId);
             try (var rows = select.executeQuery()) {
                 if (!rows.next()) return Optional.empty();
-                try {
-                    var addressBytes = rows.getBytes(3);
-                    Optional<CatalogRecords.RejectionAccess> access = Optional.empty();
-                    if (addressBytes != null) {
-                        var issuer = rows.getString(5);
-                        var creator = issuer == null ? Optional.<CatalogRecords.CredentialIdentity>empty()
-                                : Optional.of(new CatalogRecords.CredentialIdentity(issuer, rows.getObject(6, java.util.UUID.class)));
-                        access = Optional.of(new CatalogRecords.RejectionAccess(NodeAddress.parseFrom(addressBytes), rows.getBoolean(4), creator));
-                    }
-                    return Optional.of(new Outcome(rows.getString(1), RecordedOutcome.parseFrom(rows.getBytes(2)), access));
-                } catch (InvalidProtocolBufferException corrupt) {
-                    throw new CatalogDataLoss("Recorded outcome does not decode", corrupt);
-                }
+                return Optional.of(readOutcome(rows));
             }
+        }
+    }
+
+    /** Shared binary decoder for single-outcome reads and bounded administrative pages. */
+    private static Outcome readOutcome(ResultSet rows) throws SQLException {
+        try {
+            var addressBytes = rows.getBytes(3);
+            Optional<CatalogRecords.RejectionAccess> access = Optional.empty();
+            if (addressBytes != null) {
+                var issuer = rows.getString(5);
+                var creator = issuer == null ? Optional.<CatalogRecords.CredentialIdentity>empty()
+                        : Optional.of(new CatalogRecords.CredentialIdentity(issuer, rows.getObject(6, UUID.class)));
+                access = Optional.of(new CatalogRecords.RejectionAccess(NodeAddress.parseFrom(addressBytes), rows.getBoolean(4), creator));
+            }
+            return new Outcome(rows.getString(1), RecordedOutcome.parseFrom(rows.getBytes(2)), access);
+        } catch (InvalidProtocolBufferException corrupt) {
+            throw new CatalogDataLoss("Recorded outcome does not decode", corrupt);
         }
     }
 

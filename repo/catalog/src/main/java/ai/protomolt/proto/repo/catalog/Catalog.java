@@ -209,6 +209,57 @@ public interface Catalog extends AutoCloseable {
     /** The credential's authority row. */
     Optional<Credential> credential(String issuer, UUID credentialId);
 
+    /** Maximum rows in one administrative listing; this is not a document size limit. */
+    int MAX_ADMIN_PAGE_SIZE = 1000;
+
+    /**
+     * Active and revoked grants in one account, strictly after the grant ID in unsigned
+     * UTF-8 order. Administrative: callers must enforce authority before exposing results.
+     * Each call observes a fresh transaction, not a snapshot spanning all pages.
+     *
+     * @param accountId nonblank account scope
+     * @param afterGrantId last grant ID returned, or empty for the first page
+     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} grants, retaining their exact binary snapshots
+     */
+    List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit);
+
+    /**
+     * Credential authority rows for one issuer, ordered by unsigned UUID bytes.
+     * Contains identity, generation, principal and revocation state, never secret material.
+     * Administrative; each page observes a fresh transaction.
+     *
+     * @param issuer nonblank issuer scope
+     * @param afterCredentialId last UUID returned, or empty for the first page
+     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} credential rows
+     */
+    List<CatalogRecords.ListedCredential> listCredentials(String issuer, Optional<UUID> afterCredentialId, int limit);
+
+    /**
+     * Recorded outcomes in one account, newest database timestamp first, then operation
+     * ID in unsigned UTF-8 order. Reuse the returned cursor without rounding its timestamp.
+     * Administrative; pages are live reads, so new rows before a cursor require a refresh.
+     * Authorization failures that were never recorded cannot appear in this listing.
+     *
+     * @param accountId nonblank account scope
+     * @param filter all, rejected, or successful (accession and unchanged) outcomes
+     * @param after last row returned, or empty for the first page
+     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} stored outcomes with continuation positions
+     */
+    List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId, CatalogRecords.OutcomeFilter filter,
+            Optional<CatalogRecords.OutcomeCursor> after, int limit);
+
+    /**
+     * Pending relay count and oldest pending time for one account, including purge events.
+     * Administrative. This measures repository outbox age, not broker consumer lag.
+     *
+     * @param accountId nonblank account scope
+     * @return one database statement's summary, with its observation time
+     */
+    CatalogRecords.OutboxSummary outboxSummary(String accountId);
+
     /** Provisions an immutable grant. Administrative; never reachable from DocumentService. */
     Grant installGrant(WriterGrant grant);
 

@@ -14,6 +14,8 @@ import ai.protomolt.proto.repo.v2.WriterGrant;
 import ai.protomolt.proto.types.ConceptRef;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -240,6 +242,40 @@ public final class CatalogRecords {
 
     /** One credential authority row. */
     public record Credential(long generation, String principal, boolean revoked) {}
+
+    /** An issuer-scoped credential row with its pagination identity; no secret bytes. */
+    public record ListedCredential(UUID credentialId, Credential credential) {}
+
+    /** Successful outcomes include both new accessions and unchanged saves. */
+    public enum OutcomeFilter { ALL, REJECTED, SUCCEEDED }
+
+    /** Database-precision timestamp and operation ID of a recent-outcome listing row. */
+    public record OutcomeCursor(Instant recordedAt, String operationId) {
+        public OutcomeCursor {
+            Objects.requireNonNull(recordedAt);
+            Objects.requireNonNull(operationId);
+            if (operationId.isBlank()) throw new IllegalArgumentException("Operation ID must not be blank");
+        }
+    }
+
+    /** A stored outcome and its continuation position, scoped by the listing's account. */
+    public record ListedOutcome(Outcome outcome, OutcomeCursor cursor) {}
+
+    /** Aggregate over pending rows, measured at the database statement's observation time. */
+    public record OutboxSummary(long pendingCount, Optional<Instant> oldestPendingAt, Instant observedAt) {
+        public OutboxSummary {
+            Objects.requireNonNull(oldestPendingAt);
+            Objects.requireNonNull(observedAt);
+            if (pendingCount < 0 || (pendingCount == 0) != oldestPendingAt.isEmpty())
+                throw new IllegalArgumentException("Pending count and oldest timestamp disagree");
+        }
+
+        /** Age of the oldest pending event, zero for an empty outbox or a future timestamp. */
+        public Duration pendingAge() {
+            Duration age = oldestPendingAt.map(time -> Duration.between(time, observedAt)).orElse(Duration.ZERO);
+            return age.isNegative() ? Duration.ZERO : age;
+        }
+    }
 
     /** One outbox row awaiting relay. */
     public record OutboxEvent(String eventId, String key, DocumentEvent event, int attempts) {}
