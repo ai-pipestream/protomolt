@@ -2,12 +2,17 @@ package ai.protomolt.proto.graph;
 
 import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.formats.Rfc3986;
+import ai.protomolt.proto.repo.admission.DocumentRetainedConcepts;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.DocumentManifest;
 import ai.protomolt.proto.repo.v2.DocumentPart;
 import ai.protomolt.proto.repo.v2.ListLinksResponse;
 import ai.protomolt.proto.repo.v2.OccurrenceLocator;
 import ai.protomolt.proto.repo.v2.PartSchemaBinding;
+import ai.protomolt.proto.repo.v2.PartData;
+import ai.protomolt.proto.repo.v2.PartSelector;
+import ai.protomolt.proto.repo.v2.PartState;
+import ai.protomolt.proto.repo.v2.RevisionValidation;
 import ai.protomolt.proto.repo.v2.ResolvedOccurrence;
 import ai.protomolt.proto.repo.v2.SourceRevision;
 import ai.protomolt.proto.skos.SkosConverter;
@@ -16,8 +21,10 @@ import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
 import com.google.protobuf.Message;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,13 +67,17 @@ public final class SnapshotProjector {
     public interface Authorization {
         /**
          * Authorize and verify the supplied association, or throw with its cause.
-         * Evidence is null for tombstones; schemeOccurrence is supplied only for schemes.
+         * Evidence is null for tombstones and concept manifest/validation records;
+         * schemeOccurrence is supplied only for schemes. Concept projections authorize
+         * the manifest, full validation record and each complete PartData separately.
          */
         void requireAuthorized(SourceRevision source, Message snapshot, Evidence evidence, ResolvedOccurrence schemeOccurrence);
     }
 
     /**
      * Retained CORE binding and resolved Any occurrences from the same revision.
+     * For a concept PartData authorization call, {@code core} is the selected
+     * CORE or PARSED part binding; its legacy accessor name remains compatible.
      * These are recorded as existing protobuf messages, not reconstructed from type URLs.
      * Links keep their own (field_path, ordinal) identities; an Any locator is not
      * fabricated for a link. A scheme must supply its genuine resolved occurrence.
@@ -74,7 +85,7 @@ public final class SnapshotProjector {
     public record Evidence(PartSchemaBinding core, List<ResolvedOccurrence> occurrences) {
         /** Copy the evidence list to prevent mutation after authorization. */
         public Evidence {
-            Objects.requireNonNull(core, "retained CORE binding required");
+            Objects.requireNonNull(core, "retained part binding required");
             occurrences = List.copyOf(occurrences);
         }
     }
@@ -189,6 +200,84 @@ public final class SnapshotProjector {
         }
     }
 
+    /**
+     * Replace the complete concept-tag view of an authorized exact revision. All
+     * PRESENT CORE/PARSED parts in its manifest must be supplied as complete frames.
+     * The gate must establish that manifest and validation belong to this source;
+     * the retained reader verifies fragment/artifact hashes and typed/opaque paths.
+     * This snapshot replaces the document graph, as the links/scheme views do; it
+     * is not an incremental merge with those alternative views.
+     */
+    public Result replaceConcepts(SourceRevision source, DocumentManifest manifest,
+            RevisionValidation validation, List<PartData> parts, DocumentRetainedConcepts reader) {
+        authorize(source, manifest, null, null);
+        authorize(source, validation, null, null);
+        if (manifest.getTombstone() || !manifest.getAddress().equals(source.getAddress())
+                || manifest.getRevision() != source.getRevision())
+            throw new IllegalArgumentException("Concept snapshot must name the same live exact revision");
+        Objects.requireNonNull(reader, "retained concept reader");
+        var entries = new LinkedHashMap<PartSelector, ai.protomolt.proto.repo.v2.PartManifestEntry>();
+        var seen = new HashSet<PartSelector>();
+        for (var entry : manifest.getPartsList()) {
+            if (!seen.add(entry.getSelector())) throw new IllegalArgumentException("Duplicate manifest part");
+            if (conceptPart(entry.getSelector()) && entry.getState() == PartState.PART_STATE_PRESENT)
+                entries.put(entry.getSelector(), entry);
+        }
+        if (!entries.containsKey(PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE).build()))
+            throw new IllegalArgumentException("A live concept snapshot requires retained CORE content");
+        var supplied = new LinkedHashMap<PartSelector, PartData>();
+        for (var part : List.copyOf(parts)) {
+            if (!entries.containsKey(part.getSelector()) || supplied.putIfAbsent(part.getSelector(), part) != null)
+                throw new IllegalArgumentException("Unexpected or duplicate concept fragment");
+        }
+        if (!supplied.keySet().equals(entries.keySet()))
+            throw new IllegalArgumentException("Every retained CORE/PARSED fragment is required");
+        try (ModelScope model = new ModelScope(base(source, "concepts"))) {
+            var root = model.value.createResource(sourceIri(source));
+            var stableManifest = manifest.toBuilder().clearParts();
+            manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
+            binary(root, "manifestProto", stableManifest.build());
+            binary(root, "validationProto", validation);
+            for (var entry : entries.values()) {
+                var part = supplied.get(entry.getSelector());
+                var bindings = validation.getPartSchemasList().stream()
+                        .filter(binding -> binding.getPart().equals(entry.getSelector())).toList();
+                if (bindings.size() != 1) throw new IllegalArgumentException("Part needs one retained binding");
+                var evidence = new Evidence(bindings.getFirst(), validation.getResolvedOccurrencesList().stream()
+                        .filter(o -> o.getOccurrence().getPart().equals(entry.getSelector())).toList());
+                authorize(source, part, evidence, null);
+                var tags = reader.read(source.getAddress().getDocId(), part, entry, validation,
+                        Instant.ofEpochSecond(manifest.getCommittedAt().getSeconds(), manifest.getCommittedAt().getNanos()));
+                var partNode = model.value.createResource(sourceIri(source) + ":part:"
+                        + entry.getSelector().getPartValue());
+                root.addProperty(property("part"), partNode);
+                binary(partNode, "partSchemaProto", bindings.getFirst());
+                partNode.addLiteral(property("partSha256"), entry.getSha256());
+                for (var tag : tags) {
+                    var concept = model.value.createResource(NS + "concept:"
+                            + encode(source.getAddress().getAccountId()) + ":" + encode(tag.schemeId()) + ":" + encode(tag.conceptId()));
+                    concept.addLiteral(property("schemeId"), tag.schemeId()).addLiteral(property("conceptId"), tag.conceptId());
+                    root.addProperty(model.value.createProperty("http://purl.org/dc/terms/subject"), concept);
+                    var occurrence = model.value.createResource(partNode.getURI() + ":tag:"
+                            + encode(tag.fieldPath()) + ":" + tag.ordinal());
+                    partNode.addProperty(property("occurrence"), occurrence);
+                    occurrence.addProperty(property("concept"), concept);
+                    occurrence.addLiteral(property("fieldPath"), tag.fieldPath())
+                            .addLiteral(property("ordinal"), tag.ordinal())
+                            .addLiteral(property("repeated"), tag.repeated())
+                            .addLiteral(property("schemeId"), tag.schemeId())
+                            .addLiteral(property("conceptId"), tag.conceptId());
+                }
+            }
+            return replace(source, model.value, false);
+        }
+    }
+
+    private static boolean conceptPart(PartSelector selector) {
+        return selector.hasPart() && (selector.getPart() == DocumentPart.DOCUMENT_PART_CORE
+                || selector.getPart() == DocumentPart.DOCUMENT_PART_PARSED);
+    }
+
     /** Remove the document graph using a genuine authorized tombstone; retain its revision guard. */
     public Result delete(DocumentManifest tombstone) {
         Objects.requireNonNull(tombstone, "tombstone");
@@ -239,14 +328,20 @@ public final class SnapshotProjector {
     }
 
     private Model base(SourceRevision source, Evidence evidence, String kind) {
+        var model = base(source, kind);
+        var root = model.createResource(sourceIri(source));
+        binary(root, "coreSchemaProto", evidence.core());
+        for (var occurrence : evidence.occurrences()) binary(root, "resolvedOccurrenceProto", occurrence);
+        return model;
+    }
+
+    private Model base(SourceRevision source, String kind) {
         var model = ModelFactory.createDefaultModel();
         var root = model.createResource(sourceIri(source));
         root.addProperty(property("document"), model.createResource(documentIri(source.getAddress())))
                 .addLiteral(REVISION, source.getRevision()).addLiteral(VERSION, mappingVersion)
                 .addLiteral(property("kind"), kind);
         binary(root, "sourceProto", source);
-        binary(root, "coreSchemaProto", evidence.core());
-        for (var occurrence : evidence.occurrences()) binary(root, "resolvedOccurrenceProto", occurrence);
         relations.forEach((relation, iri) -> root.addProperty(property("relationMapping"),
                 model.createResource(NS + "relation:" + encode(relation)).addProperty(property("predicate"),
                         model.createResource(iri))));

@@ -107,6 +107,11 @@ public final class DocumentCandidateAdmission {
         public Occurrence { steps = List.copyOf(steps); }
     }
 
+    /** A validated concept occurrence with its physical part; catalog tags remain CORE-only. */
+    public record PartConcept(DocumentPart part, List<String> key, DocumentConcepts.Tag tag) {
+        public PartConcept { Objects.requireNonNull(part); key = List.copyOf(key); Objects.requireNonNull(tag); }
+    }
+
     /** One rule violation, attributed to the part that holds the field. */
     public record Violation(DocumentPart part, String fieldPath, String ruleId, String message) {}
 
@@ -127,13 +132,15 @@ public final class DocumentCandidateAdmission {
         private final List<OpaqueFound> opaque;
         private final List<DocumentLinks.Link> links;
         private final List<DocumentConcepts.Tag> concepts;
+        private final List<PartConcept> partConcepts;
 
         private Accepted(RepositorySchemaAssetReference container, List<Occurrence> occurrences,
                 Map<String, ByteString> artifacts, DocumentAdmissionResources resources, List<OpaqueFound> opaque,
-                List<DocumentLinks.Link> links, List<DocumentConcepts.Tag> concepts) {
+                List<DocumentLinks.Link> links, List<DocumentConcepts.Tag> concepts, List<PartConcept> partConcepts) {
             this.container = container; this.occurrences = List.copyOf(occurrences);
             this.artifacts = Map.copyOf(artifacts); this.resources = resources; this.opaque = List.copyOf(opaque);
             this.links = List.copyOf(links); this.concepts = List.copyOf(concepts);
+            this.partConcepts = List.copyOf(partConcepts);
         }
         public RepositorySchemaAssetReference container() { return container; }
         public List<Occurrence> occurrences() { return occurrences; }
@@ -152,6 +159,8 @@ public final class DocumentCandidateAdmission {
          * it holds, in field order. Empty when no CORE fragment was admitted.
          */
         public List<DocumentConcepts.Tag> concepts() { return concepts; }
+        /** All validated concept tags, including PARSED tags, for retained derived views. */
+        public List<PartConcept> partConcepts() { return partConcepts; }
         @Override public void close() { resources.close(); }
     }
 
@@ -280,6 +289,7 @@ public final class DocumentCandidateAdmission {
             requireLinks(linkSchemas, type, "container");
             var links = new ArrayList<DocumentLinks.Link>();
             var concepts = new ArrayList<DocumentConcepts.Tag>();
+            var partConcepts = new ArrayList<PartConcept>();
             var written = DynamicMessage.newBuilder(type);
             long total = 0;
             var seen = new java.util.HashSet<List<Object>>();
@@ -317,6 +327,7 @@ public final class DocumentCandidateAdmission {
                     // non-CORE fragment is still validated here and by the view validator without
                     // being catalogued.
                     var tags = DocumentConcepts.extract(parsed, "", conceptSchemas);
+                    tags.forEach(tag -> partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
                     if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) concepts.addAll(tags);
                     switch (fragment.part()) {
                         case DOCUMENT_PART_CHUNKS -> DocumentFragmentConfinement.requireConfinedSegmentation(parsed,
@@ -443,6 +454,7 @@ public final class DocumentCandidateAdmission {
                             throw new ContentRefused("concept tags of " + envelope.getTypeUrl() + ": " + refused.getMessage(), refused);
                         }
                         if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) concepts.addAll(rootTags);
+                        rootTags.forEach(tag -> partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
                         decodedRemaining -= payload.decodedBytes();
                         for (var terminal : payload.opaqueTerminals()) {
                             var steps = new ArrayList<>(locator.getAccessList());
@@ -478,7 +490,7 @@ public final class DocumentCandidateAdmission {
             active.run();
             if (!violations.isEmpty()) return new Rejected(violations);
             var accepted = new Accepted(definitions.references.get(containerKey).toProto(), occurrences,
-                    definitions.artifacts, resources, opaqueFound, links, concepts);
+                    definitions.artifacts, resources, opaqueFound, links, concepts, partConcepts);
             transferred = true;
             return accepted;
         } catch (DocumentAdmissionResources.ReservationFailure failed) {

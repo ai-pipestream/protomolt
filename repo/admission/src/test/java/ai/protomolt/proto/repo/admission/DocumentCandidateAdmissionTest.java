@@ -297,6 +297,10 @@ class DocumentCandidateAdmissionTest {
             assertThat(result).isInstanceOf(DocumentCandidateAdmission.Accepted.class);
             var accepted = (DocumentCandidateAdmission.Accepted) result;
             assertThat(accepted.concepts()).isEmpty();
+            assertThat(accepted.partConcepts()).extracting(DocumentCandidateAdmission.PartConcept::part)
+                    .containsOnly(DocumentPart.DOCUMENT_PART_BLOBS);
+            assertThat(accepted.partConcepts()).extracting(p -> p.tag().fieldPath())
+                    .containsExactly("blob_bag.subject");
         }
 
         // 2. DOCUMENT_PART_PARSED fragment holding a bound ConceptRef in its typed Any root.
@@ -364,6 +368,10 @@ class DocumentCandidateAdmissionTest {
             assertThat(result).isInstanceOf(DocumentCandidateAdmission.Accepted.class);
             var accepted = (DocumentCandidateAdmission.Accepted) result;
             assertThat(accepted.concepts()).isEmpty();
+            assertThat(accepted.partConcepts()).extracting(DocumentCandidateAdmission.PartConcept::part)
+                    .containsOnly(DocumentPart.DOCUMENT_PART_PARSED);
+            assertThat(accepted.partConcepts()).extracting(p -> p.tag().fieldPath())
+                    .containsExactly("parser_results[\"tagger\"].document.shape.subject");
         }
     }
 

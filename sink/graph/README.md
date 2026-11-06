@@ -40,6 +40,57 @@ zero-regex/test-naming and BOM/catalog checks, repository runtime dependency che
 
 ## Integration contract and limits
 
+### Retained concept snapshots (#776, first slice)
+
+`replaceConcepts(source, manifest, validation, parts, reader)` projects bound
+`ConceptRef` occurrences from the exact revision's complete CORE and PARSED
+fragments. The same mandatory authorization gate sees the manifest, full
+`RevisionValidation`, and every `PartData` frame before artifact lookup or graph
+mutation. The gate must establish their association with the authorized source,
+including the retained opaque writer-grant checks performed by repository reads.
+Neither a matching digest nor a caller-supplied validation record grants access.
+
+The method requires every PRESENT CORE/PARSED part named by the manifest, in any
+input order, as one complete frame (offset zero, `last=true`). It checks stored
+byte length and SHA-256, retained descriptor/metadata/source artifacts, and the
+exact typed and opaque occurrence paths, types, lengths and payload hashes.
+`DocumentRetainedConcepts` reuses `DocumentRetainedDefinitions` and
+`DocumentCandidateAdmission` with `ADMITTED_VALIDATOR`; it never queries a live
+schema registry or current concept mounts. Membership was established when the
+revision was admitted. Missing/corrupt artifacts fail; store outages and resource
+or cancellation failures propagate. Opaque bytes remain undecoded.
+
+`DocumentCandidateAdmission.Accepted.partConcepts()` exposes the already-validated
+tags with their physical part and key, while `concepts()` remains the existing
+CORE-only catalog output. This does not change catalog filters or save admission.
+The graph records each tag's source revision, part, retained binding, field path,
+ordinal, scheme ID and concept ID. Repeated equal values remain distinct
+occurrences. Account-scoped derived concept resources join those occurrences via
+`dcterms:subject`; these are identifiers derived from the stored IDs, not guessed
+external SKOS IRIs. The complete retained validation protobuf remains in the graph
+as evidence. Reader-relative `content_included` flags are excluded from replay
+identity. Graph/guard replacement, replay, stale refusal and rollback reuse the
+existing transaction path.
+
+This is an optional trusted snapshot library, not a new document RPC. It replaces
+the document's whole derived graph; links, schemes and concepts are alternative
+snapshot views, not incremental contributions to one graph. The caller supplies
+read/admission reservations and limits. Complete fragment buffers and the Jena
+candidate model remain in memory; this is not a large-document streaming claim.
+The artifact reader returns buffered bytes and must enforce its own read limits
+before allocation; this reader's reservations cover their subsequent lifetime.
+Kafka consumption/checkpoints, revision-zero purge fencing, remote jena-grpc,
+backfill and end-user query authorization remain open under #776. The separate
+Turtle byte-conversion fix is tracked by #770/#791.
+
+The tests use genuine admission-generated retained artifacts and actual Jena
+transactions, covering both parts, repeated equal tags, opaque/typed separation,
+missing/corrupt/unavailable artifacts, exact byte/occurrence refusal, complete
+parts, authorization, cancellation, replay and stale snapshots. They do not
+qualify a live repository event worker or provider durability.
+
+### Shared snapshot contract
+
 `SnapshotProjector` takes a dedicated caller-owned abortable Jena Dataset, an
 explicit mapping version, a static relation -> absolute predicate URI table and
 an `Authorization` gate. The gate is mandatory on **every** call, including replay
