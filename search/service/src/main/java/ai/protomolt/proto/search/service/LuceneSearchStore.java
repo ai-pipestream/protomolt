@@ -10,6 +10,7 @@ import ai.protomolt.proto.search.index.lucene.ProtoLuceneMapper;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import ai.protomolt.proto.search.v1.SearchHit;
+import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.search.v1.SearchRequest;
 import ai.protomolt.proto.search.v1.StoredValue;
 import ai.protomolt.proto.search.v1.SubjectInfo;
@@ -157,8 +158,8 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     private final Path indexDir;
     private final IndexSnapshots snapshots;
     private final boolean readOnly;
-    private final ProtoLuceneMapper mapper =
-            new ProtoLuceneMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
+    private final ProtoFieldMapperImpl fieldMapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
+    private final ProtoLuceneMapper mapper = new ProtoLuceneMapper(fieldMapper);
     private final Analyzer analyzer = new StandardAnalyzer();
     private final ScheduledExecutorService committer;
 
@@ -233,6 +234,14 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         }
         if (served == null || served.isEmpty()) {
             throw new IllegalArgumentException("at least one served mapping subject is required");
+        }
+        for (ServedMapping mapping : served.values()) {
+            if (mapping.docIdField().equals(ChunkEvidenceProjection.STORED_FIELD)
+                    || mapping.mapping().fields().stream().anyMatch(field ->
+                    field.fieldName().equals(ChunkEvidenceProjection.STORED_FIELD))) {
+                throw new IllegalArgumentException("reserved index field: "
+                        + ChunkEvidenceProjection.STORED_FIELD);
+            }
         }
         if (readOnly && snapshots != null && !snapshots.readOnly()) {
             throw new IllegalArgumentException("a read-only store must not write snapshots:"
@@ -469,6 +478,8 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         if (lane != null) {
             String text = lane.sourceText().apply(document);
             if (text != null && !text.isBlank()) {
+                ChunkEvidence sourceEvidence =
+                        ChunkEvidenceProjection.source(served, document, text, fieldMapper);
                 List<PolicyDerivation.DerivedChunk> derived =
                         new PolicyDerivation(subject.embedder())
                                 .derive(text, lane.policy());
@@ -480,6 +491,10 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                             docId + "#" + digest + "#" + chunk.chunk().ordinal(),
                             Field.Store.YES));
                     child.add(new StringField(served.docIdField(), docId, Field.Store.YES));
+                    child.add(new StoredField(ChunkEvidenceProjection.STORED_FIELD,
+                            sourceEvidence.toBuilder()
+                                    .setStartOffset(chunk.chunk().startOffset())
+                                    .setEndOffset(chunk.chunk().endOffset()).build().toByteArray()));
                     if (lane.policy().storeChunkText()) {
                         child.add(new StoredField(CHUNK_TEXT_FIELD, chunk.chunk().text()));
                     }
@@ -709,8 +724,21 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
             for (ScoreDoc scored : searcher.search(query, k).scoreDocs) {
                 org.apache.lucene.document.Document doc =
                         searcher.storedFields().document(scored.doc);
-                SearchHit.Builder hit = SearchHit.newBuilder().setScore(scored.score);
+                SearchHit.Builder hit = SearchHit.newBuilder().setScore(scored.score)
+                        .setEngineScore(scored.score);
                 for (IndexableField field : doc.getFields()) {
+                    if (field.name().equals(ChunkEvidenceProjection.STORED_FIELD)) {
+                        if (hit.hasChunkEvidence()) {
+                            throw new IOException("duplicate stored chunk evidence");
+                        }
+                        BytesRef bytes = field.binaryValue();
+                        if (bytes == null) {
+                            throw new IOException("chunk evidence is not binary protobuf");
+                        }
+                        hit.setChunkEvidence(ChunkEvidenceProjection.checked(ChunkEvidence.parseFrom(
+                                java.nio.ByteBuffer.wrap(bytes.bytes, bytes.offset, bytes.length))));
+                        continue;
+                    }
                     StoredValue value =
                             StoredHintDecoding.storedValue(hints.get(field.name()), field);
                     if (value != null) {

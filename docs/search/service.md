@@ -84,7 +84,35 @@ lane score, and the stored fields of the matching document or chunk as
 typed cells (`StoredValue`): the mapping's declared kind decides the arm,
 so a keyword arrives as a string, an `INT64` as an integer, a `DATE` as a
 timestamp, and a caller never re-parses rendered strings. Every stored
-field the engine returns appears, numerics and dates included.
+user-mapped stored field appears, numerics and dates included.
+
+### Chunk evidence
+
+New Lucene chunk children store a binary protobuf `ChunkEvidence`, returned in
+`SearchHit.chunk_evidence`. It records the half-open original source range,
+`OFFSET_UNIT_UTF16_CODE_UNIT`, the SHA-256 and UTF-8 length of the actual chunked
+text, and the chunker strategy/version and full chunking policy digest as lineage.
+The index field is recorded as `source_field`. `source_field_path` is present only
+when the descriptor-mapped value exactly equals the callback's source text;
+computed or transformed source callbacks remain unbound to a document field.
+Consumers must compare the binding with their source before highlighting.
+
+`score` retains its existing lane meaning, including reciprocal-rank fusion.
+The optional `engine_score` keeps the original engine score through fusion.
+`rerank_score` is absent on this service path because it does not run a reranker;
+absence is distinct from a measured zero.
+
+The reserved `_protomolt_chunk_evidence` stored field is decoded into the typed
+response, not exposed in `stored`. Its protobuf unknown fields survive decoding
+and fusion. Malformed, incomplete or duplicate evidence fails the query with its
+cause. Legacy index children without evidence remain readable with the field
+absent; reindexing supplies evidence. Evidence survives Lucene close/reopen and
+is replaced with the document's block on reindex.
+
+This is the first Lucene service slice of #779. It does not ingest retained
+`Segmentation`/`EmbeddingSet` parts or establish repository revision, retained
+schema identity or source URI. Solr/OpenSearch propagation, reranker integration,
+console highlighting, field-option propagation and `IndexShape` remain outstanding.
 
 ## Index snapshots
 

@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.search.v1;
 
 import "ai/protomolt/proto/repo/v1/address.proto";
+import "ai/protomolt/proto/repo/semantic/v1/semantic.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -210,6 +211,26 @@ message StoredValue {
   }
 }
 
+// Evidence for a chunk derived at index time. This is an index projection,
+// not a retained repository revision or schema identity.
+message ChunkEvidence {
+  // Inclusive start in the exact text identified by source_text_binding.
+  int64 start_offset = 1;
+  // Exclusive end in that text; together offsets form [start_offset, end_offset).
+  int64 end_offset = 2;
+  // Unit of both offsets; never infer it from the producing language.
+  ai.protomolt.proto.repo.semantic.v1.OffsetUnit offset_unit = 3;
+  // Digest and UTF-8 length of the complete text passed to the chunker.
+  ai.protomolt.proto.repo.semantic.v1.SourceTextBinding source_text_binding = 4;
+  // Index mapping field used by the chunk lane.
+  string source_field = 5;
+  // Protobuf path, present only when its resolved value equals the chunked
+  // text. Absent for computed/transformed sources; never infer it from source_field.
+  optional string source_field_path = 6;
+  // Actual chunker strategy/version and full policy digest as config_id.
+  ai.protomolt.proto.repo.semantic.v1.Lineage lineage = 7;
+}
+
 // One search hit.
 message SearchHit {
   // The matching document's id.
@@ -224,6 +245,12 @@ message SearchHit {
   // name and typed by the mapping. Every stored field the engine returns
   // appears here, numerics and dates included, not only string-valued ones.
   map<string, StoredValue> stored = 4;
+  // Absent for document hits and indexes written before evidence support.
+  ChunkEvidence chunk_evidence = 5;
+  // Original engine score, preserved when score becomes a fusion/ranking score.
+  optional float engine_score = 6;
+  // Absent unless a reranker actually ran; zero is a valid measured score.
+  optional float rerank_score = 7;
 }
 
 // Hits, best first.
