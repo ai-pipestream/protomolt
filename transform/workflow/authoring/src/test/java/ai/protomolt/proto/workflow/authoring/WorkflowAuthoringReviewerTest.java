@@ -680,16 +680,19 @@ class WorkflowAuthoringReviewerTest {
                 }
             }
             assertThat(new DelegationReducer().reduce(changedTranscript.build()).clean()).isTrue();
-            transcripts.save(changedTranscript.build());
-            try {
-                org.assertj.core.api.Assertions.assertThatThrownBy(() -> launcher.launch(request))
-                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("durable candidate");
-                assertThat(storedJobs.jobs).isEmpty();
-                assertThat(calls.get()).isEqualTo(afterAuthorization);
-                assertThat(versions.versions(authored.getDeliverable().getWorkflow().getName())).hasSize(1);
-            } finally {
-                transcripts.save(originalTranscript);
-            }
+            // Inject a corrupt read independently of the append-only repository's write gate.
+            TranscriptRepository tampered = new TranscriptRepository() {
+                @Override public Optional<Transcript> load() { return Optional.of(changedTranscript.build()); }
+                @Override public void save(Transcript ignored) { throw new AssertionError("read-only fixture"); }
+            };
+            var tamperedLauncher = new WorkflowAuthoringLauncher(tampered, reviewer, restoredLedger,
+                    versions, artifacts, storedJobs.store, ActionContext.create(), 3);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> tamperedLauncher.launch(request))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("durable candidate");
+            assertThat(storedJobs.jobs).isEmpty();
+            assertThat(calls.get()).isEqualTo(afterAuthorization);
+            assertThat(versions.versions(authored.getDeliverable().getWorkflow().getName())).hasSize(1);
+            assertThat(transcripts.load()).contains(originalTranscript);
             var first = launcher.launch(request);
             assertThat(first.getJobId()).isEqualTo(request.getLaunchId());
             verifyLaunchStatus(transcripts, reviewer, restoredLedger, storedJobs, request);

@@ -237,10 +237,21 @@ state, or expose a memory-only event. On restart, elapsed active leases expire
 when their worker reconnects; unexpired leases resume their expiry timer; a
 candidate awaiting review is not affected by either.
 
-The adapter writes a complete snapshot and limits plaintext to 8 MiB because
-the repository blob RPC is unary. Assign one logical coordinator as the sole
-writer for an object key. Multi-coordinator writes require a fenced or
-compare-and-set repository contract and must not share an object key.
+The adapter writes a complete snapshot and limits plaintext to 8 MiB. Its v2
+`SaveDocument` uses the confirmed document revision as a compare-and-set
+precondition (`none` for first creation). A stale writer cannot overwrite a
+newer revision. The in-memory repository enforces the same history rule under
+its lock: every previously confirmed entry, including unknown fields, must be
+an exact prefix of the candidate, and snapshot-level unknown fields must stay
+unchanged. Identical snapshots remain acceptable.
+
+A coordinator whose publication conflicts or becomes uncertain refuses further
+mutations, transcript reads, and event reads. Recreate it over a fresh repository
+load to resume from confirmed history; the durable adapter also requires a new
+instance after an uncertain write. This fencing prevents lost updates, but does
+not provide leader election, automatic conflict retry, or live synchronization
+between coordinator projections. Deployments should still route mutations through
+one logical coordinator unless they manage conflict recovery themselves.
 
 The NAS coordinator deployment wires this end to end:
 [deploy/portainer/](../../deploy/portainer/README.md) runs a repo-service

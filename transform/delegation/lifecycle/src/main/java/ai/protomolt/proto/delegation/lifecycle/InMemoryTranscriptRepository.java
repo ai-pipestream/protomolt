@@ -7,7 +7,11 @@ import ai.protomolt.proto.delegation.v1.Transcript;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
 
-/** Thread-safe, process-local transcript repository for tests and ephemeral deployments. */
+/**
+ * Thread-safe, process-local transcript repository for tests and ephemeral deployments.
+ * A save must preserve the entire confirmed prefix; the check and replacement share
+ * one lock so concurrent coordinators cannot overwrite each other's accepted frames.
+ */
 public final class InMemoryTranscriptRepository implements TranscriptRepository {
 
     private final ReentrantLock lock = new ReentrantLock();
@@ -36,6 +40,12 @@ public final class InMemoryTranscriptRepository implements TranscriptRepository 
             if (!result.clean()) {
                 DelegationReducer.Finding finding = result.findings().getLast();
                 throw new IllegalArgumentException(finding.kind() + ": " + finding.error());
+            }
+            if (transcript != null && (candidate.getEntriesCount() < transcript.getEntriesCount()
+                    || !candidate.getEntriesList().subList(0, transcript.getEntriesCount())
+                            .equals(transcript.getEntriesList())
+                    || !candidate.getUnknownFields().equals(transcript.getUnknownFields()))) {
+                throw new IllegalArgumentException("transcript must preserve confirmed history");
             }
             transcript = candidate;
         } finally {
