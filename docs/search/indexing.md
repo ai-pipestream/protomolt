@@ -282,6 +282,17 @@ so the candidate depth bounds how much reordering is possible. Each
 `RankedHit` carries both the kNN score and the rerank score; the two are
 not commensurable, so neither can stand in for the other.
 
+Each result also retains the recalled `_source` map in `RankedHit.source()`,
+including nested metadata, null values and integer identities, through sorting
+and top-k selection. The map is a read-only top-level copy; nested values retain
+the engine client's representation. The original four-argument constructor
+remains available and produces a hit with no source metadata.
+
+This #779 follow-up prevents metadata loss at the reranking boundary. These are
+external engine projections, not verified retained repository evidence. It does
+not add a typed OpenSearch `ChunkEvidence` writer or a common `SearchHit` adapter;
+those integrations remain separate work.
+
 ```java
 var search = new OpenSearchSearch("http://localhost:9200");
 var semantic = new RerankedSemanticSearch(search, embedder, reranker);

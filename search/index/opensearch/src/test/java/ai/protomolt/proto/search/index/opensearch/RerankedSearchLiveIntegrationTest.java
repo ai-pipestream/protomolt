@@ -151,6 +151,14 @@ class RerankedSearchLiveIntegrationTest {
                 .isGreaterThan(0)
                 .isLessThan(hits.get(1).knnScore());
         assertThat(hits.get(1).relevanceScore()).isEqualTo(0.90);
+        for (RankedHit hit : hits) {
+            OpenSearchHit original = recall.stream()
+                    .filter(candidate -> candidate.id().equals(hit.id())).findFirst().orElseThrow();
+            assertThat(hit.source()).isEqualTo(original.source());
+            assertThat(hit.source().get("sentence")).isEqualTo(hit.text());
+            assertThat(hit.source()).containsKey("embedding");
+            assertThat(hit.knnScore()).isEqualTo(original.score());
+        }
     }
 
     // ---- fixtures ----

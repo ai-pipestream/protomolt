@@ -22,6 +22,8 @@ import java.util.Objects;
  *
  * <p>Every {@link RankedHit} carries both scores side by side: the kNN similarity and the
  * reranker's relevance score are not commensurable, so neither may stand in for the other.
+ * The recalled {@code _source} also travels with its hit through reordering and truncation;
+ * this preserves engine metadata without interpreting it as validated repository evidence.
  */
 public final class RerankedSemanticSearch {
 
@@ -100,7 +102,7 @@ public final class RerankedSemanticSearch {
         List<RankedHit> ranked = new ArrayList<>(hits.size());
         for (int i = 0; i < hits.size(); i++) {
             ranked.add(new RankedHit(hits.get(i).id(), texts.get(i),
-                    scores.get(i), hits.get(i).score()));
+                    scores.get(i), hits.get(i).score(), hits.get(i).source()));
         }
         ranked.sort(Comparator.comparingDouble(RankedHit::relevanceScore).reversed());
         if (k >= ranked.size()) {

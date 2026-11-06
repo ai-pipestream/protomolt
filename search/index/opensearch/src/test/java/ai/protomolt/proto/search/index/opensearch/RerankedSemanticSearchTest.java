@@ -16,6 +16,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
@@ -151,6 +152,42 @@ class RerankedSemanticSearchTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("fixture-reranker")
                 .hasMessageContaining("2 scores for 3");
+    }
+
+    @Test
+    void sourceMetadataStaysWithItsHitThroughRerankingAndTruncation() throws IOException {
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("sentence", "a puppy 🐕");
+        source.put("revision", 9_007_199_254_740_993L);
+        source.put("offsets", List.of(7, 17));
+        source.put("lineage", Map.of("source_uri", "urn:source:é", "policy", "exact-policy"));
+        source.put("optional_metadata", null);
+        fake.respondWithHits(hit("a", 0.9, "dog"),
+                JSON.writeValueAsString(Map.of("_id", "b", "_score", 0.8, "_source", source)),
+                hit("c", 0.7, "cat"));
+
+        List<RankedHit> hits = search(scoringBy(text -> text.contains("puppy") ? 0.0 : -1.0))
+                .search("books", "embedding", "sentence", "young dog", 1, 3);
+
+        assertThat(hits).singleElement().satisfies(hit -> {
+            assertThat(hit.id()).isEqualTo("b");
+            assertThat(hit.source()).isEqualTo(source);
+            assertThat(hit.text()).isEqualTo(source.get("sentence"));
+            assertThat(hit.relevanceScore()).isZero();
+            assertThat(hit.knnScore()).isEqualTo(0.8);
+        });
+    }
+
+    @Test
+    void sourceCopyPreservesNullsAndExistingConstructorRemainsUsable() {
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("optional", null);
+        RankedHit hit = new RankedHit("a", "text", 0.5, 0.8, source);
+        source.clear();
+        assertThat(hit.source()).containsKey("optional");
+        assertThatThrownBy(() -> hit.source().put("other", "value"))
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThat(new RankedHit("a", "text", 0.5, 0.8).source()).isEmpty();
     }
 
     // ---- fixtures ----
