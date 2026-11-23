@@ -14,7 +14,7 @@ dependencies {
     testImplementation libs.kafka.clients
     testImplementation project(':protomolt-sources')
 
-    // The opt-in Iggy Kafka-gateway lane (#924): Kafka suites in other modules start the
+    // The opt-in Iggy Kafka-gateway lane: Kafka suites in other modules start the
     // gateway pair from these fixtures.
     testFixturesApi libs.testcontainers.junit.jupiter
 }

@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The Kafka source against a genuine Kafka-protocol broker: records arrive in order through
  * the pump, and pausing holds back a follow-up batch until resume lets it through.
  * {@link KafkaSourceLiveIntegrationTest} runs it on Redpanda and {@link KafkaSourceIggyGatewayIT}
- * on Apache Iggy's Kafka gateway (#924); Docker is required.
+ * on Apache Iggy's Kafka gateway; Docker is required.
  */
 abstract class KafkaSourceLiveContract {
 

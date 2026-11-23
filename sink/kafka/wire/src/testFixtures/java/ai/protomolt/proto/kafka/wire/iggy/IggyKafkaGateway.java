@@ -12,7 +12,7 @@ import org.testcontainers.utility.DockerImageName;
 
 /**
  * An Apache Iggy server with Iggy's Kafka gateway in front of it, for running protomolt's Kafka
- * suites against Iggy (#924). Kafka clients reach the gateway at {@link #bootstrapServers()};
+ * suites against Iggy. Kafka clients reach the gateway at {@link #bootstrapServers()};
  * the gateway bridges Produce, Fetch, Metadata, topic admin and consumer-group coordination to
  * the server as its root user.
  *
@@ -93,9 +93,15 @@ public final class IggyKafkaGateway implements Startable {
 
     @Override
     public void stop() {
-        gateway.stop();
-        server.stop();
-        network.close();
+        try {
+            gateway.stop();
+        } finally {
+            try {
+                server.stop();
+            } finally {
+                network.close();
+            }
+        }
     }
 
     private static String requiredImage(String property) {

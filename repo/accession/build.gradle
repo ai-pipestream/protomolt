@@ -47,7 +47,7 @@ dependencies {
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
     testImplementation libs.testcontainers.redpanda
-    // The opt-in Iggy lane (#924).
+    // The opt-in Iggy lane.
     testImplementation testFixtures(project(':protomolt-kafka-wire'))
     testImplementation libs.testcontainers.junit.jupiter
     testRuntimeOnly libs.slf4j.simple

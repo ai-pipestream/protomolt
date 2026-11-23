@@ -11,7 +11,7 @@ dependencies {
     testImplementation libs.grpc.stub
     testImplementation libs.testcontainers.redpanda
     testImplementation libs.testcontainers.junit.jupiter
-    // The opt-in Iggy lane (#924): the gateway fixture, plus protomolt's own registry because
+    // The opt-in Iggy lane: the gateway fixture, plus protomolt's own registry because
     // Iggy has none.
     testImplementation testFixtures(project(':protomolt-kafka-wire'))
     testImplementation project(':protomolt-registry-service')

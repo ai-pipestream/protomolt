@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
  * full canonical address, same-key ordered across partial failures, and
  * republished with an identical event_id when a crash splits ack from relay stamp.
  * {@link OutboxKafkaIT} runs it on Redpanda and {@link OutboxIggyGatewayIT} on Apache Iggy's
- * Kafka gateway (#924).
+ * Kafka gateway.
  */
 abstract class OutboxKafkaContract {
 
