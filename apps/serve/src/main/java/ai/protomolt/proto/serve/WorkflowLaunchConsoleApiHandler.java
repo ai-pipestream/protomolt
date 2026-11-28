@@ -61,6 +61,8 @@ final class WorkflowLaunchConsoleApiHandler implements HttpHandler {
             };
             if (action == null) { error(exchange, 404, "not-found"); return; }
             if (!"POST".equals(exchange.getRequestMethod())) {
+                // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+                exchange.getResponseHeaders().set("Allow", "POST");
                 error(exchange, 405, "method-not-allowed"); return;
             }
             Caller caller = sessions.caller(exchange).orElse(null);

@@ -115,6 +115,17 @@ class TaskConsoleHttpTest {
     }
 
     @Test
+    void aDisallowedMethodOnTheSessionRouteIs405WithAllow() throws Exception {
+        // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/task-session"))
+                        .method("PUT", HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(405);
+        assertThat(response.headers().allValues("Allow")).containsExactly("GET, POST, DELETE");
+    }
+
+    @Test
     void tokenModeExposesTasksButNotTheGeneralBrowserProxies() throws Exception {
         assertThat(get("/console/tasks", null).statusCode()).isEqualTo(200);
         assertThat(get("/api/protomolt/subjects", cookie).statusCode()).isEqualTo(503);

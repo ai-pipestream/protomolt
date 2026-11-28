@@ -137,28 +137,28 @@ public final class ConsoleSignInHandler implements HttpHandler {
                 switch (path) {
                     case PATH -> {
                         if (!"GET".equals(method)) {
-                            exchange.sendResponseHeaders(405, -1);
+                            methodNotAllowed(exchange, "GET");
                             return;
                         }
                         status(exchange);
                     }
                     case LOGIN -> {
                         if (!"GET".equals(method)) {
-                            exchange.sendResponseHeaders(405, -1);
+                            methodNotAllowed(exchange, "GET");
                             return;
                         }
                         login(exchange);
                     }
                     case CALLBACK -> {
                         if (!"GET".equals(method)) {
-                            exchange.sendResponseHeaders(405, -1);
+                            methodNotAllowed(exchange, "GET");
                             return;
                         }
                         callback(exchange);
                     }
                     case LOGOUT -> {
                         if (!"POST".equals(method)) {
-                            exchange.sendResponseHeaders(405, -1);
+                            methodNotAllowed(exchange, "POST");
                             return;
                         }
                         logout(exchange);
@@ -171,6 +171,12 @@ public final class ConsoleSignInHandler implements HttpHandler {
                 text(exchange, 503, "console sign-in unavailable: " + e.getMessage());
             }
         }
+    }
+
+    /** A 405 naming the one method the path serves, as RFC 9110 section 15.5.6 requires. */
+    private static void methodNotAllowed(HttpExchange exchange, String allow) throws IOException {
+        exchange.getResponseHeaders().set("Allow", allow);
+        exchange.sendResponseHeaders(405, -1);
     }
 
     private void status(HttpExchange exchange) throws IOException {
