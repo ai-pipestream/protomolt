@@ -467,6 +467,35 @@ class ParquetRendererProviderTest {
     }
 
     @Test
+    void maskingDoesNotInspectAnAnyFieldTheProjectionExcludes(@TempDir Path dir) throws Exception {
+        // The Any payload's type is unresolvable, so fail-closed masking cannot inspect it.
+        // It sits in a column the projection drops, so it must not fail the render.
+        Descriptor envDesc = closedTestFile.findMessageTypeByName("EnvelopeWithAny");
+        Descriptor anyDesc = envDesc.findFieldByName("raw_payload").getMessageType();
+        DynamicMessage opaque = DynamicMessage.newBuilder(anyDesc)
+                .setField(anyDesc.findFieldByName("type_url"), "type.googleapis.com/example.Unknown")
+                .setField(anyDesc.findFieldByName("value"), ByteString.copyFrom(new byte[] {1, 2, 3}))
+                .build();
+        DynamicMessage env = DynamicMessage.newBuilder(envDesc)
+                .setField(envDesc.findFieldByName("doc_id"), "env-2")
+                .setField(envDesc.findFieldByName("version"), 4L)
+                .setField(envDesc.findFieldByName("raw_payload"), opaque)
+                .build();
+        ParquetRendererProvider provider = new ParquetRendererProvider();
+        ParquetRendererOptions maskedProjected = ParquetRendererOptions.newBuilder()
+                .addColumns("doc_id")
+                .addColumns("version")
+                .addMaskedSensitivityClasses("pii")
+                .build();
+        Path file = dir.resolve("env-masked-projected.parquet");
+        Files.write(file, renderToBytes(provider, env, maskedProjected));
+        Group row = readAllGroups(file).getFirst();
+        assertThat(row.getType().containsField("raw_payload")).isFalse();
+        assertThat(row.getString("doc_id", 0)).isEqualTo("env-2");
+        assertThat(row.getLong("version", 0)).isEqualTo(4L);
+    }
+
+    @Test
     void refusesUnsupportedSchemasUnknownFieldsUnrecognizedEnumsAndInvalidInputs()
             throws Exception {
         ParquetRendererProvider provider = new ParquetRendererProvider();
