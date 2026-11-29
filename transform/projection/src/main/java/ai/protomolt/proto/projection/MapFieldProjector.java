@@ -1,7 +1,6 @@
 package ai.protomolt.proto.projection;
 
 import ai.protomolt.proto.helpers.TypeConverter;
-import com.google.common.primitives.UnsignedLong;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
@@ -216,9 +215,7 @@ final class MapFieldProjector {
         if (celResult == dev.cel.common.values.NullValue.NULL_VALUE) {
             return null;
         }
-        if (celResult instanceof UnsignedLong) {
-            return celResult;
-        }
+        // Guava UnsignedLong results pass through as is: NumericCoercion recognises them by class name.
         return celResult;
     }
 }

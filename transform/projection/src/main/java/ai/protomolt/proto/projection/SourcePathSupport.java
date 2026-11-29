@@ -194,6 +194,8 @@ final class SourcePathSupport {
         return normalizeScalar(fd, raw);
     }
 
+    // NumericCoercion (core/helpers) recognises Guava's UnsignedLong by its class name, since
+    // helpers has no Guava dependency. Relocating or shading Guava would break that match.
     static Object normalizeScalar(FieldDescriptor fd, Object raw) {
         if (raw == null) {
             return null;
