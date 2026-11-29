@@ -124,6 +124,41 @@ class RepositorySinkTest {
     }
 
     @Test
+    void processingStateInputDigestsAreCappedSoThePrimaryDigestFitsProvenance() {
+        ArchiveBindings bindings = (acct, name) -> Optional.of(new ArchiveBinding(
+                acct, name, "ds-archive", "", VersioningPolicy.VERSIONING_POLICY_RETAINED));
+        DocumentArchive archive = new DocumentArchive(dummyChannel, bindings, FIXED_CLOCK);
+        RepositorySinkSources sources = new RepositorySinkSources(
+                archive, new RenditionReads(archive), new RepositorySinkOccurrences(archive));
+
+        // 127 supplied digests plus the synthesized primary exactly fill provenance's 128.
+        RepositorySinkSources.ResolvedSource accepted =
+                sources.resolveSource(sourceWithInputDigests(127), null);
+        assertThat(accepted.sourceDigests()).hasSize(128);
+
+        // 128 supplied digests are valid on the request but leave no provenance slot for
+        // the primary: refused at resolution, before any rendering happens.
+        assertThatThrownBy(() -> sources.resolveSource(sourceWithInputDigests(128), null))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                    assertThat(failure.getStatus().getCode())
+                            .isEqualTo(Status.Code.INVALID_ARGUMENT);
+                    assertThat(failure).hasMessageContaining("input_digests");
+                });
+    }
+
+    private static SinkSource sourceWithInputDigests(int digestCount) {
+        SinkSource source = samplePublishRequest("acct-1").getSource();
+        ProcessingStateSource.Builder state = source.getProcessingState().toBuilder();
+        for (int i = 0; i < digestCount; i++) {
+            state.addInputDigests(SourcePartDigest.newBuilder()
+                    .setIdentity("input-" + i)
+                    .setSha256("a".repeat(64))
+                    .setSizeBytes(1L));
+        }
+        return source.toBuilder().setProcessingState(state).build();
+    }
+
+    @Test
     void provenanceAndRetainedDescriptorsRoundTripOnBlobAndParsedSearchMetadata() {
         ByteString closure = DescriptorFingerprints.closure(SearchMetadata.getDescriptor()).toByteString();
         RenditionProvenance provenance = RenditionProvenance.newBuilder()
