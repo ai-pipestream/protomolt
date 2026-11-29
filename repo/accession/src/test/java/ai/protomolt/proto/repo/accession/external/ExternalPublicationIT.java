@@ -802,6 +802,8 @@ class ExternalPublicationIT {
                     "op-bind-recheck");
 
             AtomicReference<Runnable> afterPreRegister = new AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean failNotSentWrite =
+                    new java.util.concurrent.atomic.AtomicBoolean();
             io.grpc.Channel intercepted = io.grpc.ClientInterceptors.intercept(
                     h.channel,
                     new io.grpc.ClientInterceptor() {
@@ -819,6 +821,12 @@ class ExternalPublicationIT {
                                     if (message instanceof SaveDocumentRequest saveReq
                                             && saveReq.getOperationId().startsWith("ext-pre:")) {
                                         isPreRegisterSave = true;
+                                    }
+                                    if (message instanceof SaveDocumentRequest saveReq
+                                            && saveReq.getOperationId().startsWith("ext-not-sent:")
+                                            && failNotSentWrite.getAndSet(false)) {
+                                        delegate().cancel("injected not-sent ledger write failure", null);
+                                        return;
                                     }
                                     super.sendMessage(message);
                                 }
@@ -901,6 +909,35 @@ class ExternalPublicationIT {
                     .isEqualTo(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_FAILED);
             assertThat(cleanedUp.getFailureCode()).isEqualTo("ACCESS_REVOKED_BEFORE_DISPATCH");
             assertThat(cleanedUp.getProviderMayHoldObject()).isFalse();
+
+            // 3. Same revocation, but recording the never-sent failure also fails: the caller
+            // still gets PERMISSION_DENIED, and the write failure travels with it as suppressed.
+            NodeAddress revokedCleanupFails = sourceAddress("tenant-alpha", "doc-revoked-cleanup-fails");
+            h.saveSourceDocument("save-rcf-1", revokedCleanupFails, 0L, "Shared initially",
+                    "alice", "bob");
+            afterPreRegister.set(() -> {
+                h.useCaller(h.alphaAlice);
+                h.saveSourceDocument("save-rcf-2", revokedCleanupFails, 1L, "Bob demoted",
+                        List.of("alice"), List.of("bob"));
+                h.useCaller(h.alphaBob);
+                failNotSentWrite.set(true);
+            });
+            h.useCaller(h.alphaBob);
+            assertThatThrownBy(() -> interceptedCoordinator.publish(
+                            new ExternalPublicationCoordinator.PublishRequest(
+                                    "pub-rcf-bob", revokedCleanupFails, 1L, "rust-search", 1L,
+                                    "ext-rcf", null, null)))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, refusal -> {
+                        assertThat(refusal.getStatus().getCode())
+                                .isEqualTo(Status.Code.PERMISSION_DENIED);
+                        assertThat(refusal.getSuppressed())
+                                .singleElement()
+                                .isInstanceOfSatisfying(StatusRuntimeException.class, cleanup ->
+                                        assertThat(cleanup.getStatus().getCode())
+                                                .isEqualTo(Status.Code.CANCELLED));
+                    });
+            assertThat(failNotSentWrite.get()).isFalse();
+            assertThat(provider.executeCalls.get()).isEqualTo(execBefore);
         }
     }
 

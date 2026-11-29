@@ -629,7 +629,8 @@ public final class ExternalPublicationCoordinator {
             if (code == Status.Code.NOT_FOUND) {
                 removedCode = "SOURCE_REMOVED_BEFORE_DISPATCH";
             } else if (code == Status.Code.PERMISSION_DENIED) {
-                failNeverDispatchedBestEffort(
+                failNeverDispatchedOrAttach(
+                        failure,
                         ledgerAddr,
                         operationId,
                         intent,
@@ -660,7 +661,13 @@ public final class ExternalPublicationCoordinator {
                 outboundAuth);
     }
 
-    private void failNeverDispatchedBestEffort(
+    /**
+     * Records a never-sent operation as failed before the caller's refusal propagates. When that
+     * write itself fails, the operation stays registered as unsent, so the write failure travels
+     * with the refusal as a suppressed exception instead of being dropped.
+     */
+    private void failNeverDispatchedOrAttach(
+            StatusRuntimeException refusal,
             NodeAddress ledgerAddr,
             String operationId,
             ExternalPublicationIntent intent,
@@ -669,8 +676,8 @@ public final class ExternalPublicationCoordinator {
         try {
             attempts.failBeforeDispatch(
                     ledgerAddr, LedgerAccess.keep(), operationId, intent, code, message);
-        } catch (StatusRuntimeException ignored) {
-            // Best-effort cleanup before propagating the caller's PERMISSION_DENIED refusal.
+        } catch (StatusRuntimeException cleanupFailure) {
+            refusal.addSuppressed(cleanupFailure);
         }
     }
 
