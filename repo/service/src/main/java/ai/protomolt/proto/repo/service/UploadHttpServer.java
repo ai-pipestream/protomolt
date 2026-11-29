@@ -93,7 +93,7 @@ public final class UploadHttpServer implements AutoCloseable {
             "application/json; charset=utf-8",
             "bytes",
             "ai.protomolt.proto.repo.v2.UploadDocumentResponse",
-            List.of(200, 400, 401, 403, 404, 409, 411, 429, 503),
+            List.of(200, 400, 401, 403, 404, 405, 409, 411, 429, 503),
             true,
             StabilityTier.STABLE);
 
@@ -107,7 +107,7 @@ public final class UploadHttpServer implements AutoCloseable {
             "application/protobuf",
             "bytes",
             "ai.protomolt.proto.repo.archive.v1.UploadRenditionResponse",
-            List.of(200, 400, 401, 403, 404, 409, 411, 429, 502, 503),
+            List.of(200, 400, 401, 403, 404, 405, 409, 411, 429, 502, 503),
             true,
             StabilityTier.STABLE);
 
@@ -544,7 +544,7 @@ public final class UploadHttpServer implements AutoCloseable {
                 throw new HttpError(404, "unknown route " + exchange.getRequestURI().getPath());
             }
             if (!ARCHIVE_UPLOAD_ROUTE.allowsMethod(exchange.getRequestMethod())) {
-                throw new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
+                throw methodNotAllowed(exchange, ARCHIVE_UPLOAD_ROUTE.allowHeader());
             }
             archiveUpload(exchange, resolved);
         } catch (HttpError e) {
@@ -847,6 +847,16 @@ public final class UploadHttpServer implements AutoCloseable {
             super(message);
             this.status = status;
         }
+    }
+
+    /**
+     * Builds the 405 for a method the route does not declare. RFC 9110 section 15.5.6 requires
+     * the response to carry an {@code Allow} header listing the methods the route supports, so
+     * it is set on the exchange here, before the error is written.
+     */
+    private static HttpError methodNotAllowed(HttpExchange exchange, String allow) {
+        exchange.getResponseHeaders().set("Allow", allow);
+        return new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
     }
 
     private static long contentLength(HttpExchange exchange) {
