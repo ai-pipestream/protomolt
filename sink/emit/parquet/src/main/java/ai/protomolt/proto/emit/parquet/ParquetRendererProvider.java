@@ -342,7 +342,18 @@ public final class ParquetRendererProvider implements RendererProvider {
         // projection or masking runs.
         validateMessageRules(inputDescriptor, input, -1);
 
-        List<Message> rows = mode.rows(input, selectedColumns, cancellation);
+        Iterable<Message> rows = mode.rows(input, selectedColumns, cancellation);
+        // Pull every row once, discarding each: per-row projection, enum and rule checks run
+        // as rows are produced, so a failing row still refuses the render before the writer
+        // emits anything, while at most one projected row is ever held. The writer pulls a
+        // fresh iterator and projects again as it writes within its byte budget.
+        try {
+            for (Message ignored : rows) {
+                cancellation.check();
+            }
+        } catch (ParquetRowMode.UncheckedRenderFailure unchecked) {
+            throw unchecked.failure();
+        }
 
         cancellation.check();
         return new PreparedRender(
@@ -410,7 +421,7 @@ public final class ParquetRendererProvider implements RendererProvider {
 
     private record PreparedRender(
             Descriptor rowDescriptor,
-            List<Message> rows,
+            Iterable<Message> rows,
             ParquetExportOptions exportOptions,
             long effectiveMaxOutputBytes) {}
 }

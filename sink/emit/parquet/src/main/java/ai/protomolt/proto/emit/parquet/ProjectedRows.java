@@ -11,7 +11,8 @@ import ai.protomolt.proto.projection.MessageProjection;
 import ai.protomolt.proto.projection.ProjectionException;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
-import java.util.List;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 
@@ -41,15 +42,36 @@ final class ProjectedRows implements ParquetRowMode {
     }
 
     @Override
-    public List<Message> rows(
+    public Iterable<Message> rows(
             Message input, Set<String> selectedColumns, Cancellation cancellation)
             throws RenderFailure {
         requireRecognizedEnumsInSelectedColumns(input, Set.of(), cancellation);
-        Message projectedRow = project(projection, input, -1);
-        requireNoUnknownWireFields(projectedRow, cancellation);
-        requireRecognizedEnumsInSelectedColumns(projectedRow, selectedColumns, cancellation);
-        validateMessageRules(projection.targetType(), projectedRow, 0);
-        return List.of(projectedRow);
+        return () -> new Iterator<>() {
+            private boolean pending = true;
+
+            @Override
+            public boolean hasNext() {
+                return pending;
+            }
+
+            @Override
+            public Message next() {
+                if (!pending) {
+                    throw new NoSuchElementException();
+                }
+                pending = false;
+                try {
+                    Message projectedRow = project(projection, input, -1);
+                    requireNoUnknownWireFields(projectedRow, cancellation);
+                    requireRecognizedEnumsInSelectedColumns(
+                            projectedRow, selectedColumns, cancellation);
+                    validateMessageRules(projection.targetType(), projectedRow, 0);
+                    return projectedRow;
+                } catch (RenderFailure failure) {
+                    throw new UncheckedRenderFailure(failure);
+                }
+            }
+        };
     }
 
     static void requireDeclaredSourceType(

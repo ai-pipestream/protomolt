@@ -214,6 +214,11 @@ public final class ParquetEmitter {
                 }
                 index++;
             }
+        } catch (ParquetRowMode.UncheckedRenderFailure unchecked) {
+            // A row pulled from a streaming row mode refused; surface its RenderFailure.
+            primaryFailure = unchecked.failure();
+            output.abort();
+            throw unchecked.failure();
         } catch (Throwable failure) {
             primaryFailure = failure;
             output.abort();

@@ -46,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -768,6 +769,38 @@ class ParquetRendererProviderTest {
                 "Row 1",
                 () -> repeatedProvider.check(
                         blankItemBatch, ParquetRendererOptions.getDefaultInstance()));
+    }
+
+    @Test
+    void repeatedProjectionIsLazySoLaterRowsAreNotProjectedBeforeTheyAreWritten() throws Exception {
+        Descriptor batchDesc = closedTestFile.findMessageTypeByName("BatchContainer");
+        Descriptor itemDesc = closedTestFile.findMessageTypeByName("BatchItem");
+        FieldDescriptor itemsField = batchDesc.findFieldByName("items");
+        Descriptor batchRowDesc = closedTestFile.findMessageTypeByName("ProjectedBatchRow");
+        MessageProjection itemProj =
+                MessageProjection.forTarget(batchRowDesc, descriptorRegistry).orElseThrow();
+        RepeatedProjectedRows mode = new RepeatedProjectedRows(batchDesc, itemsField, itemProj);
+
+        DynamicMessage batch = DynamicMessage.newBuilder(batchDesc)
+                .setField(batchDesc.findFieldByName("batch_id"), "batch-lazy")
+                .addRepeatedField(itemsField, batchItem(itemDesc, "item-1", 4L, "a@example.com"))
+                .addRepeatedField(itemsField, batchItem(itemDesc, "item-2", 5L, "b@example.com"))
+                // Row 2 divides by quantity 0 during projection; it must not be touched until pulled.
+                .addRepeatedField(itemsField, batchItem(itemDesc, "item-div0", 0L, "c@example.com"))
+                .build();
+
+        Iterable<Message> rows = mode.rows(batch, Set.of(), () -> false);
+        Iterator<Message> iterator = rows.iterator();
+        assertThat(iterator.next().getField(batchRowDesc.findFieldByName("item_id")))
+                .isEqualTo("item-1");
+        assertThat(iterator.next().getField(batchRowDesc.findFieldByName("item_id")))
+                .isEqualTo("item-2");
+        assertThatThrownBy(iterator::next)
+                .isInstanceOfSatisfying(ParquetRowMode.UncheckedRenderFailure.class, carrier -> {
+                    assertThat(carrier.failure().kind()).isEqualTo(RenderFailure.Kind.UNSUPPORTED);
+                    assertThat(carrier.failure())
+                            .hasMessageContaining("Row 2 failed declared projection");
+                });
     }
 
     private static DynamicMessage batchItem(

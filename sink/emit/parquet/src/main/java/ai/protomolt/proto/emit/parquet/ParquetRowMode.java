@@ -4,7 +4,6 @@ import ai.protomolt.proto.emit.renderer.RenderFailure;
 import ai.protomolt.proto.emit.renderer.RendererProvider.Cancellation;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -32,14 +31,32 @@ sealed interface ParquetRowMode permits SingleDocumentRows, ProjectedRows, Repea
     Descriptor rowDescriptor(Descriptor inputDescriptor);
 
     /**
-     * Builds and checks the rows. The input has already passed its unknown-field and rule checks.
+     * Builds and checks the rows, one at a time as an iterator over the returned iterable is pulled,
+     * so a caller enforcing a write budget never projects rows it will not write. The input has
+     * already passed its unknown-field and rule checks. Pulling a row whose projection, enum or
+     * rule checks fail throws {@link UncheckedRenderFailure} wrapping the refusal, because
+     * {@link java.util.Iterator} cannot throw it checked.
      *
      * @param input the source message
      * @param selectedColumns columns selected by the options, empty for all columns
      * @param cancellation cooperative cancellation checked between rows
-     * @return the rows to write, in order
-     * @throws RenderFailure when a row fails projection, enum or rule checks
+     * @return the rows to write, in order; each iterator is single-pass and a fresh
+     *         iterator re-projects from the first row
+     * @throws RenderFailure when a check that runs before the first row fails
      */
-    List<Message> rows(Message input, Set<String> selectedColumns, Cancellation cancellation)
+    Iterable<Message> rows(Message input, Set<String> selectedColumns, Cancellation cancellation)
             throws RenderFailure;
+
+    /** Carries a row's {@link RenderFailure} out of an iterator pull. */
+    final class UncheckedRenderFailure extends RuntimeException {
+
+        UncheckedRenderFailure(RenderFailure failure) {
+            super(failure.getMessage(), failure);
+        }
+
+        /** The wrapped refusal. */
+        RenderFailure failure() {
+            return (RenderFailure) getCause();
+        }
+    }
 }
