@@ -17,6 +17,11 @@
       "allowedVersions": "<3.10.0"
     },
     {
+      "description": "The quarkus version ref feeds both the io.quarkus.extension Gradle plugin and io.quarkus.platform:quarkus-bom. The plugin is published for every core release, the platform BOM only for platform releases (3.40.2 has none), so only the platform BOM may move the ref.",
+      "matchDepNames": ["io.quarkus.extension"],
+      "enabled": false
+    },
+    {
       "description": "Non-major updates arrive as one pull request rather than one per dependency. Five were open at once in 2026-08, most of them a single line, and each one costs a full suite run. Majors stay ungrouped so each can be judged alone.",
       "matchUpdateTypes": ["minor", "patch", "digest", "pin"],
       "groupName": "non-major dependencies",
