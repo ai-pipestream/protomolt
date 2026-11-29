@@ -815,6 +815,7 @@ class ExternalPublicationIT {
                             return new io.grpc.ForwardingClientCall.SimpleForwardingClientCall<>(
                                     next.newCall(method, callOptions)) {
                                 private boolean isPreRegisterSave;
+                                private boolean cancelledByTest;
 
                                 @Override
                                 public void sendMessage(ReqT message) {
@@ -825,10 +826,20 @@ class ExternalPublicationIT {
                                     if (message instanceof SaveDocumentRequest saveReq
                                             && saveReq.getOperationId().startsWith("ext-not-sent:")
                                             && failNotSentWrite.getAndSet(false)) {
+                                        cancelledByTest = true;
                                         delegate().cancel("injected not-sent ledger write failure", null);
                                         return;
                                     }
                                     super.sendMessage(message);
+                                }
+
+                                @Override
+                                public void halfClose() {
+                                    // A cancelled call refuses halfClose with IllegalStateException;
+                                    // skip it so the stub reports CANCELLED like a transport failure.
+                                    if (!cancelledByTest) {
+                                        super.halfClose();
+                                    }
                                 }
 
                                 @Override
