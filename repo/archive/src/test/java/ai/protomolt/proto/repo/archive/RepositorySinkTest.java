@@ -584,6 +584,10 @@ class RepositorySinkTest {
                 return delegate.transitionOwned(updated, ownerId, leaseEpoch);
             }
 
+            @Override
+            public boolean reconcileTerminalCommit(StoredJob expected, RepositorySinkJob committed) {
+                return delegate.reconcileTerminalCommit(expected, committed);
+            }
 
             @Override
             public Optional<StoredJob> requestCancel(
