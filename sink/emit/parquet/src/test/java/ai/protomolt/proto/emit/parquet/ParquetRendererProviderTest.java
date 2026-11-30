@@ -182,7 +182,21 @@ class ParquetRendererProviderTest {
             }
             """;
 
+    private static final String PROTO2_TEST_PROTO = """
+            syntax = "proto2";
+            package pq.rendition.test2;
+
+            import "ai/protomolt/proto/meta/v1/metadata.proto";
+
+            message Proto2Doc {
+              required string omitted = 1;
+              optional string kept = 2;
+              optional string email = 3 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+            }
+            """;
+
     private static FileDescriptor closedTestFile;
+    private static FileDescriptor proto2TestFile;
     private static DescriptorRegistry descriptorRegistry;
 
     @BeforeAll
@@ -195,6 +209,7 @@ class ParquetRendererProviderTest {
                 .add("ai/protomolt/proto/projection/v1/projection.proto", projectionProto, "proj")
                 .add("ai/protomolt/proto/validate/v1/validate.proto", validateProto, "val")
                 .add("pq/rendition/test/rendition_test.proto", TEST_PROTO, "test")
+                .add("pq/rendition/test2/proto2_test.proto", PROTO2_TEST_PROTO, "test2")
                 .build());
         // Link from plain FileDescriptorSet bytes WITHOUT an ExtensionRegistry so tests prove
         // closed-descriptor reconstruction (matching RepositorySink's retained schema path)
@@ -203,6 +218,7 @@ class ParquetRendererProviderTest {
                 FileDescriptorSet.parseFrom(compiled.descriptorSet().toByteArray());
         Map<String, FileDescriptor> linked = linkDescriptorSet(unextended);
         closedTestFile = linked.get("pq/rendition/test/rendition_test.proto");
+        proto2TestFile = linked.get("pq/rendition/test2/proto2_test.proto");
         descriptorRegistry = DescriptorRegistry.create();
         for (FileDescriptor fd : linked.values()) {
             descriptorRegistry.registerFile(fd);
@@ -493,6 +509,58 @@ class ParquetRendererProviderTest {
         assertThat(row.getType().containsField("raw_payload")).isFalse();
         assertThat(row.getString("doc_id", 0)).isEqualTo("env-2");
         assertThat(row.getLong("version", 0)).isEqualTo(4L);
+    }
+
+    @Test
+    void maskingProjectionDropsAnOmittedProto2RequiredField(@TempDir Path dir) throws Exception {
+        // #1010: the projection clears the proto2 required field before masking. Clearing
+        // and rebuilding the original type must not throw UninitializedMessageException:
+        // the file never contains the field, so its absence from the masked message is
+        // the point. The selected pii field is still masked.
+        Descriptor doc = proto2TestFile.findMessageTypeByName("Proto2Doc");
+        DynamicMessage msg = DynamicMessage.newBuilder(doc)
+                .setField(doc.findFieldByName("omitted"), "must-not-appear")
+                .setField(doc.findFieldByName("kept"), "kept-value")
+                .setField(doc.findFieldByName("email"), "operator@example.com")
+                .build();
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("kept")
+                .addColumns("email")
+                .addMaskedSensitivityClasses("pii")
+                .setMaskStrategy(ParquetMaskStrategy.PARQUET_MASK_STRATEGY_REDACT)
+                .build();
+        Path file = dir.resolve("proto2-projected.parquet");
+        Files.write(file, renderToBytes(new ParquetRendererProvider(), msg, options));
+        Group row = readAllGroups(file).getFirst();
+        assertThat(row.getType().containsField("omitted")).isFalse();
+        assertThat(row.getString("kept", 0)).isEqualTo("kept-value");
+        assertThat(row.getString("email", 0)).isEqualTo("***");
+    }
+
+    @Test
+    void maskingASelectedUnresolvableAnyFailsClosed(@TempDir Path dir) throws Exception {
+        // Companion to the excluded-Any case above: when the projection KEEPS the opaque
+        // Any column, the render must refuse it rather than write it uninspected (the
+        // schema check rejects a direct Any column before masking even runs).
+        Descriptor envDesc = closedTestFile.findMessageTypeByName("EnvelopeWithAny");
+        Descriptor anyDesc = envDesc.findFieldByName("raw_payload").getMessageType();
+        DynamicMessage opaque = DynamicMessage.newBuilder(anyDesc)
+                .setField(anyDesc.findFieldByName("type_url"), "type.googleapis.com/example.Unknown")
+                .setField(anyDesc.findFieldByName("value"), ByteString.copyFrom(new byte[] {1, 2, 3}))
+                .build();
+        DynamicMessage env = DynamicMessage.newBuilder(envDesc)
+                .setField(envDesc.findFieldByName("doc_id"), "env-3")
+                .setField(envDesc.findFieldByName("version"), 5L)
+                .setField(envDesc.findFieldByName("raw_payload"), opaque)
+                .build();
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("doc_id")
+                .addColumns("raw_payload")
+                .addMaskedSensitivityClasses("pii")
+                .build();
+        assertThatThrownBy(() -> renderToBytes(new ParquetRendererProvider(), env, options))
+                .isInstanceOf(RenderFailure.class)
+                .hasMessageContaining("cannot be rendered directly to Parquet");
     }
 
     @Test

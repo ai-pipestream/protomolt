@@ -177,7 +177,11 @@ public final class SensitivityMasker {
                         maskNested((Message) message.getField(field), path, pass));
             }
         }
-        return builder.build();
+        // buildPartial: masking is a transform, not validation. REMOVE on a proto2
+        // required field, or a caller-projected message whose excluded required fields
+        // were cleared (#1010), is partial by design; build() would throw
+        // UninitializedMessageException for a message the caller never asked to complete.
+        return builder.buildPartial();
     }
 
     /**

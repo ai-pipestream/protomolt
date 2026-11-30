@@ -153,7 +153,10 @@ public final class ParquetEmitter {
                 projected.clearField(field);
             }
         }
-        return projected == null ? message : projected.build();
+        // buildPartial: clearing an excluded proto2 required field makes the projection
+        // partial by design (#1010). The writer's schema excludes the field, so nothing
+        // downstream may require it; build() would throw UninitializedMessageException.
+        return projected == null ? message : projected.buildPartial();
     }
 
     /** The same file as a one-entry {@link Bundle}, ready for any sink. */
