@@ -199,7 +199,8 @@ public final class SensitivityMasker {
                         maskNested((Message) message.getField(field), path, pass));
             }
         }
-        return builder.build();
+        // REMOVE can clear a required proto2 field in the masked result.
+        return builder.buildPartial();
     }
 
     /**
