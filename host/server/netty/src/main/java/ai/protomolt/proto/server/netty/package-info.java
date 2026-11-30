@@ -12,8 +12,6 @@
  * {@link ai.protomolt.proto.server.ProtoRestHttpSupport}; behavior therefore matches the JDK,
  * Vert.x, and framework-hosted adapters for the same request.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}).
  */
 package ai.protomolt.proto.server.netty;

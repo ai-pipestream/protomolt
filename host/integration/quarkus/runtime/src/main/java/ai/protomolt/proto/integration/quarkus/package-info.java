@@ -22,8 +22,6 @@
  * companion {@code ai.protomolt.proto.integration.quarkus.deployment} package. HTTP endpoints are not provided
  * here — the Quarkus host facade lives in {@code servers/quarkus}.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/framework-integrations.md">Framework
- * integrations</a> guide.
+ * <p>See the Framework integrations guide ({@code docs/surface/framework-integrations.md}).
  */
 package ai.protomolt.proto.integration.quarkus;
