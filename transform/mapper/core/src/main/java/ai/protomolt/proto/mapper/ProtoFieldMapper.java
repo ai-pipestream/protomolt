@@ -16,6 +16,12 @@ public interface ProtoFieldMapper {
 
     AnyHandler getAnyHandler();
 
+    /**
+     * Reads the value at {@code path}. Unsigned fields come back as their exact number rather
+     * than protobuf-java's two's-complement storage: {@code uint32}/{@code fixed32} as a
+     * {@link Long}, {@code uint64}/{@code fixed64} as a {@link Long} below 2^63 and a
+     * {@link java.math.BigInteger} from 2^63 up. Repeated unsigned fields return a list of those.
+     */
     Object getValue(MessageOrBuilder source, String path) throws MappingException;
 
     /**
