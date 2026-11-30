@@ -133,7 +133,7 @@ class RepositorySinkIT {
     private static final int LARGE_MARKDOWN_BYTES = 1_572_864; // 1.5 MiB (> 1 MiB single upload chunk)
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =

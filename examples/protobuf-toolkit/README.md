@@ -16,7 +16,7 @@ portal, and Maven Central's snapshot repository. From the repository root:
 ```
 
 You can also copy this directory outside the repository and run it with Gradle
-9.6.1: `gradle run --refresh-dependencies`. The root wrapper above supplies Gradle
+9.9.3: `gradle run --refresh-dependencies`. The root wrapper above supplies Gradle
 only; all ProtoMolt dependencies are resolved from Maven artifacts.
 
 The current artifacts use `0.1.0-SNAPSHOT`. They are mutable, not an immutable

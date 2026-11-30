@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Actual bounded local host; transport activation requires separate ingress qualification. */
 @Testcontainers
 class BoundedArchiveHostIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final GenericContainer<?> REDIS = RedisTestServers.container();
     static final RepositoryCaller CALLER = new RepositoryCaller("bounded-host", true);
 

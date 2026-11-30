@@ -10,6 +10,9 @@ option java_package = "ai.protomolt.proto.projection.test";
 option java_outer_classname = "ProjectionTestProto";
 
 import "ai/protomolt/proto/projection/v1/projection.proto";
+// The recursion fixtures name Empty in string-valued source options. Include its
+// descriptor so consumers of the fixture descriptor set can resolve those names.
+// buf:lint:ignore IMPORT_USED
 import "google/protobuf/empty.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";

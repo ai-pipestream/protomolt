@@ -8,10 +8,10 @@ to it.
 - **JDK 25, the only supported runtime.** The build pins a Java 25 toolchain
   (`JavaLanguageVersion.of(25)` in `build.gradle`) and compiles with
   `--release 25`; the Foojay resolver downloads a 25 toolchain when the
-  launching JDK is something else. The Gradle 9.6.1 wrapper itself needs
+  launching JDK is something else. The Gradle 9.9.3 wrapper itself needs
   JDK 17 or newer to start.
-- **[buf](https://buf.build/docs/installation) 1.70.0** on the `PATH` for
-  proto linting. CI pins 1.70.0 because the bundled well-known descriptors
+- **[buf](https://buf.build/docs/installation) 1.75.0** on the `PATH` for
+  proto linting. CI pins 1.75.0 because the bundled well-known descriptors
   vary by CLI version. `buf lint` runs standalone or through the root
   `./gradlew check` task; `./gradlew build` does not run it.
 - **Node 22 or newer**, only for the browser console. `apps/console` is a
@@ -274,7 +274,7 @@ to `main` and on pull requests:
 
 - **build**: compiles all modules, runs the unit and integration suites and
   the in-build conformance gate (`./gradlew build`), then the ACP protocol
-  lane, `buf lint` (buf pinned at 1.70.0), the deployment and starter
+  lane, `buf lint` (buf pinned at 1.75.0), the deployment and starter
   static checks, and (for pull requests) `buf breaking` against the target
   branch. Tests run on JDK 25 (`-PtestJdk=25`), the only supported
   runtime; the matrix form stays so a newer JDK can be added beside it.

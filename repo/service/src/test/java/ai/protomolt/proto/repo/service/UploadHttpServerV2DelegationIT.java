@@ -61,7 +61,7 @@ import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
  */
 @Testcontainers
 class UploadHttpServerV2DelegationIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final LocalStackContainer S3 = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
 
