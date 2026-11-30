@@ -106,6 +106,10 @@ public final class RepoServices implements AutoCloseable {
     private final DriveProvisioner driveProvisioner;
     private final ai.protomolt.proto.repo.spi.DriveRepository driveOperations;
     private final List<BindableService> services;
+    private final ExternalPublicationHostConfig externalConfig;
+    private final ai.protomolt.proto.grpc.profile.ServiceProfileRepository externalProfiles;
+    private final ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver externalCredentials;
+    private final ai.protomolt.proto.registry.ConfigDocumentStore externalConfigStore;
 
     // The parts-based v2 stack: the catalog lives in its own schema on the ledger
     // database, and v2 drives resolve per account through the drive ledger onto this
@@ -453,18 +457,38 @@ public final class RepoServices implements AutoCloseable {
     }
 
     RepoServices(RepoServiceConfig config, BridgeEngine bridges, ai.protomolt.proto.repo.blob.spi.BlobStores providers) {
-        this(config, bridges, providers, null, null);
+        this(config, bridges, providers, null, null, null, null, null, null);
     }
 
     /** Internal local qualification path; transport allocation is not yet bounded. */
     RepoServices(RepoServiceConfig config, BridgeEngine bridges,
             ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded) {
-        this(config, bridges, providers, java.util.Objects.requireNonNull(bounded), null);
+        this(config, bridges, providers, java.util.Objects.requireNonNull(bounded), null, null, null, null, null);
     }
 
     RepoServices(RepoServiceConfig config, BridgeEngine bridges,
             ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded,
             ReaderHostOptions readerHost) {
+        this(config, bridges, providers, bounded, readerHost, null, null, null, null);
+    }
+
+    RepoServices(RepoServiceConfig config, BridgeEngine bridges,
+            ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded,
+            ReaderHostOptions readerHost,
+            ExternalPublicationHostConfig externalConfig,
+            ai.protomolt.proto.grpc.profile.ServiceProfileRepository externalProfiles,
+            ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver externalCredentials,
+            ai.protomolt.proto.registry.ConfigDocumentStore externalConfigStore) {
+        if (externalConfig != null && bounded != null) {
+            throw new IllegalArgumentException(
+                    "External publication is not available in the bounded archive profile");
+        }
+        this.externalConfig = externalConfig;
+        this.externalProfiles = externalConfig == null ? null
+                : java.util.Objects.requireNonNull(externalProfiles, "externalProfiles");
+        this.externalCredentials = externalConfig == null ? null
+                : java.util.Objects.requireNonNull(externalCredentials, "externalCredentials");
+        this.externalConfigStore = externalConfigStore;
         if (RepoServiceConfig.BLOB_STORE_REPO.equals(config.blobStore())
                 || RepoServiceConfig.BLOB_STORE_REPO_INPROCESS.equals(config.blobStore()))
             throw new IllegalArgumentException("Remote repository blob storage is retired: " + config.blobStore());
@@ -512,7 +536,7 @@ public final class RepoServices implements AutoCloseable {
             this.driveOperations = new ai.protomolt.proto.repo.engine.DriveOperations(driveLedger, driveProvisioner);
             RepoV2Wiring.Wired v2 = RepoV2Wiring.wire(config, owned, driveLedger, pool,
                     V2_CATALOG_SCHEMA, () -> admittedSchemas, this::reflectedSchema, auth -> ArchiveCallerHandoff.bindCaller(auth, stepSave::bindCaller), readBudget,
-                    () -> conceptSchemes);
+                    () -> conceptSchemes, externalConfig != null);
             this.catalog = v2.catalog();
             this.v2Uploads = v2.uploads();
             this.v2Drives = v2.drives();
@@ -590,6 +614,9 @@ public final class RepoServices implements AutoCloseable {
                 var sinkGrpc = new ai.protomolt.proto.repo.archive.RepositorySinkGrpcService(v2Sink);
                 configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
                         sinkGrpc, sinkAuth.serverInterceptor()));
+                if (externalConfig != null) {
+                    configuredServices.add(externalPublicationService(bindingsChannel));
+                }
             } else {
                 this.v2Sink = null;
             }
@@ -623,6 +650,56 @@ public final class RepoServices implements AutoCloseable {
      */
     public static RepoServices build(RepoServiceConfig config) {
         return new RepoServices(config);
+    }
+
+    /**
+     * Builds the hosted services with external-system bindings wired in: the binding and
+     * ledger schemas are admitted, and the external publication administration and read
+     * surface serves alongside the document and archive services. Every dependency is
+     * explicit; there is no default drive, datasource, writer set, or verifier.
+     *
+     * @param config the resolved service configuration
+     * @param externalConfig the external publication host configuration
+     * @param profiles the durable service-profile repository binding saves resolve against
+     * @param credentials the host-owned outbound credential resolver
+     * @param configStore the config-lane store bindings mirror to, or {@code null} when
+     *        the composition mounts no config lane (mirroring then stays off)
+     * @return the wired service set, ready to serve over either transport
+     */
+    public static RepoServices buildWithExternalPublications(
+            RepoServiceConfig config,
+            ExternalPublicationHostConfig externalConfig,
+            ai.protomolt.proto.grpc.profile.ServiceProfileRepository profiles,
+            ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver credentials,
+            ai.protomolt.proto.registry.ConfigDocumentStore configStore) {
+        java.util.Objects.requireNonNull(externalConfig, "externalConfig");
+        return new RepoServices(
+                java.util.Objects.requireNonNull(config), BridgeEngine.standard(),
+                ai.protomolt.proto.repo.blob.spi.BlobStores.discover(), null, null,
+                externalConfig, profiles, credentials, configStore);
+    }
+
+    private BindableService externalPublicationService(io.grpc.Channel bindingsChannel) {
+        var bindingsSaveOwner = ai.protomolt.proto.repo.v2.SaveOwner.newBuilder()
+                .setIntake(ai.protomolt.proto.repo.v2.IntakeOrigin.newBuilder()
+                        .setDatasourceId(externalConfig.bindingsDatasourceId()))
+                .build();
+        var publicationsSaveOwner = ai.protomolt.proto.repo.v2.SaveOwner.newBuilder()
+                .setIntake(ai.protomolt.proto.repo.v2.IntakeOrigin.newBuilder()
+                        .setDatasourceId(externalConfig.publicationsDatasourceId()))
+                .build();
+        var bindingStore = new ai.protomolt.proto.repo.accession.external.ExternalBindingStore(
+                bindingsChannel, externalProfiles, externalCredentials, externalConfigStore,
+                externalConfig.drive(), bindingsSaveOwner, externalConfig.bindingWriters(),
+                java.time.Clock.systemUTC());
+        var coordinator = new ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinator(
+                bindingsChannel, bindingStore, new UnavailableExternalProviderGateway(),
+                new ai.protomolt.proto.repo.accession.external.ExternalProviderVerifier(),
+                externalConfig.drive(), callerBindings::current, publicationsSaveOwner,
+                java.time.Clock.systemUTC());
+        var service = new ExternalPublicationGrpcService(bindingStore, coordinator, callerBindings);
+        return () -> io.grpc.ServerInterceptors.intercept(
+                service, ArchiveCallerHandoff.serverInterceptor());
     }
 
     /** Bounded archive profile with the same supervisor identity rules as a hosted build. */

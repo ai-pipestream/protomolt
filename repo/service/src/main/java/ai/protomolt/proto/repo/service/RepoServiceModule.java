@@ -62,6 +62,35 @@ public final class RepoServiceModule implements ServiceModule {
         this.accounts = accounts;
     }
 
+    /**
+     * Builds the services, wiring external publications when the environment configures
+     * them. Every dependency comes from an explicit contribution; a missing one fails
+     * the boot naming it, never a silent default.
+     */
+    private RepoServices buildServices(NodeContext context) {
+        var external = ExternalPublicationHostConfig.fromEnvironment(context.environment());
+        if (external.isEmpty()) {
+            return RepoServices.build(config);
+        }
+        var profiles = context.contributions()
+                .all(ai.protomolt.proto.grpc.profile.ServiceProfileRepository.class);
+        if (profiles.isEmpty()) {
+            throw new IllegalStateException("external publication is configured but no "
+                    + "ServiceProfileRepository contribution is mounted");
+        }
+        var credentials = context.contributions()
+                .all(ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver.class);
+        if (credentials.isEmpty()) {
+            throw new IllegalStateException("external publication is configured but no "
+                    + "ProfileCredentialResolver contribution is mounted");
+        }
+        var configStores = context.contributions()
+                .all(ai.protomolt.proto.registry.ConfigDocumentStore.class);
+        return RepoServices.buildWithExternalPublications(
+                config, external.get(), profiles.getFirst(), credentials.getFirst(),
+                configStores.isEmpty() ? null : configStores.getFirst());
+    }
+
     @Override
     public String role() {
         return ROLE;
@@ -78,7 +107,7 @@ public final class RepoServiceModule implements ServiceModule {
         ConsoleSignIn signIn = config.httpPort() > 0
                 ? ConsoleSignIn.fromEnvironment(context.environment())
                 : ConsoleSignIn.none();
-        services = RepoServices.build(config)
+        services = buildServices(context)
                 .withAccountBindings(accounts)
                 .withRenderers(RepoServices.defaultSaveAsRenderers());
         IdentityLinkFile.fromEnvironment(context.environment()).ifPresent(services::withIdentityExpansion);
@@ -89,6 +118,19 @@ public final class RepoServiceModule implements ServiceModule {
             if (!envConceptPaths.isEmpty()) {
                 services.withConceptSchemes(RepoServices.loadConceptSchemes(envConceptPaths));
             }
+        }
+        // Register the external publication proto sources with a co-mounted schema
+        // registry, as the ticket requires, when the feature is configured.
+        if (ExternalPublicationHostConfig.fromEnvironment(context.environment()).isPresent()) {
+            List<GitSchemaRegistryStore> registryStores =
+                    context.contributions().all(GitSchemaRegistryStore.class);
+            if (registryStores.isEmpty()) {
+                throw new IllegalStateException(
+                        "external publication is configured but no GitSchemaRegistryStore "
+                                + "contribution is mounted to register its proto sources in");
+            }
+            ai.protomolt.proto.repo.accession.external.ExternalPublicationProtoSources
+                    .registerInConfigStore(registryStores.getFirst());
         }
         String name = ROLE + "-" + context.nodeId();
         services.startInProcess(name);

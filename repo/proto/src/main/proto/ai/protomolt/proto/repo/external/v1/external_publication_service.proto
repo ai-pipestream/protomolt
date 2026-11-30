@@ -1,0 +1,391 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.repo.external.v1;
+
+import "ai/protomolt/proto/repo/external/v1/external_publication.proto";
+import "ai/protomolt/proto/repo/v1/address.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.repo.external.v1";
+
+// Administration and read surface for external-system bindings and their
+// publication ledgers. The host registers this service only when external
+// publication is configured (PROTOMOLT_EXTERNAL_*); a deployment without that
+// configuration does not serve it at all. Publication execution itself is not
+// exposed here until a production provider gateway exists: bindings can be
+// saved, rotated and retired, and ledgers recorded by a gateway-equipped
+// composition can be read, but nothing in this surface calls a provider.
+service ExternalPublicationService {
+  // Saves (creates or rotates) an external-system binding revision.
+  rpc SaveExternalBinding(SaveExternalBindingRequest)
+      returns (SaveExternalBindingResponse);
+  // Retires a binding for new publications; historical links stay interpretable.
+  rpc RetireExternalBinding(RetireExternalBindingRequest)
+      returns (RetireExternalBindingResponse);
+  // Reads one binding revision (the current revision when binding_revision is 0).
+  rpc GetExternalBinding(GetExternalBindingRequest)
+      returns (GetExternalBindingResponse);
+  // Lists an account's current bindings.
+  rpc ListExternalBindings(ListExternalBindingsRequest)
+      returns (ListExternalBindingsResponse);
+  // Reads the publication ledger view for one (source, binding) pair.
+  rpc GetExternalPublicationLedger(GetExternalPublicationLedgerRequest)
+      returns (GetExternalPublicationLedgerResponse);
+  // Reads one recorded publication operation from a ledger.
+  rpc GetExternalPublicationOperation(GetExternalPublicationOperationRequest)
+      returns (GetExternalPublicationOperationResponse);
+  // Lists a binding's currently active external links across its sources.
+  rpc ListActiveExternalLinks(ListActiveExternalLinksRequest)
+      returns (ListActiveExternalLinksResponse);
+}
+
+// Saves a binding revision. The host resolves the endpoint summary from the
+// named service profile; callers never supply endpoint hosts or credentials.
+message SaveExternalBindingRequest {
+  // Tenant account owning the binding.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Idempotency key for this save; a retry under the same ID replays the
+  // persisted revision instead of rotating again.
+  string operation_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Stable binding identifier within the account.
+  string binding_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
+  ];
+  // External provider kind, for example a managed search system.
+  string provider = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Service profile carrying the endpoint and credential reference.
+  string service_profile_id = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Endpoint inside the service profile; empty selects its first endpoint.
+  string service_endpoint_id = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 200}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 200
+  ];
+  // Provider dataset publications land in.
+  string dataset = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Provider namespace inside the dataset; empty when the provider has none.
+  string namespace = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 200}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 200
+  ];
+  // Provider contract version this binding speaks.
+  string contract_version = 9 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 64, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 64, pattern: ".*\\S.*"}
+    }
+  ];
+  // Retention policy for link history after source purge.
+  ExternalRetentionPolicy retention_policy = 10 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    }
+  ];
+  // Identity proof a provider receipt must carry for this binding.
+  ExternalIdentityProof required_identity_proof = 11 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    }
+  ];
+  // Operator labels carried on the binding revision.
+  map<string, string> labels = 12 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      map: {
+        max_pairs: 32
+        keys: {
+          string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+        }
+        values: {
+          string: {max_len: 512}
+        }
+      }
+    },
+    (buf.validate.field) = {
+      repeated: {max_items: 32}
+    }
+  ];
+}
+
+message SaveExternalBindingResponse {
+  ExternalSystemBinding binding = 1;
+}
+
+message RetireExternalBindingRequest {
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  string operation_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  string binding_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Why the binding is being retired; recorded on the retired revision.
+  string reason = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 512, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 512, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+message RetireExternalBindingResponse {
+  ExternalSystemBinding binding = 1;
+}
+
+message GetExternalBindingRequest {
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Exact revision to read; 0 reads the current revision.
+  int64 binding_revision = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int64: {gte: 0}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int64.gte = 0
+  ];
+}
+
+message GetExternalBindingResponse {
+  ExternalSystemBinding binding = 1;
+}
+
+message ListExternalBindingsRequest {
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+message ListExternalBindingsResponse {
+  repeated ExternalSystemBinding bindings = 1;
+}
+
+message GetExternalPublicationLedgerRequest {
+  // Canonical source document address whose ledger is read.
+  ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {required: true},
+    (buf.validate.field).required = true
+  ];
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// The authorized ledger view, mirroring the coordinator's ExternalLedgerView:
+// links and operations as recorded, plus the source-revision fences. Storage
+// internals of the ledger document (its logical source key) are not exposed.
+message GetExternalPublicationLedgerResponse {
+  ai.protomolt.proto.repo.v1.NodeAddress source_address = 1;
+  string binding_id = 2;
+  // Current ACTIVE or DELETION_PENDING link, when one is recorded.
+  optional ExternalLink current_link = 3;
+  // Retained SUPERSEDED or DELETED links.
+  repeated ExternalLink historical_links = 4;
+  // Recorded publication and deletion operations.
+  repeated ExternalPublicationOperationRecord operations = 5;
+  // Monotonic source revision fence.
+  int64 highest_fenced_source_revision = 6;
+  // Tombstone revision fence, when the source is tombstoned.
+  optional int64 tombstoned_at_source_revision = 7;
+  // Whether the source document was purged.
+  bool source_purged = 8;
+  // Correlation ID of the last processed purge, when purged.
+  optional string last_purge_id = 9;
+}
+
+message GetExternalPublicationOperationRequest {
+  ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {required: true},
+    (buf.validate.field).required = true
+  ];
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  string operation_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+message GetExternalPublicationOperationResponse {
+  ExternalPublicationOperationRecord operation = 1;
+}
+
+message ListActiveExternalLinksRequest {
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+message ListActiveExternalLinksResponse {
+  repeated ExternalLink links = 1;
+}

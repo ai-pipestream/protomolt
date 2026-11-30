@@ -80,6 +80,16 @@ final class RepoV2Wiring {
             Function<String, DocumentSchemaAdmission.Definition> reflectedSchemas,
             Function<AuthenticatedCaller, RepositoryCaller> bindCaller, ReadByteBudget readBudget,
             Supplier<ConceptSchemeMounts> conceptSchemes) {
+        return wire(config, owned, driveLedger, pool, catalogSchema, admittedSchemas,
+                reflectedSchemas, bindCaller, readBudget, conceptSchemes, false);
+    }
+
+    static Wired wire(RepoServiceConfig config, OwnedResources owned, DriveLedger driveLedger,
+            DriveBackingPool pool, String catalogSchema,
+            Supplier<Map<String, DocumentSchemaAdmission.Definition>> admittedSchemas,
+            Function<String, DocumentSchemaAdmission.Definition> reflectedSchemas,
+            Function<AuthenticatedCaller, RepositoryCaller> bindCaller, ReadByteBudget readBudget,
+            Supplier<ConceptSchemeMounts> conceptSchemes, boolean admitExternalSchemas) {
         // The parts-based v2 document service. The catalog shares the ledger's
         // database in its own schema; the ledger's Flyway history occupies the
         // default one.
@@ -113,7 +123,11 @@ final class RepoV2Wiring {
         // commits, and a streamed upload reserves per received chunk. An
         // over-budget save is RESOURCE_EXHAUSTED ("Save buffer budget exhausted")
         // before any stack write.
-        var v2Saves = new DocumentSaves(catalog, v2Drives, builtinSchemas,
+        var v2Saves = new DocumentSaves(catalog, v2Drives,
+                admitExternalSchemas
+                        ? ai.protomolt.proto.repo.accession.external.ExternalPublicationSchemas
+                                .compose(builtinSchemas)
+                        : builtinSchemas,
                 limits, ReadByteBudget.forSaves(config.readBudgetBytes()), Clock.systemUTC(),
                 DocumentSchemas.compiled(), false, mountedConcepts);
         var v2Uploads = new DocumentUploads(v2Saves);
