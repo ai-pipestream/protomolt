@@ -38,6 +38,8 @@ import org.apache.parquet.schema.MessageType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -483,14 +485,15 @@ class ParquetRendererProviderTest {
         assertThat(envRow.getLong("version", 0)).isEqualTo(3L);
     }
 
-    @Test
-    void maskingDoesNotInspectAnAnyFieldTheProjectionExcludes(@TempDir Path dir) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "type.googleapis.com/example.Unknown"})
+    void maskingDoesNotInspectAnAnyFieldTheProjectionExcludes(String typeUrl, @TempDir Path dir) throws Exception {
         // The Any payload's type is unresolvable, so fail-closed masking cannot inspect it.
         // It sits in a column the projection drops, so it must not fail the render.
         Descriptor envDesc = closedTestFile.findMessageTypeByName("EnvelopeWithAny");
         Descriptor anyDesc = envDesc.findFieldByName("raw_payload").getMessageType();
         DynamicMessage opaque = DynamicMessage.newBuilder(anyDesc)
-                .setField(anyDesc.findFieldByName("type_url"), "type.googleapis.com/example.Unknown")
+                .setField(anyDesc.findFieldByName("type_url"), typeUrl)
                 .setField(anyDesc.findFieldByName("value"), ByteString.copyFrom(new byte[] {1, 2, 3}))
                 .build();
         DynamicMessage env = DynamicMessage.newBuilder(envDesc)
@@ -541,12 +544,13 @@ class ParquetRendererProviderTest {
         }
     }
 
-    @Test
-    void maskingASelectedUnresolvableAnyFailsClosed() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "type.googleapis.com/example.Unknown"})
+    void maskingASelectedUnresolvableAnyFailsClosed(String typeUrl) throws Exception {
         Descriptor envDesc = closedTestFile.findMessageTypeByName("EnvelopeWithAny");
         Descriptor anyDesc = envDesc.findFieldByName("raw_payload").getMessageType();
         DynamicMessage opaque = DynamicMessage.newBuilder(anyDesc)
-                .setField(anyDesc.findFieldByName("type_url"), "type.googleapis.com/example.Unknown")
+                .setField(anyDesc.findFieldByName("type_url"), typeUrl)
                 .setField(anyDesc.findFieldByName("value"), ByteString.copyFrom(new byte[] {1, 2, 3}))
                 .build();
         DynamicMessage env = DynamicMessage.newBuilder(envDesc)

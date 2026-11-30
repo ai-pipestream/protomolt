@@ -231,15 +231,15 @@ public final class SensitivityMasker {
         }
         String typeUrl = (String) any.getField(urlField);
         ByteString packed = (ByteString) any.getField(valueField);
-        if (typeUrl.isEmpty() || packed.isEmpty()) {
+        if (packed.isEmpty()) {
             return any;
         }
         String typeName = typeUrl.substring(typeUrl.lastIndexOf('/') + 1);
-        Descriptor payloadType = pass.resolver() == null
+        Descriptor payloadType = typeName.isEmpty() || pass.resolver() == null
                 ? null
                 : pass.resolver().find(typeName);
         if (payloadType == null) {
-            pass.unresolved().add(path);
+            pass.unresolved().add(path.isEmpty() ? "value" : path);
             return any;
         }
         Message payload;
@@ -248,7 +248,7 @@ public final class SensitivityMasker {
         } catch (InvalidProtocolBufferException e) {
             // The type URL and the bytes disagree; masking it would corrupt a payload we
             // cannot even read.
-            pass.unresolved().add(path);
+            pass.unresolved().add(path.isEmpty() ? "value" : path);
             return any;
         }
         int before = pass.masked().size();

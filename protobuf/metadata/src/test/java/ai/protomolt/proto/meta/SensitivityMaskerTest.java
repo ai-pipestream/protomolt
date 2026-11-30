@@ -207,6 +207,19 @@ class SensitivityMaskerTest {
     }
 
     @Test
+    void rootAnyBytesRequireATypeUrlOnlyWhenSelected() {
+        Any untyped = packed().getEnvelope().toBuilder().clearTypeUrl().build();
+        SensitivityMasker.MaskResult selected = SensitivityMasker.maskSelectedFields(untyped,
+                Set.of("pii"), SensitivityMasker.Strategy.REDACT, null, null, Set.of("value"));
+        assertThat(selected.unresolvedPaths()).containsExactly("value");
+        SensitivityMasker.MaskResult excluded = SensitivityMasker.maskSelectedFields(untyped,
+                Set.of("pii"), SensitivityMasker.Strategy.REDACT, null, null, Set.of("type_url"));
+        assertThat(excluded.unresolvedPaths()).isEmpty();
+        assertThat(SensitivityMasker.mask(Any.getDefaultInstance(), Set.of("pii"),
+                SensitivityMasker.Strategy.REDACT).unresolvedPaths()).isEmpty();
+    }
+
+    @Test
     void selectingOnlyTheRootAnyTypeUrlDoesNotResolveThePayload() {
         Any any = packed().getEnvelope();
         SensitivityMasker.MaskResult result = SensitivityMasker.maskSelectedFields(any, Set.of("pii"),
