@@ -187,6 +187,23 @@ class ConsoleSignInHandlerTest {
     }
 
     @Test
+    void wrongMethodsAre405WithAllow() throws Exception {
+        // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+        for (String path : new String[] {ConsoleSignInHandler.PATH,
+                ConsoleSignInHandler.PATH + "/login", ConsoleSignInHandler.PATH + "/callback"}) {
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create(base + path))
+                            .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(response.statusCode()).as(path).isEqualTo(405);
+            assertThat(response.headers().allValues("Allow")).as(path).containsExactly("GET");
+        }
+        HttpResponse<byte[]> logout = get(ConsoleSignInHandler.PATH + "/logout", null);
+        assertThat(logout.statusCode()).isEqualTo(405);
+        assertThat(logout.headers().allValues("Allow")).containsExactly("POST");
+    }
+
+    @Test
     void aProviderOutageDuringTheCallbackIsUnavailableNotARefusal() throws Exception {
         HttpResponse<byte[]> login = get(ConsoleSignInHandler.PATH + "/login?return=" + RETURN, null);
         String state = cookieValue(login, OidcConsoleSessions.LOGIN_COOKIE);

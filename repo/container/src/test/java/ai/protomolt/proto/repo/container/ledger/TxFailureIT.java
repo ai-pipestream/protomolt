@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Transaction failure evidence against a real database, including connection loss. */
 @Testcontainers
 class TxFailureIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     private static LedgerDatabase database;
     private static Tx tx;
 
