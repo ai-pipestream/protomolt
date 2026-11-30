@@ -60,6 +60,8 @@ public final class ParquetEmitter {
      * original message, before masking, and the write fails on the first offending message.
      * See {@link ParquetExportOptions}.
      *
+     * @throws RenderFailure with kind {@code UNSUPPORTED} when sensitivity masking cannot
+     *         inspect a packed payload in a selected column
      * @throws IOException when a message violates its descriptor's rules and
      *         {@code options.skipValidation()} is {@code false}
      */
