@@ -52,6 +52,14 @@ class TargetPermitsTest {
     }
 
     @Test
+    void resolverTargetsKeepTheirExactSpelling() {
+        for (String target : new String[] {
+                "ipv4:127.0.0.1:443", "ipv6:[::1]:443", "dns:///Example.COM:0443"}) {
+            assertThat(TargetPermits.normalizeTargetKey(target)).isEqualTo(target);
+        }
+    }
+
+    @Test
     void unparseableTargetsKeepTheirExactSpelling() {
         assertThat(TargetPermits.normalizeTargetKey("no-port")).isEqualTo("no-port");
         assertThat(TargetPermits.normalizeTargetKey("host:notaport")).isEqualTo("host:notaport");

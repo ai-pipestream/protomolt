@@ -2,7 +2,6 @@ package ai.protomolt.proto.jobs.service.worker;
 
 import io.grpc.Status;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -104,26 +103,21 @@ final class TargetPermits {
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
         }
-        String canonical = canonicalHost(host);
-        String rendered = canonical.indexOf(':') >= 0 ? "[" + canonical + "]" : canonical;
-        return rendered + ":" + port;
-    }
-
-    private static String canonicalHost(String host) {
         if (host.indexOf(':') >= 0) {
-            // An IPv6 literal: parsing it performs no DNS lookup.
             try {
-                return InetAddress.getByName(host).getHostAddress();
-            } catch (UnknownHostException notAnIpLiteral) {
-                return host.toLowerCase(Locale.ROOT);
+                String literal = InetAddress.ofLiteral(host).getHostAddress();
+                return (literal.indexOf(':') >= 0 ? "[" + literal + "]" : literal) + ":" + port;
+            } catch (IllegalArgumentException notAnIpLiteral) {
+                // Resolver targets such as dns:///host:port have their own spelling.
+                return target;
             }
         }
         String ipv4 = canonicalIpv4(host);
         if (ipv4 != null) {
-            return ipv4;
+            return ipv4 + ":" + port;
         }
         String dnsName = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
-        return dnsName.toLowerCase(Locale.ROOT);
+        return dnsName.toLowerCase(Locale.ROOT) + ":" + port;
     }
 
     /** The canonical dotted quad for an IPv4 literal, or null when {@code host} is not one. */
