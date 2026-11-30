@@ -85606,6 +85606,20 @@
           "stability" : "STABLE"
         },
         {
+          "name" : "reconcileTerminalCommit",
+          "parameterTypes" : [
+            "ai.protomolt.proto.repo.archive.RepositorySinkJobStore.StoredJob",
+            "ai.protomolt.proto.repo.sink.v1.RepositorySinkJob"
+          ],
+          "returnType" : "boolean",
+          "visibility" : "PUBLIC",
+          "staticMethod" : false,
+          "finalMethod" : false,
+          "abstractMethod" : false,
+          "defaultMethod" : false,
+          "stability" : "STABLE"
+        },
+        {
           "name" : "renewLease",
           "parameterTypes" : [
             "java.lang.String",
@@ -86445,6 +86459,20 @@
             "long"
           ],
           "returnType" : "ai.protomolt.proto.repo.archive.RepositorySinkJobStore.PreCommitDecision",
+          "visibility" : "PUBLIC",
+          "staticMethod" : false,
+          "finalMethod" : false,
+          "abstractMethod" : false,
+          "defaultMethod" : false,
+          "stability" : "STABLE"
+        },
+        {
+          "name" : "reconcileTerminalCommit",
+          "parameterTypes" : [
+            "ai.protomolt.proto.repo.archive.RepositorySinkJobStore.StoredJob",
+            "ai.protomolt.proto.repo.sink.v1.RepositorySinkJob"
+          ],
+          "returnType" : "boolean",
           "visibility" : "PUBLIC",
           "staticMethod" : false,
           "finalMethod" : false,
