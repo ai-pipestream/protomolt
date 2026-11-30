@@ -31,7 +31,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 @Testcontainers
 class CatalogGrantRecheckIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Test void grantIdsAreDeduplicatedAndSortedByUnsignedUtf8() {
         var commit = commit(address("doc"), "op", List.of("grant-é", "grant-b", "grant-Z", "grant-b", "grant-😀"));

@@ -7,17 +7,12 @@
       "allowedVersions": "/^26\\.05-py3$/"
     },
     {
-      "description": "kafka-clients 4.4.0 removes org.apache.kafka.common.utils.ByteUtils, which Confluent 8.3.2's SchemaId serializer and the wire-format interop tests still reference.",
-      "matchPackageNames": ["org.apache.kafka:{/,}**"],
-      "allowedVersions": "<4.4.0"
-    },
-    {
       "description": "maven-resolver-provider 3.10.x pulls in maven-resolver 2.x, which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.",
       "matchPackageNames": ["org.apache.maven:maven-resolver-provider"],
       "allowedVersions": "<3.10.0"
     },
     {
-      "description": "The quarkus version ref feeds both the io.quarkus.extension Gradle plugin and io.quarkus.platform:quarkus-bom. The plugin is published for every core release, the platform BOM only for platform releases (3.40.2 has none), so only the platform BOM may move the ref.",
+      "description": "The Quarkus extension plugin and platform BOM share a version. The BOM determines which releases supply both artifacts.",
       "matchDepNames": ["io.quarkus.extension"],
       "enabled": false
     },

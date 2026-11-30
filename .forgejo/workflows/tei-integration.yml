@@ -35,16 +35,18 @@ jobs:
     env:
       PROTOMOLT_TEI_CACHE: ${{ vars.PROTOMOLT_TEI_CACHE || '/work/tei-model-cache' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       # TEI downloads missing models on startup and reuses the bind-mounted cache.
       # With Docker outside the job container, this absolute path must also exist

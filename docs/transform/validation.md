@@ -218,7 +218,7 @@ postal rules also need their own tests; the Buf corpus does not cover them.
 | Vendored `buf/validate/validate.proto` | v1.2.2, `4baed765070e580226a0a30bf2a357cc027dc1f7` | [Dialect NOTICE](../../protobuf/validation-protovalidate/NOTICE) |
 | Vendored `buf/validate/conformance/harness/harness.proto` and field-path port provenance | v1.2.2, same commit | [Harness NOTICE](../../protobuf/validation-conformance/NOTICE) |
 | Upstream decimal-rule review (no `string.decimal` upstream; protomolt-only field 34) | upstream main `04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e`, checked 2026-11-05; latest tag v1.2.2 | [Decimal relationship](#validatev1-stringdecimal-relationship) |
-| Buf CLI for lint and breaking checks | `1.70.0` | [CI](../../.github/workflows/ci.yml) and [build prerequisites](../operations/building.md#prerequisites) |
+| Buf CLI for lint and breaking checks | `1.75.0` | [CI](../../.github/workflows/ci.yml) and [build prerequisites](../operations/building.md#prerequisites) |
 
 These are independent pins. Installing a newer Buf CLI does not update the
 validation suite or the vendored annotations. The runner resolves to Go

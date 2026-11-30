@@ -17,7 +17,7 @@ class ConfluentSchemaRegistryIntegrationTest extends AbstractConfluentCompatInte
     // docker-compose.integration.yml pins for its Redpanda.
     @Container
     static final RedpandaContainer REGISTRY = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v24.3.11"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     @Override
     String registryBaseUrl() {

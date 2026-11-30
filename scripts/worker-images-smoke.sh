@@ -27,7 +27,7 @@ set -u
 # Default JAVA_HOME must be Temurin 25: AgentHostMain is --release 25 (class file 69).
 java -version 2>&1 | grep -F 'version "25.'
 case "$(readlink -f "${JAVA_HOME}")" in
-  */25.0.4-tem) ;;
+  */25.0.5.1+2-tem) ;;
   *) printf 'JAVA_HOME is not Temurin 25: %s -> %s\n' "${JAVA_HOME}" "$(readlink -f "${JAVA_HOME}")" >&2; exit 1 ;;
 esac
 protomolt-agent-host --help >/dev/null
@@ -36,9 +36,9 @@ bun --version
 buf --version
 grpcurl --version
 docker --version
-sdk use java 25.0.4-tem >/dev/null
+sdk use java 25.0.5.1+2-tem >/dev/null
 java -version
-sdk use java 26.0.2-tem >/dev/null
+sdk use java 26.0.2.1+1-tem >/dev/null
 java -version
 gradle --version
 mvn --version

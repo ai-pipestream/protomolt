@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Registration failures around real PostgreSQL commits, before any read handle escapes. */
 @Testcontainers
 class ReaderRegistrationIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Test
     void lostCommitAcknowledgmentQuiescesTheUnexposedReader() {

@@ -70,7 +70,7 @@ class JobsFleetPipelineOutboundPolicyIT {
     @Container
     @SuppressWarnings("resource")
     private static final GenericContainer<?> POSTGRES =
-            new GenericContainer<>(DockerImageName.parse("postgres:16-alpine"))
+            new GenericContainer<>(DockerImageName.parse("postgres:19-alpine"))
                     .withEnv("POSTGRES_DB", "protomolt")
                     .withEnv("POSTGRES_USER", "protomolt")
                     .withEnv("POSTGRES_PASSWORD", "protomolt-test")

@@ -98,7 +98,7 @@ class AuthoringWorkerDiscoveryProcessIT {
 
     @Test
     void idleWorkerDiscoversThenRecoversExactProbeAndPreparationIntentsAfterProcessKills() throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt").withUsername("protomolt").withPassword("test-password");
         Process coordinator = null;
         Process worker = null;
