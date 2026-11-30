@@ -29,24 +29,26 @@ jobs:
       matrix:
         test-jdk: ['25']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             ${{ matrix.test-jdk }}
             25
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - uses: bufbuild/buf-action@v1
         with:
           setup_only: true
           # Match coordination-contract.sh: bundled well-known descriptors vary by CLI version.
-          version: '1.70.0'
+          version: '1.75.0'
 
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
@@ -58,7 +60,7 @@ jobs:
 
       - name: Save failed integration test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-integration-diagnostics-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -69,7 +71,7 @@ jobs:
 
       - name: Save failed sample test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sample-test-results-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -80,7 +82,7 @@ jobs:
 
       - name: Save failed system test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: system-test-results-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -91,7 +93,7 @@ jobs:
 
       - name: Save repository test diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repository-test-diagnostics-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -105,7 +107,7 @@ jobs:
 
       - name: Save Apicurio integration diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: apicurio-test-diagnostics-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -119,7 +121,7 @@ jobs:
       # output the console log leaves out.
       - name: Save integration test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-test-results-jdk-${{ matrix.test-jdk }}-${{ github.run_attempt }}
           path: |
@@ -171,11 +173,11 @@ jobs:
       run:
         working-directory: apps/console
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/console/package-lock.json
 
@@ -183,7 +185,7 @@ jobs:
         with:
           setup_only: true
           # Match proto-stubs.sh: generated stubs depend on the CLI version.
-          version: '1.70.0'
+          version: '1.75.0'
 
       - name: Install, check generated stubs, test, typecheck, build
         run: |
@@ -206,24 +208,24 @@ jobs:
       CONFORMANCE_SUMMARY: 'PASS (failed: 0, skipped: 0, passed: 2880, total: 2880)'
       CONFORMANCE_SUITE_TIMEOUT: 30s
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
 
       - name: Install protovalidate-conformance
-        # Pinned to the upstream commit the executor is verified against (main HEAD
-        # as of 2026-11-05; latest release tag is still v1.2.2). Move the pin when a tag
-        # covers it.
-        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@04cd1e0
+        # The validation guide records full default and strict results for this revision.
+        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
 
       - name: Build the conformance executor
         run: ./gradlew :protomolt-protobuf-validation-conformance:installDist --max-workers=2 --console=plain
@@ -268,18 +270,20 @@ jobs:
     env:
       MCP_INSPECTOR_SUMMARY: 'PASS (failed: 0, passed: 18)'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v4
-
-      - uses: actions/setup-node@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          node-version: 22
+          cache-provider: basic
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
           cache: npm
           cache-dependency-path: tests/mcp-inspector/package-lock.json
 
@@ -310,7 +314,7 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Reserve disk for registry integration fixtures
         # Hosted images carry Android and .NET SDKs this JVM job never uses.
@@ -327,12 +331,14 @@ jobs:
           fi
           df -h /var/lib/docker
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Prepare the shared Iceberg warehouse volumes
         # The catalog container (uid 1000) and the test JVM (the runner user) share
@@ -392,7 +398,7 @@ jobs:
 
       - name: Save integration test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-diagnostics-${{ github.run_attempt }}
           path: '**/build/test-results/integrationTest/*.xml'

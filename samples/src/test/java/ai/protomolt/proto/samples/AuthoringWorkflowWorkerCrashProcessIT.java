@@ -86,7 +86,7 @@ class AuthoringWorkflowWorkerCrashProcessIT {
 
     @Test
     void killedWorkflowExecutorReplaysUncheckpointedWriteAgainstDurableFixture() throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt").withUsername("protomolt").withPassword("test-password");
         Process coordinator = null;
         Process fixture = null;

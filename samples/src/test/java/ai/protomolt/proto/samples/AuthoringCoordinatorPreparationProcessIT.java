@@ -69,7 +69,7 @@ class AuthoringCoordinatorPreparationProcessIT {
     @Test
     void installedCoordinatorLoadsStarterProviderAndMountsPreparationBehindAuthAndSigning()
             throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt")
                 .withUsername("protomolt")
                 .withPassword("test-password");

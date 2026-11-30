@@ -62,12 +62,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WorkflowRunKafkaIT {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     // Same baseline image as the serde lane (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     static TestWorkflows workflows;
     static String target;

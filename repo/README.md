@@ -187,7 +187,7 @@ From the repository root:
 buf lint   # proto contract lint (repo/proto is a buf module)
 ```
 
-Tests are testcontainers integration tests (Docker required): `postgres:18-alpine`
+Tests are testcontainers integration tests (Docker required): `postgres:19-alpine`
 for the ledger, LocalStack for S3, the full stack booted through
 `RepoServices` with no mocks.
 
@@ -223,7 +223,7 @@ for the ledger, LocalStack for S3, the full stack booted through
 - `SeedAccountDrivesIT` — the seeded default account: `intake`/`pipeline`
   drives appear with the provisioning defaults, seeding is idempotent across
   repeat runs, and an unset variable is a no-op.
-- `RedisBlobStoreIT` — the shared byte adapter against pinned `valkey/valkey:9.2.0-alpine`:
+- `RedisBlobStoreIT` — the shared byte adapter against pinned `valkey/valkey:9.2.1-alpine`:
   verified writes, the two-entries-per-object mapping, 1000-key pipelined
   deletes, SCAN listing, TTL expiry.
 - `CacheCloseTest` / `CacheProviderIT` — the caching decorator's

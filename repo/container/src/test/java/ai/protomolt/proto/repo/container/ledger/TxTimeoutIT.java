@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.*;
 @Testcontainers
 @Timeout(15)
 class TxTimeoutIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     private static LedgerDatabase database;
     private static Tx tx;
     private static final SqlTimeouts LIMITS = new SqlTimeouts(Duration.ofMillis(75), Duration.ofMillis(200));

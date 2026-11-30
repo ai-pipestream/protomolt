@@ -150,7 +150,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 class ExternalPublicationIT {
 
     private static final PostgreSQLContainer POSTGRES =
-            new PostgreSQLContainer("postgres:18-alpine");
+            new PostgreSQLContainer("postgres:19-alpine");
     private static final LocalStackContainer S3 =
             new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
                     .withServices("s3");
