@@ -103,7 +103,12 @@ then to the config lane:
    rotations never overwrite each other's mirror. If the mirror write fails after
    the canonical save, the call returns `UNAVAILABLE` naming the committed
    revision, and `ExternalBindingStore.mirrorRevision` rewrites the mirror from
-   the canonical revision.
+   the canonical revision. Retrying the original binding save with the same
+   operation ID and request fields also repairs that mirror and returns the
+   committed revision. The replay checks current write access and uses the
+   stored endpoint summary, even if the profile has moved or the binding has
+   since been retired. A different request under the same ID is refused with
+   `ALREADY_EXISTS`.
 
 Binding documents carry an ACL of `READ` for account members and `WRITE` only for
 the `bindingWriters` identities the store is constructed with. A binding decides

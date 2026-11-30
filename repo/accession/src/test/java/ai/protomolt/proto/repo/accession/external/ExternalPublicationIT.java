@@ -1291,6 +1291,43 @@ class ExternalPublicationIT {
     }
 
     @Test
+    void aBindingSaveReplaysItsCommittedEndpointAfterTheServiceProfileMoves(@TempDir Path tempDir) throws Exception {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
+            ExternalSystemBinding original = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            h.profileRepo.save(serviceProfile(
+                    "search-profile-v1", "ingest", "decommissioned-host.internal", 9999,
+                    Transport.TRANSPORT_TLS, "env:PROTOMOLT_TEST_SEARCH_TOKEN_V1"));
+            ExternalSystemBinding recovered = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            assertThat(recovered).isEqualTo(original);
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(original);
+        }
+    }
+
+    @Test
+    void aBindingSaveReplaysItsCommittedRevisionAfterRetirement(@TempDir Path tempDir) throws Exception {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
+            ExternalSystemBinding original = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            ExternalSystemBinding retired = h.bindingStore.retireBinding(
+                    "tenant-alpha", "rust-search", "retired by writer", "retire-original");
+            ExternalSystemBinding recovered = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            assertGrpcCode(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "retire-original"),
+                    Status.Code.ALREADY_EXISTS);
+            assertThat(recovered).isEqualTo(original);
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(retired);
+        }
+    }
+
+    @Test
     void aSaveBindingRetriedUnderTheSameOperationIdReplaysTheFirstRevision(
             @TempDir Path tempDir) throws Exception {
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
@@ -2039,6 +2076,10 @@ class ExternalPublicationIT {
             // rotation leaves no config-lane mirror behind.
             ExternalSystemBinding beforeBob =
                     h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search").orElseThrow();
+            assertGrpcCode(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "op-bind-1"),
+                    Status.Code.PERMISSION_DENIED);
             assertGrpcCode(
                     () -> h.saveActiveBinding(
                             "tenant-alpha",

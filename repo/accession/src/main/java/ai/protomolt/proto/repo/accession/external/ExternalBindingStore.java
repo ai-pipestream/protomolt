@@ -277,11 +277,15 @@ public final class ExternalBindingStore {
                 spec.contractVersion(), "contractVersion", 128);
         ExternalPublicationCoordinates.validateNonSecretLabels(spec.labels());
 
-        ResolvedEndpoint resolvedEndpoint = validateAndProbeProfile(
-                spec.serviceProfileId(), spec.serviceEndpointId());
-
         NodeAddress address = ExternalPublicationCoordinates.bindingAddress(
                 spec.accountId(), spec.bindingId());
+        ExternalSystemBinding request = requestedBinding(spec);
+        Optional<ExternalSystemBinding> replay = replayCommittedSave(address, request, spec.operationId());
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        ResolvedEndpoint resolvedEndpoint = validateAndProbeProfile(
+                spec.serviceProfileId(), spec.serviceEndpointId());
         Optional<LoadedBinding> existing = loadOptionalCurrent(address);
         long nextRevision;
         ExpectedRevision expected;
@@ -330,90 +334,79 @@ public final class ExternalBindingStore {
                         resolvedEndpoint.endpoint().getTransport() == Transport.TRANSPORT_TLS)
                 .build();
 
-        Timestamp createdAt = timestamp(clock.instant());
-        ExternalSystemBinding.Builder builder = ExternalSystemBinding.newBuilder()
+        ExternalSystemBinding candidate = request.toBuilder()
+                .setEndpointSummary(summary)
+                .setBindingRevision(nextRevision)
+                .setCreatedAt(timestamp(clock.instant()))
+                .build();
+        validateBindingContract(candidate);
+        configLane.gate(candidate);
+        try {
+            persistBindingDocument(address, expected, candidate, spec.operationId());
+        } catch (StatusRuntimeException persistFailure) {
+            if (persistFailure.getStatus().getCode() != Status.Code.ALREADY_EXISTS) {
+                throw persistFailure;
+            }
+            // A concurrent save can commit after the initial outcome lookup.
+            return replayCommittedSave(address, request, spec.operationId()).orElseThrow(() -> persistFailure);
+        }
+        configLane.mirror(candidate);
+        return candidate;
+    }
+
+    private static ExternalSystemBinding requestedBinding(BindingSpec spec) {
+        return ExternalSystemBinding.newBuilder()
                 .setBindingId(spec.bindingId())
                 .setAccountId(spec.accountId())
-                .setBindingRevision(nextRevision)
                 .setProvider(spec.provider())
                 .setServiceProfileId(spec.serviceProfileId())
                 .setServiceEndpointId(spec.serviceEndpointId())
                 .setDataset(spec.dataset())
                 .setNamespace(spec.namespace())
                 .setContractVersion(spec.contractVersion())
-                .setEndpointSummary(summary)
                 .setLifecycle(ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_ACTIVE)
                 .setRetentionPolicy(spec.retentionPolicy())
                 .setRequiredIdentityProof(spec.requiredIdentityProof())
                 .putAllLabels(spec.labels())
-                .setCreatedAt(createdAt);
-
-        ExternalSystemBinding candidate = builder.build();
-        validateBindingContract(candidate);
-        configLane.gate(candidate);
-        try {
-            persistBindingDocument(address, expected, candidate, spec.operationId());
-        } catch (StatusRuntimeException persistFailure) {
-            // A retry computes a fresh timestamp and revision. The recorded outcome identifies
-            // the revision to compare even if another operation has since updated the binding.
-            if (persistFailure.getStatus().getCode() != Status.Code.ALREADY_EXISTS
-                    || existing.isEmpty()) {
-                throw persistFailure;
-            }
-            return replayCommittedSave(address, candidate, spec, persistFailure);
-        }
-        configLane.mirror(candidate);
-        return candidate;
+                .build();
     }
 
-    /**
-     * Returns the revision committed by this operation after verifying the requested binding
-     * and current write authority. Each revision has its own config document, so replay can
-     * repair an incomplete mirror even after a newer revision commits.
-     */
-    private ExternalSystemBinding replayCommittedSave(
-            NodeAddress address,
-            ExternalSystemBinding candidate,
-            BindingSpec spec,
-            StatusRuntimeException persistFailure) {
+    /** Recovers the immutable revision for a matching save and repairs its config mirror. */
+    private Optional<ExternalSystemBinding> replayCommittedSave(
+            NodeAddress address, ExternalSystemBinding request, String operationId) {
         GetOperationOutcomeResponse outcome = documents.getOperationOutcome(
                 GetOperationOutcomeRequest.newBuilder()
-                        .setAccountId(spec.accountId())
-                        .setOperationId(spec.operationId())
+                        .setAccountId(address.getAccountId())
+                        .setOperationId(operationId)
                         .build());
-        if (!outcome.hasCommitted() || outcome.getCommitted().hasRejection()) {
-            throw persistFailure;
+        if (outcome.hasNone() || outcome.getCommitted().hasRejection()) {
+            return Optional.empty();
         }
-        Accession accession = outcome.getCommitted().hasAccession()
-                ? outcome.getCommitted().getAccession()
-                : outcome.getCommitted().getUnchanged();
+        Accession accession = outcome.getCommitted().getAccession();
         if (!accession.getAddress().equals(address)) {
-            throw persistFailure;
+            throw differentBindingIntent(operationId);
         }
-        // Binding revision N is stored at repository revision N (see
-        // requireWriteBySavingUnchanged), so the accession names the exact revision
-        // this operation wrote.
         ExternalSystemBinding committed = getBindingRevision(
-                        spec.accountId(), spec.bindingId(), accession.getRevision())
+                        request.getAccountId(), request.getBindingId(), accession.getRevision())
                 .orElseThrow(() -> Status.DATA_LOSS
-                        .withDescription("Operation '" + spec.operationId()
-                                + "' committed binding '" + spec.bindingId() + "' revision "
-                                + accession.getRevision() + ", which cannot be loaded")
+                        .withDescription("Missing committed binding revision " + accession.getRevision()
+                                + " for operation '" + operationId + "'")
                         .asRuntimeException());
-        if (!candidate.toBuilder()
-                        .setBindingRevision(committed.getBindingRevision())
-                        .setCreatedAt(committed.getCreatedAt())
-                        .build()
-                        .equals(committed)) {
-            throw persistFailure;
+        ExternalSystemBinding recordedRequest = committed.toBuilder()
+                .clearBindingRevision()
+                .clearEndpointSummary()
+                .clearCreatedAt()
+                .build();
+        if (!request.equals(recordedRequest)) {
+            throw differentBindingIntent(operationId);
         }
-        LoadedBinding current = loadOptionalCurrent(address).orElse(null);
-        if (current == null) {
-            throw persistFailure;
-        }
-        requireWriteBySavingUnchanged(address, current);
-        configLane.mirror(committed);
-        return committed;
+        return Optional.of(mirrorWithWriteAccess(address, committed));
+    }
+
+    private static StatusRuntimeException differentBindingIntent(String operationId) {
+        return Status.ALREADY_EXISTS
+                .withDescription("Operation '" + operationId + "' was used for a different request")
+                .asRuntimeException();
     }
 
     /**
@@ -684,12 +677,13 @@ public final class ExternalBindingStore {
                         .withDescription("ExternalSystemBinding '" + bindingId + "' revision "
                                 + bindingRevision + " not found")
                         .asRuntimeException());
-        // The mirror is written under the host's authority, so the caller must be a binding
-        // writer: reading the binding is not enough.
-        NodeAddress address = ExternalPublicationCoordinates.bindingAddress(accountId, bindingId);
+        return mirrorWithWriteAccess(ExternalPublicationCoordinates.bindingAddress(accountId, bindingId), committed);
+    }
+
+    private ExternalSystemBinding mirrorWithWriteAccess(NodeAddress address, ExternalSystemBinding committed) {
         LoadedBinding current = loadOptionalCurrent(address)
                 .orElseThrow(() -> Status.NOT_FOUND
-                        .withDescription("External binding not found: " + bindingId)
+                        .withDescription("External binding not found: " + committed.getBindingId())
                         .asRuntimeException());
         requireWriteBySavingUnchanged(address, current);
         configLane.mirror(committed);
