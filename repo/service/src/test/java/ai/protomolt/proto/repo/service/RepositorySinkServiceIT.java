@@ -1582,6 +1582,111 @@ class RepositorySinkServiceIT {
         }
     }
 
+    @Test
+    void retryRenderingDifferentBytesRecordsTheCommittedProvenance()
+            throws Exception {
+        JdbcRepositorySinkJobStore directStore =
+                new JdbcRepositorySinkJobStore(services.ledgerDataSource());
+        RendererProvider delegate = immediateMarkdownProvider();
+        AtomicInteger renders = new AtomicInteger();
+        RendererProvider renderer = new RendererProvider() {
+            @Override
+            public RendererCapability capability() { return delegate.capability(); }
+            @Override
+            public Descriptor optionsDescriptor() { return delegate.optionsDescriptor(); }
+            @Override
+            public void check(Message input, Message options) throws RenderFailure { delegate.check(input, options); }
+            @Override
+            public void render(Message input, Message options, OutputStream output, Cancellation cancellation)
+                    throws IOException, RenderFailure {
+                int attempt = renders.incrementAndGet();
+                var buffered = new java.io.ByteArrayOutputStream();
+                delegate.render(input, options, buffered, cancellation);
+                output.write(buffered.toByteArray());
+                output.write(("<!-- attempt " + attempt + " -->\n").getBytes(StandardCharsets.UTF_8));
+            }
+        };
+        RepositorySinkRenderers mounted = RepositorySinkRenderers.of(
+                List.of(renderer), Set.of(renderer.capability().getProviderId()));
+        services.withRenderers(mounted)
+                .withSinkLeaseConfig(new RepositorySink.LeaseConfig(
+                        Duration.ofMillis(1500), Duration.ofSeconds(30), Duration.ofMillis(100)));
+
+        EntryAddress dest = entry("retry-different-bytes");
+        String opId = "op-retry-different-bytes";
+        PublishRepositorySinkRequest request = PublishRepositorySinkRequest.newBuilder()
+                .setOperationId(opId)
+                .setAsync(true)
+                .setSource(processingSource(
+                        buildDomainRecord("rec-retry-bytes", "Retry Bytes"),
+                        "run-retry-bytes",
+                        "render"))
+                .setConversion(markdownConversionSpec(renderer.capability()))
+                .setDestination(SinkDestination.newBuilder()
+                        .setAddress(dest)
+                        .setRendition(RenditionDescriptor.newBuilder()
+                                .setName("readme_md")
+                                .setMediaType("text/markdown")))
+                .build();
+
+        try (PeerHost instanceB = bootPeerHost(
+                        defaultAccountBindings(true), mounted, RepositorySink.LeaseConfig.DEFAULT);
+                Connection holder = services.ledgerDataSource().getConnection()) {
+            String outcomeTable = outcomeTableName(holder);
+            holder.setAutoCommit(false);
+            try (Statement lock = holder.createStatement()) {
+                lock.execute("LOCK TABLE " + outcomeTable + " IN EXCLUSIVE MODE");
+            }
+            try {
+                as(WRITER_TOKEN, RepositorySinkServiceGrpc.newBlockingStub(repoChannel))
+                        .publishRepositorySink(request);
+                awaitPreCommitRecorded(directStore, opId);
+                awaitBlockedCommitAndExpiredLease(holder, outcomeTable, directStore, opId);
+
+                var peer = as(WRITER_TOKEN,
+                        RepositorySinkServiceGrpc.newBlockingStub(instanceB.channel))
+                        .withDeadlineAfter(10, TimeUnit.SECONDS);
+                RepositorySinkJob fencedByB = peer.getRepositorySinkJob(
+                        GetRepositorySinkJobRequest.newBuilder()
+                                .setAccountId(accountId).setOperationId(opId).build()).getJob();
+                assertThat(fencedByB.getState())
+                        .isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED);
+                assertThat(fencedByB.getFailure().getReasonCode()).isEqualTo("COMMIT_NOT_RECORDED");
+
+                // The retry the failure invites re-renders (different bytes) and blocks in its
+                // own upload behind the same lock; only then does owner A's commit land.
+                peer.publishRepositorySink(request);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (renders.get() < 2 && System.nanoTime() < deadline) {
+                    Thread.sleep(25L);
+                }
+                assertThat(renders.get()).isEqualTo(2);
+            } finally {
+                holder.rollback();
+            }
+
+            assertThat(awaitCommittedVersion(dest)).isEqualTo(1L);
+            RepositorySinkJob terminal = awaitTerminalJobOn(instanceB.channel, READER_TOKEN, opId);
+            assertThat(terminal.getState())
+                    .isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED);
+            assertThat(terminal.getDestinationVersion()).isEqualTo(1L);
+            assertThat(terminal.getReplayed()).isTrue();
+
+            byte[] committedBytes = readAllRenditionBytes(dest, "readme_md");
+            assertThat(new String(committedBytes, StandardCharsets.UTF_8))
+                    .contains("<!-- attempt 1 -->");
+            // Provenance describes the bytes that actually committed (attempt 1), not the
+            // bytes the retry rendered and never landed.
+            assertThat(terminal.getProvenance().getOutputSha256())
+                    .isEqualTo(java.util.HexFormat.of().formatHex(
+                            java.security.MessageDigest.getInstance("SHA-256")
+                                    .digest(committedBytes)));
+            assertThat(terminal.getProvenance().getBytesCommitted())
+                    .isEqualTo(committedBytes.length);
+            assertThat(terminal.getBytesCommitted()).isEqualTo(committedBytes.length);
+        }
+    }
+
     @ParameterizedTest(name = "durable store={0}")
     @ValueSource(booleans = {false, true})
     void terminalCommitCorrectionCannotOverwriteNewerAttemptsOrSuccess(boolean durable) {

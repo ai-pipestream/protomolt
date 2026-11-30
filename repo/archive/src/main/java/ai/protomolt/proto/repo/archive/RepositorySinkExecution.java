@@ -615,17 +615,35 @@ final class RepositorySinkExecution {
         }
 
         Timestamp committedAt = timestamp(clock);
-        RenditionProvenance finalProvenance = provisionalProvenance.toBuilder()
-                .setDestinationVersion(uploadReceipt.getVersion())
-                .setBytesCommitted(uploadReceipt.getSizeBytes())
-                .setReplayed(uploadReceipt.getReplayed())
-                .setCommittedAt(committedAt)
-                .build();
+        RenditionProvenance finalProvenance;
+        long committedBytesRendered = bytesRendered;
+        if (uploadReceipt.getReplayed() && !uploadReceipt.getSha256().equals(outputSha256)) {
+            // An earlier attempt landed different bytes under this commit operation and the
+            // upload replayed its outcome: record the committed rendition's provenance, read
+            // back from the destination, never the provenance of bytes this attempt rendered
+            // but did not commit.
+            finalProvenance = settlement.readProvenanceFromCommittedEntry(
+                            dest.getAddress(), effectiveRendition, uploadReceipt.getVersion())
+                    .map(committed -> committed.toBuilder().setReplayed(true).build())
+                    .orElseThrow(() -> ArchiveErrors.dataLoss(
+                            "Replayed sink upload for " + jobKey.operationId()
+                                    + " landed bytes whose provenance cannot be read back from "
+                                    + "destination version " + uploadReceipt.getVersion(),
+                            null));
+            committedBytesRendered = finalProvenance.getBytesRendered();
+        } else {
+            finalProvenance = provisionalProvenance.toBuilder()
+                    .setDestinationVersion(uploadReceipt.getVersion())
+                    .setBytesCommitted(uploadReceipt.getSizeBytes())
+                    .setReplayed(uploadReceipt.getReplayed())
+                    .setCommittedAt(committedAt)
+                    .build();
+        }
         DocumentArchive.requireValidView(finalProvenance);
 
         RepositorySinkJob succeeded = preCommitJob.toBuilder()
                 .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED)
-                .setBytesRendered(bytesRendered)
+                .setBytesRendered(committedBytesRendered)
                 .setBytesCommitted(uploadReceipt.getSizeBytes())
                 .setDestinationVersion(uploadReceipt.getVersion())
                 .setEntryUuid(entryUuid(dest.getAddress()))
