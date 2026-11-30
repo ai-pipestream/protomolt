@@ -34,6 +34,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.redpanda.RedpandaContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -80,7 +81,10 @@ class SerdeConfluentInteropIntegrationTest {
     // Same baseline image as the other broker lanes (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"))
+            // The broker log the container waits for precedes schema-registry readiness;
+            // setup registers a subject immediately (#1013, #1016).
+            .waitingFor(Wait.forHttp("/subjects").forPort(8081).forStatusCode(200));
 
     private static final String EVENT_TYPE = "ai.protomolt.proto.repo.v1.DocumentEvent";
     /**
