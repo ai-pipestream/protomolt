@@ -187,6 +187,37 @@ class SensitivityMaskerTest {
                 .isEqualTo(Any.pack(SecretNote.getDefaultInstance()).getTypeUrl());
     }
 
+    @Test
+    void maskedFieldSelectionRefusesUnknownNames() {
+        MaskerDoc doc = packed();
+        assertThatThrownBy(() -> SensitivityMasker.maskSelectedFields(doc, Set.of("pii"),
+                SensitivityMasker.Strategy.REDACT, null, SensitivityMasker.importedTypes(doc),
+                Set.of("enveloppe")))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("enveloppe");
+    }
+
+    @Test
+    void selectedRootAnyValueMasksThePayloadUsingItsTypeUrl() throws Exception {
+        Any any = packed().getEnvelope();
+        SensitivityMasker.MaskResult result = SensitivityMasker.maskSelectedFields(any, Set.of("pii"),
+                SensitivityMasker.Strategy.REDACT, null, SensitivityMasker.importedTypes(packed()),
+                Set.of("value"));
+        assertThat(result.unresolvedPaths()).isEmpty();
+        assertThat(((Any) result.message()).unpack(SecretNote.class).getBody()).isEqualTo("***");
+    }
+
+    @Test
+    void selectingOnlyTheRootAnyTypeUrlDoesNotResolveThePayload() {
+        Any any = packed().getEnvelope();
+        SensitivityMasker.MaskResult result = SensitivityMasker.maskSelectedFields(any, Set.of("pii"),
+                SensitivityMasker.Strategy.REDACT, null, name -> {
+                    throw new AssertionError("Unexpected lookup for " + name);
+                }, Set.of("type_url"));
+        assertThat(result.message()).isEqualTo(any);
+        assertThat(result.maskedPaths()).isEmpty();
+        assertThat(result.unresolvedPaths()).isEmpty();
+    }
+
     /** Repacking is not free: an untouched payload keeps its exact bytes. */
     @Test
     void aPayloadWithNothingClassedIsLeftByteForByte() {

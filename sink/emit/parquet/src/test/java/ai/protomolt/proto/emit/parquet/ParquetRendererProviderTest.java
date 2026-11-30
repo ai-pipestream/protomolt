@@ -8,6 +8,7 @@ import ai.protomolt.proto.emit.renderer.RenderFailure;
 import ai.protomolt.proto.emit.renderer.RendererProvider;
 import ai.protomolt.proto.emit.renderer.RendererRegistry;
 import ai.protomolt.proto.emit.v1.RendererCapability;
+import ai.protomolt.proto.meta.SensitivityMasker;
 import ai.protomolt.proto.projection.MessageProjection;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
@@ -467,6 +468,44 @@ class ParquetRendererProviderTest {
     }
 
     @Test
+    void maskedProjectionCanExcludeARequiredField(@TempDir Path dir) throws Exception {
+        String source = """
+                syntax = "proto2";
+                import "ai/protomolt/proto/meta/v1/metadata.proto";
+                message Item {
+                  required string omitted = 1;
+                  optional string kept = 2;
+                  required string email = 3 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+                }
+                """;
+        String metadata = "ai/protomolt/proto/meta/v1/metadata.proto";
+        Descriptor type = new ProtoSourceCompiler().compile(ProtoSourceSet.builder()
+                .add(metadata, readResource(metadata), "meta")
+                .add("item.proto", source, "test").build())
+                .descriptorFor("item.proto").orElseThrow().findMessageTypeByName("Item");
+        Message item = DynamicMessage.newBuilder(type)
+                .setField(type.findFieldByName("omitted"), "original")
+                .setField(type.findFieldByName("kept"), "value")
+                .setField(type.findFieldByName("email"), "private@example.com").build();
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("kept").addColumns("email").addMaskedSensitivityClasses("pii").build();
+        Path bounded = dir.resolve("bounded.parquet");
+        Files.write(bounded, renderToBytes(new ParquetRendererProvider(), item, options));
+
+        ParquetExportOptions export = new ParquetExportOptions(Set.of("kept", "email"),
+                Set.of("pii"), SensitivityMasker.Strategy.REDACT, null);
+        Path inMemory = dir.resolve("in-memory.parquet");
+        Files.write(inMemory, ParquetEmitter.toBytes(type, List.of(item),
+                ProtoParquetSchemas.FieldIdResolver.NONE, export));
+        for (Path file : List.of(bounded, inMemory)) {
+            Group row = readAllGroups(file).getFirst();
+            assertThat(row.getType().containsField("omitted")).isFalse();
+            assertThat(row.getString("kept", 0)).isEqualTo("value");
+            assertThat(row.getString("email", 0)).isEqualTo("***");
+        }
+    }
+
+    @Test
     void maskingDoesNotInspectAnAnyFieldTheProjectionExcludes(@TempDir Path dir) throws Exception {
         // The Any payload's type is unresolvable, so fail-closed masking cannot inspect it.
         // It sits in a column the projection drops, so it must not fail the render.
@@ -493,6 +532,15 @@ class ParquetRendererProviderTest {
         assertThat(row.getType().containsField("raw_payload")).isFalse();
         assertThat(row.getString("doc_id", 0)).isEqualTo("env-2");
         assertThat(row.getLong("version", 0)).isEqualTo(4L);
+
+        ParquetRendererOptions includePayload = maskedProjected.toBuilder().addColumns("raw_payload").build();
+        assertRenderFailure(RenderFailure.Kind.UNSUPPORTED, "google.protobuf.Any",
+                () -> provider.check(env, includePayload));
+        ParquetExportOptions exportPayload = new ParquetExportOptions(Set.of("raw_payload"),
+                Set.of("pii"), SensitivityMasker.Strategy.REDACT, null);
+        assertRenderFailure(RenderFailure.Kind.UNSUPPORTED, "raw_payload",
+                () -> ParquetEmitter.toBytes(envDesc, List.of(env), ProtoParquetSchemas.FieldIdResolver.NONE,
+                        exportPayload));
     }
 
     @Test

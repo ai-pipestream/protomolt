@@ -132,6 +132,25 @@ public final class SensitivityMasker {
      */
     public static MaskResult mask(Message message, Set<String> classes, Strategy strategy,
                                   byte[] key, PayloadResolver resolver) {
+        return maskSelectedFields(message, classes, strategy, key, resolver, Set.of());
+    }
+
+    /**
+     * Masks the named top-level fields and their descendants. An empty selection masks the
+     * entire message. Callers must export only the selected fields because the result can
+     * still contain sensitive values elsewhere. Selecting the value of a root {@code Any}
+     * includes its packed payload.
+     *
+     * @throws IllegalArgumentException if any name is not a field on the root descriptor
+     */
+    public static MaskResult maskSelectedFields(Message message, Set<String> classes, Strategy strategy,
+                                                byte[] key, PayloadResolver resolver, Set<String> fields) {
+        for (String name : fields) {
+            if (message.getDescriptorForType().findFieldByName(name) == null) {
+                throw new IllegalArgumentException("Unknown field " + name + " on "
+                        + message.getDescriptorForType().getFullName());
+            }
+        }
         javax.crypto.SecretKey secret = null;
         if (strategy == Strategy.ENCRYPT || strategy == Strategy.DECRYPT) {
             if (key == null || (key.length != 16 && key.length != 24 && key.length != 32)) {
@@ -142,14 +161,17 @@ public final class SensitivityMasker {
         }
         Pass pass = new Pass(classes, strategy, secret, resolver,
                 new ArrayList<>(), new ArrayList<>());
-        Message result = maskNested(message, "", pass);
+        Message result = maskNested(message, "", pass, fields);
         return new MaskResult(result, List.copyOf(pass.masked()),
                 List.copyOf(pass.unresolved()));
     }
 
-    private static Message maskMessage(Message message, String prefix, Pass pass) {
+    private static Message maskMessage(Message message, String prefix, Pass pass, Set<String> fields) {
         Message.Builder builder = message.toBuilder();
         for (FieldDescriptor field : message.getDescriptorForType().getFields()) {
+            if (!fields.isEmpty() && !fields.contains(field.getName())) {
+                continue;
+            }
             String path = prefix.isEmpty() ? field.getName() : prefix + "." + field.getName();
             String sensitivity = DescriptorMetadata.field(field)
                     .map(meta -> meta.getSensitivity())
@@ -185,9 +207,14 @@ public final class SensitivityMasker {
      * ordinary message the walk can read straight through.
      */
     private static Message maskNested(Message message, String path, Pass pass) {
-        return ANY_TYPE.equals(message.getDescriptorForType().getFullName())
-                ? maskAny(message, path, pass)
-                : maskMessage(message, path, pass);
+        return maskNested(message, path, pass, Set.of());
+    }
+
+    private static Message maskNested(Message message, String path, Pass pass, Set<String> fields) {
+        if (ANY_TYPE.equals(message.getDescriptorForType().getFullName())) {
+            return fields.isEmpty() || fields.contains("value") ? maskAny(message, path, pass) : message;
+        }
+        return maskMessage(message, path, pass, fields);
     }
 
     /**

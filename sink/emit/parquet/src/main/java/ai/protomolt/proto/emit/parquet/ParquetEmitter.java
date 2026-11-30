@@ -98,7 +98,7 @@ public final class ParquetEmitter {
                         throw validationFailure(descriptor, index, result);
                     }
                 }
-                writer.write(masked(message, options));
+                writer.write(maskedFailClosed(message, options));
                 index++;
             }
         }
@@ -114,46 +114,6 @@ public final class ParquetEmitter {
                     .append(violation.ruleId()).append(": ").append(violation.message());
         }
         return new IOException(sb.toString());
-    }
-
-    private static Message masked(Message message, ParquetExportOptions options) {
-        if (!options.masks()) {
-            return message;
-        }
-        Message projected = projectedForMasking(message, options);
-        SensitivityMasker.Strategy strategy = options.maskStrategy();
-        boolean keyed = strategy == SensitivityMasker.Strategy.ENCRYPT
-                || strategy == SensitivityMasker.Strategy.DECRYPT;
-        return keyed
-                ? SensitivityMasker.mask(projected, options.maskClasses(), strategy,
-                        options.maskKey()).message()
-                : SensitivityMasker.mask(projected, options.maskClasses(), strategy).message();
-    }
-
-    /**
-     * The message masking may inspect: with a column projection, top-level fields the file
-     * will not contain are cleared first, so masking never inspects (and can never fail on)
-     * a field the export drops — notably an opaque {@code Any} payload in an excluded column.
-     * Kept fields are unchanged, and the writer's schema already excludes the cleared ones.
-     */
-    private static Message projectedForMasking(Message message, ParquetExportOptions options) {
-        if (options.columns().isEmpty()) {
-            return message;
-        }
-        Message.Builder projected = null;
-        for (com.google.protobuf.Descriptors.FieldDescriptor field
-                : message.getDescriptorForType().getFields()) {
-            boolean present = field.isRepeated()
-                    ? message.getRepeatedFieldCount(field) > 0
-                    : message.hasField(field);
-            if (!options.columns().contains(field.getName()) && present) {
-                if (projected == null) {
-                    projected = message.toBuilder();
-                }
-                projected.clearField(field);
-            }
-        }
-        return projected == null ? message : projected.build();
     }
 
     /** The same file as a one-entry {@link Bundle}, ready for any sink. */
@@ -277,14 +237,9 @@ public final class ParquetEmitter {
         if (!options.masks()) {
             return message;
         }
-        Message projected = projectedForMasking(message, options);
-        SensitivityMasker.Strategy strategy = options.maskStrategy();
-        boolean keyed = strategy == SensitivityMasker.Strategy.ENCRYPT
-                || strategy == SensitivityMasker.Strategy.DECRYPT;
-        SensitivityMasker.MaskResult result = keyed
-                ? SensitivityMasker.mask(projected, options.maskClasses(), strategy,
-                        options.maskKey())
-                : SensitivityMasker.mask(projected, options.maskClasses(), strategy);
+        SensitivityMasker.MaskResult result = SensitivityMasker.maskSelectedFields(message,
+                options.maskClasses(), options.maskStrategy(), options.maskKey(),
+                SensitivityMasker.importedTypes(message), options.columns());
         if (!result.unresolvedPaths().isEmpty()) {
             throw new RenderFailure(RenderFailure.Kind.UNSUPPORTED,
                     "Sensitivity masking could not inspect opaque payload paths: "
