@@ -146,9 +146,12 @@ final class RepositorySinkSettlement {
                                             jobKey.accountId(), jobKey.operationId()))
                                     .build()));
             if (outcome.hasCommitted() && !outcome.getCommitted().hasRejection()) {
-                caller.callForRead(jobKey.accountId(),
+                // settleFromRecordedOutcome already accounts for losing its transition race
+                // (it re-reads and returns the winning snapshot), so its result is the
+                // settled snapshot; no second store read is needed to obtain it.
+                RepositorySinkJob settled = caller.callForRead(jobKey.accountId(),
                         () -> settleFromRecordedOutcome(stored, outcome.getCommitted()));
-                return leases.find(jobKey.accountId(), jobKey.operationId()).orElse(stored);
+                return stored.withTransition(settled, settled.getProvenance(), clock.instant());
             }
             return stored;
         }
@@ -305,11 +308,11 @@ final class RepositorySinkSettlement {
                 .setUpdatedAt(timestamp(clock))
                 .build();
         DocumentArchive.requireValidView(settledJob);
-        RepositorySinkJobStore.StoredJob updated =
-                stored.withTransition(settledJob, settledProvenance, clock.instant());
         boolean applied = isTerminalState(stored.job().getState())
                 ? leases.reconcileTerminalCommit(stored, settledJob)
-                : leases.transitionOwned(updated, stored.lease().leaseEpoch());
+                : leases.transitionOwned(
+                        stored.withTransition(settledJob, settledProvenance, clock.instant()),
+                        stored.lease().leaseEpoch());
         if (!applied) {
             return leases.find(stored.job().getAccountId(), stored.job().getOperationId())
                     .map(RepositorySinkJobStore.StoredJob::job)
