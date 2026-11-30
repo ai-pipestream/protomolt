@@ -32,13 +32,18 @@ case "$(readlink -f "${JAVA_HOME}")" in
 esac
 protomolt-agent-host --help >/dev/null
 node --version
+codex --version
 bun --version
 buf --version
 grpcurl --version
 docker --version
+
+# SDKMAN reads optional shell variables when selecting a candidate.
+set +u
 sdk use java 25.0.5.1+2-tem >/dev/null
 java -version
 sdk use java 26.0.2.1+1-tem >/dev/null
+set -u
 java -version
 gradle --version
 mvn --version
@@ -62,6 +67,7 @@ set -euo pipefail
 protomolt-agent-host --help >/dev/null
 java -version
 node --version
+codex --version
 bun --version
 buf --version
 grpcurl --version

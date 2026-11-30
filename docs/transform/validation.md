@@ -120,7 +120,7 @@ silently passed.
 
 `string.decimal` (field 34) is a ProtoMolt-only extension with no
 `buf.validate` counterpart: at the reviewed upstream commit
-`04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e` (main HEAD, checked 2026-11-05;
+`804b6087217194c7827e0d63bf2f6ae70d01f41b` (main HEAD, checked 2026-11-30;
 latest upstream tag remains v1.2.2) the only "decimal" mentions in
 `buf/validate/validate.proto` are prose about dotted-decimal IPv4 text and
 decimal port numbers — there is no decimal rule, so `FieldRuleTranslation`
@@ -185,7 +185,13 @@ the default comparison, `--strict_message` (identical violation prose),
 and `--strict_error` (compilation errors distinguished from runtime
 errors). Each step must end `PASS (failed: 0, skipped: 0, passed: 2880,
 total: 2880)`; no case filters, expected-failure lists, or skips are used
-in any mode. See the pinned upstream [comparison implementation](https://github.com/bufbuild/protovalidate/blob/04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e/tools/protovalidate-conformance/internal/results/result.go).
+in any mode. See the pinned upstream [comparison implementation](https://github.com/bufbuild/protovalidate/blob/804b6087217194c7827e0d63bf2f6ae70d01f41b/tools/protovalidate-conformance/internal/results/result.go).
+
+On 2026-11-30 the rollup executor passed all 2880 cases with zero failures
+and skips at both `04cd1e0187b7` and `804b60872171`. Each runner used
+`--timeout 30s` in default, `--strict_message` and `--strict_error` modes.
+The upstream changes affect runner reporting and dependencies. The schemas,
+field-path implementation and test cases have the same contents.
 
 Recorded evidence at upstream pin `04cd1e0187b7`: `--strict_message` PASS
 2880/2880 (ticket #796) and `--strict_error` PASS 2880/2880 (ticket #797).
@@ -214,16 +220,15 @@ postal rules also need their own tests; the Buf corpus does not cover them.
 
 | Component | Pin | Maintained in |
 |---|---|---|
-| Full upstream conformance runner and corpus | `04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e` (CI uses `04cd1e0`) | [CI conformance job](../../.github/workflows/ci.yml) |
+| Full upstream conformance runner and corpus | `804b6087217194c7827e0d63bf2f6ae70d01f41b` | [CI conformance job](../../.github/workflows/ci.yml) |
 | Vendored `buf/validate/validate.proto` | v1.2.2, `4baed765070e580226a0a30bf2a357cc027dc1f7` | [Dialect NOTICE](../../protobuf/validation-protovalidate/NOTICE) |
 | Vendored `buf/validate/conformance/harness/harness.proto` and field-path port provenance | v1.2.2, same commit | [Harness NOTICE](../../protobuf/validation-conformance/NOTICE) |
-| Upstream decimal-rule review (no `string.decimal` upstream; protomolt-only field 34) | upstream main `04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e`, checked 2026-11-05; latest tag v1.2.2 | [Decimal relationship](#validatev1-stringdecimal-relationship) |
+| Upstream decimal-rule review (no `string.decimal` upstream; protomolt-only field 34) | upstream main `804b6087217194c7827e0d63bf2f6ae70d01f41b`, checked 2026-11-30; latest tag v1.2.2 | [Decimal relationship](#validatev1-stringdecimal-relationship) |
 | Buf CLI for lint and breaking checks | `1.75.0` | [CI](../../.github/workflows/ci.yml) and [build prerequisites](../operations/building.md#prerequisites) |
 
 These are independent pins. Installing a newer Buf CLI does not update the
 validation suite or the vendored annotations. The runner resolves to Go
-module version `v1.2.3-0.20261023160130-04cd1e0187b7`; it is not a released
-v1.2.3 tag. The CI comment records why the runner advanced beyond v1.2.2.
+module version `v1.2.3-0.20261110153028-804b60872171`. The latest schema release is v1.2.2.
 
 ### Reproduce the CI baseline locally
 
@@ -237,7 +242,7 @@ cannot silently supply a different suite:
 set -euo pipefail
 conformance_tools="$(mktemp -d)"
 GOBIN="$conformance_tools" go install \
-  github.com/bufbuild/protovalidate/tools/protovalidate-conformance@04cd1e0
+  github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
 go version -m "$conformance_tools/protovalidate-conformance"
 
 ./gradlew :protomolt-protobuf-validation:test \
@@ -292,7 +297,7 @@ commit, not a previous green run.
    case name or move enforcement into the harness to make the score green.
 2. Before a release or a validation dependency/pin update, compare the
    pinned commit with upstream [releases](https://github.com/bufbuild/protovalidate/releases)
-   and [changes since the pin](https://github.com/bufbuild/protovalidate/compare/04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e...main).
+   and [changes since the pin](https://github.com/bufbuild/protovalidate/compare/804b6087217194c7827e0d63bf2f6ae70d01f41b...main).
    Record the check date and exact candidate SHA. A passing pinned suite
    does not detect new upstream cases; CI has no automatic pin-update job.
 3. Build a candidate runner into a separate `GOBIN` using that exact SHA

@@ -224,10 +224,8 @@ jobs:
           go-version: stable
 
       - name: Install protovalidate-conformance
-        # Pinned to the upstream commit the executor is verified against (main HEAD
-        # as of 2026-11-05; latest release tag is still v1.2.2). Move the pin when a tag
-        # covers it.
-        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@04cd1e0
+        # The validation guide records full default and strict results for this revision.
+        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
 
       - name: Build the conformance executor
         run: ./gradlew :protomolt-protobuf-validation-conformance:installDist --max-workers=2 --console=plain
