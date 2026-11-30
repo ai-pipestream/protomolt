@@ -74,7 +74,11 @@ import org.slf4j.LoggerFactory;
  * gRPC lanes' PERMISSION_DENIED; cap breaches are 413, checked against the
  * declared Content-Length BEFORE the body is buffered and again while
  * reading; a missing Content-Length is 411 (mirroring repo's route); non-POST
- * is 405. A failed repo save maps NOT_FOUND to 404, FAILED_PRECONDITION to
+ * is 405 with an {@code Allow: POST} header. The API key is checked before
+ * the path and the method, as on the repository upload routes: a request
+ * without a valid key is 401 (500 when the key store fails) whatever its path
+ * or method, so the 404 and 405 answers, and the {@code Allow} header, are
+ * only ever sent to an authenticated caller. A failed repo save maps NOT_FOUND to 404, FAILED_PRECONDITION to
  * 409, INVALID_ARGUMENT to 400, and anything else to 502. Every error body is
  * JSON: {@code {"error": "..."}}.
  *
@@ -131,6 +135,10 @@ public final class IntakeHttpServer implements AutoCloseable {
             Objects.requireNonNull(routeId, "routeId");
             Objects.requireNonNull(pathTemplate, "pathTemplate");
             httpMethods = List.copyOf(Objects.requireNonNull(httpMethods, "httpMethods"));
+            if (httpMethods.isEmpty()) {
+                // A route with no methods could only answer 405 with an empty Allow header.
+                throw new IllegalArgumentException("httpMethods must name at least one method");
+            }
             pathParameters = List.copyOf(Objects.requireNonNull(pathParameters, "pathParameters"));
             requiredQueryParameters = List.copyOf(
                     Objects.requireNonNull(requiredQueryParameters, "requiredQueryParameters"));
@@ -145,6 +153,11 @@ public final class IntakeHttpServer implements AutoCloseable {
 
         boolean allowsMethod(String method) {
             return method != null && httpMethods.contains(method.toUpperCase(Locale.ROOT));
+        }
+
+        /** The {@code Allow} response header value RFC 9110 requires on a 405: the methods joined with {@code ", "}. */
+        String allowHeader() {
+            return String.join(", ", httpMethods);
         }
     }
 
@@ -279,14 +292,18 @@ public final class IntakeHttpServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         try {
+            // The API key comes first, as on the repository upload routes: a request without
+            // a valid key answers 401 (or 500 when the key store fails) whatever its path or
+            // method, so it learns neither whether the path is the route nor its method list.
+            IntakeScope scope = authenticate(exchange);
             // createContext prefix-matches; only the exact path is the route.
             if (!INTAKE_UPLOAD_ROUTE.pathTemplate().equals(exchange.getRequestURI().getPath())) {
                 throw new HttpError(404, "unknown route " + exchange.getRequestURI().getPath());
             }
             if (!INTAKE_UPLOAD_ROUTE.allowsMethod(exchange.getRequestMethod())) {
-                throw new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
+                throw methodNotAllowed(exchange, INTAKE_UPLOAD_ROUTE.allowHeader());
             }
-            writeJson(exchange, 200, upload(exchange));
+            writeJson(exchange, 200, upload(exchange, scope));
         } catch (HttpError e) {
             writeError(exchange, e.status, e.getMessage());
         } catch (StatusRuntimeException e) {
@@ -301,8 +318,7 @@ public final class IntakeHttpServer implements AutoCloseable {
         }
     }
 
-    private IngestDocumentResponse upload(HttpExchange exchange) throws IOException {
-        IntakeScope scope = authenticate(exchange);
+    private IngestDocumentResponse upload(HttpExchange exchange, IntakeScope scope) throws IOException {
         Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
         requireNoAccountParam(exchange, query);
         String datasourceId = identity(exchange, query, "datasource_id", "x-datasource-id");
@@ -403,6 +419,16 @@ public final class IntakeHttpServer implements AutoCloseable {
             super(message);
             this.status = status;
         }
+    }
+
+    /**
+     * Builds the 405 for a method the route does not declare. RFC 9110 section 15.5.6 requires
+     * the response to carry an {@code Allow} header listing the methods the route supports, so
+     * it is set on the exchange here, before the error is written.
+     */
+    private static HttpError methodNotAllowed(HttpExchange exchange, String allow) {
+        exchange.getResponseHeaders().set("Allow", allow);
+        return new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
     }
 
     /** The gRPC status vocabulary of the intake core, flattened onto HTTP. */

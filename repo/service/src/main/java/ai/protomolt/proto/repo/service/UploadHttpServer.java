@@ -119,6 +119,10 @@ public final class UploadHttpServer implements AutoCloseable {
             Objects.requireNonNull(routeId, "routeId");
             Objects.requireNonNull(pathTemplate, "pathTemplate");
             httpMethods = List.copyOf(Objects.requireNonNull(httpMethods, "httpMethods"));
+            if (httpMethods.isEmpty()) {
+                // A route with no methods could only answer 405 with an empty Allow header.
+                throw new IllegalArgumentException("httpMethods must name at least one method");
+            }
             pathParameters = List.copyOf(Objects.requireNonNull(pathParameters, "pathParameters"));
             requiredQueryParameters = List.copyOf(
                     Objects.requireNonNull(requiredQueryParameters, "requiredQueryParameters"));
@@ -134,6 +138,11 @@ public final class UploadHttpServer implements AutoCloseable {
         boolean allowsMethod(String method) {
             return method != null && httpMethods.contains(method.toUpperCase(Locale.ROOT));
         }
+
+        /** The {@code Allow} response header value RFC 9110 requires on a 405: the methods joined with {@code ", "}. */
+        String allowHeader() {
+            return String.join(", ", httpMethods);
+        }
     }
 
     private static final RouteContract DOCUMENTS_UPLOAD_ROUTE = new RouteContract(
@@ -146,7 +155,7 @@ public final class UploadHttpServer implements AutoCloseable {
             "application/json; charset=utf-8",
             "bytes",
             "ai.protomolt.proto.repo.v2.UploadDocumentResponse",
-            List.of(200, 400, 401, 403, 404, 409, 411, 429, 503),
+            List.of(200, 400, 401, 403, 404, 405, 409, 411, 429, 503),
             true,
             StabilityTier.STABLE);
 
@@ -160,7 +169,7 @@ public final class UploadHttpServer implements AutoCloseable {
             "application/protobuf",
             "bytes",
             "ai.protomolt.proto.repo.archive.v1.UploadRenditionResponse",
-            List.of(200, 400, 401, 403, 404, 409, 411, 429, 502, 503),
+            List.of(200, 400, 401, 403, 404, 405, 409, 411, 429, 502, 503),
             true,
             StabilityTier.STABLE);
 
@@ -597,7 +606,7 @@ public final class UploadHttpServer implements AutoCloseable {
                 throw new HttpError(404, "unknown route " + exchange.getRequestURI().getPath());
             }
             if (!ARCHIVE_UPLOAD_ROUTE.allowsMethod(exchange.getRequestMethod())) {
-                throw new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
+                throw methodNotAllowed(exchange, ARCHIVE_UPLOAD_ROUTE.allowHeader());
             }
             archiveUpload(exchange, resolved);
         } catch (HttpError e) {
@@ -900,6 +909,16 @@ public final class UploadHttpServer implements AutoCloseable {
             super(message);
             this.status = status;
         }
+    }
+
+    /**
+     * Builds the 405 for a method the route does not declare. RFC 9110 section 15.5.6 requires
+     * the response to carry an {@code Allow} header listing the methods the route supports, so
+     * it is set on the exchange here, before the error is written.
+     */
+    private static HttpError methodNotAllowed(HttpExchange exchange, String allow) {
+        exchange.getResponseHeaders().set("Allow", allow);
+        return new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
     }
 
     private static long contentLength(HttpExchange exchange) {
