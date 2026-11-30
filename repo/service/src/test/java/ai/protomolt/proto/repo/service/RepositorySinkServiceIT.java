@@ -115,6 +115,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -752,6 +753,85 @@ class RepositorySinkServiceIT {
                                 .build());
         assertThat(provenanceAfterRestart.getCurrentEntryVersion()).isEqualTo(2L);
         assertThat(provenanceAfterRestart.getEntriesList()).hasSize(2);
+    }
+
+    @Test
+    void settlementRecordsCommittedProvenanceWhenRetryRenderedDifferentBytes() throws Exception {
+        JdbcRepositorySinkJobStore directStore =
+                new JdbcRepositorySinkJobStore(services.ledgerDataSource());
+        EntryAddress dest = entry("settle-provenance-retry");
+        DynamicMessage record = buildDomainRecord("rec-settle-prov-1", "Settle Provenance");
+        String opId = "op-settle-prov-1";
+        PublishRepositorySinkResponse published =
+                as(WRITER_TOKEN, RepositorySinkServiceGrpc.newBlockingStub(repoChannel))
+                        .publishRepositorySink(PublishRepositorySinkRequest.newBuilder()
+                                .setOperationId(opId)
+                                .setSource(processingSource(record, "run-settle-prov", "seed"))
+                                .setDestination(SinkDestination.newBuilder()
+                                        .setAddress(dest)
+                                        .setRendition(RenditionDescriptor.newBuilder()
+                                                .setName("state")
+                                                .setMediaType("application/x-protobuf")))
+                                .build());
+        RenditionProvenance committedProv = published.getJob().getProvenance();
+        assertThat(published.getJob().getState())
+                .isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED);
+
+        // Model the retry residual (#918): a retry rendered DIFFERENT bytes and its
+        // pre-commit fence recorded pending provenance for those bytes, the idempotent
+        // upload replayed attempt 1's commit, and the host died before settlement. The
+        // row is RUNNING with an expired lease and pending provenance whose output sha
+        // does not match the committed rendition. A peer poll must settle with the
+        // COMMITTED provenance, never the retry's never-committed pending bytes.
+        RepositorySinkJobStore.StoredJob stored = directStore.find(accountId, opId).orElseThrow();
+        RenditionProvenance pendingRetry = committedProv.toBuilder()
+                .setOutputSha256("f".repeat(64))
+                .setBytesRendered(committedProv.getBytesRendered() + 7)
+                .setBytesCommitted(0)
+                .setDestinationVersion(0)
+                .build();
+        RepositorySinkJob retryJob = stored.job().toBuilder()
+                .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_RUNNING)
+                .build();
+        // transitionOwned refuses terminal rows by design, so model the crashed retry's
+        // row directly (same approach as the lease-expiry rewrites elsewhere in this file).
+        try (var conn = services.ledgerDataSource().getConnection();
+                var ps = conn.prepareStatement("""
+                        UPDATE sink_jobs
+                           SET state = 'REPOSITORY_SINK_JOB_STATE_RUNNING',
+                               job_pb = ?,
+                               pending_provenance_pb = ?,
+                               lease_expires_at = ?
+                         WHERE account_id = ? AND operation_id = ?
+                        """)) {
+            ps.setBytes(1, retryJob.toByteArray());
+            ps.setBytes(2, pendingRetry.toByteArray());
+            ps.setTimestamp(3, java.sql.Timestamp.from(Instant.EPOCH));
+            ps.setString(4, accountId);
+            ps.setString(5, opId);
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+        RepositorySinkJobStore.StoredJob crashedRetry =
+                directStore.find(accountId, opId).orElseThrow();
+        assertThat(crashedRetry.job().getState())
+                .isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_RUNNING);
+        assertThat(crashedRetry.pendingProvenance().getOutputSha256()).isEqualTo("f".repeat(64));
+
+        RepositorySinkJob settled =
+                as(READER_TOKEN, RepositorySinkServiceGrpc.newBlockingStub(repoChannel))
+                        .getRepositorySinkJob(GetRepositorySinkJobRequest.newBuilder()
+                                .setAccountId(accountId)
+                                .setOperationId(opId)
+                                .build())
+                        .getJob();
+        assertThat(settled.getState())
+                .isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED);
+        assertThat(settled.getProvenance().getOutputSha256())
+                .isEqualTo(committedProv.getOutputSha256());
+        assertThat(settled.getProvenance().getBytesCommitted())
+                .isEqualTo(committedProv.getBytesCommitted());
+        assertThat(settled.getProvenance().getDestinationVersion())
+                .isEqualTo(committedProv.getDestinationVersion());
     }
 
     @Test

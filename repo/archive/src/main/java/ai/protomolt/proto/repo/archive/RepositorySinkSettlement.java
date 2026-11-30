@@ -268,21 +268,20 @@ final class RepositorySinkSettlement {
                 recorded.hasAccession() ? recorded.getAccession() : recorded.getUnchanged();
         long committedVersion = accession.getRevision();
         Timestamp committedAt = accession.getCommittedAt();
-        // A terminal snapshot may belong to a later failed render or have discarded its
-        // pending metadata on cancellation. Recover provenance from the committed revision.
-        RenditionProvenance baseProvenance = isTerminalState(stored.job().getState())
-                ? null : stored.pendingProvenance();
-        if (baseProvenance == null) {
-            baseProvenance = readProvenanceFromCommittedEntry(
-                            stored.job().getDestinationAddress(),
-                            stored.job().getDestinationRendition(),
-                            committedVersion)
-                    .orElseThrow(() -> ArchiveErrors.dataLoss(
-                            "Committed sink outcome for "
-                                    + stored.job().getOperationId()
-                                    + " has no recoverable rendition provenance",
-                            null));
-        }
+        // Always recover provenance from the committed revision. Pending provenance cannot
+        // be trusted here: a terminal snapshot may belong to a later failed render or have
+        // discarded its pending metadata on cancellation, and a crashed retry may have
+        // rendered different bytes whose idempotent upload replayed the earlier commit —
+        // its pending provenance then describes bytes that were never committed (#918).
+        RenditionProvenance baseProvenance = readProvenanceFromCommittedEntry(
+                        stored.job().getDestinationAddress(),
+                        stored.job().getDestinationRendition(),
+                        committedVersion)
+                .orElseThrow(() -> ArchiveErrors.dataLoss(
+                        "Committed sink outcome for "
+                                + stored.job().getOperationId()
+                                + " has no recoverable rendition provenance",
+                        null));
         long committedBytes = baseProvenance.getBytesRendered();
         RenditionProvenance settledProvenance = baseProvenance.toBuilder()
                 .setDestinationVersion(committedVersion)
