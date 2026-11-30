@@ -8,12 +8,7 @@ import io.grpc.StatusRuntimeException;
 import java.util.concurrent.Semaphore;
 import org.junit.jupiter.api.Test;
 
-/**
- * The per-target cap keys on the host a target names, not on how a service profile happens to
- * spell it: DNS names fold case (and a trailing root dot), and IP literals canonicalize, so
- * two spellings of one physical host share one permit pool. DNS aliases remain distinct —
- * unifying them would need resolution the worker deliberately does not do.
- */
+/** Verifies which target spellings share a permit pool and which keep independent limits. */
 class TargetPermitsTest {
 
     @Test

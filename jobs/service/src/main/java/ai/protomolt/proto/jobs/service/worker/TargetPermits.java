@@ -10,13 +10,12 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Bounds how many calls one worker has in flight to a single target. Every target gets the
- * same number of permits; a caller holds one for as long as its call needs the target.
+ * same number of permits. A caller holds one for as long as its call needs the target.
  *
- * <p>Targets are keyed by the host they name, normalized so two spellings of one host share
- * one pool: DNS names fold case and drop a trailing root dot, and IP literals canonicalize
- * ({@code 127.000.0.1} is {@code 127.0.0.1}; IPv6 spellings compress alike). DNS aliases are
- * deliberately not unified — that would need resolution, which the worker does not do before
- * the outbound policy check — so two names for one host remain two pools.
+ * <p>For host and port targets, equivalent IP literals share a pool at the same port.
+ * DNS names are case-insensitive and can include a trailing root dot. The worker does
+ * no DNS lookup when choosing a pool, so distinct aliases have separate pools.
+ * Resolver targets such as {@code dns:///Example.COM:0443} keep their exact spelling.
  */
 final class TargetPermits {
 

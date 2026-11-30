@@ -164,6 +164,10 @@ model, and an uncapped worker fleet will DDoS it. Each worker allows
   profile. Waiting for a permit counts against the step deadline; when the
   deadline passes first the call is not made and the run is retried.
 
+Workflow steps that supply a resolver target such as `dns:///Example.COM:0443`,
+`ipv4:127.0.0.1:443`, or `ipv6:[::1]:443` use the exact target string as the
+permit key. Changing the spelling of that string selects a separate pool.
+
 When a worker is closed while a pipeline call is in flight, the run is not
 failed: it keeps its claim and is recovered when the lease expires.
 
