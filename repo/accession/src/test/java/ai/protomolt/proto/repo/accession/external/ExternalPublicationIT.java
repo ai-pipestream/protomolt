@@ -1256,6 +1256,52 @@ class ExternalPublicationIT {
     }
 
     @Test
+    void aSaveBindingRetriedUnderTheSameOperationIdReplaysTheFirstRevision(
+            @TempDir Path tempDir) throws Exception {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            ExternalSystemBinding saved = h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-main",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay");
+            assertThat(saved.getBindingRevision()).isEqualTo(1L);
+
+            // The same call again, as after a lost reply: the same operation ID and the
+            // same spec must return revision 1 (and re-write its mirror), not compute a
+            // revision 2 whose different document the repository refuses for that operation.
+            ExternalSystemBinding replayed = h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-main",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay");
+            assertThat(replayed).isEqualTo(saved);
+            assertThat(h.bindingStore.mirrorRevision("tenant-alpha", "rust-search", 1L))
+                    .isEqualTo(saved);
+
+            // The same operation ID carrying a different spec is a different request.
+            assertThatThrownBy(() -> h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-other",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay"))
+                    .isInstanceOf(StatusRuntimeException.class);
+        }
+    }
+
+    @Test
     void aBindingRevisionCannotChangeTheRetentionPolicyItsLedgersWereWrittenUnder(
             @TempDir Path tempDir) throws Exception {
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();

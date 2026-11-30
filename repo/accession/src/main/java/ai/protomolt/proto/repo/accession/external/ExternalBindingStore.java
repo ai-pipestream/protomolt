@@ -348,7 +348,32 @@ public final class ExternalBindingStore {
         ExternalSystemBinding candidate = builder.build();
         validateBindingContract(candidate);
         configLane.gate(candidate);
-        persistBindingDocument(address, expected, candidate, spec.operationId());
+        try {
+            persistBindingDocument(address, expected, candidate, spec.operationId());
+        } catch (StatusRuntimeException persistFailure) {
+            // A retry of this same call after its reply was lost recomputes the next
+            // revision with a fresh created_at, so the repository refuses its different
+            // document under the operation ID the first attempt already recorded. When the
+            // binding the first attempt persisted is exactly this spec, that refusal is the
+            // lost reply: authorize as a write, rewrite the mirror (the first attempt may
+            // have failed there), and return the persisted revision.
+            if (persistFailure.getStatus().getCode() != Status.Code.ALREADY_EXISTS
+                    || existing.isEmpty()) {
+                throw persistFailure;
+            }
+            LoadedBinding current = loadOptionalCurrent(address).orElse(null);
+            if (current == null
+                    || !candidate.toBuilder()
+                            .setBindingRevision(current.binding().getBindingRevision())
+                            .setCreatedAt(current.binding().getCreatedAt())
+                            .build()
+                            .equals(current.binding())) {
+                throw persistFailure;
+            }
+            requireWriteBySavingUnchanged(address, current);
+            configLane.mirror(current.binding());
+            return current.binding();
+        }
         configLane.mirror(candidate);
         return candidate;
     }
