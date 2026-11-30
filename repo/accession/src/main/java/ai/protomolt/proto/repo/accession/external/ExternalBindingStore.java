@@ -21,12 +21,12 @@ import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.OwnershipContext;
 import ai.protomolt.proto.repo.v1.Principal;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
+import ai.protomolt.proto.repo.v2.Accession;
 import ai.protomolt.proto.repo.v2.DocumentPart;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import ai.protomolt.proto.repo.v2.DocumentSummary;
 import ai.protomolt.proto.repo.v2.DocumentTarget;
 import ai.protomolt.proto.repo.v2.ExpectedRevision;
-import ai.protomolt.proto.repo.v2.Accession;
 import ai.protomolt.proto.repo.v2.GetDocumentRequest;
 import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
@@ -354,13 +354,8 @@ public final class ExternalBindingStore {
         try {
             persistBindingDocument(address, expected, candidate, spec.operationId());
         } catch (StatusRuntimeException persistFailure) {
-            // A retry of this same call after its reply was lost recomputes the next
-            // revision with a fresh created_at, so the repository refuses its different
-            // document under the operation ID the first attempt already recorded. That
-            // refusal is the lost reply only when this operation itself committed this
-            // spec, which the recorded operation outcome — not the latest binding —
-            // proves: an intervening operation may have rotated the binding since, and
-            // agreeing with the latest revision says nothing about this operation (#1009).
+            // A retry computes a fresh timestamp and revision. The recorded outcome identifies
+            // the revision to compare even if another operation has since updated the binding.
             if (persistFailure.getStatus().getCode() != Status.Code.ALREADY_EXISTS
                     || existing.isEmpty()) {
                 throw persistFailure;
@@ -372,12 +367,9 @@ public final class ExternalBindingStore {
     }
 
     /**
-     * Settles a save the repository refused because its operation ID is already recorded:
-     * returns the exact revision that operation committed when it committed this spec to
-     * this binding, and rethrows the refusal otherwise. Write authorization is re-proven
-     * on every replay, and the config mirror is rewritten only when the committed
-     * revision is still current — an intervening revision owns the mirror now, and
-     * re-mirroring the older one would regress it.
+     * Returns the revision committed by this operation after verifying the requested binding
+     * and current write authority. Each revision has its own config document, so replay can
+     * repair an incomplete mirror even after a newer revision commits.
      */
     private ExternalSystemBinding replayCommittedSave(
             NodeAddress address,
@@ -420,9 +412,7 @@ public final class ExternalBindingStore {
             throw persistFailure;
         }
         requireWriteBySavingUnchanged(address, current);
-        if (current.binding().getBindingRevision() == committed.getBindingRevision()) {
-            configLane.mirror(committed);
-        }
+        configLane.mirror(committed);
         return committed;
     }
 

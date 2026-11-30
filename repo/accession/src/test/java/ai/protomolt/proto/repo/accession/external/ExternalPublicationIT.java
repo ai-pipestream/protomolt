@@ -112,6 +112,7 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.sql.DriverManager;
@@ -1304,19 +1305,30 @@ class ExternalPublicationIT {
     @Test
     void aReplayedOperationIdIsCheckedAgainstWhatThatOperationCommitted(
             @TempDir Path tempDir) throws Exception {
-        // #1009: operation X commits dataset A at revision 1; a different operation Y
-        // then rotates the binding to dataset B at revision 2. Presenting B under X
-        // must be refused (X never committed B), even though B is the latest binding;
-        // presenting A under X again must return revision 1, leaving revision 2 and
-        // its config mirror untouched.
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
         try (Harness h = Harness.boot(tempDir, provider)) {
-            ExternalSystemBinding revA = h.saveActiveBinding(
-                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
-                    "corpus-main", "ns-alpha",
-                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
-                    "op-bind-x");
+            String mirrorA = ExternalPublicationCoordinates.configRevisionDocumentName(
+                    "tenant-alpha", "rust-search", 1L);
+            String mirrorB = ExternalPublicationCoordinates.configRevisionDocumentName(
+                    "tenant-alpha", "rust-search", 2L);
+            // Hold the registry branch lock so the first save commits its binding but cannot mirror it.
+            Path gitDir = tempDir.resolve("git-config-lane/.git");
+            String head = Files.readString(gitDir.resolve("HEAD")).strip();
+            assertThat(head).startsWith("ref: refs/heads/");
+            Path lock = Files.createFile(gitDir.resolve(head.substring("ref: ".length()) + ".lock"));
+            try {
+                assertGrpcCode(() -> h.saveActiveBinding(
+                        "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                        "corpus-main", "ns-alpha",
+                        ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                        "op-bind-x"), Status.Code.UNAVAILABLE);
+            } finally {
+                Files.delete(lock);
+            }
+            ExternalSystemBinding revA = h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")
+                    .orElseThrow();
             assertThat(revA.getBindingRevision()).isEqualTo(1L);
+            assertThat(h.gitRegistry.config(mirrorA)).isEmpty();
 
             ExternalSystemBinding revB = h.saveActiveBinding(
                     "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
@@ -1324,6 +1336,7 @@ class ExternalPublicationIT {
                     ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
                     "op-bind-y");
             assertThat(revB.getBindingRevision()).isEqualTo(2L);
+            String secondEnvelope = h.gitRegistry.config(mirrorB).orElseThrow();
 
             // B under X: X belongs to A, so this is a different intent for that operation.
             assertThatThrownBy(() -> h.saveActiveBinding(
@@ -1335,7 +1348,7 @@ class ExternalPublicationIT {
                             assertThat(ex.getStatus().getCode())
                                     .isEqualTo(Status.Code.ALREADY_EXISTS));
 
-            // The exact original X/A replay returns what X committed: revision 1.
+            assertThat(h.gitRegistry.config(mirrorA)).isEmpty();
             ExternalSystemBinding replayedA = h.saveActiveBinding(
                     "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
                     "corpus-main", "ns-alpha",
@@ -1343,11 +1356,10 @@ class ExternalPublicationIT {
                     "op-bind-x");
             assertThat(replayedA).isEqualTo(revA);
 
-            // Neither replay moved the binding or its mirror off revision 2.
-            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search"))
-                    .contains(revB);
-            assertThat(h.bindingStore.mirrorRevision("tenant-alpha", "rust-search", 2L))
-                    .isEqualTo(revB);
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(revB);
+            assertThat(h.gitRegistry.config(mirrorA))
+                    .contains(ExternalBindingConfigLane.toConfigEnvelopeJson(revA));
+            assertThat(h.gitRegistry.config(mirrorB)).contains(secondEnvelope);
         }
     }
 
