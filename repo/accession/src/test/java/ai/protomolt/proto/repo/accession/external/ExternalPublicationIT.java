@@ -433,6 +433,40 @@ class ExternalPublicationIT {
     }
 
     @Test
+    void servingRefreshRefusesAnObservationForASupersededLink(@TempDir Path tempDir) throws Exception {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            h.saveActiveBinding("tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-main", "ns-alpha", ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind");
+            NodeAddress source = sourceAddress("tenant-alpha", "refresh-race");
+            h.saveSourceDocument("save-r1", source, 0L, "First", "alice");
+            h.coordinator.publish(new ExternalPublicationCoordinator.PublishRequest(
+                    "publish-r1", source, 1L, "rust-search", 1L, "ext-doc", null, null));
+            h.saveSourceDocument("save-r2", source, 1L, "Second", "alice");
+            AtomicReference<ExternalLink> replacement = new AtomicReference<>();
+            provider.nextStatusBehavior = query -> {
+                // Commit the replacement while the refresh is waiting for its provider receipt.
+                replacement.set(h.coordinator.publish(new ExternalPublicationCoordinator.PublishRequest(
+                        "publish-r2", source, 2L, "rust-search", 1L, "ext-doc", null, null))
+                        .currentLink().orElseThrow());
+                return new ExternalProviderGateway.ProviderStatusResult.Receipt(
+                        provider.recordedByOperation.get(query.operationId()));
+            };
+
+            assertThatThrownBy(() -> h.coordinator.reconcileOperation(source, "rust-search", "publish-r1", true))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                        assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+                        assertThat(failure.getStatus().getDescription())
+                                .contains("Serving observation not recorded", "publish-r1");
+                    });
+            assertThat(replacement.get().getConfirmedByOperationId()).isEqualTo("publish-r2");
+            assertThat(h.coordinator.getLedgerView(source, "rust-search").orElseThrow().currentLink())
+                    .contains(replacement.get());
+        }
+    }
+
+    @Test
     void rejectedPublicationRecordsFailedOutcomeWithoutActiveExternalLink(
             @TempDir Path tempDir) throws Exception {
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();

@@ -171,7 +171,10 @@ never reports a failed refresh as a replay. An unreachable status endpoint
 call with `UNAVAILABLE`; any other provider status, such as `PERMISSION_DENIED`, is
 returned with its own code; a provider with no record of the confirmed operation or a
 receipt that fails verification fails the call with `FAILED_PRECONDITION`. In each
-case the ledger keeps the last observed visibility.
+case the ledger keeps the last observed visibility. A refresh also returns
+`FAILED_PRECONDITION` if the current link changes during the provider query or
+lacks a managed-search identity when the ledger update runs. The stale observation
+is discarded.
 
 ## Operation identity, attempt lifecycle, and provider verification
 
