@@ -196,6 +196,11 @@ class ParquetRendererProviderTest {
               optional string kept = 2;
               optional string email = 3 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
             }
+
+            message Proto2RequiredClassed {
+              required string ssn = 1 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+              optional string name = 2;
+            }
             """;
 
     private static FileDescriptor closedTestFile;
@@ -542,6 +547,27 @@ class ParquetRendererProviderTest {
             assertThat(row.getString("kept", 0)).isEqualTo("kept-value");
             assertThat(row.getString("email", 0)).isEqualTo("***");
         }
+    }
+
+    @Test
+    void removeOnASelectedClassedRequiredProto2ColumnIsRefusedNamingTheField() {
+        // #1018: the column is selected AND classed AND proto2-required, so REMOVE
+        // cannot clear it without producing an incomplete message. The export refuses
+        // with the field named instead of an UninitializedMessageException.
+        Descriptor doc = proto2TestFile.findMessageTypeByName("Proto2RequiredClassed");
+        DynamicMessage msg = DynamicMessage.newBuilder(doc)
+                .setField(doc.findFieldByName("ssn"), "123-45-6789")
+                .setField(doc.findFieldByName("name"), "pat")
+                .build();
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("ssn")
+                .addColumns("name")
+                .addMaskedSensitivityClasses("pii")
+                .setMaskStrategy(ParquetMaskStrategy.PARQUET_MASK_STRATEGY_REMOVE)
+                .build();
+        assertThatThrownBy(() -> renderToBytes(new ParquetRendererProvider(), msg, options))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ssn");
     }
 
     @ParameterizedTest

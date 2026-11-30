@@ -2,6 +2,9 @@ package ai.protomolt.proto.meta;
 
 import ai.protomolt.proto.meta.testdata.AnnotatedDoc;
 import ai.protomolt.proto.meta.testdata.MaskerDoc;
+import ai.protomolt.proto.meta.testdata.RequiredDoc;
+import ai.protomolt.proto.meta.testdata.RequiredNested;
+import ai.protomolt.proto.meta.testdata.RequiredNestedHolder;
 import ai.protomolt.proto.meta.testdata.SecretNote;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
@@ -378,5 +381,63 @@ class SensitivityMaskerTest {
         DynamicMessage maskedInner = DynamicMessage.parseFrom(innerDesc, maskedAny.getValue());
         assertThat(maskedInner.getField(innerDesc.findFieldByName("secret"))).isEqualTo("***");
         assertThat(maskedInner.getField(innerDesc.findFieldByName("public_label"))).isEqualTo("visible");
+    }
+
+    // #1018: masking preserves initialization. A strategy that would clear a proto2
+    // required field cannot produce a valid message, so it fails with a typed error
+    // naming the field instead of an UninitializedMessageException from build().
+
+    @Test
+    void removeOnAClassedTopLevelRequiredFieldIsRefusedNamingTheField() {
+        RequiredDoc doc = RequiredDoc.newBuilder().setEmail("pat@example.com").build();
+        assertThatThrownBy(() -> SensitivityMasker.mask(
+                doc, Set.of("pii"), SensitivityMasker.Strategy.REMOVE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("email");
+    }
+
+    @Test
+    void redactOnAClassedTopLevelRequiredStringStillMasks() {
+        RequiredDoc doc = RequiredDoc.newBuilder().setEmail("pat@example.com").build();
+        RequiredDoc masked = (RequiredDoc) SensitivityMasker.mask(
+                doc, Set.of("pii"), SensitivityMasker.Strategy.REDACT).message();
+        assertThat(masked.getEmail()).isEqualTo("***");
+        assertThat(masked.isInitialized()).isTrue();
+    }
+
+    @Test
+    void removeOnAClassedNestedRequiredFieldIsRefusedNamingTheField() {
+        RequiredNestedHolder holder = RequiredNestedHolder.newBuilder()
+                .setNested(RequiredNested.newBuilder().setSecret("s").setPin(7L).build())
+                .build();
+        assertThatThrownBy(() -> SensitivityMasker.mask(
+                holder, Set.of("pii"), SensitivityMasker.Strategy.REMOVE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nested.secret");
+    }
+
+    @Test
+    void redactOnAClassedRequiredNonTransformableFieldIsRefusedNamingTheField() {
+        // pin is a required int64: REDACT cannot transform it and would have to clear
+        // it, which no strategy may do to a required field.
+        RequiredNestedHolder holder = RequiredNestedHolder.newBuilder()
+                .setNested(RequiredNested.newBuilder().setSecret("s").setPin(7L).build())
+                .build();
+        assertThatThrownBy(() -> SensitivityMasker.mask(
+                holder, Set.of("pii"), SensitivityMasker.Strategy.REDACT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nested.pin");
+    }
+
+    @Test
+    void removeOnAClassedRequiredFieldInsideAnyIsRefusedNamingTheField() {
+        RequiredNestedHolder holder = RequiredNestedHolder.newBuilder()
+                .setEnvelope(Any.pack(RequiredDoc.newBuilder()
+                        .setEmail("pat@example.com").build()))
+                .build();
+        assertThatThrownBy(() -> SensitivityMasker.mask(
+                holder, Set.of("pii"), SensitivityMasker.Strategy.REMOVE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("email");
     }
 }
