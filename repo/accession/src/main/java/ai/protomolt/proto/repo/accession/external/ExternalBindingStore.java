@@ -26,8 +26,11 @@ import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import ai.protomolt.proto.repo.v2.DocumentSummary;
 import ai.protomolt.proto.repo.v2.DocumentTarget;
 import ai.protomolt.proto.repo.v2.ExpectedRevision;
+import ai.protomolt.proto.repo.v2.Accession;
 import ai.protomolt.proto.repo.v2.GetDocumentRequest;
 import ai.protomolt.proto.repo.v2.GetDocumentResponse;
+import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
+import ai.protomolt.proto.repo.v2.GetOperationOutcomeResponse;
 import ai.protomolt.proto.repo.v2.IntakeOrigin;
 import ai.protomolt.proto.repo.v2.ListDocumentsRequest;
 import ai.protomolt.proto.repo.v2.ListDocumentsResponse;
@@ -353,29 +356,74 @@ public final class ExternalBindingStore {
         } catch (StatusRuntimeException persistFailure) {
             // A retry of this same call after its reply was lost recomputes the next
             // revision with a fresh created_at, so the repository refuses its different
-            // document under the operation ID the first attempt already recorded. When the
-            // binding the first attempt persisted is exactly this spec, that refusal is the
-            // lost reply: authorize as a write, rewrite the mirror (the first attempt may
-            // have failed there), and return the persisted revision.
+            // document under the operation ID the first attempt already recorded. That
+            // refusal is the lost reply only when this operation itself committed this
+            // spec, which the recorded operation outcome — not the latest binding —
+            // proves: an intervening operation may have rotated the binding since, and
+            // agreeing with the latest revision says nothing about this operation (#1009).
             if (persistFailure.getStatus().getCode() != Status.Code.ALREADY_EXISTS
                     || existing.isEmpty()) {
                 throw persistFailure;
             }
-            LoadedBinding current = loadOptionalCurrent(address).orElse(null);
-            if (current == null
-                    || !candidate.toBuilder()
-                            .setBindingRevision(current.binding().getBindingRevision())
-                            .setCreatedAt(current.binding().getCreatedAt())
-                            .build()
-                            .equals(current.binding())) {
-                throw persistFailure;
-            }
-            requireWriteBySavingUnchanged(address, current);
-            configLane.mirror(current.binding());
-            return current.binding();
+            return replayCommittedSave(address, candidate, spec, persistFailure);
         }
         configLane.mirror(candidate);
         return candidate;
+    }
+
+    /**
+     * Settles a save the repository refused because its operation ID is already recorded:
+     * returns the exact revision that operation committed when it committed this spec to
+     * this binding, and rethrows the refusal otherwise. Write authorization is re-proven
+     * on every replay, and the config mirror is rewritten only when the committed
+     * revision is still current — an intervening revision owns the mirror now, and
+     * re-mirroring the older one would regress it.
+     */
+    private ExternalSystemBinding replayCommittedSave(
+            NodeAddress address,
+            ExternalSystemBinding candidate,
+            BindingSpec spec,
+            StatusRuntimeException persistFailure) {
+        GetOperationOutcomeResponse outcome = documents.getOperationOutcome(
+                GetOperationOutcomeRequest.newBuilder()
+                        .setAccountId(spec.accountId())
+                        .setOperationId(spec.operationId())
+                        .build());
+        if (!outcome.hasCommitted() || outcome.getCommitted().hasRejection()) {
+            throw persistFailure;
+        }
+        Accession accession = outcome.getCommitted().hasAccession()
+                ? outcome.getCommitted().getAccession()
+                : outcome.getCommitted().getUnchanged();
+        if (!accession.getAddress().equals(address)) {
+            throw persistFailure;
+        }
+        // Binding revision N is stored at repository revision N (see
+        // requireWriteBySavingUnchanged), so the accession names the exact revision
+        // this operation wrote.
+        ExternalSystemBinding committed = getBindingRevision(
+                        spec.accountId(), spec.bindingId(), accession.getRevision())
+                .orElseThrow(() -> Status.DATA_LOSS
+                        .withDescription("Operation '" + spec.operationId()
+                                + "' committed binding '" + spec.bindingId() + "' revision "
+                                + accession.getRevision() + ", which cannot be loaded")
+                        .asRuntimeException());
+        if (!candidate.toBuilder()
+                        .setBindingRevision(committed.getBindingRevision())
+                        .setCreatedAt(committed.getCreatedAt())
+                        .build()
+                        .equals(committed)) {
+            throw persistFailure;
+        }
+        LoadedBinding current = loadOptionalCurrent(address).orElse(null);
+        if (current == null) {
+            throw persistFailure;
+        }
+        requireWriteBySavingUnchanged(address, current);
+        if (current.binding().getBindingRevision() == committed.getBindingRevision()) {
+            configLane.mirror(committed);
+        }
+        return committed;
     }
 
     /**

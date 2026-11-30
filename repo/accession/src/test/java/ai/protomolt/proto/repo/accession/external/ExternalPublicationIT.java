@@ -1302,6 +1302,56 @@ class ExternalPublicationIT {
     }
 
     @Test
+    void aReplayedOperationIdIsCheckedAgainstWhatThatOperationCommitted(
+            @TempDir Path tempDir) throws Exception {
+        // #1009: operation X commits dataset A at revision 1; a different operation Y
+        // then rotates the binding to dataset B at revision 2. Presenting B under X
+        // must be refused (X never committed B), even though B is the latest binding;
+        // presenting A under X again must return revision 1, leaving revision 2 and
+        // its config mirror untouched.
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            ExternalSystemBinding revA = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-x");
+            assertThat(revA.getBindingRevision()).isEqualTo(1L);
+
+            ExternalSystemBinding revB = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-other", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-y");
+            assertThat(revB.getBindingRevision()).isEqualTo(2L);
+
+            // B under X: X belongs to A, so this is a different intent for that operation.
+            assertThatThrownBy(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-other", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-x"))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, ex ->
+                            assertThat(ex.getStatus().getCode())
+                                    .isEqualTo(Status.Code.ALREADY_EXISTS));
+
+            // The exact original X/A replay returns what X committed: revision 1.
+            ExternalSystemBinding replayedA = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-x");
+            assertThat(replayedA).isEqualTo(revA);
+
+            // Neither replay moved the binding or its mirror off revision 2.
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search"))
+                    .contains(revB);
+            assertThat(h.bindingStore.mirrorRevision("tenant-alpha", "rust-search", 2L))
+                    .isEqualTo(revB);
+        }
+    }
+
+    @Test
     void aBindingRevisionCannotChangeTheRetentionPolicyItsLedgersWereWrittenUnder(
             @TempDir Path tempDir) throws Exception {
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
