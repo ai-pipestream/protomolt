@@ -818,7 +818,7 @@ class ScopeServerInterceptorTest {
                     Metadata headers,
                     io.grpc.ServerCallHandler<ReqT, RespT> next) {
                 observedCall.set(call);
-                observedDeframer.set(ScopeServerInterceptor.rawDeframerOf(call));
+                observedDeframer.set(GrpcReflection.rawDeframerOf(call));
                 return next.startCall(call, headers);
             }
         });
@@ -838,7 +838,7 @@ class ScopeServerInterceptorTest {
             assertThat(observedDeframer.get())
                     .as("rawDeframerOf(call) must resolve the live MessageDeframer on the pinned grpc-core version")
                     .isNotNull();
-            assertThat(ScopeServerInterceptor.hasDeframerListenerHook(observedCall.get()))
+            assertThat(GrpcReflection.hasDeframerListenerHook(observedCall.get()))
                     .as("DeframerListenerHandler proxy must attach to MessageDeframer.listener on compressed calls")
                     .isTrue();
         } finally {
@@ -890,7 +890,7 @@ class ScopeServerInterceptorTest {
         NettyServerBuilder builder = NettyServerBuilder.forPort(0)
                 .decompressorRegistry(customRegistry)
                 .addService(countingHealthService(parses));
-        assertThat(ScopeServerInterceptor.decompressorRegistryOf(builder))
+        assertThat(GrpcReflection.decompressorRegistryOf(builder))
                 .as("decompressorRegistryOf(builder) must read the custom DecompressorRegistry set on builder")
                 .isSameAs(customRegistry);
         io.grpc.ServerBuilder<?> configured = builder;
@@ -900,7 +900,7 @@ class ScopeServerInterceptorTest {
             assertThatThrownBy(() -> scopes.configure(opaque))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("configure(ServerBuilder, DecompressorRegistry)");
-            assertThat(ScopeServerInterceptor.decompressorRegistryOf(builder)).isSameAs(customRegistry);
+            assertThat(GrpcReflection.decompressorRegistryOf(builder)).isSameAs(customRegistry);
             scopes.configure(configured, customRegistry);
         } else {
             scopes.configure(configured);
