@@ -383,10 +383,6 @@ class SensitivityMaskerTest {
         assertThat(maskedInner.getField(innerDesc.findFieldByName("public_label"))).isEqualTo("visible");
     }
 
-    // #1018: masking preserves initialization. A strategy that would clear a proto2
-    // required field cannot produce a valid message, so it fails with a typed error
-    // naming the field instead of an UninitializedMessageException from build().
-
     @Test
     void removeOnAClassedTopLevelRequiredFieldIsRefusedNamingTheField() {
         RequiredDoc doc = RequiredDoc.newBuilder().setEmail("pat@example.com").build();
@@ -438,6 +434,6 @@ class SensitivityMaskerTest {
         assertThatThrownBy(() -> SensitivityMasker.mask(
                 holder, Set.of("pii"), SensitivityMasker.Strategy.REMOVE))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("email");
+                .hasMessageContaining("envelope.email");
     }
 }

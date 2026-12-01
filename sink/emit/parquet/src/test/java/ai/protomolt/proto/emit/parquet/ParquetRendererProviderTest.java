@@ -550,10 +550,7 @@ class ParquetRendererProviderTest {
     }
 
     @Test
-    void removeOnASelectedClassedRequiredProto2ColumnIsRefusedNamingTheField() {
-        // #1018: the column is selected AND classed AND proto2-required, so REMOVE
-        // cannot clear it without producing an incomplete message. The export refuses
-        // with the field named instead of an UninitializedMessageException.
+    void removeOnASelectedClassedRequiredProto2ColumnIsRefusedNamingTheField() throws Exception {
         Descriptor doc = proto2TestFile.findMessageTypeByName("Proto2RequiredClassed");
         DynamicMessage msg = DynamicMessage.newBuilder(doc)
                 .setField(doc.findFieldByName("ssn"), "123-45-6789")
@@ -565,9 +562,10 @@ class ParquetRendererProviderTest {
                 .addMaskedSensitivityClasses("pii")
                 .setMaskStrategy(ParquetMaskStrategy.PARQUET_MASK_STRATEGY_REMOVE)
                 .build();
-        assertThatThrownBy(() -> renderToBytes(new ParquetRendererProvider(), msg, options))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("ssn");
+        RendererRegistry registry = RendererRegistry.load(ParquetRendererProvider.class.getClassLoader(),
+                Set.of(ParquetRendererProvider.PROVIDER_ID));
+        assertRenderFailure(RenderFailure.Kind.INVALID, "ssn", () -> registry.render(
+                ParquetRendererProvider.PROVIDER_ID, msg, options, (cap, input, config) -> {}, () -> false));
     }
 
     @ParameterizedTest

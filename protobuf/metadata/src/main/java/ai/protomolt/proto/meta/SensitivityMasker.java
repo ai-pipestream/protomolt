@@ -39,7 +39,7 @@ import java.util.Set;
  *
  * <p>Masking preserves initialization: the result is built with {@code build()}, so masking
  * never produces a message protobuf itself would call incomplete. A strategy that would
- * <em>clear</em> a field — {@code REMOVE} on anything, or {@code REDACT}/{@code ENCRYPT} on a
+ * <em>clear</em> a field — {@code REMOVE} on anything, or {@code REDACT}, {@code ENCRYPT}, or {@code DECRYPT} on a
  * type that cannot hold the replacement — therefore refuses a proto2 {@code required} field
  * with an {@link IllegalArgumentException} naming the field path, at any nesting depth
  * including inside a resolved {@code Any}. Callers who need a classed required value gone
