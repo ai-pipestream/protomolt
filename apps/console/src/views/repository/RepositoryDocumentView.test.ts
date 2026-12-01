@@ -528,8 +528,8 @@ describe('RepositoryDocumentView', () => {
 })
 
 /** Deferred clients ignore abort so the view must also reject stale responses. */
-async function mountSaveAsLookup() {
-  const clients = routerClients(repository(seenCalls()))
+async function mountSaveAsLookup(seen = seenCalls()) {
+  const clients = routerClients(repository(seen))
   const getManifest = clients.documents.getManifest
   vi.spyOn(clients.documents, 'getManifest').mockImplementation(async (...args) => {
     const response = await getManifest(...args)
@@ -654,6 +654,36 @@ describe('Save-as destination lookup races', () => {
       expect(dialog.props('sourceLabel')).toBe('')
       expect(dialog.props('occurrenceOptions')).toEqual([])
       expect(dialog.props('defaultExpectedDestinationVersion')).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it('resets the expected version and occurrence options on load without another lookup', async () => {
+    const seen = seenCalls()
+    seen.typedAny = true
+    const { wrapper, router, pending, location } = await mountSaveAsLookup(seen)
+    try {
+      // Open Save-as from the decoded part so occurrence options are populated, and let
+      // the destination lookup land an expected version.
+      await wrapper.get('[data-testid="read-part-0"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="save-as-open-part"]').trigger('click')
+      pending[0].resolve(currentEntryVersion(5n))
+      await settle()
+      const dialog = wrapper.getComponent(SaveAsRenditionDialog)
+      expect(dialog.props('open')).toBe(true)
+      expect(dialog.props('defaultExpectedDestinationVersion')).toBe(5n)
+      expect(dialog.props('occurrenceOptions')).not.toEqual([])
+
+      // Close the dialog and move route without starting another lookup: only load()
+      // can clear the two inputs now. Deleting either load() reset fails this test.
+      dialog.vm.$emit('close')
+      await settle()
+      expect(dialog.props('defaultExpectedDestinationVersion')).toBe(5n)
+      await router.push({ ...location, query: { ...location.query, doc: 'doc-2' } })
+      await settle()
+      expect(dialog.props('open')).toBe(false)
+      expect(dialog.props('defaultExpectedDestinationVersion')).toBeNull()
+      expect(dialog.props('occurrenceOptions')).toEqual([])
     } finally { wrapper.unmount() }
   })
 
