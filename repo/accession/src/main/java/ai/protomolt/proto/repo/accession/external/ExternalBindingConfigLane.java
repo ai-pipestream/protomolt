@@ -12,6 +12,10 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.util.JsonFormat;
 import io.grpc.Status;
 import java.util.List;
@@ -164,15 +168,20 @@ final class ExternalBindingConfigLane {
      * The config lane stores JSON documents, so the mirror is written as one. This is output
      * only: the canonical binding is the protobuf document, and nothing reads the mirror back.
      */
-    private static String toConfigEnvelopeJson(ExternalSystemBinding binding) {
+    static String toConfigEnvelopeJson(ExternalSystemBinding binding) {
         try {
             String configJson = JsonFormat.printer()
                     .omittingInsignificantWhitespace()
                     .print(binding);
-            return "{\"" + ConfigSupport.MESSAGE_TYPE + "\":\""
-                    + ExternalSystemBinding.getDescriptor().getFullName()
-                    + "\",\"" + ConfigSupport.CONFIG + "\":" + configJson + "}";
-        } catch (InvalidProtocolBufferException impossible) {
+            ObjectMapper json = new ObjectMapper();
+            JsonNode config = json.readTree(configJson);
+            ObjectNode envelope = json.createObjectNode();
+            envelope.put(
+                    ConfigSupport.MESSAGE_TYPE,
+                    ExternalSystemBinding.getDescriptor().getFullName());
+            envelope.set(ConfigSupport.CONFIG, config);
+            return json.writeValueAsString(envelope);
+        } catch (InvalidProtocolBufferException | JsonProcessingException impossible) {
             throw new IllegalStateException("Failed to serialize ExternalSystemBinding", impossible);
         }
     }

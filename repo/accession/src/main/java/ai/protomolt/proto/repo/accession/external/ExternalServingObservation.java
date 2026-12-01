@@ -14,6 +14,7 @@ import ai.protomolt.proto.repo.v1.NodeAddress;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Refreshes the advisory serving-layer visibility of a confirmed link from the provider's
@@ -89,6 +90,7 @@ final class ExternalServingObservation {
                     .asRuntimeException();
         }
 
+        AtomicBoolean applied = new AtomicBoolean();
         ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
                 ledgerAddr,
                 ledger.getSourceAddress(),
@@ -96,6 +98,7 @@ final class ExternalServingObservation {
                 security,
                 "ext-serving-obs:" + op.getOperationId() + ":" + UUID.randomUUID(),
                 current -> {
+                    applied.set(false);
                     if (!current.hasCurrentLink()
                             || !current.getCurrentLink()
                                     .getConfirmedByOperationId()
@@ -112,8 +115,25 @@ final class ExternalServingObservation {
                                     current.getCurrentLink().getManagedSearch(),
                                     receipt.evidence()))
                             .build();
+                    applied.set(true);
                     return current.toBuilder().setCurrentLink(updatedLink).build();
                 });
+        if (!applied.get()) {
+            // The verified observation had nowhere to land: say so instead of answering
+            // with the unchanged ledger as if the refresh had taken effect.
+            boolean movedOn = !updated.hasCurrentLink()
+                    || !updated.getCurrentLink()
+                            .getConfirmedByOperationId()
+                            .equals(op.getOperationId());
+            throw Status.FAILED_PRECONDITION
+                    .withDescription(movedOn
+                            ? "Serving observation not recorded: the current link is no longer "
+                                    + "the one operation '" + op.getOperationId() + "' confirmed"
+                            : "Serving observation not recorded: the current link carries no "
+                                    + "managed-search identity for operation '"
+                                    + op.getOperationId() + "'")
+                    .asRuntimeException();
+        }
         return new ExternalPublicationCoordinator.OperationResult(
                 findOperation(updated, op.getOperationId()).orElse(op),
                 optionalCurrentLink(updated),
