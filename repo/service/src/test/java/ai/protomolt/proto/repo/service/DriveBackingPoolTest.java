@@ -171,11 +171,11 @@ class DriveBackingPoolTest {
         };
         try (var pool = new DriveBackingPool(CONFIG, BlobStores.of(List.of(provider)), DEFAULTS)) {
             var backing = pool.resolve(redis("redis://host:6379", 300));
-            String prefix = DriveBackingPool.temporaryKeyPrefix("", 300);
+            String prefix = DriveNamespaces.temporaryKeyPrefix("", 300);
             assertThat(seen.getFirst()).containsEntry("ttl-seconds", "300").containsEntry("key-prefix", prefix);
             assertThat(backing.namespace("bucket", "documents")).isEqualTo("redis-expiring:300:replace:"
                     + encode(prefix) + ":" + encode("bucket") + ":" + encode("documents"));
-            assertThat(DriveBackingPool.temporaryNamespace(backing.namespace("bucket", "documents"))).isTrue();
+            assertThat(DriveNamespaces.temporaryNamespace(backing.namespace("bucket", "documents"))).isTrue();
             assertThat(pool.resolve(redis("redis://host:6379", 300))).isSameAs(backing);
             assertThat(pool.resolve(redis("redis://host:6379", 120))).isNotSameAs(backing);
             assertThat(opened).hasValue(2);
@@ -274,23 +274,23 @@ class DriveBackingPoolTest {
                     .isNotEqualTo(durable.namespace("bucket", "documents"))
                     .isNotEqualTo(longTtl.namespace("bucket", "documents"));
             assertThat(shortTtl.namespace("bucket", "documents"))
-                    .contains(encode(DriveBackingPool.temporaryKeyPrefix("p:", 60)));
+                    .contains(encode(DriveNamespaces.temporaryKeyPrefix("p:", 60)));
             assertThatThrownBy(() -> pool.resolve(redis("redis://host:6379", 0,
-                    DriveBackingPool.temporaryKeyPrefix("p:", 60))))
+                    DriveNamespaces.temporaryKeyPrefix("p:", 60))))
                     .hasMessageContaining("reserved temporary-drive prefix");
         }
     }
 
     @Test void temporaryKeyPrefixEncodesIdentityAndRejectsDurablePrefixCollision() {
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p:", 60))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p:", 60))
                 .isEqualTo("protomolt:temporary:v1:60:cDo");
-        assertThat(DriveBackingPool.temporaryKeyPrefix("", 60))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("", 60))
                 .isEqualTo("protomolt:temporary:v1:60:");
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p:ttl=60", 60))
-                .isNotEqualTo(DriveBackingPool.temporaryKeyPrefix("p", 60));
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p", 60))
-                .isNotEqualTo(DriveBackingPool.temporaryKeyPrefix("p", 120));
-        assertThatThrownBy(() -> DriveBackingPool.temporaryKeyPrefix("p", 0))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p:ttl=60", 60))
+                .isNotEqualTo(DriveNamespaces.temporaryKeyPrefix("p", 60));
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p", 60))
+                .isNotEqualTo(DriveNamespaces.temporaryKeyPrefix("p", 120));
+        assertThatThrownBy(() -> DriveNamespaces.temporaryKeyPrefix("p", 0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -425,7 +425,7 @@ class DriveBackingPoolTest {
                     .hasMessageContaining("must not contain credentials")
                     .hasMessageNotContaining("secret");
             assertThatThrownBy(() -> pool.resolve(s3WithCache("http://s3:9000", "us-east-1", true,
-                    baseCache.toBuilder().setKeyPrefix(DriveBackingPool.temporaryKeyPrefix("p", 60)).build())))
+                    baseCache.toBuilder().setKeyPrefix(DriveNamespaces.temporaryKeyPrefix("p", 60)).build())))
                     .hasMessageContaining("reserved temporary-drive prefix");
             assertThatThrownBy(() -> pool.resolve(s3WithCache("http://s3:9000", "us-east-1", true,
                     baseCache.toBuilder().setCredentialsRef("env:MISSING_CACHE").build())))

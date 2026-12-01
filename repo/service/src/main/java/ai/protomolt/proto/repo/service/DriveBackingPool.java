@@ -1,5 +1,13 @@
 package ai.protomolt.proto.repo.service;
 
+import static ai.protomolt.proto.repo.service.DriveNamespaces.DOCUMENTS_SUBPATH;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.TEMPORARY_PREFIX;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.PhysicalNamespace;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.formatNamespace;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.physicalNamespace;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.temporaryKeyPrefix;
+import static ai.protomolt.proto.repo.service.DriveNamespaces.temporaryNamespace;
+
 import ai.protomolt.proto.repo.blob.cache.CachingBlobStore;
 import ai.protomolt.proto.repo.blob.spi.BlobCapability;
 import ai.protomolt.proto.repo.blob.spi.BlobStore;
@@ -21,8 +29,6 @@ import ai.protomolt.proto.repo.v1.S3DriveConfig;
 import ai.protomolt.proto.repo.v2.StackRecord;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -60,7 +66,6 @@ final class DriveBackingPool implements AutoCloseable {
     private static final String HOST_DEFAULT_CREDENTIALS = "host:default";
     private static final String ENV_CREDENTIALS_PREFIX = "env:";
     private static final String PROFILE_CREDENTIALS_PREFIX = "profile:";
-    private static final String DOCUMENTS_SUBPATH = "documents";
     private static final int MAX_STORABLE_NAMESPACE_CHARS = 1024;
 
     private static final Set<String> S3_TUNING_OPTIONS = Set.of(
@@ -69,9 +74,6 @@ final class DriveBackingPool implements AutoCloseable {
             "connection-timeout-ms",
             "socket-timeout-ms",
             OPT_CONDITIONAL_WRITES);
-
-    private static final String TEMPORARY_PREFIX = "protomolt:temporary:v1:";
-    private static final String TEMPORARY_NAMESPACE = "redis-expiring:";
 
     record Backing(String provider, String endpoint, BlobStore store,
             NamespaceProvisioner namespaces, ObjectReclaimer reclaimer, String keyPrefix, String writePolicy,
@@ -108,8 +110,6 @@ final class DriveBackingPool implements AutoCloseable {
     }
 
     private record BackingKey(String provider, BackingIdentity identity) {}
-
-    private record PhysicalNamespace(String canonicalProvider, String endpoint, String namespace) {}
 
     private record CacheOpenSpec(
             String provider,
@@ -579,45 +579,6 @@ final class DriveBackingPool implements AutoCloseable {
         }
     }
 
-    private static PhysicalNamespace physicalNamespace(
-            DriveRecord drive,
-            String provider,
-            String endpoint,
-            String keyPrefix,
-            String writePolicy,
-            String region,
-            boolean pathStyle,
-            int ttlSeconds) {
-        if (blank(drive.bucket)) {
-            return null;
-        }
-        String prefix = RepositoryNamespaces.under(
-                drive.prefix == null ? "" : RepoV2Wiring.stripLeadingSlashes(drive.prefix),
-                DOCUMENTS_SUBPATH);
-        String canonicalProvider = PROVIDER_S3.equals(provider) ? PROVIDER_S3 : PROVIDER_REDIS;
-        String encodedNamespace = formatNamespace(
-                provider, region, pathStyle, ttlSeconds, writePolicy, keyPrefix, drive.bucket, prefix);
-        return new PhysicalNamespace(canonicalProvider, endpoint, encodedNamespace);
-    }
-
-    private static String formatNamespace(
-            String provider,
-            String region,
-            boolean pathStyle,
-            int ttlSeconds,
-            String writePolicy,
-            String keyPrefix,
-            String bucket,
-            String prefix) {
-        if (PROVIDER_S3.equals(provider)) {
-            return region.isEmpty()
-                    ? bucket + "/" + prefix
-                    : "s3:" + encode(region) + ":" + (pathStyle ? "path:" : "virtual:") + bucket + "/" + prefix;
-        }
-        String retention = ttlSeconds > 0 ? TEMPORARY_NAMESPACE + ttlSeconds + ":" : "redis:";
-        return retention + writePolicy + ":" + encode(keyPrefix) + ":" + encode(bucket) + ":" + encode(prefix);
-    }
-
     private static DriveProviderConfig normalizedProviderConfig(DriveProviderConfig stored) {
         if (stored != null
                 && stored.getConfigCase() == DriveProviderConfig.ConfigCase.CONFIG_NOT_SET
@@ -701,24 +662,6 @@ final class DriveBackingPool implements AutoCloseable {
                         .setEndpoint(backing.endpoint())
                         .setNamespace(backing.namespace(drive.bucket, prefix))
                         .build());
-    }
-
-    /** Encodes temporary identity under a prefix rejected for durable drive configurations. */
-    static String temporaryKeyPrefix(String configuredPrefix, int ttlSeconds) {
-        if (ttlSeconds <= 0) {
-            throw new IllegalArgumentException("Temporary drives need a positive TTL");
-        }
-        return TEMPORARY_PREFIX + ttlSeconds + ":" + encode(configuredPrefix);
-    }
-
-    static boolean temporaryNamespace(String namespace) {
-        return namespace.startsWith(TEMPORARY_NAMESPACE);
-    }
-
-    private static String encode(String value) {
-        return Base64.getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String text(String value) {
