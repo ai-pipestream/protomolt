@@ -1,0 +1,28 @@
+// Installed only for CI jobs with an anonymous Central + Plugin Portal mirror.
+// Keep candidate file repositories, snapshot repositories and publishing targets intact.
+def mirror = URI.create(System.getenv('PROTOMOLT_PUBLIC_MAVEN_URL'))
+def routePublic = { repositories ->
+    repositories.withType(MavenArtifactRepository).all { repo ->
+        if (repo.url?.host in ['repo.maven.apache.org', 'repo1.maven.org', 'plugins.gradle.org']) {
+            repo.url = mirror
+            repo.mavenContent { releasesOnly() }
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    def plugins = settings.pluginManagement.repositories
+    routePublic(plugins)
+    // A standalone build may rely on Gradle's implicit Plugin Portal.
+    plugins.maven {
+        name = 'publicPluginMirror'
+        url = mirror
+        mavenContent { releasesOnly() }
+    }
+    routePublic(settings.dependencyResolutionManagement.repositories)
+    routePublic(settings.buildscript.repositories)
+}
+gradle.beforeProject { project ->
+    routePublic(project.buildscript.repositories)
+    routePublic(project.repositories)
+}
