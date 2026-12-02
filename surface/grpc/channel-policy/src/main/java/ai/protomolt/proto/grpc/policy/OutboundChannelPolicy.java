@@ -4,6 +4,7 @@ import io.grpc.CallOptions;
 import io.grpc.ClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.MethodDescriptor;
+import io.grpc.NameResolverProvider;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,10 +23,12 @@ import java.util.function.Function;
  * <p>The policy validates the target without resolving or contacting the host, checks the
  * transport and deadline, and leases one bounded channel slot until the returned channel is shut
  * down. Its address rule refuses loopback, link-local, private, unique-local, multicast and
- * unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}); an IP
- * literal target is checked when it is validated. Credential, trust, and client-certificate
- * references are deliberately not accepted here: a host must resolve those references in its
- * own channel factory before it can open a channel.</p>
+ * unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}): an IP
+ * literal target is checked when it is validated, and every channel {@link #open} returns
+ * re-checks each address its name resolves to, on every resolution, before gRPC connects.
+ * Credential, trust, and client-certificate references are deliberately not accepted here: a
+ * host must resolve those references in its own channel factory before it can open a
+ * channel.</p>
  */
 public final class OutboundChannelPolicy {
 
@@ -39,6 +42,7 @@ public final class OutboundChannelPolicy {
     private final int maxOutboundMessageBytes;
     private final Semaphore channelSlots;
     private final OutboundAddressRule addressRule;
+    private final OutboundNameResolverProvider.Route route;
 
     /** The gRPC default inbound message limit, used for both directions unless configured. */
     public static final int DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -54,6 +58,7 @@ public final class OutboundChannelPolicy {
         maxOutboundMessageBytes = builder.maxOutboundMessageBytes;
         channelSlots = new Semaphore(builder.maxActiveChannels, true);
         addressRule = new OutboundAddressRule(builder.allowedCidrs);
+        route = new OutboundNameResolverProvider.Route(addressRule, builder.dnsResolver);
     }
 
     /**
@@ -117,8 +122,12 @@ public final class OutboundChannelPolicy {
     }
 
     /**
-     * Validates and opens a channel through the supplied host factory. The factory receives the
-     * canonical validated target, never the unparsed caller string.
+     * Validates and opens a channel through the supplied host factory. The factory never sees
+     * the unparsed caller string: it receives the validated target's host and port under the
+     * policy's {@code protomolt-outbound} resolver scheme, and builds its channel from that
+     * string with gRPC's default name resolver registry (as {@code ManagedChannelBuilder.forTarget}
+     * and {@code Grpc.newChannelBuilder} do). The channel then resolves through DNS and connects
+     * only to addresses the address rule admits, re-checked on every re-resolution.
      */
     public ManagedChannel open(String rawTarget, boolean tls,
                                Function<String, ManagedChannel> opener) {
@@ -131,7 +140,8 @@ public final class OutboundChannelPolicy {
                     "outbound channel concurrency limit is exhausted", true);
         }
         try {
-            ManagedChannel delegate = opener.apply(target.canonicalTarget());
+            ManagedChannel delegate = opener.apply(OutboundNameResolverProvider.channelTarget(
+                    route, target.canonicalTarget()));
             if (delegate == null) {
                 throw new IllegalStateException("channel opener returned null");
             }
@@ -160,6 +170,7 @@ public final class OutboundChannelPolicy {
         private int maxOutboundMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxActiveChannels = 64;
         private final Set<OutboundCidr> allowedCidrs = new LinkedHashSet<>();
+        private NameResolverProvider dnsResolver;
 
         public Builder allowedSchemes(Set<String> schemes) {
             allowedSchemes.clear();
@@ -267,6 +278,12 @@ public final class OutboundChannelPolicy {
             if (cidrs != null) {
                 cidrs.forEach(this::allowCidr);
             }
+            return this;
+        }
+
+        /** Tests substitute a fake DNS resolver; without one, the channel registry's is used. */
+        Builder dnsResolver(NameResolverProvider provider) {
+            dnsResolver = provider;
             return this;
         }
 

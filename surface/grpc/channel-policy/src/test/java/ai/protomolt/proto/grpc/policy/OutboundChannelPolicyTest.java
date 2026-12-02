@@ -108,7 +108,8 @@ class OutboundChannelPolicyTest {
             seen.set(target);
             return InProcessChannelBuilder.forName("policy-test").build();
         });
-        assertThat(seen).hasValue("dns:///localhost:9090");
+        // The opener gets the validated host and port under the policy resolver's scheme.
+        assertThat(seen.get()).startsWith("protomolt-outbound://").endsWith("/localhost:9090");
         assertThatThrownBy(() -> policy.open("localhost:9090", false,
                 target -> InProcessChannelBuilder.forName("policy-test-2").build()))
                 .isInstanceOf(OutboundChannelPolicyException.class)

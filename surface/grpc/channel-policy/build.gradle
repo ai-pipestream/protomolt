@@ -7,6 +7,7 @@ dependencies {
 
     testImplementation libs.grpc.inprocess
     testImplementation libs.grpc.stub
-    // A real transport, so message sizes are measured on serialized bytes.
-    testRuntimeOnly libs.grpc.netty.shaded
+    // A real transport, so message sizes are measured on serialized bytes and resolved
+    // addresses are checked on the channel's own connect path.
+    testImplementation libs.grpc.netty.shaded
 }
