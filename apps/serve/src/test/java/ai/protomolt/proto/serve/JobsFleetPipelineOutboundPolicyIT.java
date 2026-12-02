@@ -226,7 +226,8 @@ class JobsFleetPipelineOutboundPolicyIT {
                 "--jobs-user", jobsOptions.username(),
                 "--jobs-password", jobsOptions.password(),
                 "--service-workspace", workspaceDir.toString(),
-                "--profile-tls-config", tlsConfigFile.toString()
+                "--profile-tls-config", tlsConfigFile.toString(),
+                "--grpc-allowed-cidrs", LoopbackOutbound.CIDRS
         });
 
         try (ProtoMoltServe ignored = ProtoMoltServe.start(parsed);
@@ -253,6 +254,7 @@ class JobsFleetPipelineOutboundPolicyIT {
             throws Exception {
         OutboundChannelPolicy tlsRequiredPolicy = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .allowedPorts(Set.of(plainPort, tlsPort))
                 .allowPlaintext(false)
                 .allowTls(true)

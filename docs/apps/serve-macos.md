@@ -17,7 +17,7 @@ The server is a terminal program, not a windowed app, so run its launcher
 directly:
 
 ```shell
-/Applications/protomolt-serve.app/Contents/MacOS/protomolt-serve --demo
+/Applications/protomolt-serve.app/Contents/MacOS/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 `--demo` seeds a throwaway registry, schema, and workflow; the console answers
