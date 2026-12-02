@@ -241,14 +241,45 @@ class GrpcSourceTaskTest {
     }
 
     @Test
+    void restartBeforeOffsetCommitReplaysFromTheCommittedTokenWithStableKeys() throws Exception {
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        emitCount.set(2);
+        GrpcSourceTask first = startTask(props, null);
+        List<SourceRecord> emitted = first.poll();
+        assertThat(seqsOf(emitted)).containsExactly(0L, 1L);
+        assertThat(emitted.get(1).sourceOffset().get(GrpcSourceTask.OFFSET_TOKEN))
+                .isEqualTo("c1");
+        first.stop();
+        task = null;
+
+        // Only c0 committed before the worker stopped. The replay starts at c1, not after the
+        // last emitted c1, and the entity keys stay stable across the worker restart.
+        GrpcSourceTask restarted = startTask(props, Map.of(GrpcSourceTask.OFFSET_TOKEN, "c0"));
+        List<SourceRecord> replayed = restarted.poll();
+        assertThat(seqsOf(replayed)).containsExactly(1L, 2L);
+        assertThat(replayed).extracting(SourceRecord::key).containsExactly("1", "2");
+        assertThat(subscribes).hasSize(2);
+        DynamicMessage resume = subscribes.get(1);
+        assertThat(resume.getField(
+                resume.getDescriptorForType().findFieldByName("resume_token")))
+                .isEqualTo("c0");
+    }
+
+    @Test
     void transientFailureResubscribesFromTheLatestToken() throws Exception {
         endMode.set(EndMode.FAIL_UNAVAILABLE);
         emitCount.set(2);
-        GrpcSourceTask source = startTask(config(), null);
-        assertThat(seqsOf(source.poll())).containsExactly(0L, 1L);   // drained before the error
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        GrpcSourceTask source = startTask(props, null);
+        List<SourceRecord> emitted = source.poll();
+        assertThat(seqsOf(emitted)).containsExactly(0L, 1L);         // drained before the error
+        assertThat(emitted).extracting(SourceRecord::key).containsExactly("0", "1");
         assertThat(source.poll()).isEmpty();                          // failure seen, reconnect queued
         List<SourceRecord> resumed = source.poll();                   // fresh stream, resumed
         assertThat(seqsOf(resumed)).containsExactly(2L, 3L);
+        assertThat(resumed).extracting(SourceRecord::key).containsExactly("2", "3");
         assertThat(subscribes).hasSize(2);
         DynamicMessage second = subscribes.get(1);
         assertThat(second.getField(
