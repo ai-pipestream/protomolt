@@ -2,7 +2,12 @@
 
 A pipeline is the checked, streaming-aware execution form of a gRPC workflow.
 Its protobuf contract is
-[`pipeline.proto`](../../transform/pipeline/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto).
+[`pipeline.proto`](../../transform/pipeline/proto/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto),
+and the durable run state is
+[`pipeline_run.proto`](../../transform/pipeline/proto/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline_run.proto).
+Both live in the messages-only module `protomolt-pipeline-proto`
+(`transform/pipeline/proto`), so a contract can import them without taking the
+checker or the executor in `protomolt-pipeline`.
 
 Each step receives data through an explicit typed edge. The edge selects
 workflow input or prior step outputs, applies mapping and CEL rules, optionally

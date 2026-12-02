@@ -73,6 +73,7 @@ def supportedModules = [
         'protomolt-cel',
         'protomolt-projection',
         'protomolt-pipeline',
+        'protomolt-pipeline-proto',
         'protomolt-delegation',
         'protomolt-delegation-proto',
         'protomolt-delegation-contract',
