@@ -73,6 +73,21 @@ public final class ProtoMoltCatalog {
     }
 
     /**
+     * Complete catalog with no stores and an explicit outbound gRPC policy, for hosts such as the
+     * CLI and the local ACP agent that only choose the policy. Keeps the store types off those
+     * hosts' compile classpath.
+     *
+     * @param outboundPolicy the policy every outbound gRPC verb dials through; never null
+     */
+    public static ActionCatalog fullWithOutboundPolicy(ActionContext context,
+                                                       OutboundChannelPolicy outboundPolicy) {
+        if (outboundPolicy == null) {
+            throw new IllegalArgumentException("outboundPolicy is required");
+        }
+        return full(context, null, null, null, 0, null, null, outboundPolicy);
+    }
+
+    /**
      * @param gatherCacheRoot where {@code gather-git} keeps its per-repo clone caches; null
      *        for the library default under the process owner's home. Operator configuration —
      *        never taken from a request.

@@ -43,8 +43,8 @@ public final class ProtoMoltCli {
             System.exit(2);
             return;
         }
-        ActionCatalog catalog = ProtoMoltCatalog.full(
-                ActionContext.create(), null, null, null, 0, null, null, outbound);
+        ActionCatalog catalog = ProtoMoltCatalog.fullWithOutboundPolicy(
+                ActionContext.create(), outbound);
         int code = run(args, System.in, System.out, System.err, catalog);
         if (code != 0) {
             System.exit(code);

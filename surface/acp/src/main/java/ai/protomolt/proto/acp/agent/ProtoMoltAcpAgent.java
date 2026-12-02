@@ -53,8 +53,8 @@ public final class ProtoMoltAcpAgent {
         }
         OutboundChannelPolicy outbound = localPolicy(args,
                 System.getenv(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE));
-        buildAgent(System.in, System.out, ProtoMoltCatalog.full(
-                ActionContext.create(), null, null, null, 0, null, null, outbound)).run();
+        buildAgent(System.in, System.out, ProtoMoltCatalog.fullWithOutboundPolicy(
+                ActionContext.create(), outbound)).run();
     }
 
     /**
