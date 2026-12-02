@@ -215,6 +215,167 @@ class RetainedConceptProjectionTest {
         }
     }
 
+    @Test void retainedReaderFailsFastOnInvalidInputsInterruptsUnknownFieldsStatusAndPreservesLeaseErrors() throws Exception {
+        var fixture = fixture();
+        var corePart = fixture.parts.getFirst();
+        var coreEntry = fixture.manifest.getParts(0);
+
+        // Blank docId and null arguments must fail before touching the artifact reader.
+        var failOnRead = reader(hash -> { throw new AssertionError("must reject before artifact read"); });
+        assertThatThrownBy(() -> failOnRead.read(" ", corePart, coreEntry, fixture.validation, Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> failOnRead.read(null, corePart, coreEntry, fixture.validation, Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> failOnRead.read(ADDRESS.getDocId(), null, coreEntry, fixture.validation, Instant.EPOCH))
+                .isInstanceOf(NullPointerException.class);
+
+        // Unknown fields on PartData, PartManifestEntry, or RevisionValidation are refused.
+        var unknown = com.google.protobuf.UnknownFieldSet.newBuilder().addField(2000,
+                com.google.protobuf.UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build();
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(),
+                corePart.toBuilder().setUnknownFields(unknown).build(), coreEntry, fixture.validation, Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Unknown fields");
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(),
+                corePart, coreEntry.toBuilder().setUnknownFields(unknown).build(), fixture.validation, Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Unknown fields");
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(),
+                corePart, coreEntry, fixture.validation.toBuilder().setUnknownFields(unknown).build(), Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Unknown fields");
+
+        // Invalid validation status or typed-valid carrying opaque occurrences must fail fast.
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), corePart, coreEntry,
+                fixture.validation.toBuilder().setStatus(ValidationStatus.VALIDATION_STATUS_NOT_APPLICABLE).build(),
+                Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), corePart, coreEntry,
+                fixture.validation.toBuilder().setStatus(ValidationStatus.VALIDATION_STATUS_UNSPECIFIED).build(),
+                Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+        var typed = fixture.validation.getResolvedOccurrences(0);
+        var typedWithOpaque = fixture.validation.toBuilder()
+                .addOpaqueOccurrences(OpaqueOccurrence.newBuilder()
+                        .setOccurrence(OccurrenceLocator.newBuilder().setPart(CORE)
+                                .addSteps(RepositorySchemaOccurrenceStep.newBuilder()
+                                        .setFieldNumber(Document.STRUCTURED_DATA_FIELD_NUMBER)))
+                        .setTypeUrl(typed.getSchema().getTypeUrl()).setSha256(typed.getPayloadSha256())
+                        .setLength(typed.getPayloadLength())).build();
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), corePart, coreEntry, typedWithOpaque, Instant.EPOCH))
+                .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+
+        // Reader returning null must fail with an explicit contextual NPE.
+        assertThatThrownBy(() -> reader(hash -> null).read(ADDRESS.getDocId(), corePart, coreEntry,
+                fixture.validation, Instant.EPOCH))
+                .isInstanceOf(NullPointerException.class).hasMessageContaining("retained artifact reader");
+
+        // Thread interruption must be honored before reading artifacts.
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> failOnRead.read(ADDRESS.getDocId(), corePart, coreEntry,
+                    fixture.validation, Instant.EPOCH)).isInstanceOf(CancellationException.class);
+        } finally {
+            Thread.interrupted();
+        }
+
+        // Lease close failure must not swallow a primary DataLoss exception.
+        var missingArtifact = new HashMap<>(fixture.artifacts);
+        var lastKey = fixture.artifacts.keySet().iterator().next();
+        missingArtifact.remove(lastKey);
+        var leaseCloseFailure = new IllegalStateException("lease close failed");
+        var throwingLeaseReader = new DocumentRetainedConcepts(
+                hash -> Optional.ofNullable(missingArtifact.get(hash)), LIMITS,
+                bytes -> () -> { throw leaseCloseFailure; }, () -> {});
+        assertThatThrownBy(() -> throwingLeaseReader.read(ADDRESS.getDocId(), corePart, coreEntry,
+                fixture.validation, Instant.EPOCH))
+                .isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
+                .satisfies(failure -> {
+                    assertThat(failure.getSuppressed()).isNotEmpty();
+                    assertThat(failure.getSuppressed()).allSatisfy(suppressed -> assertThat(suppressed).isSameAs(leaseCloseFailure));
+                });
+    }
+
+    @Test void corruptPayloadAndInvalidConceptRefFailFastEvenWithMatchingManifestDigests() throws Exception {
+        var fixture = fixture();
+        // Corrupt protobuf wire bytes whose manifest entry size and SHA-256 match the corrupt bytes.
+        var corruptBytes = ByteString.copyFrom(new byte[]{(byte) 0xFF, (byte) 0xFF, 0x01});
+        var corruptData = PartData.newBuilder().setSelector(CORE).setData(corruptBytes).setLast(true).build();
+        var corruptEntry = fixture.manifest.getParts(0).toBuilder()
+                .setSizeBytes(corruptBytes.size())
+                .setSha256(MessageFingerprints.sha256Hex(corruptBytes.toByteArray()))
+                .build();
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), corruptData, corruptEntry,
+                fixture.validation, Instant.EPOCH))
+                .isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
+                .hasCauseInstanceOf(DocumentCandidateAdmission.ContentRefused.class);
+
+        // Invalid ConceptRef (blank concept_id) inside PARSED whose manifest digest matches.
+        var file = Descriptors.FileDescriptor.buildFrom(FileDescriptorProto.newBuilder().setName("tagged_bad.proto")
+                .setPackage("example").setSyntax("proto3")
+                .addDependency(ConceptsProto.getDescriptor().getName()).addDependency(ValidateProto.getDescriptor().getName())
+                .addMessageType(DescriptorProto.newBuilder().setName("Tagged").addField(FieldDescriptorProto.newBuilder()
+                        .setName("tags").setNumber(1).setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".ai.protomolt.proto.types.v1.ConceptRef").setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)
+                        .setOptions(FieldOptions.newBuilder().setExtension(ValidateProto.field,
+                                FieldRules.newBuilder().addConceptSchemes("subject").build())))).build(),
+                new Descriptors.FileDescriptor[]{ConceptsProto.getDescriptor(), ValidateProto.getDescriptor()});
+        var type = file.findMessageTypeByName("Tagged");
+        var badRef = ConceptRef.newBuilder().setSchemeId("subject").setConceptId("").build();
+        var badMessage = DynamicMessage.newBuilder(type).addRepeatedField(type.findFieldByName("tags"), badRef).build();
+        var anyUrl = fixture.validation.getResolvedOccurrencesList().stream()
+                .filter(o -> o.getOccurrence().getPart().equals(PARSED))
+                .findFirst().orElseThrow().getSchema().getTypeUrl();
+        var badAny = Any.newBuilder().setTypeUrl(anyUrl).setValue(badMessage.toByteString()).build();
+        var badParsed = Document.newBuilder().setDocId(ADDRESS.getDocId()).putParserResults("tagger", ParserResult.newBuilder()
+                .setParserName("tagger").setParserVersion("1").setStatus(ParseStatus.PARSE_STATUS_OK)
+                .setDocument(ParserDocument.newBuilder().setShape(badAny)).build()).build();
+        var badParsedBytes = badParsed.toByteString();
+        var badParsedData = PartData.newBuilder().setSelector(PARSED).setData(badParsedBytes).setLast(true).build();
+        var badParsedEntry = fixture.manifest.getParts(1).toBuilder()
+                .setSizeBytes(badParsedBytes.size())
+                .setSha256(MessageFingerprints.sha256Hex(badParsedBytes.toByteArray()))
+                .build();
+        var updatedValidation = fixture.validation.toBuilder();
+        for (int i = 0; i < updatedValidation.getResolvedOccurrencesCount(); i++) {
+            var occ = updatedValidation.getResolvedOccurrences(i);
+            if (occ.getOccurrence().getPart().equals(PARSED)) {
+                updatedValidation.setResolvedOccurrences(i, occ.toBuilder()
+                        .setPayloadSha256(MessageFingerprints.sha256Hex(badAny.getValue().toByteArray()))
+                        .setPayloadLength(badAny.getValue().size()));
+            }
+        }
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), badParsedData, badParsedEntry,
+                updatedValidation.build(), Instant.EPOCH))
+                .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+    }
+
+    @Test void projectorRefusesOrphanedParsedRecordsAndNonContentValidationStatus() throws Exception {
+        var fixture = fixture();
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (s, m, e, o) -> {});
+            projector.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader());
+            var before = read(scope.dataset);
+            try {
+                // Manifest marks PARSED empty while validation still carries PARSED bindings/occurrences.
+                var parsedEmptyManifest = fixture.manifest.toBuilder()
+                        .setRevision(3)
+                        .setParts(1, fixture.manifest.getParts(1).toBuilder().setState(PartState.PART_STATE_EMPTY))
+                        .build();
+                assertThatThrownBy(() -> projector.replaceConcepts(source(3), parsedEmptyManifest, fixture.validation,
+                        List.of(fixture.parts.getFirst()), fixture.reader()))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("PARSED");
+
+                // Validation with NOT_APPLICABLE status (tombstone validation) on a live manifest must be refused.
+                var tombstoneValidation = RevisionValidation.newBuilder()
+                        .setStatus(ValidationStatus.VALIDATION_STATUS_NOT_APPLICABLE).build();
+                assertThatThrownBy(() -> projector.replaceConcepts(source(3),
+                        fixture.manifest.toBuilder().setRevision(3).build(), tombstoneValidation,
+                        fixture.parts, fixture.reader()))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("validation status");
+
+                assertGraphEquals(scope.dataset, before);
+            } finally { before.close(); }
+        }
+    }
+
     private record Fixture(DocumentManifest manifest, RevisionValidation validation, List<PartData> parts,
                            Map<String, ByteString> artifacts) {
         DocumentRetainedConcepts reader() { return RetainedConceptProjectionTest.reader(hash -> Optional.ofNullable(artifacts.get(hash))); }

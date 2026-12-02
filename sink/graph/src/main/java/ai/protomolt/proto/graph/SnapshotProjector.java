@@ -8,13 +8,16 @@ import ai.protomolt.proto.repo.v2.DocumentManifest;
 import ai.protomolt.proto.repo.v2.DocumentPart;
 import ai.protomolt.proto.repo.v2.ListLinksResponse;
 import ai.protomolt.proto.repo.v2.OccurrenceLocator;
-import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartData;
+import ai.protomolt.proto.repo.v2.PartManifestEntry;
+import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartSelector;
 import ai.protomolt.proto.repo.v2.PartState;
-import ai.protomolt.proto.repo.v2.RevisionValidation;
+import ai.protomolt.proto.repo.v2.ResolvedLink;
 import ai.protomolt.proto.repo.v2.ResolvedOccurrence;
+import ai.protomolt.proto.repo.v2.RevisionValidation;
 import ai.protomolt.proto.repo.v2.SourceRevision;
+import ai.protomolt.proto.repo.v2.ValidationStatus;
 import ai.protomolt.proto.skos.SkosConverter;
 import ai.protomolt.proto.types.ConceptScheme;
 import ai.protomolt.proto.validate.ProtoValidator;
@@ -28,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.apache.jena.query.Dataset;
 import org.apache.jena.query.ReadWrite;
 import org.apache.jena.rdf.model.Model;
@@ -106,7 +110,7 @@ public final class SnapshotProjector {
             throw new IllegalArgumentException("An abortable transactional Dataset is required");
         requireText(mappingVersion, "mapping version");
         this.mappingVersion = mappingVersion;
-        this.relations = Map.copyOf(relations);
+        this.relations = Map.copyOf(Objects.requireNonNull(relations, "relations"));
         this.relations.forEach((relation, iri) -> {
             requireText(relation, "relation");
             if (!Rfc3986.isUri(iri) || iri.startsWith(NS)) throw new IllegalArgumentException("Mapping predicate must be an absolute URI");
@@ -114,7 +118,16 @@ public final class SnapshotProjector {
         this.authorization = Objects.requireNonNull(authorization, "authorization gate required");
     }
 
-    /** Project links from a complete exact-revision ListLinks response. */
+    /**
+     * Projects links from a complete exact-revision {@link ListLinksResponse}.
+     *
+     * @param source positive-revision source identity
+     * @param links complete links response whose revision matches {@code source}
+     * @param evidence retained CORE schema binding and resolved occurrences
+     * @return {@link Result#REPLACED} when the graph changed or {@link Result#REPLAYED} on equivalent replay
+     * @throws IllegalArgumentException when inputs, mappings, or evidence are invalid
+     * @throws IllegalStateException when the revision is stale or conflicts with an existing projection
+     */
     public Result replaceLinks(SourceRevision source, ListLinksResponse links, Evidence evidence) {
         authorize(source, links, evidence, null);
         if (links.getRevision() != source.getRevision()) throw new IllegalArgumentException("Snapshot revision mismatch");
@@ -124,44 +137,54 @@ public final class SnapshotProjector {
             var seen = new HashSet<String>();
             var stableLinks = links.toBuilder().clearLinks();
             for (var link : links.getLinksList()) {
-                String occurrenceIri = sourceIri(source) + ":link:"
-                        + encode(link.getFieldPath()) + ":" + link.getOrdinal();
-                if (!seen.add(occurrenceIri)) throw new IllegalArgumentException("Duplicate link occurrence");
-                requireText(link.getFieldPath(), "field path");
-                var occurrence = model.value.createResource(occurrenceIri);
-                root.addProperty(property("occurrence"), occurrence);
-                occurrence.addLiteral(property("fieldPath"), link.getFieldPath())
-                        .addLiteral(property("ordinal"), link.getOrdinal())
-                        .addLiteral(property("relation"), link.getRelation());
-                if (link.hasLabel()) occurrence.addLiteral(property("label"), link.getLabel());
-                if (link.hasStaticTarget()) {
-                    var target = link.getStaticTarget();
-                    stableLinks.addLinks(link.toBuilder().setStaticTarget(target.toBuilder()
-                            .clearTargetTombstoned().clearTargetUnavailable()));
-                    requireAddress(target.getAddress());
-                    if (!target.getAddress().getAccountId().equals(source.getAddress().getAccountId()))
-                        throw new IllegalArgumentException("Cross-account link refused");
-                    String predicate = relations.get(link.getRelation());
-                    if (predicate == null) throw new IllegalArgumentException("Unmapped static relation: " + link.getRelation());
-                    String targetIri = target.hasPinnedRevision()
-                            ? sourceIri(SourceRevision.newBuilder().setAddress(target.getAddress())
-                                    .setRevision(target.getPinnedRevision()).build())
-                            : documentIri(target.getAddress());
-                    var targetResource = model.value.createResource(targetIri);
-                    root.addProperty(model.value.createProperty(predicate), targetResource);
-                    occurrence.addProperty(property("target"), targetResource)
-                            .addProperty(property("predicate"), model.value.createResource(predicate));
-                    // Deliberately exclude reader-relative availability/tombstone flags.
-                    binary(targetResource, "addressProto", target.getAddress());
-                    if (target.hasPinnedRevision()) targetResource.addLiteral(REVISION, target.getPinnedRevision());
-                } else {
-                    stableLinks.addLinks(link);
-                    binary(occurrence, "selectorProto", link.getDynamicTarget());
-                }
+                projectLink(model.value, root, source, link, stableLinks, seen);
             }
             root.addLiteral(property("snapshotSha256"), MessageFingerprints.fingerprint(stableLinks.build()));
             return replace(source, model.value, false);
         }
+    }
+
+    private void projectLink(
+            Model model,
+            Resource root,
+            SourceRevision source,
+            ResolvedLink link,
+            ListLinksResponse.Builder stableLinks,
+            Set<String> seen) {
+        String occurrenceIri = sourceIri(source) + ":link:"
+                + encode(link.getFieldPath()) + ":" + link.getOrdinal();
+        if (!seen.add(occurrenceIri)) throw new IllegalArgumentException("Duplicate link occurrence");
+        requireText(link.getFieldPath(), "field path");
+        var occurrence = model.createResource(occurrenceIri);
+        root.addProperty(property("occurrence"), occurrence);
+        occurrence.addLiteral(property("fieldPath"), link.getFieldPath())
+                .addLiteral(property("ordinal"), link.getOrdinal())
+                .addLiteral(property("relation"), link.getRelation());
+        if (link.hasLabel()) occurrence.addLiteral(property("label"), link.getLabel());
+        if (!link.hasStaticTarget()) {
+            stableLinks.addLinks(link);
+            binary(occurrence, "selectorProto", link.getDynamicTarget());
+            return;
+        }
+        var target = link.getStaticTarget();
+        // Deliberately exclude reader-relative availability/tombstone flags from replay identity.
+        stableLinks.addLinks(link.toBuilder().setStaticTarget(target.toBuilder()
+                .clearTargetTombstoned().clearTargetUnavailable()));
+        requireAddress(target.getAddress());
+        if (!target.getAddress().getAccountId().equals(source.getAddress().getAccountId()))
+            throw new IllegalArgumentException("Cross-account link refused");
+        String predicate = relations.get(link.getRelation());
+        if (predicate == null) throw new IllegalArgumentException("Unmapped static relation: " + link.getRelation());
+        String targetIri = target.hasPinnedRevision()
+                ? sourceIri(SourceRevision.newBuilder().setAddress(target.getAddress())
+                        .setRevision(target.getPinnedRevision()).build())
+                : documentIri(target.getAddress());
+        var targetResource = model.createResource(targetIri);
+        root.addProperty(model.createProperty(predicate), targetResource);
+        occurrence.addProperty(property("target"), targetResource)
+                .addProperty(property("predicate"), model.createResource(predicate));
+        binary(targetResource, "addressProto", target.getAddress());
+        if (target.hasPinnedRevision()) targetResource.addLiteral(REVISION, target.getPinnedRevision());
     }
 
     /**
@@ -176,7 +199,8 @@ public final class SnapshotProjector {
         if (!evidence.occurrences().contains(Objects.requireNonNull(occurrence, "scheme occurrence required")))
             throw new IllegalArgumentException("Scheme occurrence absent from retained evidence");
         String typeUrl = occurrence.getSchema().getTypeUrl();
-        if (!typeUrl.substring(typeUrl.lastIndexOf('/') + 1).equals(ConceptScheme.getDescriptor().getFullName()))
+        int slash = typeUrl.lastIndexOf('/');
+        if (slash <= 0 || !typeUrl.substring(slash + 1).equals(ConceptScheme.getDescriptor().getFullName()))
             throw new IllegalArgumentException("Retained occurrence must name ConceptScheme");
         Objects.requireNonNull(converter, "converter");
         try (ModelScope model = new ModelScope(base(source, evidence, "scheme"))) {
@@ -207,6 +231,15 @@ public final class SnapshotProjector {
      * the retained reader verifies fragment/artifact hashes and typed/opaque paths.
      * This snapshot replaces the document graph, as the links/scheme views do; it
      * is not an incremental merge with those alternative views.
+     *
+     * @param source positive-revision source identity matching {@code manifest}
+     * @param manifest live revision manifest (non-tombstone)
+     * @param validation content validation record for the exact revision
+     * @param parts complete {@link PartData} frames for every PRESENT CORE/PARSED part
+     * @param reader retained concept reader verifying fragments, schemas, and occurrences
+     * @return {@link Result#REPLACED} when the graph changed or {@link Result#REPLAYED} on equivalent replay
+     * @throws IllegalArgumentException when manifest, validation, parts, or tags are inconsistent or malformed
+     * @throws IllegalStateException when the revision is stale or conflicts with an existing projection
      */
     public Result replaceConcepts(SourceRevision source, DocumentManifest manifest,
             RevisionValidation validation, List<PartData> parts, DocumentRetainedConcepts reader) {
@@ -215,8 +248,31 @@ public final class SnapshotProjector {
         if (manifest.getTombstone() || !manifest.getAddress().equals(source.getAddress())
                 || manifest.getRevision() != source.getRevision())
             throw new IllegalArgumentException("Concept snapshot must name the same live exact revision");
+        if (validation.getStatus() != ValidationStatus.VALIDATION_STATUS_TYPED_VALID
+                && validation.getStatus() != ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED)
+            throw new IllegalArgumentException(
+                    "Concept snapshot requires content validation status, got " + validation.getStatus());
+        Objects.requireNonNull(parts, "concept fragments");
         Objects.requireNonNull(reader, "retained concept reader");
-        var entries = new LinkedHashMap<PartSelector, ai.protomolt.proto.repo.v2.PartManifestEntry>();
+        var entries = collectConceptEntries(manifest);
+        validateConceptRecords(entries, validation);
+        var supplied = matchConceptParts(entries, parts);
+        try (ModelScope model = new ModelScope(base(source, "concepts"))) {
+            var root = model.value.createResource(sourceIri(source));
+            var stableManifest = manifest.toBuilder().clearParts();
+            manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
+            binary(root, "manifestProto", stableManifest.build());
+            binary(root, "validationProto", validation);
+            for (var entry : entries.values()) {
+                projectConceptPart(
+                        model.value, root, source, manifest, validation, entry, supplied.get(entry.getSelector()), reader);
+            }
+            return replace(source, model.value, false);
+        }
+    }
+
+    private static Map<PartSelector, PartManifestEntry> collectConceptEntries(DocumentManifest manifest) {
+        var entries = new LinkedHashMap<PartSelector, PartManifestEntry>();
         var seen = new HashSet<PartSelector>();
         for (var entry : manifest.getPartsList()) {
             if (!seen.add(entry.getSelector())) throw new IllegalArgumentException("Duplicate manifest part");
@@ -225,6 +281,34 @@ public final class SnapshotProjector {
         }
         if (!entries.containsKey(PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE).build()))
             throw new IllegalArgumentException("A live concept snapshot requires retained CORE content");
+        return entries;
+    }
+
+    private static void validateConceptRecords(
+            Map<PartSelector, PartManifestEntry> entries, RevisionValidation validation) {
+        var boundParts = new HashSet<PartSelector>();
+        for (var binding : validation.getPartSchemasList()) {
+            var part = binding.getPart();
+            if (!conceptPart(part)) continue;
+            if (!entries.containsKey(part))
+                throw new IllegalArgumentException("Validation retains schema binding for non-present " + part.getPart());
+            if (!boundParts.add(part))
+                throw new IllegalArgumentException("Part needs one retained binding");
+        }
+        for (var occurrence : validation.getResolvedOccurrencesList()) {
+            var part = occurrence.getOccurrence().getPart();
+            if (conceptPart(part) && !entries.containsKey(part))
+                throw new IllegalArgumentException("Validation retains resolved occurrence for non-present " + part.getPart());
+        }
+        for (var occurrence : validation.getOpaqueOccurrencesList()) {
+            var part = occurrence.getOccurrence().getPart();
+            if (conceptPart(part) && !entries.containsKey(part))
+                throw new IllegalArgumentException("Validation retains opaque occurrence for non-present " + part.getPart());
+        }
+    }
+
+    private static Map<PartSelector, PartData> matchConceptParts(
+            Map<PartSelector, PartManifestEntry> entries, List<PartData> parts) {
         var supplied = new LinkedHashMap<PartSelector, PartData>();
         for (var part : List.copyOf(parts)) {
             if (!entries.containsKey(part.getSelector()) || supplied.putIfAbsent(part.getSelector(), part) != null)
@@ -232,45 +316,63 @@ public final class SnapshotProjector {
         }
         if (!supplied.keySet().equals(entries.keySet()))
             throw new IllegalArgumentException("Every retained CORE/PARSED fragment is required");
-        try (ModelScope model = new ModelScope(base(source, "concepts"))) {
-            var root = model.value.createResource(sourceIri(source));
-            var stableManifest = manifest.toBuilder().clearParts();
-            manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
-            binary(root, "manifestProto", stableManifest.build());
-            binary(root, "validationProto", validation);
-            for (var entry : entries.values()) {
-                var part = supplied.get(entry.getSelector());
-                var bindings = validation.getPartSchemasList().stream()
-                        .filter(binding -> binding.getPart().equals(entry.getSelector())).toList();
-                if (bindings.size() != 1) throw new IllegalArgumentException("Part needs one retained binding");
-                var evidence = new Evidence(bindings.getFirst(), validation.getResolvedOccurrencesList().stream()
-                        .filter(o -> o.getOccurrence().getPart().equals(entry.getSelector())).toList());
-                authorize(source, part, evidence, null);
-                var tags = reader.read(source.getAddress().getDocId(), part, entry, validation,
-                        Instant.ofEpochSecond(manifest.getCommittedAt().getSeconds(), manifest.getCommittedAt().getNanos()));
-                var partNode = model.value.createResource(sourceIri(source) + ":part:"
-                        + entry.getSelector().getPartValue());
-                root.addProperty(property("part"), partNode);
-                binary(partNode, "partSchemaProto", bindings.getFirst());
-                partNode.addLiteral(property("partSha256"), entry.getSha256());
-                for (var tag : tags) {
-                    var concept = model.value.createResource(NS + "concept:"
-                            + encode(source.getAddress().getAccountId()) + ":" + encode(tag.schemeId()) + ":" + encode(tag.conceptId()));
-                    concept.addLiteral(property("schemeId"), tag.schemeId()).addLiteral(property("conceptId"), tag.conceptId());
-                    root.addProperty(model.value.createProperty("http://purl.org/dc/terms/subject"), concept);
-                    var occurrence = model.value.createResource(partNode.getURI() + ":tag:"
-                            + encode(tag.fieldPath()) + ":" + tag.ordinal());
-                    partNode.addProperty(property("occurrence"), occurrence);
-                    occurrence.addProperty(property("concept"), concept);
-                    occurrence.addLiteral(property("fieldPath"), tag.fieldPath())
-                            .addLiteral(property("ordinal"), tag.ordinal())
-                            .addLiteral(property("repeated"), tag.repeated())
-                            .addLiteral(property("schemeId"), tag.schemeId())
-                            .addLiteral(property("conceptId"), tag.conceptId());
-                }
-            }
-            return replace(source, model.value, false);
+        return supplied;
+    }
+
+    private void projectConceptPart(
+            Model model,
+            Resource root,
+            SourceRevision source,
+            DocumentManifest manifest,
+            RevisionValidation validation,
+            PartManifestEntry entry,
+            PartData part,
+            DocumentRetainedConcepts reader) {
+        var bindings = validation.getPartSchemasList().stream()
+                .filter(binding -> binding.getPart().equals(entry.getSelector())).toList();
+        if (bindings.size() != 1) throw new IllegalArgumentException("Part needs one retained binding");
+        var evidence = new Evidence(bindings.getFirst(), validation.getResolvedOccurrencesList().stream()
+                .filter(o -> o.getOccurrence().getPart().equals(entry.getSelector())).toList());
+        authorize(source, part, evidence, null);
+        var tags = reader.read(source.getAddress().getDocId(), part, entry, validation,
+                Instant.ofEpochSecond(manifest.getCommittedAt().getSeconds(), manifest.getCommittedAt().getNanos()));
+        var partNode = model.createResource(sourceIri(source) + ":part:" + entry.getSelector().getPartValue());
+        root.addProperty(property("part"), partNode);
+        binary(partNode, "partSchemaProto", bindings.getFirst());
+        partNode.addLiteral(property("partSha256"), entry.getSha256());
+        var seenOccurrences = new HashSet<String>();
+        for (var tag : tags) {
+            addConceptTag(model, root, partNode, source, tag, seenOccurrences);
         }
+    }
+
+    private static void addConceptTag(
+            Model model,
+            Resource root,
+            Resource partNode,
+            SourceRevision source,
+            ai.protomolt.proto.repo.admission.DocumentConcepts.Tag tag,
+            Set<String> seenOccurrences) {
+        requireText(tag.fieldPath(), "tag field path");
+        requireText(tag.schemeId(), "tag scheme id");
+        requireText(tag.conceptId(), "tag concept id");
+        var concept = model.createResource(NS + "concept:"
+                + encode(source.getAddress().getAccountId()) + ":"
+                + encode(tag.schemeId()) + ":" + encode(tag.conceptId()));
+        concept.addLiteral(property("schemeId"), tag.schemeId())
+                .addLiteral(property("conceptId"), tag.conceptId());
+        root.addProperty(model.createProperty("http://purl.org/dc/terms/subject"), concept);
+        var occurrenceIri = partNode.getURI() + ":tag:" + encode(tag.fieldPath()) + ":" + tag.ordinal();
+        if (!seenOccurrences.add(occurrenceIri))
+            throw new IllegalArgumentException("Duplicate concept tag occurrence");
+        var occurrence = model.createResource(occurrenceIri);
+        partNode.addProperty(property("occurrence"), occurrence);
+        occurrence.addProperty(property("concept"), concept);
+        occurrence.addLiteral(property("fieldPath"), tag.fieldPath())
+                .addLiteral(property("ordinal"), tag.ordinal())
+                .addLiteral(property("repeated"), tag.repeated())
+                .addLiteral(property("schemeId"), tag.schemeId())
+                .addLiteral(property("conceptId"), tag.conceptId());
     }
 
     private static boolean conceptPart(PartSelector selector) {

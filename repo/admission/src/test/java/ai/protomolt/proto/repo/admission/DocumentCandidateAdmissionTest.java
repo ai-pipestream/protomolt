@@ -375,6 +375,26 @@ class DocumentCandidateAdmissionTest {
         }
     }
 
+    @Test
+    void partConceptRejectsUndefinedPartsMismatchedKeysAndBlankKeys() {
+        var tag = new DocumentConcepts.Tag("structured_data.tags", 0, false, "subject", "physics");
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_UNSPECIFIED, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.UNRECOGNIZED, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CORE, List.of("extra"), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CHUNKS, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CHUNKS, List.of("  "), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static Descriptor buildDocumentContainerWithTaggedBlobBag() throws Exception {
         var baseFile = Document.getDescriptor().getFile();
         var protoBuilder = baseFile.toProto().toBuilder()

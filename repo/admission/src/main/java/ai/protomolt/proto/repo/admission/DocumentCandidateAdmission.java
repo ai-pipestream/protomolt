@@ -4,22 +4,18 @@ import ai.protomolt.proto.descriptors.MessageWireBudget;
 import ai.protomolt.proto.repo.codec.DocumentFragmentConfinement;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentPart;
-import ai.protomolt.proto.repo.v1.DocumentPublicationSlot;
 import ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference;
 import ai.protomolt.proto.repo.v1.RepositorySchemaOccurrenceStep;
 import ai.protomolt.proto.validate.ProtoValidator;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
-import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CancellationException;
 
 /**
@@ -51,15 +47,7 @@ public final class DocumentCandidateAdmission {
         public Fragment {
             Objects.requireNonNull(part); Objects.requireNonNull(bytes);
             key = List.copyOf(key);
-            int expected = switch (part) {
-                case DOCUMENT_PART_CHUNKS -> 1;
-                case DOCUMENT_PART_EMBEDDINGS -> 2;
-                default -> 0;
-            };
-            if (key.size() != expected)
-                throw new IllegalArgumentException(part + " fragment takes " + expected + " key values, got " + key.size());
-            if (key.stream().anyMatch(value -> value == null || value.isBlank()))
-                throw new IllegalArgumentException(part + " fragment key is blank");
+            DocumentCandidateSupport.validatePartKey(part, key, false);
         }
 
         /** A fragment of a part without a key. */
@@ -107,9 +95,20 @@ public final class DocumentCandidateAdmission {
         public Occurrence { steps = List.copyOf(steps); }
     }
 
-    /** A validated concept occurrence with its physical part; catalog tags remain CORE-only. */
+    /**
+     * A validated concept occurrence with its physical part and selector key.
+     *
+     * @param part the physical document part holding this tag
+     * @param key the selector key (empty except for CHUNKS and EMBEDDINGS)
+     * @param tag the validated concept tag
+     */
     public record PartConcept(DocumentPart part, List<String> key, DocumentConcepts.Tag tag) {
-        public PartConcept { Objects.requireNonNull(part); key = List.copyOf(key); Objects.requireNonNull(tag); }
+        public PartConcept {
+            Objects.requireNonNull(part, "part");
+            key = List.copyOf(key);
+            Objects.requireNonNull(tag, "tag");
+            DocumentCandidateSupport.validatePartKey(part, key, true);
+        }
     }
 
     /** One rule violation, attributed to the part that holds the field. */
@@ -272,225 +271,25 @@ public final class DocumentCandidateAdmission {
         boolean transferred = false;
         try {
             var definitions = new DocumentSchemaDefinitions(limits, resources, active);
-            final DocumentSchemaAssetBinding container;
-            try {
-                container = definitions.add(request.container());
-            } catch (DocumentRetainedSchemaAssets.LimitExceeded | ai.protomolt.proto.descriptors.ClosedDescriptorSet.LimitExceededException budget) {
-                throw new BudgetExhausted("container definition: " + budget.getMessage(), budget);
-            } catch (IllegalArgumentException host) {
-                throw new HostFailure("container definition: " + host.getMessage(), host);
-            }
+            var container = bindContainer(definitions, request.container());
             // Fragments decode with the container version, not the compiled Document: a field
             // that version does not know is SCHEMA_MISSING, never dropped (decision 35).
             var type = container.schema().type();
-            // One set of link-schema and concept-schema checks for the whole candidate: each type is checked once.
             var linkSchemas = new DocumentLinks.SchemaChecks(active);
             var conceptSchemas = new DocumentConcepts.SchemaChecks(active);
-            requireLinks(linkSchemas, type, "container");
-            var links = new ArrayList<DocumentLinks.Link>();
-            var concepts = new ArrayList<DocumentConcepts.Tag>();
-            var partConcepts = new ArrayList<PartConcept>();
-            var written = DynamicMessage.newBuilder(type);
-            long total = 0;
-            var seen = new java.util.HashSet<List<Object>>();
-            for (var fragment : request.fragments()) {
-                active.run();
-                if (fragment.part() == DocumentPart.DOCUMENT_PART_UNSPECIFIED
-                        || fragment.part() == DocumentPart.UNRECOGNIZED)
-                    throw new IllegalArgumentException("candidate admission needs a defined part");
-                if (!seen.add(List.of(fragment.part(), fragment.key())))
-                    throw new IllegalArgumentException("duplicate candidate fragment");
-                if (fragment.bytes().size() > limits.maxFragmentBytes() - total)
-                    throw new BudgetExhausted("candidate fragments exceed byte limit", null);
-                total += fragment.bytes().size();
-                try {
-                    new MessageWireBudget(limits.maxWireValues(), limits.maxWireDepth(), active).check(fragment.bytes(), type);
-                    var input = fragment.bytes().newCodedInput();
-                    input.setRecursionLimit(limits.maxWireDepth());
-                    var parsed = DynamicMessage.getDefaultInstance(type).getParserForType().parseFrom(input);
-                    input.checkLastTagWas(0);
-                    if (input.getTotalBytesRead() != fragment.bytes().size())
-                        throw new InvalidProtocolBufferException("Fragment was not completely consumed");
-                    requireNoUnknownFields(parsed, fragment.part(), "", 0, active);
-                    // Links are CORE content (requirements §17); a link value in any other part is refused.
-                    var found = DocumentLinks.extract(parsed, "", linkSchemas);
-                    if (!found.isEmpty() && fragment.part() != DocumentPart.DOCUMENT_PART_CORE)
-                        throw new ContentRefused(fragment.part() + " fragment holds link " + found.getFirst().fieldPath()
-                                + "; links belong in CORE", null);
-                    links.addAll(found);
-                    // Concept tags share the CORE-rooted occurrence identity of links. A tag in another
-                    // part is checked the same way and stored with that part, but only CORE's are
-                    // catalogued: mapping carries an interpretation into CORE to make it filterable.
-                    // Built-in PARSED, BLOBS, CHUNKS and EMBEDDINGS container types declare no bound
-                    // ConceptRef directly (parser tags arrive through the typed Any root walk below),
-                    // while a registered Document container version that binds a ConceptRef on a
-                    // non-CORE fragment is still validated here and by the view validator without
-                    // being catalogued.
-                    var tags = DocumentConcepts.extract(parsed, "", conceptSchemas);
-                    tags.forEach(tag -> partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
-                    if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) concepts.addAll(tags);
-                    switch (fragment.part()) {
-                        case DOCUMENT_PART_CHUNKS -> DocumentFragmentConfinement.requireConfinedSegmentation(parsed,
-                                fragment.key().get(0), request.docId());
-                        case DOCUMENT_PART_EMBEDDINGS -> DocumentFragmentConfinement.requireConfinedEmbeddingSet(parsed,
-                                fragment.key().get(0), fragment.key().get(1), request.docId());
-                        default -> DocumentFragmentConfinement.requireConfined(parsed, fragment.part(), request.docId());
-                    }
-                    written.mergeFrom(parsed);
-                } catch (MessageWireBudget.LimitExceededException budget) {
-                    throw new BudgetExhausted(fragment.part() + " fragment: " + budget.getMessage(), budget);
-                } catch (IllegalArgumentException | InvalidProtocolBufferException refused) {
-                    throw new ContentRefused(fragment.part() + " fragment: " + refused.getMessage(), refused);
-                }
-            }
-            var view = written.build();
-            try {
-                DocumentSchemaAdmission.requireKnownDocument(view, "", 0, new int[1], active);
-            } catch (IllegalArgumentException refused) {
-                throw new ContentRefused(refused.getMessage(), refused);
-            }
-
-            var violations = new ArrayList<Violation>();
-            var result = validator.validate(view, evaluatedAt);
-            for (var violation : result.violations())
-                violations.add(new Violation(partOf(violation.path()), violation.path(), violation.ruleId(), violation.message()));
-            var containerKey = new DocumentPayloadCheck.SchemaKey(request.container().metadata().getTypeUrl(),
-                    request.container().metadata().getArtifactSha256());
-            var occurrences = new ArrayList<Occurrence>();
-            var opaqueFound = new ArrayList<OpaqueFound>();
-            var attested = new java.util.HashMap<AttestedKey, AttestedOpaque>();
-            for (var attestation : request.opaque())
-                attested.put(new AttestedKey(attestation.part(), attestation.steps()), attestation);
-            long decodedRemaining = limits.maxDecodedBytes();
-            for (var fragment : request.fragments()) {
-                active.run();
-                // BLOBS carries no Any. Segmentations and embedding sets declare none either
-                // (semantic.proto), and the known-Any-location walk above refused any that a
-                // fragment smuggled in; only CORE and PARSED have Any roots to inventory.
-                if (fragment.part() != DocumentPart.DOCUMENT_PART_CORE
-                        && fragment.part() != DocumentPart.DOCUMENT_PART_PARSED) continue;
-                var slot = DocumentPublicationSlot.newBuilder().setPart(fragment.part()).build();
-                final DocumentAnyRootInventory.Result inventory;
-                try {
-                    inventory = DocumentAnyRootInventory.inspect(container.schema(), slot, fragment.bytes(), request.docId(),
-                            new DocumentAnyRootInventory.Limits(Integer.MAX_VALUE, limits.maxWireValues(),
-                                    limits.maxWireDepth(), limits.maxRoots(), limits.maxParserEntries()), active);
-                } catch (DocumentAnyRootInventory.LimitExceeded | MessageWireBudget.LimitExceededException budget) {
-                    throw new BudgetExhausted(fragment.part() + " roots: " + budget.getMessage(), budget);
-                } catch (IllegalArgumentException refused) {
-                    throw new ContentRefused(fragment.part() + " roots: " + refused.getMessage(), refused);
-                }
-                for (var root : inventory.roots()) {
-                    active.run();
-                    if (decodedRemaining < 1) throw new BudgetExhausted("candidate decoded payload budget exhausted", null);
-                    var locator = DocumentSchemaRootProjection.project(inventory, root, active);
-                    var envelope = root.envelope();
-                    var rootAttested = attested.get(new AttestedKey(fragment.part(), locator.getAccessList()));
-                    if (rootAttested != null) {
-                        // Attested root: match the envelope only; never resolve or decode its value.
-                        if (!rootAttested.typeUrl().equals(envelope.getTypeUrl()))
-                            throw new OpaqueMismatch("Attested opaque type at " + fragment.part() + " is "
-                                    + rootAttested.typeUrl() + " but the envelope is " + envelope.getTypeUrl());
-                        opaqueFound.add(new OpaqueFound(fragment.part(), locator.getAccessList(), envelope.getTypeUrl(),
-                                DocumentSchemaOccurrences.sha256(envelope.getValue(), active), envelope.getValue().size()));
-                        continue;
-                    }
-                    var selected = select(definitions, strict, new DocumentSchemaAdmission.Selection(0, locator,
-                            envelope.getTypeUrl(), List.of(), DocumentSchemaOccurrences.sha256(envelope.getValue(), active),
-                            envelope.getValue().size()));
-                    final DocumentPayloadAssessment assessment;
-                    try {
-                        assessment = DocumentPayloadCheck.assessContextualAssets(selected, envelope, envelope.getTypeUrl(),
-                                validator,
-                                new DocumentPayloadCheck.Limits((int) decodedRemaining, limits.maxWireValues(),
-                                        limits.maxWireDepth(), 4096, 65536), active,
-                                nested -> select(definitions, strict, new DocumentSchemaAdmission.Selection(0, locator,
-                                        nested.typeUrl(), DocumentSchemaOccurrenceProjection.projectSteps(nested.prefix(),
-                                                definitions.schemas, active), nested.valueSha256(), nested.valueSizeBytes())),
-                                DocumentSchemaOccurrences.Limits.DEFAULT, evaluatedAt,
-                                nested -> {
-                                    var steps = new ArrayList<>(locator.getAccessList());
-                                    steps.addAll(DocumentSchemaOccurrenceProjection.projectSteps(nested.prefix(),
-                                            definitions.schemas, active));
-                                    var claim = attested.get(new AttestedKey(fragment.part(), steps));
-                                    if (claim == null) return false;
-                                    if (!claim.typeUrl().equals(nested.typeUrl()))
-                                        throw new OpaqueMismatch("Attested opaque type at " + fragment.part() + " is "
-                                                + claim.typeUrl() + " but the envelope is " + nested.typeUrl());
-                                    return true;
-                                });
-                    } catch (MessageWireBudget.LimitExceededException budget) {
-                        throw new BudgetExhausted("payload at " + envelope.getTypeUrl() + ": " + budget.getMessage(), budget);
-                    } catch (DocumentPayloadCheck.ByteBudgetExceeded budget) {
-                        throw new BudgetExhausted("candidate decoded payload budget exhausted", budget);
-                    } catch (InvalidProtocolBufferException invalid) {
-                        throw new InvalidPayload("Any value does not decode as " + envelope.getTypeUrl(), invalid);
-                    } catch (IllegalArgumentException refused) {
-                        throw new ContentRefused("payload at " + envelope.getTypeUrl() + ": " + refused.getMessage(), refused);
-                    }
-                    List<DocumentSchemaOccurrences.Occurrence> found;
-                    if (assessment instanceof DocumentPayloadAssessment.Accepted accepted) {
-                        var payload = accepted.checked().payload();
-                        found = payload.occurrences();
-                        var decoded = payload.decoded();
-                        requireLinks(linkSchemas, decoded.getDescriptorForType(), envelope.getTypeUrl());
-                        var nestedPayloads = nestedPayloads(payload, definitions, active);
-                        final List<DocumentLinks.Link> rootLinks;
-                        try {
-                            rootLinks = DocumentLinks.extract(decoded, rootPath(type, root.access()),
-                                    rootOccurrence(found), nestedPayloads, linkSchemas);
-                        } catch (DocumentLinks.SchemaRefused refused) {
-                            throw new ContentRefused("link schema of " + envelope.getTypeUrl() + ": " + refused.getMessage(), refused);
-                        }
-                        if (!rootLinks.isEmpty() && fragment.part() != DocumentPart.DOCUMENT_PART_CORE)
-                            throw new ContentRefused(fragment.part() + " payload " + envelope.getTypeUrl()
-                                    + " holds link " + rootLinks.getFirst().fieldPath() + "; links belong in CORE", null);
-                        links.addAll(rootLinks);
-                        final List<DocumentConcepts.Tag> rootTags;
-                        try {
-                            rootTags = DocumentConcepts.extract(decoded, rootPath(type, root.access()),
-                                    rootOccurrence(found), nestedPayloads, conceptSchemas);
-                        } catch (DocumentConcepts.TagRefused refused) {
-                            throw new ContentRefused("concept tags of " + envelope.getTypeUrl() + ": " + refused.getMessage(), refused);
-                        }
-                        if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) concepts.addAll(rootTags);
-                        rootTags.forEach(tag -> partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
-                        decodedRemaining -= payload.decodedBytes();
-                        for (var terminal : payload.opaqueTerminals()) {
-                            var steps = new ArrayList<>(locator.getAccessList());
-                            steps.addAll(DocumentSchemaOccurrenceProjection.projectSteps(terminal.prefix(),
-                                    definitions.schemas, active));
-                            opaqueFound.add(new OpaqueFound(fragment.part(), steps, terminal.typeUrl(),
-                                    terminal.valueSha256(), terminal.valueSizeBytes()));
-                        }
-                    } else {
-                        var invalid = (DocumentPayloadAssessment.Invalid) assessment;
-                        found = invalid.occurrences();
-                        decodedRemaining -= invalid.decodedBytes();
-                        var failure = invalid.failure();
-                        violations.add(new Violation(fragment.part(),
-                                failurePath(type, root.access(), failure, definitions.schemas), failure.ruleId(),
-                                "payload rule failed at " + failure.rulePath()));
-                    }
-                    for (var occurrence : found) {
-                        active.run();
-                        var steps = new ArrayList<>(locator.getAccessList());
-                        steps.addAll(DocumentSchemaOccurrenceProjection.projectSteps(occurrence.path(), definitions.schemas, active));
-                        var last = occurrence.path().getLast();
-                        if (!(last instanceof DocumentSchemaOccurrences.Boundary boundary))
-                            throw new IllegalStateException("occurrence path does not end at an Any boundary");
-                        var reference = definitions.references.get(
-                                new DocumentPayloadCheck.SchemaKey(boundary.typeUrl(), boundary.artifactSha256()));
-                        if (reference == null) throw new IllegalStateException("occurrence schema was not selected");
-                        occurrences.add(new Occurrence(fragment.part(), steps, reference.toProto(),
-                                boundary.valueSha256(), boundary.valueSizeBytes()));
-                    }
-                }
-            }
+            DocumentCandidateSupport.requireLinks(linkSchemas, type, "container");
+            var state = new DocumentCandidateRootAssessment.CheckState(
+                    request.docId(), type, definitions, strict, limits, validator, evaluatedAt, active,
+                    linkSchemas, conceptSchemas, request.opaque());
+            var view = decodeFragments(request.fragments(), state);
+            var violations = validateWrittenView(view, state);
+            DocumentCandidateRootAssessment.assessPartRoots(request.fragments(), state, violations);
             active.run();
             if (!violations.isEmpty()) return new Rejected(violations);
-            var accepted = new Accepted(definitions.references.get(containerKey).toProto(), occurrences,
-                    definitions.artifacts, resources, opaqueFound, links, concepts, partConcepts);
+            var containerKey = new DocumentPayloadCheck.SchemaKey(request.container().metadata().getTypeUrl(),
+                    request.container().metadata().getArtifactSha256());
+            var accepted = new Accepted(definitions.references.get(containerKey).toProto(), state.occurrences,
+                    definitions.artifacts, resources, state.opaqueFound, state.links, state.concepts, state.partConcepts);
             transferred = true;
             return accepted;
         } catch (DocumentAdmissionResources.ReservationFailure failed) {
@@ -500,126 +299,100 @@ public final class DocumentCandidateAdmission {
         }
     }
 
-    /** Checks the link declarations reachable from a type; a broken one refuses the content. */
-    private static void requireLinks(DocumentLinks.SchemaChecks checks, Descriptor type, String where) {
+    private static DocumentSchemaAssetBinding bindContainer(
+            DocumentSchemaDefinitions definitions, DocumentSchemaAdmission.Definition containerDef) {
         try {
-            checks.declares(type);
-        } catch (DocumentLinks.SchemaRefused refused) {
-            throw new ContentRefused("link schema of " + where + ": " + refused.getMessage(), refused);
+            return definitions.add(containerDef);
+        } catch (DocumentRetainedSchemaAssets.LimitExceeded | ai.protomolt.proto.descriptors.ClosedDescriptorSet.LimitExceededException budget) {
+            throw new BudgetExhausted("container definition: " + budget.getMessage(), budget);
+        } catch (IllegalArgumentException host) {
+            throw new HostFailure("container definition: " + host.getMessage(), host);
         }
     }
 
-    /** The occurrence path of an accepted root payload: its own boundary, the first step of every nested path. */
-    private static List<DocumentSchemaOccurrences.Step> rootOccurrence(List<DocumentSchemaOccurrences.Occurrence> occurrences) {
-        for (var occurrence : occurrences)
-            if (occurrence.path().size() == 1) return occurrence.path();
-        throw new IllegalStateException("accepted payload has no root occurrence");
-    }
-
-    /**
-     * Supplies the already-decoded nested Any values of one root for the link and tag walks,
-     * each decoded by {@link DocumentPayloadCheck} with the exact schema admission resolved
-     * for that occurrence. An Any is found by its occurrence path, never by its bytes:
-     * identical bytes elsewhere, typed or opaque, lend it nothing. An attested opaque
-     * occurrence has no resolved schema at its path, so it is not decoded and its links and
-     * tags are not read.
-     */
-    private static DocumentLinks.Unpacker nestedPayloads(DocumentPayloadCheck payload,
-            DocumentSchemaDefinitions definitions, Runnable control) {
-        record Resolved(DocumentSchemaOccurrences.Boundary boundary, DynamicMessage decoded) {}
-        var resolved = new HashMap<List<DocumentSchemaOccurrences.Step>, Resolved>();
-        var decodedByPath = payload.decodedOccurrences();
-        for (var occurrence : payload.occurrences()) {
-            var path = occurrence.path();
-            if (!(path.getLast() instanceof DocumentSchemaOccurrences.Boundary boundary))
-                throw new IllegalStateException("occurrence path does not end at an Any boundary");
-            var schema = definitions.schemas.get(new DocumentPayloadCheck.SchemaKey(boundary.typeUrl(), boundary.artifactSha256()));
-            if (schema == null) throw new IllegalStateException("occurrence schema was not selected");
-            var decoded = decodedByPath.get(path);
-            if (decoded == null) throw new IllegalStateException("occurrence payload was not decoded");
-            resolved.put(List.copyOf(path.subList(0, path.size() - 1)), new Resolved(boundary, decoded));
-        }
-        return (at, typeUrl, value) -> {
-            control.run();
-            var found = resolved.get(at);
-            if (found == null) return Optional.empty();
-            var boundary = found.boundary();
-            if (!boundary.typeUrl().equals(typeUrl) || boundary.valueSizeBytes() != value.size()
-                    || !boundary.valueSha256().equals(DocumentSchemaOccurrences.sha256(value, control)))
-                throw new IllegalStateException("An admitted Any occurrence does not match the value at its path");
-            return Optional.of(new DocumentLinks.Entered(found.decoded(), boundary));
-        };
-    }
-
-    /** The field path of an Any root: its access steps named against the container type. */
-    static String rootPath(Descriptor container,
-            List<DocumentSchemaOccurrences.Step> access) {
-        var path = new StringBuilder();
-        var current = container;
-        FieldDescriptor field = null;
-        for (var step : access) {
-            switch (step) {
-                case DocumentSchemaOccurrences.Field named -> {
-                    field = current == null ? null : current.findFieldByNumber(named.number());
-                    if (field == null) throw new IllegalStateException("Any root access names an undeclared field " + named.number());
-                    if (!path.isEmpty()) path.append('.');
-                    path.append(field.getName());
-                    current = field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                            && !field.isMapField() ? field.getMessageType() : null;
-                }
-                case DocumentSchemaOccurrences.Index index -> path.append('[').append(index.index()).append(']');
-                case DocumentSchemaOccurrences.MapKey key -> {
-                    path.append(DocumentLinks.subscript(key.value()));
-                    var value = field == null ? null : field.getMessageType().findFieldByName("value");
-                    current = value != null && value.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                            ? value.getMessageType() : null;
-                }
-                case DocumentSchemaOccurrences.Boundary boundary ->
-                        throw new IllegalStateException("Any root access crosses a boundary");
+    private static DynamicMessage decodeFragments(
+            List<Fragment> fragments, DocumentCandidateRootAssessment.CheckState state) {
+        var written = DynamicMessage.newBuilder(state.type);
+        long total = 0;
+        var seen = new java.util.HashSet<List<Object>>();
+        for (var fragment : fragments) {
+            state.active.run();
+            if (fragment.part() == DocumentPart.DOCUMENT_PART_UNSPECIFIED
+                    || fragment.part() == DocumentPart.UNRECOGNIZED) {
+                throw new IllegalArgumentException("candidate admission needs a defined part");
             }
+            if (!seen.add(List.of(fragment.part(), fragment.key()))) {
+                throw new IllegalArgumentException("duplicate candidate fragment");
+            }
+            if (fragment.bytes().size() > state.limits.maxFragmentBytes() - total) {
+                throw new BudgetExhausted("candidate fragments exceed byte limit", null);
+            }
+            total += fragment.bytes().size();
+            written.mergeFrom(decodeOneFragment(fragment, state));
         }
-        if (path.isEmpty()) throw new IllegalStateException("Any root access is empty");
-        return path.toString();
+        var view = written.build();
+        try {
+            DocumentSchemaAdmission.requireKnownDocument(view, "", 0, new int[1], state.active);
+        } catch (IllegalArgumentException refused) {
+            throw new ContentRefused(refused.getMessage(), refused);
+        }
+        return view;
     }
 
-    /**
-     * The container-rooted field path of a payload rule failure under an Any root:
-     * the root access path, any intermediate nested Any occurrence steps (entering
-     * each Any boundary without a segment of its own), and the violating field path.
-     */
-    private static String failurePath(Descriptor container,
-            List<DocumentSchemaOccurrences.Step> access,
-            DocumentPayloadAssessment.Failure failure,
-            Map<DocumentPayloadCheck.SchemaKey, DocumentSchemaBinding> schemas) {
-        var path = new StringBuilder(rootPath(container, access));
-        Descriptor current = null;
-        FieldDescriptor field = null;
-        for (var step : failure.occurrence()) {
-            switch (step) {
-                case DocumentSchemaOccurrences.Boundary boundary -> {
-                    var schema = schemas.get(new DocumentPayloadCheck.SchemaKey(
-                            boundary.typeUrl(), boundary.artifactSha256()));
-                    current = schema == null ? null : schema.type();
-                    field = null;
-                }
-                case DocumentSchemaOccurrences.Field named -> {
-                    field = current == null ? null : current.findFieldByNumber(named.number());
-                    if (field == null) throw new IllegalStateException("Any occurrence names an undeclared field " + named.number());
-                    path.append('.').append(field.getName());
-                    current = field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                            && !field.isMapField() ? field.getMessageType() : null;
-                }
-                case DocumentSchemaOccurrences.Index index -> path.append('[').append(index.index()).append(']');
-                case DocumentSchemaOccurrences.MapKey key -> {
-                    path.append(DocumentLinks.subscript(key.value()));
-                    var value = field == null ? null : field.getMessageType().findFieldByName("value");
-                    current = value != null && value.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                            ? value.getMessageType() : null;
-                }
+    private static DynamicMessage decodeOneFragment(
+            Fragment fragment, DocumentCandidateRootAssessment.CheckState state) {
+        try {
+            new MessageWireBudget(state.limits.maxWireValues(), state.limits.maxWireDepth(), state.active)
+                    .check(fragment.bytes(), state.type);
+            var input = fragment.bytes().newCodedInput();
+            input.setRecursionLimit(state.limits.maxWireDepth());
+            var parsed = DynamicMessage.getDefaultInstance(state.type).getParserForType().parseFrom(input);
+            input.checkLastTagWas(0);
+            if (input.getTotalBytesRead() != fragment.bytes().size()) {
+                throw new InvalidProtocolBufferException("Fragment was not completely consumed");
             }
+            DocumentCandidateSupport.requireNoUnknownFields(parsed, fragment.part(), "", 0, state.active);
+            // Links are CORE content (requirements §17); a link value in any other part is refused.
+            var found = DocumentLinks.extract(parsed, "", state.linkSchemas);
+            if (!found.isEmpty() && fragment.part() != DocumentPart.DOCUMENT_PART_CORE) {
+                throw new ContentRefused(fragment.part() + " fragment holds link " + found.getFirst().fieldPath()
+                        + "; links belong in CORE", null);
+            }
+            state.links.addAll(found);
+            // Non-CORE container tags are validated and kept on partConcepts without entering the CORE catalog.
+            var tags = DocumentConcepts.extract(parsed, "", state.conceptSchemas);
+            tags.forEach(tag -> state.partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
+            if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) {
+                state.concepts.addAll(tags);
+            }
+            confineFragment(parsed, fragment, state.docId);
+            return parsed;
+        } catch (MessageWireBudget.LimitExceededException budget) {
+            throw new BudgetExhausted(fragment.part() + " fragment: " + budget.getMessage(), budget);
+        } catch (IllegalArgumentException | InvalidProtocolBufferException refused) {
+            throw new ContentRefused(fragment.part() + " fragment: " + refused.getMessage(), refused);
         }
-        if (!failure.fieldPath().isEmpty()) path.append('.').append(failure.fieldPath());
-        return path.toString();
+    }
+
+    private static void confineFragment(DynamicMessage parsed, Fragment fragment, String docId) {
+        switch (fragment.part()) {
+            case DOCUMENT_PART_CHUNKS -> DocumentFragmentConfinement.requireConfinedSegmentation(
+                    parsed, fragment.key().get(0), docId);
+            case DOCUMENT_PART_EMBEDDINGS -> DocumentFragmentConfinement.requireConfinedEmbeddingSet(
+                    parsed, fragment.key().get(0), fragment.key().get(1), docId);
+            default -> DocumentFragmentConfinement.requireConfined(parsed, fragment.part(), docId);
+        }
+    }
+
+    private static List<Violation> validateWrittenView(
+            DynamicMessage view, DocumentCandidateRootAssessment.CheckState state) {
+        var violations = new ArrayList<Violation>();
+        var result = state.validator.validate(view, state.evaluatedAt);
+        for (var violation : result.violations()) {
+            violations.add(new Violation(
+                    partOf(violation.path()), violation.path(), violation.ruleId(), violation.message()));
+        }
+        return violations;
     }
 
     /**
@@ -667,44 +440,6 @@ public final class DocumentCandidateAdmission {
         } catch (IllegalArgumentException host) {
             throw new HostFailure("container definition: " + host.getMessage(), host);
         }
-    }
-
-    /** Walks a decoded fragment; any unknown field is a field no registered container version names here. */
-    private static void requireNoUnknownFields(com.google.protobuf.Message message, DocumentPart part, String path,
-            int depth, Runnable active) {
-        active.run();
-        if (depth > 64) throw new IllegalArgumentException("fragment exceeds structural depth");
-        if (!message.getUnknownFields().asMap().isEmpty()) throw SchemaMissing.unknownField(part, path);
-        // Any values are their payload schema's concern, checked separately.
-        if (message.getDescriptorForType().getFullName().equals("google.protobuf.Any")) return;
-        for (var entry : message.getAllFields().entrySet()) {
-            var field = entry.getKey();
-            if (field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) continue;
-            String child = path.isEmpty() ? field.getName() : path + "." + field.getName();
-            if (field.isRepeated()) {
-                for (var element : (List<?>) entry.getValue())
-                    requireNoUnknownFields((com.google.protobuf.Message) element, part, child, depth + 1, active);
-            } else {
-                requireNoUnknownFields((com.google.protobuf.Message) entry.getValue(), part, child, depth + 1, active);
-            }
-        }
-    }
-
-    /** A resolver's answer is host state: a bad one is a host failure, not a content refusal. */
-    private static DocumentSchemaAssetBinding select(DocumentSchemaDefinitions definitions,
-            DocumentSchemaAdmission.Resolver resolver, DocumentSchemaAdmission.Selection selection) {
-        try {
-            return definitions.select(resolver, selection);
-        } catch (DocumentRetainedSchemaAssets.LimitExceeded | ai.protomolt.proto.descriptors.ClosedDescriptorSet.LimitExceededException budget) {
-            throw new BudgetExhausted("schema resolution for " + selection.typeUrl() + ": " + budget.getMessage(), budget);
-        } catch (IllegalArgumentException host) {
-            throw new HostFailure("schema resolution for " + selection.typeUrl() + ": " + host.getMessage(), host);
-        }
-    }
-
-    /** Lookup identity of one attested occurrence: its part and locator steps. */
-    private record AttestedKey(DocumentPart part, List<RepositorySchemaOccurrenceStep> steps) {
-        AttestedKey { steps = List.copyOf(steps); }
     }
 
     /**

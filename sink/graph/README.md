@@ -40,7 +40,7 @@ zero-regex/test-naming and BOM/catalog checks, repository runtime dependency che
 
 ## Integration contract and limits
 
-### Retained concept snapshots (#776, first slice)
+### Retained concept snapshots (#776)
 
 `replaceConcepts(source, manifest, validation, parts, reader)` projects bound
 `ConceptRef` occurrences from the exact revision's complete CORE and PARSED
@@ -50,15 +50,22 @@ mutation. The gate must establish their association with the authorized source,
 including the retained opaque writer-grant checks performed by repository reads.
 Neither a matching digest nor a caller-supplied validation record grants access.
 
-The method requires every PRESENT CORE/PARSED part named by the manifest, in any
-input order, as one complete frame (offset zero, `last=true`). It checks stored
+The method requires a live (non-tombstone) manifest, a content-admitted
+validation status (`VALIDATION_STATUS_TYPED_VALID` or
+`VALIDATION_STATUS_OPAQUE_ACCEPTED`), and every PRESENT CORE/PARSED part named by
+the manifest, in any input order, as one complete frame (offset zero,
+`last=true`). Validation bindings or occurrences targeting a non-present CORE or
+PARSED part are refused rather than silently dropped. `DocumentRetainedConcepts`
+validates non-blank document identity, unknown fields, validation status, stored
 byte length and SHA-256, retained descriptor/metadata/source artifacts, and the
-exact typed and opaque occurrence paths, types, lengths and payload hashes.
-`DocumentRetainedConcepts` reuses `DocumentRetainedDefinitions` and
-`DocumentCandidateAdmission` with `ADMITTED_VALIDATOR`; it never queries a live
-schema registry or current concept mounts. Membership was established when the
-revision was admitted. Missing/corrupt artifacts fail; store outages and resource
-or cancellation failures propagate. Opaque bytes remain undecoded.
+exact typed and opaque occurrence paths, types, lengths and payload hashes. It
+reuses `DocumentRetainedDefinitions` and `DocumentCandidateAdmission` with
+`ADMITTED_VALIDATOR`; it never queries a live schema registry or current concept
+mounts. Membership was established when the revision was admitted. Missing,
+corrupt, or inconsistent artifacts and payloads fail with `DataLoss` even when
+fragment digests match; store outages, budget exhaustion, reservation failures,
+and interruption/cancellation signals propagate without being masked by lease
+cleanup. Opaque bytes remain undecoded.
 
 `DocumentCandidateAdmission.Accepted.partConcepts()` exposes the already-validated
 tags with their physical part and key, while `concepts()` remains the existing
