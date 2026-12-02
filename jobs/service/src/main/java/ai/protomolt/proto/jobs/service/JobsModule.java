@@ -14,6 +14,7 @@ import ai.protomolt.proto.inference.structured.StructuredGenerator;
 import ai.protomolt.proto.jobs.service.actions.CompleteStepAction;
 import ai.protomolt.proto.jobs.service.actions.GetJobAction;
 import ai.protomolt.proto.jobs.service.actions.ListJobsAction;
+import ai.protomolt.proto.jobs.service.actions.SubmitPipelineAction;
 import ai.protomolt.proto.jobs.service.actions.SubmitWorkflowAction;
 import ai.protomolt.proto.jobs.service.store.JdbcWorkflowRunStore;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunDatabase;
@@ -29,7 +30,7 @@ import java.util.List;
 
 /**
  * The durable workflow-runs executor as a mountable role. Wiring opens the
- * store, contributes the jobs verbs ({@code submit-workflow},
+ * store, contributes the jobs verbs ({@code submit-workflow}, {@code submit-pipeline},
  * {@code get-job}, {@code list-jobs}, {@code complete-step}) for the registry's
  * actions route, and contributes its {@link ActionContext} so checkpoint
  * transcoding and the catalog share one type registry. Starting registers every
@@ -110,6 +111,8 @@ public final class JobsModule implements ServiceModule {
         context.contributions().contribute(ActionContext.class, actionContext);
         context.contributions().contribute(ProtoAction.class,
                 new SubmitWorkflowAction(store, workflows, runsConfig.maxAttemptsDefault()));
+        context.contributions().contribute(ProtoAction.class,
+                new SubmitPipelineAction(store, runsConfig.maxAttemptsDefault()));
         context.contributions().contribute(ProtoAction.class, new GetJobAction(store));
         context.contributions().contribute(ProtoAction.class, new ListJobsAction(store));
         context.contributions().contribute(ProtoAction.class, new CompleteStepAction(store));

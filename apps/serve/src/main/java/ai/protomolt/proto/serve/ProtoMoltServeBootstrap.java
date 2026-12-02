@@ -240,7 +240,8 @@ final class ProtoMoltServeBootstrap {
                     options.host(), serve.registryPort());
         }
         if (options.jobs() != null) {
-            log.info("  Jobs  {} (verbs: submit-workflow, get-job, list-jobs, complete-step{})",
+            log.info("  Jobs  {} (verbs: submit-workflow, submit-pipeline, get-job, list-jobs,"
+                            + " complete-step{})",
                     options.jobs().jdbcUrl(),
                     options.jobs().kafkaBootstrap() != null
                             ? "; Kafka " + options.jobs().kafkaBootstrap()

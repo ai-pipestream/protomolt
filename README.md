@@ -20,7 +20,7 @@ in the library implementation.
 On top of that layer sits one integration primitive. `ProtoAction`
 (`surface/actions/src/main/java/ai/protomolt/proto/actions/ProtoAction.java`)
 is a JSON-in, JSON-out verb with a JSON Schema and a required authorization
-scope. A catalog of 72 such verbs is dispatched by eight protocol fronts:
+scope. A catalog of 73 such verbs is dispatched by eight protocol fronts:
 typed gRPC with server reflection, JSON/REST, OpenAPI 3, Swagger UI, MCP over
 stdio and streamable HTTP, ACP over stdio, and a CLI with an interactive
 console. Around that sit document ingest, a claim-check document store, a
@@ -46,7 +46,7 @@ every published artifact), `samples` (runnable examples under `samples/src`),
 and `protomolt-system-tests` at `tests/system` (cross-module end-to-end tests
 plus the generator behind `docs/generated/action-inventory.json`).
 
-Then: the [complete 72-verb action catalog](#the-action-catalog), the
+Then: the [complete 73-verb action catalog](#the-action-catalog), the
 [surface inventory](#surfaces), the
 [nine annotation families](#the-nine-annotation-families),
 [role nodes](#role-nodes), and [adjacent projects](#adjacent-projects).
@@ -92,8 +92,8 @@ What you get, all from `apps/serve`
 
 | Endpoint | Default | What it serves |
 |---|---|---|
-| gRPC | `localhost:9090` | `ProtoMoltService`, 44 typed RPCs, with server reflection |
-| `POST /grpc-json/{Service}/{Method}` | `localhost:8080` | The same 44 RPCs as JSON over HTTP |
+| gRPC | `localhost:9090` | `ProtoMoltService`, 45 typed RPCs, with server reflection |
+| `POST /grpc-json/{Service}/{Method}` | `localhost:8080` | The same 45 RPCs as JSON over HTTP |
 | `GET /openapi.json` | `localhost:8080` | OpenAPI 3.0.3 for the REST mount |
 | `GET /docs` | `localhost:8080` | Swagger UI over that document |
 | `GET /health` | `localhost:8080` | Liveness |
@@ -240,7 +240,7 @@ the exception otherwise.
 | `protomolt-shapes` | `transform/shapes` | Joins, unions and derived shapes. A synthesized shape is a real linked protobuf type (envelope, projection, or tagged union) emitted as `.proto` source with true import paths, so a join's output contract becomes a governed schema. Also schema merging, struct-to-proto inference, rule checking and mapping suggestion. | `transform/shapes/src/main/java/ai/protomolt/proto/shapes/ShapeSynthesizer.java` | |
 | `protomolt-projection` | `transform/projection` | Self-describing message-to-message projections: per-field provenance (candidate paths, CEL, literals, plus a `default_from` fallback) declared as options on the target, so one target joins differently-shaped sources. | `transform/projection/src/main/java/ai/protomolt/proto/projection/MessageProjection.java` | Map fields are refused by name |
 | `protomolt-pipeline` | `transform/pipeline` | The compiled, streaming-aware form of a workflow: typed edges, an offline checker with a cardinality discipline, and an in-process executor covering every gRPC streaming shape plus structured generation, unnest, collect and bounded fan-out. | `transform/pipeline/src/main/java/ai/protomolt/proto/pipeline/PipelineExecutor.java` | External-completion steps are refused at runtime; no coordinator is wired |
-| `protomolt-workflow` | `transform/workflow` | Checked serial gRPC compositions with gates, deadlines, named registry storage and keyed or zip joins over two live streams, plus run recording, offline replay, drift reporting and the bridge into the receipt layer. Carries 11 of the 72 verbs. | `transform/workflow/src/main/java/ai/protomolt/proto/workflow/WorkflowRunner.java` | |
+| `protomolt-workflow` | `transform/workflow` | Checked serial gRPC compositions with gates, deadlines, named registry storage and keyed or zip joins over two live streams, plus run recording, offline replay, drift reporting and the bridge into the receipt layer. Carries 11 of the 73 verbs. | `transform/workflow/src/main/java/ai/protomolt/proto/workflow/WorkflowRunner.java` | |
 | `protomolt-delegation` | `transform/delegation` | The coordinator and worker bidirectional contract (`AgentDelegationService.Delegate`), an offline lifecycle reducer, an admission policy, a candidate reviewer, encrypted transcript persistence, and the 12 `delegation-*` verbs. | `transform/delegation/src/main/java/ai/protomolt/proto/delegation/DelegationBridge.java` | Mounted in-process by `apps/serve`; no standalone process |
 | `protomolt-screening` | `transform/screening` | Model-driven detection over `meta.v1` sensitivity classes with mask, tag or refuse policy, the model manifest version as evidence, and unresolvable `Any` payloads reported rather than passed. The only module that pulls OpenNLP. | `transform/screening/src/main/java/ai/protomolt/proto/screening/Screener.java` | |
 | `protomolt-receipt` | `transform/receipt` | Canonical signed work records: Ed25519 keys in portable raw encodings, deterministic manifest bytes with a detached issuer signature, artifacts carried by digest, a trust snapshot, and a strict offline verifier. | `transform/receipt/src/main/java/ai/protomolt/proto/receipt/RecordSigner.java` | |
@@ -384,7 +384,7 @@ so `host/composer` can mount them as a role; see [Role nodes](#role-nodes).
 
 | Gradle module | Directory | What it does | Entry point | Status |
 |---|---|---|---|---|
-| `protomolt-grpc-service` | `surface/grpc/service` | The action catalog as a typed gRPC service: `ProtoMoltService`, 44 RPCs, served descriptor-natively with no generated stubs, with server reflection on. `ProtoMoltCatalog` is the assembled 44-verb catalog `apps/serve` and the CLI use. | `surface/grpc/service/src/main/java/ai/protomolt/proto/grpc/service/ProtoMoltGrpcServer.java`, proto at `surface/grpc/service-contract/src/main/resources/ai/protomolt/proto/grpc/service/v1/protomolt_service.proto` | Typed RPCs cover 44 of the 72 verbs |
+| `protomolt-grpc-service` | `surface/grpc/service` | The action catalog as a typed gRPC service: `ProtoMoltService`, 45 RPCs, served descriptor-natively with no generated stubs, with server reflection on. `ProtoMoltCatalog` is the assembled 45-verb catalog `apps/serve` and the CLI use. | `surface/grpc/service/src/main/java/ai/protomolt/proto/grpc/service/ProtoMoltGrpcServer.java`, proto at `surface/grpc/service-contract/src/main/resources/ai/protomolt/proto/grpc/service/v1/protomolt_service.proto` | Typed RPCs cover 45 of the 73 verbs |
 | `protomolt-mcp` | `surface/mcp` | An MCP server over the action catalog and registry: JSON-RPC 2.0 on stdio, no framework, plus `protomolt://` resources for the workspace, registry, service profiles and delegation. `McpMain` is a standalone launcher registering 34 verbs. | `surface/mcp/src/main/java/ai/protomolt/proto/mcp/McpServer.java` | |
 | `protomolt-acp-agent` | `surface/acp` | The action catalog as an Agent Client Protocol agent, so an ACP-capable IDE (JetBrains AI chat, Zed) runs any verb over stdio. | `surface/acp/src/main/java/ai/protomolt/proto/acp/agent/ProtoMoltAcpAgent.java` | |
 
@@ -429,7 +429,7 @@ so `host/composer` can mount them as a role; see [Role nodes](#role-nodes).
 | Gradle module | Directory | What it does | Entry point | Status |
 |---|---|---|---|---|
 | `protomolt-jobs-proto` | `jobs/proto` | The workflow-runs contract: the `WorkflowRunEvent` lifecycle envelope and the `WorkflowRunRequest` request-topic payload. Messages only, because the verbs are catalog actions. | `jobs/proto/src/main/proto/ai/protomolt/proto/jobs/v1/jobs.proto` | No gRPC service by design |
-| `protomolt-jobs-service` | `jobs/service` | Durable asynchronous workflow execution running the same definition with the same serial semantics as `run-workflow`, detached: Postgres is the truth, a Kafka request topic in, lifecycle events out through a transactional outbox written in the same transaction as the state change. Plain JDBC, plain kafka-clients, virtual threads. Ships `submit-workflow`, `get-job`, `list-jobs` and `complete-step`. Role `jobs`. | `jobs/service/src/main/java/ai/protomolt/proto/jobs/service/worker/WorkflowRunWorker.java` | Neither repo nor intake enqueues a job; downstream work rides the `document-events` topic |
+| `protomolt-jobs-service` | `jobs/service` | Durable asynchronous workflow execution running the same definition with the same serial semantics as `run-workflow`, detached: Postgres is the truth, a Kafka request topic in, lifecycle events out through a transactional outbox written in the same transaction as the state change. Plain JDBC, plain kafka-clients, virtual threads. Ships `submit-workflow`, `submit-pipeline`, `get-job`, `list-jobs` and `complete-step`. Role `jobs`. | `jobs/service/src/main/java/ai/protomolt/proto/jobs/service/worker/WorkflowRunWorker.java` | Neither repo nor intake enqueues a job; downstream work rides the `document-events` topic |
 | `protomolt-inference-proto` | `inference/proto` | The inference contract: `InferenceService` with `Generate`, `GenerateStream`, `ListModels` and `DescribeModel`; the catalog `ModelEntry` carrying a credential reference, never credential material; and provenance-carrying generation envelopes. | `inference/proto/src/main/proto/ai/protomolt/proto/inference/v1/inference.proto` | `GenerateStreamRequest` deliberately omits structured output, so structured generation is unary only |
 | `protomolt-inference-service` | `inference/service` | The generic gRPC surface wrapped around the SPI facade: requests validated against their declared rules before any provider is touched, blocking provider calls on virtual threads. Also the `inference-generate`, `inference-list-models` and `inference-describe-model` verbs. | `inference/service/src/main/java/ai/protomolt/proto/inference/service/InferenceServiceImpl.java` | The gRPC service has no production client. Every consumer uses the in-process `InferenceEngines` facade |
 
@@ -513,7 +513,7 @@ Quarkus and Micronaut integrations instead.
 
 # The action catalog
 
-72 registered verbs across 15 owning modules. Every verb declares a required
+73 registered verbs across 15 owning modules. Every verb declares a required
 scope from the closed 10-scope vocabulary
 (`surface/actions/src/main/java/ai/protomolt/proto/actions/Scopes.java`), and
 the same scope check runs at every front: catalog dispatch, the gRPC
@@ -521,16 +521,16 @@ interceptor, the REST mount and the registry HTTP route. A verb declaring no
 scope is refused for a scoped caller rather than granted; no verb in the tree is
 blank-scoped today, so that branch guards future plugins.
 
-**The Typed column is the important asymmetry.** 44 verbs have a typed
+**The Typed column is the important asymmetry.** 45 verbs have a typed
 `ProtoMoltService` RPC and therefore appear on gRPC, JSON/REST, OpenAPI and
 Swagger UI. The other 28 are contributed at wire time by the delegation, mesh,
 metric, search, registry and acquire modules; they reach HTTP only through the
 registry's `{prefix}/actions` route, and are otherwise reachable through MCP,
-ACP and the CLI. `docs/surface/actions.md` documents the 44; the 28 are
+ACP and the CLI. `docs/surface/actions.md` documents the 45; the 28 are
 documented in their owning subsystem chapters, except the six `mesh-*` verbs,
 which appear in no document.
 
-The 44 are pinned by `docs/generated/action-inventory.json`, generated by
+The 45 are pinned by `docs/generated/action-inventory.json`, generated by
 `CatalogInventoryGenerator` in `tests/system` and asserted by
 `CatalogInventorySystemTest`.
 
@@ -569,53 +569,54 @@ The 44 are pinned by `docs/generated/action-inventory.json`, generated by
 | 31 | `evaluate-work-record` | `WORKFLOW_RUN` | `protomolt-workflow` | yes | Evaluate a record beside its evidence under a predeclared policy |
 | 32 | `emit-okf` | `ARTIFACT_ACCESS` | `protomolt-emit-okf` | yes | Render a schema as an OKF v0.1 markdown knowledge bundle |
 | 33 | `submit-workflow` | `WORKFLOW_RUN` | `protomolt-jobs-service` | yes | Submit a workflow as a durable asynchronous job |
-| 34 | `get-job` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | Read one workflow run by id with checkpoints and verdict |
-| 35 | `list-jobs` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | List workflow runs newest first, filtered by status or name |
-| 36 | `complete-step` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | Complete a run's parked external step with a validated response |
-| 37 | `inference-generate` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | Run one chat generation against a catalog model |
-| 38 | `inference-list-models` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | List the inference catalog with capabilities and generation counter |
-| 39 | `inference-describe-model` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | Describe one catalog model by id |
-| 40 | `service-register` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Register a durable gRPC service profile and store its descriptor |
-| 41 | `service-list` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | List registered profiles with endpoints and fingerprints |
-| 42 | `service-inspect` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Inspect one profile's methods, shapes and top-level fields |
-| 43 | `service-refresh` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Re-reflect an endpoint and update the profile fingerprint |
-| 44 | `service-invoke` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Invoke a registered method by profile name (streaming) |
-| 45 | `delegation-worker-register` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Open the worker stream, send hello, return admission |
-| 46 | `delegation-worker-list` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | List registered workers with state and capabilities |
-| 47 | `delegation-offer` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Offer a bounded task with lease seconds and acceptance checks |
-| 48 | `delegation-accept` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Accept the open offer; the worker takes the attempt lease |
-| 49 | `delegation-progress` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Report one bounded, sequenced progress note |
-| 50 | `delegation-checkpoint` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Record a resumable checkpoint with a resume token |
-| 51 | `delegation-candidate` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Submit a completion candidate with evidence for review |
-| 52 | `delegation-review` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Apply an accept or revise verdict on the open candidate |
-| 53 | `delegation-cancel` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Cancel a task's open attempt with a bounded reason |
-| 54 | `delegation-message` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Send a non-transitioning task message in either direction |
-| 55 | `delegation-watch` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Long-poll the event feed from a cursor, bounded batch |
-| 56 | `delegation-transcript` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Read the recorded transcript from a cursor |
-| 57 | `mesh-node-register` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Register or refresh a fenced node advertisement |
-| 58 | `mesh-node-heartbeat` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Extend a node's liveness window with a fenced heartbeat |
-| 59 | `mesh-processor-register` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Register or renew a health-gated processor lease |
-| 60 | `mesh-capacity-update` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Publish a fenced point-in-time capacity snapshot |
-| 61 | `mesh-snapshot` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Return the deterministic directory snapshot and eligibility |
-| 62 | `mesh-sweep` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Expire elapsed leases and presence windows, cascading node loss |
-| 63 | `describe-mapping` | `METRICS_QUERY` | `protomolt-metric-service` | contributed | Describe a metric mapping subject's members and backends |
-| 64 | `query-metrics` | `METRICS_QUERY` | `protomolt-metric-service` | contributed | Run one bounded aggregate query on a mapping subject |
-| 65 | `rebuild-rollup` | `METRICS_REBUILD` | `protomolt-metric-service` | contributed | Rebuild a declared rollup, atomically replacing the lake table |
-| 66 | `search` | `SEARCH_QUERY` | `protomolt-search-service` | contributed | Search a mapping subject: lexical, vector or hybrid lane |
-| 67 | `replay-documents` | `SEARCH_INDEX` | `protomolt-search-service` | contributed | Re-run a stored workflow over every matching repository document |
-| 68 | `registry-remotes` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Manage the git remotes this registry federates from |
-| 69 | `registry-sync` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Fetch a configured remote registry and import its subjects |
-| 70 | `publish-config` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Publish one typed config document to the registry config gate |
-| 71 | `pull-s3` | `SERVICE_INVOKE` | `protomolt-acquire-s3` | contributed | Pull changed S3 objects past a watermark through intake |
-| 72 | `pull-jdbc` | `SERVICE_INVOKE` | `protomolt-acquire-jdbc` | contributed | Run a watermark query and feed rows through intake |
+| 34 | `submit-pipeline` | `WORKFLOW_RUN` | `protomolt-jobs-service` | yes | Submit a compiled pipeline with its descriptor set and binary input as a durable job |
+| 35 | `get-job` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | Read one workflow run by id with checkpoints and verdict |
+| 36 | `list-jobs` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | List workflow runs newest first, filtered by status or name |
+| 37 | `complete-step` | `SERVICE_INVOKE` | `protomolt-jobs-service` | yes | Complete a run's parked external step with a validated response |
+| 38 | `inference-generate` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | Run one chat generation against a catalog model |
+| 39 | `inference-list-models` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | List the inference catalog with capabilities and generation counter |
+| 40 | `inference-describe-model` | `SERVICE_INVOKE` | `protomolt-inference-service` | yes | Describe one catalog model by id |
+| 41 | `service-register` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Register a durable gRPC service profile and store its descriptor |
+| 42 | `service-list` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | List registered profiles with endpoints and fingerprints |
+| 43 | `service-inspect` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Inspect one profile's methods, shapes and top-level fields |
+| 44 | `service-refresh` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Re-reflect an endpoint and update the profile fingerprint |
+| 45 | `service-invoke` | `SERVICE_INVOKE` | `protomolt-grpc-service-workspace` | yes | Invoke a registered method by profile name (streaming) |
+| 46 | `delegation-worker-register` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Open the worker stream, send hello, return admission |
+| 47 | `delegation-worker-list` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | List registered workers with state and capabilities |
+| 48 | `delegation-offer` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Offer a bounded task with lease seconds and acceptance checks |
+| 49 | `delegation-accept` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Accept the open offer; the worker takes the attempt lease |
+| 50 | `delegation-progress` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Report one bounded, sequenced progress note |
+| 51 | `delegation-checkpoint` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Record a resumable checkpoint with a resume token |
+| 52 | `delegation-candidate` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Submit a completion candidate with evidence for review |
+| 53 | `delegation-review` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Apply an accept or revise verdict on the open candidate |
+| 54 | `delegation-cancel` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Cancel a task's open attempt with a bounded reason |
+| 55 | `delegation-message` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Send a non-transitioning task message in either direction |
+| 56 | `delegation-watch` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Long-poll the event feed from a cursor, bounded batch |
+| 57 | `delegation-transcript` | `WORKER_COORDINATE` | `protomolt-delegation` | contributed | Read the recorded transcript from a cursor |
+| 58 | `mesh-node-register` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Register or refresh a fenced node advertisement |
+| 59 | `mesh-node-heartbeat` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Extend a node's liveness window with a fenced heartbeat |
+| 60 | `mesh-processor-register` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Register or renew a health-gated processor lease |
+| 61 | `mesh-capacity-update` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Publish a fenced point-in-time capacity snapshot |
+| 62 | `mesh-snapshot` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Return the deterministic directory snapshot and eligibility |
+| 63 | `mesh-sweep` | `WORKER_COORDINATE` | `protomolt-mesh-cluster` | contributed | Expire elapsed leases and presence windows, cascading node loss |
+| 64 | `describe-mapping` | `METRICS_QUERY` | `protomolt-metric-service` | contributed | Describe a metric mapping subject's members and backends |
+| 65 | `query-metrics` | `METRICS_QUERY` | `protomolt-metric-service` | contributed | Run one bounded aggregate query on a mapping subject |
+| 66 | `rebuild-rollup` | `METRICS_REBUILD` | `protomolt-metric-service` | contributed | Rebuild a declared rollup, atomically replacing the lake table |
+| 67 | `search` | `SEARCH_QUERY` | `protomolt-search-service` | contributed | Search a mapping subject: lexical, vector or hybrid lane |
+| 68 | `replay-documents` | `SEARCH_INDEX` | `protomolt-search-service` | contributed | Re-run a stored workflow over every matching repository document |
+| 69 | `registry-remotes` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Manage the git remotes this registry federates from |
+| 70 | `registry-sync` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Fetch a configured remote registry and import its subjects |
+| 71 | `publish-config` | `SCHEMA_WRITE` | `protomolt-registry-service` | contributed | Publish one typed config document to the registry config gate |
+| 72 | `pull-s3` | `SERVICE_INVOKE` | `protomolt-acquire-s3` | contributed | Pull changed S3 objects past a watermark through intake |
+| 73 | `pull-jdbc` | `SERVICE_INVOKE` | `protomolt-acquire-jdbc` | contributed | Run a watermark query and feed rows through intake |
 
 Scope distribution: `SCHEMA_READ` 21, `WORKER_COORDINATE` 18, `SERVICE_INVOKE`
-15, `WORKFLOW_RUN` 9, `SCHEMA_WRITE` 3, `METRICS_QUERY` 2, `ARTIFACT_ACCESS` 1,
+15, `WORKFLOW_RUN` 10, `SCHEMA_WRITE` 3, `METRICS_QUERY` 2, `ARTIFACT_ACCESS` 1,
 `SEARCH_QUERY` 1, `SEARCH_INDEX` 1, `METRICS_REBUILD` 1.
 
 Three catalog layers assemble subsets of these: `ActionCatalog.defaults(...)`
 registers the 17 schema built-ins, `McpMain` registers 34 for the standalone
-stdio MCP server, and `ProtoMoltCatalog` assembles the 44 that `apps/serve` and
+stdio MCP server, and `ProtoMoltCatalog` assembles the 45 that `apps/serve` and
 the CLI use. The remaining 28 are added imperatively at wire time by whichever
 module owns them.
 
@@ -634,7 +635,7 @@ Every front a verb or a service can be reached through.
 
 | Surface | Module | Entry point | Status |
 |---|---|---|---|
-| Typed gRPC service (`ProtoMoltService`, 44 RPCs) | `surface/grpc/service` | `ProtoMoltGrpcServer`; proto at `surface/grpc/service-contract/src/main/resources/ai/protomolt/proto/grpc/service/v1/protomolt_service.proto` | Shipped |
+| Typed gRPC service (`ProtoMoltService`, 45 RPCs) | `surface/grpc/service` | `ProtoMoltGrpcServer`; proto at `surface/grpc/service-contract/src/main/resources/ai/protomolt/proto/grpc/service/v1/protomolt_service.proto` | Shipped |
 | gRPC server reflection, server side | `surface/grpc/service` | Enabled on `ProtoMoltGrpcServer` | Shipped |
 | gRPC server reflection, client side | `surface/grpc/invoke` | `ReflectAction` | Shipped |
 | Dynamic gRPC invocation, no stubs | `surface/grpc/invoke` | `GrpcInvokeAction`, `DynamicGrpcCalls` | Shipped |

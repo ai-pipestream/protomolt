@@ -34,7 +34,7 @@ class CatalogInventorySystemTest {
 
         assertCatalog(inventory, "defaults", ActionCatalog.defaults(context), 17);
         assertCatalog(inventory, "standaloneMcp", McpMain.catalog(context), 34);
-        assertCatalog(inventory, "full", ProtoMoltCatalog.full(context), 44);
+        assertCatalog(inventory, "full", ProtoMoltCatalog.full(context), 45);
     }
 
     @Test

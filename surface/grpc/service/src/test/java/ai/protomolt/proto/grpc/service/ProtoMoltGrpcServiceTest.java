@@ -111,7 +111,7 @@ class ProtoMoltGrpcServiceTest {
     void schemaCompilesAndDeclaresFortyOneRpcs() {
         assertThat(ProtoMoltServiceSchema.service().getFullName())
                 .isEqualTo("ai.protomolt.proto.grpc.service.v1.ProtoMoltService");
-        assertThat(ProtoMoltServiceSchema.service().getMethods()).hasSize(44);
+        assertThat(ProtoMoltServiceSchema.service().getMethods()).hasSize(45);
     }
 
     @Test

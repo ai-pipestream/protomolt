@@ -30,6 +30,7 @@ import ai.protomolt.proto.inference.structured.StructuredGenerator;
 import ai.protomolt.proto.jobs.service.actions.CompleteStepAction;
 import ai.protomolt.proto.jobs.service.actions.GetJobAction;
 import ai.protomolt.proto.jobs.service.actions.ListJobsAction;
+import ai.protomolt.proto.jobs.service.actions.SubmitPipelineAction;
 import ai.protomolt.proto.jobs.service.actions.SubmitWorkflowAction;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunStore;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
@@ -45,8 +46,8 @@ import java.util.function.Supplier;
  * {@link ActionCatalog#defaults(ActionContext)} plus the gRPC verbs ({@code reflect},
  * {@code grpc-invoke}), {@code generate-stubs}, {@code gather-git}, the workflow verbs
  * ({@code run-workflow}, {@code check-workflow}), {@code emit-okf}, the workflow-runs verbs
- * ({@code submit-workflow}, {@code get-job}, {@code list-jobs}, {@code complete-step}),
- * the service-workspace verbs ({@code service-register}, {@code service-list},
+ * ({@code submit-workflow}, {@code submit-pipeline}, {@code get-job}, {@code list-jobs},
+ * {@code complete-step}), the service-workspace verbs ({@code service-register}, {@code service-list},
  * {@code service-inspect}, {@code service-refresh}, {@code service-invoke}), the workflow-workbench verbs
  * ({@code suggest-mappings}, {@code compile-workflow}, {@code record-workflow-run},
  * {@code replay-workflow}, {@code promote-workflow}), and the inference verbs
@@ -108,7 +109,7 @@ public final class ProtoMoltCatalog {
     /**
      * The jobs-aware catalog.
      *
-     * @param jobs the workflow-runs store the four jobs verbs read and write; null means
+     * @param jobs the workflow-runs store the five jobs verbs read and write; null means
      *        jobs are not configured and the verbs answer {@code unavailable}
      * @param maxAttemptsDefault the retry ceiling stamped on newly submitted jobs;
      *        ignored when {@code jobs} is null
@@ -122,7 +123,7 @@ public final class ProtoMoltCatalog {
     /**
      * The jobs-and-inference-aware catalog.
      *
-     * @param jobs the workflow-runs store the four jobs verbs read and write; null means
+     * @param jobs the workflow-runs store the five jobs verbs read and write; null means
      *        jobs are not configured and the verbs answer {@code unavailable}
      * @param maxAttemptsDefault the retry ceiling stamped on newly submitted jobs;
      *        ignored when {@code jobs} is null
@@ -266,6 +267,7 @@ public final class ProtoMoltCatalog {
                 .register(new CheckWorkflowAction())
                 .register(new EmitOkfAction())
                 .register(new SubmitWorkflowAction(jobs, workflows, maxAttemptsDefault))
+                .register(new SubmitPipelineAction(jobs, maxAttemptsDefault))
                 .register(new GetJobAction(jobs))
                 .register(new ListJobsAction(jobs))
                 .register(new CompleteStepAction(jobs))
