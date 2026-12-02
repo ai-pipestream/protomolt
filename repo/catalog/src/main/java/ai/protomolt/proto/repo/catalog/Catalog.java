@@ -213,50 +213,72 @@ public interface Catalog extends AutoCloseable {
     int MAX_ADMIN_PAGE_SIZE = 1000;
 
     /**
-     * Active and revoked grants in one account, strictly after the grant ID in unsigned
+     * Active and revoked grants in one account, strictly after {@code afterGrantId} in unsigned
      * UTF-8 order. Administrative: callers must enforce authority before exposing results.
-     * Each call observes a fresh transaction, not a snapshot spanning all pages.
+     * Each call observes a fresh transaction, not a snapshot spanning all pages; a short page
+     * ends the listing, whereas an exactly full page may require an empty follow-up call.
      *
-     * @param accountId nonblank account scope
-     * @param afterGrantId last grant ID returned, or empty for the first page
-     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @param accountId non-null, nonblank account scope without NUL characters
+     * @param afterGrantId last grant ID returned (nonblank, without NUL when present), or empty for the first page
+     * @param limit page size between 1 and {@link #MAX_ADMIN_PAGE_SIZE} inclusive
      * @return at most {@code limit} grants, retaining their exact binary snapshots
+     * @throws NullPointerException if {@code accountId} or {@code afterGrantId} is null
+     * @throws IllegalArgumentException if {@code accountId} or a present {@code afterGrantId} is blank or contains NUL,
+     *         or if {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}
+     * @throws CatalogDataLoss if a selected grant snapshot fails digest verification, protobuf decoding, or row identity checks
+     * @throws CatalogException if the catalog backend is unavailable or a database query fails
      */
     List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit);
 
     /**
-     * Credential authority rows for one issuer, ordered by unsigned UUID bytes.
-     * Contains identity, generation, principal and revocation state, never secret material.
-     * Administrative; each page observes a fresh transaction.
+     * Credential authority rows for one issuer, ordered by unsigned 128-bit UUID bytes
+     * strictly after {@code afterCredentialId}. Contains identity, generation, principal and
+     * revocation state, never secret material. Administrative; each page observes a fresh transaction.
      *
-     * @param issuer nonblank issuer scope
+     * @param issuer non-null, nonblank issuer scope without NUL characters
      * @param afterCredentialId last UUID returned, or empty for the first page
-     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @param limit page size between 1 and {@link #MAX_ADMIN_PAGE_SIZE} inclusive
      * @return at most {@code limit} credential rows
+     * @throws NullPointerException if {@code issuer} or {@code afterCredentialId} is null
+     * @throws IllegalArgumentException if {@code issuer} is blank or contains NUL,
+     *         or if {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}
+     * @throws CatalogException if the catalog backend is unavailable or a database query fails
      */
     List<CatalogRecords.ListedCredential> listCredentials(String issuer, Optional<UUID> afterCredentialId, int limit);
 
     /**
      * Recorded outcomes in one account, newest database timestamp first, then operation
-     * ID in unsigned UTF-8 order. Reuse the returned cursor without rounding its timestamp.
-     * Administrative; pages are live reads, so new rows before a cursor require a refresh.
-     * Authorization failures that were never recorded cannot appear in this listing.
+     * ID in unsigned UTF-8 order, strictly after {@code after}. Reuse the returned cursor without
+     * rounding its timestamp. Administrative; pages are live reads in separate transactions, so new
+     * rows before a cursor require a refresh. Authorization failures that were never recorded cannot
+     * appear in this listing.
      *
-     * @param accountId nonblank account scope
-     * @param filter all, rejected, or successful (accession and unchanged) outcomes
-     * @param after last row returned, or empty for the first page
-     * @param limit between 1 and {@link #MAX_ADMIN_PAGE_SIZE}
+     * @param accountId non-null, nonblank account scope without NUL characters
+     * @param filter non-null selection filter ({@code ALL}, {@code REJECTED}, or {@code SUCCEEDED})
+     * @param after last row cursor returned, or empty for the first page
+     * @param limit page size between 1 and {@link #MAX_ADMIN_PAGE_SIZE} inclusive
      * @return at most {@code limit} stored outcomes with continuation positions
+     * @throws NullPointerException if {@code accountId}, {@code filter}, or {@code after} is null
+     * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL,
+     *         {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}, or a present cursor timestamp
+     *         exceeds PostgreSQL {@code timestamptz} bounds
+     * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
+     *         or disagrees with its accession identity
+     * @throws CatalogException if the catalog backend is unavailable or a database query fails
      */
     List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId, CatalogRecords.OutcomeFilter filter,
             Optional<CatalogRecords.OutcomeCursor> after, int limit);
 
     /**
-     * Pending relay count and oldest pending time for one account, including purge events.
-     * Administrative. This measures repository outbox age, not broker consumer lag.
+     * Pending relay count and oldest pending time for one account, including revision-zero purge events.
+     * Administrative. Measures repository outbox age in a single statement without decoding payloads,
+     * not broker consumer lag.
      *
-     * @param accountId nonblank account scope
+     * @param accountId non-null, nonblank account scope without NUL characters
      * @return one database statement's summary, with its observation time
+     * @throws NullPointerException if {@code accountId} is null
+     * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL
+     * @throws CatalogException if the catalog backend is unavailable or a database query fails
      */
     CatalogRecords.OutboxSummary outboxSummary(String accountId);
 

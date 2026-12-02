@@ -1,0 +1,233 @@
+package ai.protomolt.proto.repo.catalog;
+
+import ai.protomolt.proto.repo.catalog.CatalogRecords.Credential;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.Grant;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.ListedCredential;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.ListedOutcome;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.Outcome;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeCursor;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeFilter;
+import ai.protomolt.proto.repo.catalog.CatalogRecords.OutboxSummary;
+import ai.protomolt.proto.repo.v2.RecordedOutcome;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Bounded administrative catalog queries backed by {@link PostgresCatalog}.
+ *
+ * <p>All arguments are validated fail-fast before acquiring a database connection.
+ * Each query executes in a single READ COMMITTED transaction, applies SQL scope,
+ * keyset cursor, and {@code LIMIT} before decoding protobuf payloads, and rejects
+ * corrupt or identity-mismatched rows with {@link CatalogDataLoss}.
+ */
+final class PostgresCatalogAdminQueries {
+    /** Earliest instant safely representable in PostgreSQL {@code timestamptz} and {@link Timestamp}. */
+    private static final Instant MIN_CURSOR_INSTANT = Instant.parse("-4711-01-01T00:00:00Z");
+    /** Latest instant safely representable in PostgreSQL {@code timestamptz} and {@link Timestamp}. */
+    private static final Instant MAX_CURSOR_INSTANT = Instant.parse("+294276-12-31T23:59:59.999999999Z");
+
+    private PostgresCatalogAdminQueries() {}
+
+    /**
+     * Lists active and revoked grants for {@code accountId} strictly after {@code afterGrantId}
+     * in unsigned UTF-8 ({@code COLLATE "C"}) order.
+     *
+     * @param catalog the catalog executing the read transaction
+     * @param accountId non-null, nonblank account scope without NUL characters
+     * @param afterGrantId optional nonblank keyset cursor without NUL characters
+     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} verified grants in unsigned UTF-8 {@code grant_id} order
+     * @throws NullPointerException if {@code catalog}, {@code accountId}, or {@code afterGrantId} is null
+     * @throws IllegalArgumentException if scope/cursor is blank or contains NUL, or {@code limit} is out of bounds
+     * @throws CatalogDataLoss if a grant snapshot fails digest, protobuf decode, or row identity checks
+     * @throws CatalogException on database failure
+     */
+    static List<Grant> listGrants(
+            PostgresCatalog catalog, String accountId, Optional<String> afterGrantId, int limit) {
+        Objects.requireNonNull(catalog, "catalog");
+        requireAdminPage(accountId, limit);
+        Objects.requireNonNull(afterGrantId, "afterGrantId").ifPresent(id -> requireScope(id, "Grant cursor"));
+        return catalog.inTransaction("Administrative grant listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT grant_id, snapshot, snapshot_sha256, revoked FROM catalog_writer_grants
+                    WHERE account_id = ?""" + (afterGrantId.isPresent() ? " AND grant_id COLLATE \"C\" > ?" : "")
+                    + " ORDER BY grant_id COLLATE \"C\" LIMIT ?")) {
+                select.setString(1, accountId);
+                int index = 2;
+                if (afterGrantId.isPresent()) select.setString(index++, afterGrantId.get());
+                select.setInt(index, limit);
+                var result = new ArrayList<Grant>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) {
+                        String grantId = rows.getString(1);
+                        Grant parsed = PostgresCatalog.grant(rows.getBytes(2), rows.getString(3), rows.getBoolean(4));
+                        if (!parsed.grant().getGrantId().equals(grantId)
+                                || !parsed.grant().getAccountId().equals(accountId)) {
+                            throw new CatalogDataLoss("Writer grant snapshot identity differs from catalog columns");
+                        }
+                        result.add(parsed);
+                    }
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    /**
+     * Lists credential authority rows for {@code issuer} strictly after {@code afterCredentialId}
+     * in unsigned 128-bit UUID byte order.
+     *
+     * @param catalog the catalog executing the read transaction
+     * @param issuer non-null, nonblank issuer scope without NUL characters
+     * @param afterCredentialId optional keyset UUID cursor
+     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} issuer-scoped credential rows without secret material
+     * @throws NullPointerException if {@code catalog}, {@code issuer}, or {@code afterCredentialId} is null
+     * @throws IllegalArgumentException if {@code issuer} is blank or contains NUL, or {@code limit} is out of bounds
+     * @throws CatalogException on database failure
+     */
+    static List<ListedCredential> listCredentials(
+            PostgresCatalog catalog, String issuer, Optional<UUID> afterCredentialId, int limit) {
+        Objects.requireNonNull(catalog, "catalog");
+        requireAdminPage(issuer, limit);
+        Objects.requireNonNull(afterCredentialId, "afterCredentialId");
+        return catalog.inTransaction("Administrative credential listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT credential_id, generation, principal, revoked FROM catalog_credential_authorities
+                    WHERE issuer = ?""" + (afterCredentialId.isPresent() ? " AND credential_id > ?" : "")
+                    + " ORDER BY credential_id LIMIT ?")) {
+                select.setString(1, issuer);
+                int index = 2;
+                if (afterCredentialId.isPresent()) select.setObject(index++, afterCredentialId.get());
+                select.setInt(index, limit);
+                var result = new ArrayList<ListedCredential>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) {
+                        result.add(new ListedCredential(rows.getObject(1, UUID.class),
+                                new Credential(rows.getLong(2), rows.getString(3), rows.getBoolean(4))));
+                    }
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    /**
+     * Lists recorded operation outcomes for {@code accountId} matching {@code filter}, ordered by
+     * {@code recorded_at DESC, operation_id COLLATE "C" ASC}, strictly after {@code after}.
+     *
+     * @param catalog the catalog executing the read transaction
+     * @param accountId non-null, nonblank account scope without NUL characters
+     * @param filter non-null outcome selection filter
+     * @param after optional keyset cursor from a prior page
+     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @return at most {@code limit} stored outcomes with continuation cursors
+     * @throws NullPointerException if {@code catalog}, {@code accountId}, {@code filter}, or {@code after} is null
+     * @throws IllegalArgumentException if {@code accountId} is blank/contains NUL, {@code limit} is out of bounds,
+     *         or a present cursor timestamp falls outside PostgreSQL {@code timestamptz} bounds
+     * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
+     *         or disagrees with its accession {@code document_id} presence
+     * @throws CatalogException on database failure
+     */
+    static List<ListedOutcome> listRecentOutcomes(PostgresCatalog catalog, String accountId,
+            OutcomeFilter filter, Optional<OutcomeCursor> after, int limit) {
+        Objects.requireNonNull(catalog, "catalog");
+        requireAdminPage(accountId, limit);
+        Objects.requireNonNull(filter, "filter");
+        Objects.requireNonNull(after, "after");
+        Timestamp cursorTime = after.isPresent() ? toCursorTimestamp(after.get().recordedAt()) : null;
+        String selection = switch (filter) {
+            case ALL -> "";
+            case REJECTED -> " AND document_id IS NULL";
+            case SUCCEEDED -> " AND document_id IS NOT NULL";
+        };
+        return catalog.inTransaction("Administrative outcome listing", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT intent_sha256, outcome, rejection_address, rejection_create, rejection_issuer,
+                        rejection_credential_id, operation_id, recorded_at, document_id
+                    FROM catalog_operation_outcomes WHERE account_id = ?""" + selection
+                    + (after.isPresent()
+                            ? " AND (recorded_at < ? OR (recorded_at = ? AND operation_id COLLATE \"C\" > ?))"
+                            : "")
+                    + " ORDER BY recorded_at DESC, operation_id COLLATE \"C\" LIMIT ?")) {
+                select.setString(1, accountId);
+                int index = 2;
+                if (after.isPresent()) {
+                    select.setTimestamp(index++, cursorTime);
+                    select.setTimestamp(index++, cursorTime);
+                    select.setString(index++, after.get().operationId());
+                }
+                select.setInt(index, limit);
+                var result = new ArrayList<ListedOutcome>();
+                try (var rows = select.executeQuery()) {
+                    while (rows.next()) {
+                        Outcome value = PostgresCatalog.readOutcome(rows);
+                        if (value.outcome().getResultCase() == RecordedOutcome.ResultCase.RESULT_NOT_SET
+                                || value.outcome().hasRejection() != (rows.getObject(9) == null)) {
+                            throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
+                        }
+                        result.add(new ListedOutcome(value, new OutcomeCursor(
+                                rows.getTimestamp(8).toInstant(), rows.getString(7))));
+                    }
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
+    /**
+     * Computes a single-statement summary of unrelayed outbox rows for {@code accountId},
+     * including revision-zero purge events, without decoding payloads.
+     *
+     * @param catalog the catalog executing the read transaction
+     * @param accountId non-null, nonblank account scope without NUL characters
+     * @return pending count, optional oldest pending timestamp, and database observation time
+     * @throws NullPointerException if {@code catalog} or {@code accountId} is null
+     * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL
+     * @throws CatalogException on database failure
+     */
+    static OutboxSummary outboxSummary(PostgresCatalog catalog, String accountId) {
+        Objects.requireNonNull(catalog, "catalog");
+        requireScope(accountId, "Administrative scope");
+        return catalog.inTransaction("Administrative outbox summary", connection -> {
+            try (var select = connection.prepareStatement("""
+                    SELECT count(*), min(o.created_at), statement_timestamp()
+                    FROM catalog_outbox o JOIN catalog_documents d ON d.document_id = o.document_id
+                    WHERE d.account_id = ? AND o.relayed_at IS NULL""")) {
+                select.setString(1, accountId);
+                try (var rows = select.executeQuery()) {
+                    rows.next();
+                    Timestamp oldest = rows.getTimestamp(2);
+                    return new OutboxSummary(rows.getLong(1),
+                            Optional.ofNullable(oldest).map(Timestamp::toInstant), rows.getTimestamp(3).toInstant());
+                }
+            }
+        });
+    }
+
+    private static void requireAdminPage(String scope, int limit) {
+        requireScope(scope, "Administrative scope");
+        if (limit < 1 || limit > Catalog.MAX_ADMIN_PAGE_SIZE) {
+            throw new IllegalArgumentException(
+                    "Administrative page size must be between 1 and " + Catalog.MAX_ADMIN_PAGE_SIZE);
+        }
+    }
+
+    private static void requireScope(String value, String label) {
+        Objects.requireNonNull(value, label + " must not be null");
+        if (value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");
+        if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
+    }
+
+    private static Timestamp toCursorTimestamp(Instant value) {
+        if (value.isBefore(MIN_CURSOR_INSTANT) || value.isAfter(MAX_CURSOR_INSTANT)) {
+            throw new IllegalArgumentException("Outcome cursor timestamp is outside PostgreSQL range");
+        }
+        return Timestamp.from(value);
+    }
+}

@@ -42,13 +42,17 @@ The internal `Catalog` interface provides bounded read methods for an operator h
   measures the oldest pending event's age, clamped to zero for an empty queue or
   future timestamp. It is not broker consumer lag or proof of downstream delivery.
 
-These methods require an explicit nonblank account or issuer and page sizes from
-1 through 1000. They are internal operator primitives, with no RPC, CLI command,
-or console exposure. An exposing host must enforce administrator authorization;
-the catalog does not interpret an end-user token or apply document ACL filtering.
+These methods require non-null, nonblank scopes (`accountId` or `issuer`) without NUL
+characters and page sizes from 1 through 1000 (`Catalog.MAX_ADMIN_PAGE_SIZE`). Null
+arguments fail fast with `NullPointerException`; blank/NUL scopes, blank/NUL cursors,
+out-of-range cursor timestamps, and out-of-range page sizes fail fast with
+`IllegalArgumentException` before opening a database transaction. These are internal
+operator primitives, with no RPC, CLI command, or console exposure. An exposing host
+must enforce administrator authorization; the catalog does not interpret an end-user
+token or apply document ACL filtering.
 
-Grant pages use unsigned UTF-8 grant-ID order; credential pages use unsigned UUID
-order. Outcome pages use descending database timestamp, then ascending unsigned
+Grant pages use unsigned UTF-8 grant-ID order; credential pages use unsigned 128-bit
+UUID order. Outcome pages use descending database timestamp, then ascending unsigned
 UTF-8 operation ID. Continue from the last returned ID or outcome cursor without
 rounding its database timestamp. A short page ends the listing; an exactly full
 page may require an empty following page. Each call is a fresh transaction, so
@@ -57,9 +61,12 @@ appear on refresh, and revocation state can change between calls.
 
 The additive V5 migration adds listing indexes without rewriting authoritative
 records. Queries use SQL scope, filter, cursor and limit before loading protobuf
-bytes. Malformed selected records fail with `CatalogDataLoss`; unavailable storage
-remains a catalog error rather than an empty successful page. Outbox aggregation
-scans pending metadata rows for the selected account, without decoding payloads.
+bytes. Selected grant rows verify their SHA-256 digest, protobuf encoding, and row
+identity (`grant_id` and `account_id`); selected outcome rows verify protobuf decoding,
+non-empty result, and accession `document_id` consistency. Malformed or mismatched
+selected records fail with `CatalogDataLoss`; unavailable storage remains a
+`CatalogException` rather than an empty successful page. Outbox aggregation scans
+pending metadata rows for the selected account, without decoding payloads.
 
 ## Commands and authority
 

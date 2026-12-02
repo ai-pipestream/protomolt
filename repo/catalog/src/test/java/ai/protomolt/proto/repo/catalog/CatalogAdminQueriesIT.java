@@ -53,19 +53,26 @@ class CatalogAdminQueriesIT {
 
     @Test void credentialPagesUseUnsignedUuidOrderAndKeepIssuerScope() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
+            UUID min = UUID.fromString("00000000-0000-0000-0000-000000000001");
             UUID lower = UUID.fromString("7fffffff-ffff-ffff-ffff-ffffffffffff");
             UUID upper = UUID.fromString("80000000-0000-0000-0000-000000000000");
-            catalog.registerCredential("issuer", upper, "second");
-            catalog.registerCredential("issuer", lower, "first");
+            UUID max = UUID.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff");
+            catalog.registerCredential("issuer", upper, "third");
+            catalog.registerCredential("issuer", min, "first");
+            catalog.registerCredential("issuer", max, "fourth");
+            catalog.registerCredential("issuer", lower, "second");
             catalog.registerCredential("other", lower, "foreign");
             catalog.rotateCredential("issuer", lower);
             catalog.revokeCredential("issuer", upper);
-            var first = catalog.listCredentials("issuer", Optional.empty(), 1);
-            assertThat(first).containsExactly(new CatalogRecords.ListedCredential(lower,
-                    new CatalogRecords.Credential(2, "first", false)));
-            assertThat(catalog.listCredentials("issuer", Optional.of(lower), 1)).containsExactly(
-                    new CatalogRecords.ListedCredential(upper, new CatalogRecords.Credential(1, "second", true)));
-            assertThat(catalog.listCredentials("issuer", Optional.of(upper), 1)).isEmpty();
+            var first = catalog.listCredentials("issuer", Optional.empty(), 2);
+            assertThat(first).containsExactly(
+                    new CatalogRecords.ListedCredential(min, new CatalogRecords.Credential(1, "first", false)),
+                    new CatalogRecords.ListedCredential(lower, new CatalogRecords.Credential(2, "second", false)));
+            var second = catalog.listCredentials("issuer", Optional.of(lower), 2);
+            assertThat(second).containsExactly(
+                    new CatalogRecords.ListedCredential(upper, new CatalogRecords.Credential(1, "third", true)),
+                    new CatalogRecords.ListedCredential(max, new CatalogRecords.Credential(1, "fourth", false)));
+            assertThat(catalog.listCredentials("issuer", Optional.of(max), 2)).isEmpty();
         }
     }
 
@@ -151,7 +158,7 @@ class CatalogAdminQueriesIT {
 
     @Test void emptyScopesAndUnboundedPageSizesAreRefused() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
-            for (int limit : new int[]{-1, 0, Catalog.MAX_ADMIN_PAGE_SIZE + 1}) {
+            for (int limit : new int[]{Integer.MIN_VALUE, -1, 0, Catalog.MAX_ADMIN_PAGE_SIZE + 1, Integer.MAX_VALUE}) {
                 assertThatThrownBy(() -> catalog.listGrants("acct", Optional.empty(), limit))
                         .isInstanceOf(IllegalArgumentException.class);
                 assertThatThrownBy(() -> catalog.listCredentials("issuer", Optional.empty(), limit))
@@ -159,11 +166,140 @@ class CatalogAdminQueriesIT {
                 assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.empty(), limit))
                         .isInstanceOf(IllegalArgumentException.class);
             }
-            assertThatThrownBy(() -> catalog.listGrants(" ", Optional.empty(), 1)).isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> catalog.listCredentials("", Optional.empty(), 1)).isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> catalog.listRecentOutcomes("", OutcomeFilter.ALL, Optional.empty(), 1))
+            for (String blank : new String[]{"", " ", "\t"}) {
+                assertThatThrownBy(() -> catalog.listGrants(blank, Optional.empty(), 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> catalog.listGrants("acct", Optional.of(blank), 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> catalog.listCredentials(blank, Optional.empty(), 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> catalog.listRecentOutcomes(blank, OutcomeFilter.ALL, Optional.empty(), 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> catalog.outboxSummary(blank))
+                        .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.now(), blank))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            assertThatThrownBy(() -> catalog.listGrants(null, Optional.empty(), 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listGrants("acct", null, 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listCredentials(null, Optional.empty(), 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listCredentials("issuer", null, 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listRecentOutcomes(null, OutcomeFilter.ALL, Optional.empty(), 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", null, Optional.empty(), 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, null, 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> catalog.outboxSummary(null))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(null, "op"))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.now(), null))
+                    .isInstanceOf(NullPointerException.class);
+
+            assertThatThrownBy(() -> catalog.listGrants("acct\0", Optional.empty(), 1))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> catalog.outboxSummary("\t")).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> catalog.listGrants("acct", Optional.of("grant\0"), 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> catalog.listCredentials("issuer\0", Optional.empty(), 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct\0", OutcomeFilter.ALL, Optional.empty(), 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> catalog.outboxSummary("acct\0"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.now(), "op\0"))
+                    .isInstanceOf(IllegalArgumentException.class);
+
+            for (Instant outOfRange : new Instant[]{Instant.MIN, Instant.MAX, Instant.ofEpochSecond(10_000_000_000_000L)}) {
+                var badCursor = new CatalogRecords.OutcomeCursor(outOfRange, "op");
+                assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.of(badCursor), 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            var cred = new CatalogRecords.Credential(1, "p", false);
+            assertThatThrownBy(() -> new CatalogRecords.ListedCredential(null, cred))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> new CatalogRecords.ListedCredential(UUID.randomUUID(), null))
+                    .isInstanceOf(NullPointerException.class);
+            var outcome = new CatalogRecords.Outcome(INTENT, rejection(TIME), Optional.empty());
+            var cursor = new CatalogRecords.OutcomeCursor(Instant.now(), "op");
+            assertThatThrownBy(() -> new CatalogRecords.ListedOutcome(null, cursor))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> new CatalogRecords.ListedOutcome(outcome, null))
+                    .isInstanceOf(NullPointerException.class);
+        }
+    }
+
+    @Test void boundaryPageSizesEmptyResultsAndOutboxSummaryInvariants() throws Exception {
+        try (var catalog = new PostgresCatalog(database())) {
+            assertThat(catalog.listGrants("empty", Optional.empty(), 1)).isEmpty();
+            assertThat(catalog.listGrants("empty", Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE)).isEmpty();
+            assertThat(catalog.listCredentials("empty", Optional.empty(), 1)).isEmpty();
+            assertThat(catalog.listCredentials("empty", Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE)).isEmpty();
+            for (OutcomeFilter filter : OutcomeFilter.values()) {
+                assertThat(catalog.listRecentOutcomes("empty", filter, Optional.empty(), 1)).isEmpty();
+                assertThat(catalog.listRecentOutcomes("empty", filter, Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE))
+                        .isEmpty();
+            }
+            var emptySummary = catalog.outboxSummary("empty");
+            assertThat(emptySummary.pendingCount()).isZero();
+            assertThat(emptySummary.oldestPendingAt()).isEmpty();
+            assertThat(emptySummary.pendingAge()).isZero();
+
+            var now = Instant.ofEpochSecond(1_800_000_000L);
+            var futureSummary = new CatalogRecords.OutboxSummary(1, Optional.of(now.plusSeconds(30)), now);
+            assertThat(futureSummary.pendingAge()).isZero();
+            assertThatThrownBy(() -> new CatalogRecords.OutboxSummary(-1, Optional.empty(), now))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutboxSummary(0, Optional.of(now), now))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutboxSummary(1, Optional.empty(), now))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test void mismatchedGrantSnapshotIdentityFailsWithCatalogDataLoss() throws Exception {
+        var config = database();
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password())) {
+            byte[] wrongAccountGrant = grant("other", "g-1").toByteArray();
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO catalog_writer_grants(grant_id,account_id,issuer,credential_id,
+                        snapshot,snapshot_sha256,created_at)
+                    VALUES ('g-1','acct','issuer','00000000-0000-0000-0000-000000000001',
+                        ?,encode(sha256(?),'hex'),current_timestamp)""")) {
+                insert.setBytes(1, wrongAccountGrant);
+                insert.setBytes(2, wrongAccountGrant);
+                insert.executeUpdate();
+            }
+            assertThatThrownBy(() -> catalog.listGrants("acct", Optional.empty(), 10))
+                    .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("identity");
+
+            byte[] wrongIdGrant = grant("acct2", "g-other").toByteArray();
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO catalog_writer_grants(grant_id,account_id,issuer,credential_id,
+                        snapshot,snapshot_sha256,created_at)
+                    VALUES ('g-2','acct2','issuer','00000000-0000-0000-0000-000000000001',
+                        ?,encode(sha256(?),'hex'),current_timestamp)""")) {
+                insert.setBytes(1, wrongIdGrant);
+                insert.setBytes(2, wrongIdGrant);
+                insert.executeUpdate();
+            }
+            assertThatThrownBy(() -> catalog.listGrants("acct2", Optional.empty(), 10))
+                    .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("identity");
+
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO catalog_operation_outcomes(account_id,operation_id,intent_sha256,outcome,recorded_at)
+                    VALUES ('acct3','empty-result',?,?,current_timestamp)""")) {
+                insert.setString(1, INTENT);
+                insert.setBytes(2, RecordedOutcome.getDefaultInstance().toByteArray());
+                insert.executeUpdate();
+            }
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct3", OutcomeFilter.ALL, Optional.empty(), 10))
+                    .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("disagrees");
         }
     }
 
