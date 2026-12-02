@@ -103,9 +103,9 @@ the allowed ranges. A local server that calls services on the same machine passe
 `docker-compose.yml` and the documented `--demo` commands do; the starter Compose files allow
 Docker's default address pools for their own services.
 
-`protomolt-mcp`, the local ACP agent and `protomolt-cli` read the same
-`PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and the first two also take
-`--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
+`protomolt-mcp`, the local ACP agent, `protomolt-cli` and the document platform's jobs worker
+read the same `PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and the first two
+also take `--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
 
 The composer's remote role targets, `DOCUMENT_PLATFORM_REFLECTED_SCHEMA_TARGETS`, the ACP
 `--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` are the operator's
