@@ -43,7 +43,8 @@ message AccessRule {
 message AccessRuleSet {
   // Where the set comes from (for example a restricted parent), for audit.
   string source = 1;
-  // The rules of the set.
+  // The rules of the set. May be empty; an empty set grants nobody, so it
+  // acts as a deny gate for restrictions whose source named no one readable.
   repeated AccessRule rules = 2;
 }
 

@@ -76,10 +76,13 @@ public record DocumentSecurityTerms(List<String> allow, List<String> deny, List<
     }
 
     /**
-     * The terms a caller matches: each of its validated identities, plus {@link #PUBLIC}.
+     * The terms a caller matches: each of its identities, plus {@link #PUBLIC}.
      *
      * @param identities the caller's identities, already expanded
      * @return the terms
+     * @throws IllegalArgumentException when an identity is blank or carries unknown fields, the
+     *     same identities {@link RepositoryCaller} refuses; {@link DocumentAccessPolicy} never
+     *     receives them from a constructed caller
      */
     public static Set<String> callerTerms(Set<Principal> identities) {
         Objects.requireNonNull(identities, "identities");

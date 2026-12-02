@@ -77,6 +77,8 @@ class SharePointSecurityMappingTest {
                 login_name: "c:0o.c|federateddirectoryclaimprovider|g-2_o" directory_object_id: "g-2"
                 directory_group_owners: true }
               roles { name: "Edit" base_permissions_low: 1011030767 } }
+            assignments { member { id: 33 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP }
+              roles { name: "Read" base_permissions_low: 138612833 } }
             completeness: ACL_COMPLETENESS_COMPLETE
             """;
 
@@ -95,6 +97,8 @@ class SharePointSecurityMappingTest {
         assertThat(reads(security, "sharepoint-group:host,coll,web/11")).as("Limited Access only").isFalse();
         assertThat(reads(security, "sharepoint-group:host,coll,web/12")).as("lists items, cannot open them").isFalse();
         assertThat(reads(security, "public:public")).as("the Everyone-except-external claim grants no one").isFalse();
+        assertThat(security.getPermissionsList()).as("a claim with neither object id nor login name maps to no rule")
+                .noneSatisfy(r -> assertThat(r.getIdentity()).isBlank());
         assertThat(reads(security, "user-principal-name:ADA@contoso.com")).isTrue();
         assertThat(reads(security, "entra-group:g-2")).as("members of a group whose owners are granted").isFalse();
         assertThat(reads(security, "sharepoint-site-admin:host,coll,web")).isTrue();

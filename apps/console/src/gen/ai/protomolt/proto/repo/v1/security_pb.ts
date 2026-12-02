@@ -70,7 +70,8 @@ export type AccessRuleSet = Message<"ai.protomolt.proto.repo.v1.AccessRuleSet"> 
   source: string;
 
   /**
-   * The rules of the set.
+   * The rules of the set. May be empty; an empty set grants nobody, so it
+   * acts as a deny gate for restrictions whose source named no one readable.
    *
    * @generated from field: repeated ai.protomolt.proto.repo.v1.AccessRule rules = 2;
    */
