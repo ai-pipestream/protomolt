@@ -22,8 +22,8 @@ import java.util.function.Function;
  *
  * <p>The policy validates the target without resolving or contacting the host, checks the
  * transport and deadline, and leases one bounded channel slot until the returned channel is shut
- * down. Its address rule refuses loopback, link-local, private, unique-local, multicast and
- * unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}): an IP
+ * down. Its address rule refuses loopback, link-local, private, shared, unique-local, multicast,
+ * reserved and unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}): an IP
  * literal target is checked when it is validated, and every channel {@link #open} returns
  * re-checks each address its name resolves to, on every resolution, before gRPC connects.
  * Credential, trust, and client-certificate references are deliberately not accepted here: a
@@ -266,7 +266,7 @@ public final class OutboundChannelPolicy {
         /**
          * Admits addresses inside {@code cidr} ({@code address/prefix-length}, such as
          * {@code 127.0.0.0/8} or {@code fd00::/8}) although they are loopback, link-local,
-         * private, unique-local, multicast or unspecified. Other addresses need no allowance.
+         * private or another special-use class. Other addresses need no allowance.
          */
         public Builder allowCidr(String cidr) {
             allowedCidrs.add(OutboundCidr.parse(cidr));

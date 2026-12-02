@@ -13,12 +13,19 @@ import java.util.Set;
  *
  * <p>Loopback, link-local (169.254.0.0/16, which holds the 169.254.169.254 cloud metadata
  * address, and fe80::/10), private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and the
- * deprecated IPv6 site-local fec0::/10), unique-local IPv6 (fc00::/7), multicast and
- * unspecified (0.0.0.0/8 and ::) addresses are refused unless an operator CIDR covers them.
- * Every other address is admitted. IPv4-mapped ({@code ::ffff:a.b.c.d}) and IPv4-compatible
- * ({@code ::a.b.c.d}) IPv6 addresses are judged as the IPv4 address they carry, so
- * {@code ::ffff:127.0.0.1} is loopback and only an IPv4 CIDR admits it. Nothing here resolves
- * a name.</p>
+ * deprecated IPv6 site-local fec0::/10), shared carrier-grade NAT (100.64.0.0/10, which some
+ * clouds use for metadata and internal services), unique-local IPv6 (fc00::/7), multicast,
+ * reserved (240.0.0.0/4, which holds the 255.255.255.255 broadcast address) and unspecified
+ * (0.0.0.0/8 and ::) addresses are refused unless an operator CIDR covers them. Every other
+ * address is admitted.</p>
+ *
+ * <p>IPv4-mapped ({@code ::ffff:a.b.c.d}) and IPv4-compatible ({@code ::a.b.c.d}) IPv6
+ * addresses are judged as the IPv4 address they carry, so {@code ::ffff:127.0.0.1} is loopback
+ * and only an IPv4 CIDR admits it. A NAT64 ({@code 64:ff9b::/96}) or 6to4 ({@code 2002::/16})
+ * address is a route to the IPv4 address it embeds: it is refused with that address's class
+ * when the embedded address is special-use, and only an IPv6 CIDR covering the address as
+ * written admits it, so an IPv4 allowance never opens a translated path. The local-use NAT64
+ * prefix {@code 64:ff9b:1::/48} is refused as private. Nothing here resolves a name.</p>
  */
 final class OutboundAddressRule {
 
@@ -27,8 +34,10 @@ final class OutboundAddressRule {
         LOOPBACK("loopback"),
         LINK_LOCAL("link-local"),
         PRIVATE("private"),
+        SHARED("shared (carrier-grade NAT)"),
         UNIQUE_LOCAL("unique-local"),
         MULTICAST("multicast"),
+        RESERVED("reserved"),
         UNSPECIFIED("unspecified");
 
         private final String label;
@@ -64,6 +73,9 @@ final class OutboundAddressRule {
     AddressClass refusedClass(InetAddress address) {
         byte[] effective = effectiveBytes(address.getAddress());
         AddressClass special = specialUseClass(effective);
+        if (special == null && effective.length == 16) {
+            special = translatedClass(effective);
+        }
         if (special == null) {
             return null;
         }
@@ -164,7 +176,13 @@ final class OutboundAddressRule {
                     || (first == 192 && second == 168)) {
                 return AddressClass.PRIVATE;
             }
-            return (first & 0xF0) == 224 ? AddressClass.MULTICAST : null;
+            if (first == 100 && (second & 0xC0) == 64) {
+                return AddressClass.SHARED;
+            }
+            if ((first & 0xF0) == 224) {
+                return AddressClass.MULTICAST;
+            }
+            return (first & 0xF0) == 240 ? AddressClass.RESERVED : null;
         }
         if (isZeroThroughByte14(address)) {
             int last = address[15] & 0xFF;
@@ -185,6 +203,30 @@ final class OutboundAddressRule {
             return AddressClass.PRIVATE;
         }
         return (first & 0xFE) == 0xFC ? AddressClass.UNIQUE_LOCAL : null;
+    }
+
+    /**
+     * The class that refuses a 16-byte address because of the IPv4 address it translates to:
+     * the embedded address's class for NAT64 {@code 64:ff9b::/96} and 6to4 {@code 2002::/16},
+     * private for the local-use NAT64 prefix {@code 64:ff9b:1::/48}, otherwise null.
+     */
+    static AddressClass translatedClass(byte[] address) {
+        if ((address[0] & 0xFF) == 0x20 && (address[1] & 0xFF) == 0x02) {
+            return specialUseClass(Arrays.copyOfRange(address, 2, 6));
+        }
+        if (address[0] != 0 || (address[1] & 0xFF) != 0x64 || (address[2] & 0xFF) != 0xFF
+                || (address[3] & 0xFF) != 0x9B) {
+            return null;
+        }
+        if (address[4] == 0 && address[5] == 1) {
+            return AddressClass.PRIVATE;
+        }
+        for (int i = 4; i < 12; i++) {
+            if (address[i] != 0) {
+                return null;
+            }
+        }
+        return specialUseClass(Arrays.copyOfRange(address, 12, 16));
     }
 
     private static boolean isZeroThroughByte14(byte[] address) {

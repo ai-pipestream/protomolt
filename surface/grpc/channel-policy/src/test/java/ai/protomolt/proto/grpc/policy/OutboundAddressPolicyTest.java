@@ -37,6 +37,11 @@ class OutboundAddressPolicyTest {
                 Map.entry("172.31.255.255", "private"),
                 Map.entry("192.168.1.1", "private"),
                 Map.entry("fec0::1", "private"),
+                Map.entry("100.64.0.1", "shared (carrier-grade NAT)"),
+                Map.entry("100.100.100.200", "shared (carrier-grade NAT)"),
+                Map.entry("100.127.255.255", "shared (carrier-grade NAT)"),
+                Map.entry("240.0.0.1", "reserved"),
+                Map.entry("255.255.255.255", "reserved"),
                 Map.entry("fc00::1", "unique-local"),
                 Map.entry("fd12:3456::1", "unique-local"),
                 Map.entry("224.0.0.1", "multicast"),
@@ -55,6 +60,7 @@ class OutboundAddressPolicyTest {
                 "8.8.8.8", "126.255.255.255", "128.0.0.1", "169.253.255.255", "169.255.0.1",
                 "9.255.255.255", "11.0.0.1", "172.15.255.255", "172.32.0.1", "192.167.255.255",
                 "192.169.0.1", "1.0.0.0", "223.255.255.255", "2001:4860:4860::8888",
+                "100.63.255.255", "100.128.0.1", "64:ff9a::7f00:1", "2001::7f00:1",
                 "fe7f::1", "fbff::1", "fe00::1"}) {
             assertThat(classOf(NO_ALLOWANCE, literal)).as("class of %s", literal).isNull();
         }
@@ -76,6 +82,38 @@ class OutboundAddressPolicyTest {
         assertThat(classOf(NO_ALLOWANCE, "::ffff:7f00:1")).isEqualTo("loopback");
         // ::2 is IPv4-compatible 0.0.0.2, which is in 0.0.0.0/8.
         assertThat(classOf(NO_ALLOWANCE, "::2")).isEqualTo("unspecified");
+    }
+
+    @Test
+    void judgesNat64And6to4AddressesByTheIpv4AddressTheyTranslateTo() {
+        // NAT64 well-known prefix: the last 32 bits are the IPv4 destination.
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b::7f00:1")).isEqualTo("loopback");
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b::a9fe:a9fe")).isEqualTo("link-local");
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b::a00:1")).isEqualTo("private");
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b::6440:1"))
+                .isEqualTo("shared (carrier-grade NAT)");
+        // DNS64 answers for public IPv4 hosts keep working on IPv6-only networks.
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b::808:808")).isNull();
+        // Outside the /96 the prefix does not embed an address in the last 32 bits.
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b:0:1::7f00:1")).isNull();
+        // The local-use NAT64 prefix is refused whatever it embeds.
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b:1::808:808")).isEqualTo("private");
+        assertThat(classOf(NO_ALLOWANCE, "64:ff9b:2::7f00:1")).isNull();
+        // 6to4: bits 16 to 47 are the IPv4 address of the relay destination.
+        assertThat(classOf(NO_ALLOWANCE, "2002:7f00:1::1")).isEqualTo("loopback");
+        assertThat(classOf(NO_ALLOWANCE, "2002:c0a8:101::1")).isEqualTo("private");
+        assertThat(classOf(NO_ALLOWANCE, "2002:808:808::1")).isNull();
+
+        // An IPv4 allowance does not open the translated path; an IPv6 one that covers the
+        // address as written does.
+        OutboundAddressRule loopbackV4 = new OutboundAddressRule(Set.of(
+                OutboundCidr.parse("127.0.0.0/8")));
+        assertThat(classOf(loopbackV4, "64:ff9b::7f00:1")).isEqualTo("loopback");
+        assertThat(classOf(loopbackV4, "2002:7f00:1::1")).isEqualTo("loopback");
+        OutboundAddressRule nat64 = new OutboundAddressRule(Set.of(
+                OutboundCidr.parse("64:ff9b::/96")));
+        assertThat(classOf(nat64, "64:ff9b::7f00:1")).isNull();
+        assertThat(classOf(nat64, "2002:7f00:1::1")).isEqualTo("loopback");
     }
 
     @Test
@@ -137,6 +175,12 @@ class OutboundAddressPolicyTest {
                 "[fd00::8]:443", "unique-local",
                 "0.0.0.0:443", "unspecified",
                 "224.0.0.1:443", "multicast");
+        assertThatThrownBy(() -> policy.validateTarget("100.100.100.200:80", false))
+                .isInstanceOf(OutboundChannelPolicyException.class)
+                .hasMessageContaining("shared (carrier-grade NAT)");
+        assertThatThrownBy(() -> policy.validateTarget("[64:ff9b::a9fe:a9fe]:80", false))
+                .isInstanceOf(OutboundChannelPolicyException.class)
+                .hasMessageContaining("link-local");
         refused.forEach((target, label) -> assertThatThrownBy(
                 () -> policy.validateTarget(target, false))
                 .as("target %s", target)
