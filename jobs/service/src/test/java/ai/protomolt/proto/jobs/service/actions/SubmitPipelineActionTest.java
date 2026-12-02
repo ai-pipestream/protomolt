@@ -277,6 +277,74 @@ class SubmitPipelineActionTest {
         assertRefused(looped, "cyclic descriptor dependency");
     }
 
+    /**
+     * How deep an import chain runs is the caller's choice, so the bound on it is explicit:
+     * a chain at the bound is linked, stored and read back, one file deeper is refused, and a
+     * chain far longer than a thread stack has frames for is refused the same way.
+     */
+    @Test
+    void anImportChainIsAcceptedAtTheDepthBoundAndRefusedBeyondIt() throws Exception {
+        // The root is one file of the chain, so this many links below it reach the bound.
+        int atBound = 255;
+        String jobId = UUID.randomUUID().toString();
+        Message accepted = dispatch(submit, chainRequest(atBound, jobId));
+        assertThat(Fields.string(accepted, "error")).isEmpty();
+        assertThat(Fields.flag(accepted, "ok")).isTrue();
+
+        WorkflowRunRecord row = store.get(UUID.fromString(jobId)).orElseThrow();
+        List<FileDescriptorProto> stored = PipelineRunDefinition.parseFrom(row.pipelineDefinition)
+                .getDescriptorSet().getFileList();
+        assertThat(stored).hasSize(atBound + 2);
+        assertThat(stored.get(0).getName()).isEqualTo(ANY);
+        assertThat(stored.get(1).getName()).isEqualTo("chain/0.proto");
+        assertThat(stored.get(atBound).getName()).isEqualTo("chain/254.proto");
+        assertThat(stored.get(atBound + 1).getName()).isEqualTo(ROOT);
+        assertThat(PipelineJobCoordinator.readDefinition(row).files())
+                .extracting(FileDescriptor::getName).containsExactly(ROOT);
+
+        store = new InMemoryWorkflowRunStore();
+        submit = new SubmitPipelineAction(store, 3);
+        Message oneDeeper = dispatch(submit, chainRequest(256, UUID.randomUUID().toString()));
+        assertThat(Fields.string(oneDeeper, "error"))
+                .isEqualTo("descriptor set imports run deeper than 256 files at '" + ROOT + "'");
+        assertRefused(oneDeeper, "deeper than 256 files");
+
+        Message farDeeper = dispatch(submit, chainRequest(20_000, UUID.randomUUID().toString()));
+        assertThat(Fields.string(farDeeper, "error")).isEqualTo(
+                "descriptor set imports run deeper than 256 files at 'chain/256.proto'");
+        assertRefused(farDeeper, "deeper than 256 files");
+    }
+
+    /**
+     * A submission whose root imports the head of a chain of {@code links} files, each
+     * importing the one before it. The root is listed first, so linking it walks the whole
+     * chain before anything is built.
+     */
+    private static Message chainRequest(int links, String jobId) throws Exception {
+        FileDescriptorProto root = file.toProto().toBuilder()
+                .addDependency("chain/" + (links - 1) + ".proto")
+                .build();
+        FileDescriptorSet.Builder set = FileDescriptorSet.newBuilder()
+                .addFile(root)
+                .addFile(descriptorSet.getFile(0));
+        for (int i = 0; i < links; i++) {
+            FileDescriptorProto.Builder link = FileDescriptorProto.newBuilder()
+                    .setName("chain/" + i + ".proto").setSyntax("proto3");
+            if (i > 0) {
+                link.addDependency("chain/" + (i - 1) + ".proto");
+            }
+            set.addFile(link);
+        }
+        String rootFp = ServiceProfileValidation.sha256(
+                FileDescriptorSet.newBuilder().addFile(root).build().toByteArray());
+        Pipeline pipeline = ledgerPipeline().toBuilder()
+                .setDescriptorFingerprint(rootFp)
+                .setDependencies(0, ledgerPipeline().getDependencies(0).toBuilder()
+                        .setDescriptorFingerprint(rootFp))
+                .build();
+        return request(pipeline, set.build(), List.of(ROOT), validInput(), jobId);
+    }
+
     @Test
     void aRootFileMissingFromTheSetIsRefused() throws Exception {
         Message reply = dispatch(submit, request(ledgerPipeline(), descriptorSet,

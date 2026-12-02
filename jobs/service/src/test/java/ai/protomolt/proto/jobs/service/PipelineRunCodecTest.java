@@ -412,6 +412,39 @@ class PipelineRunCodecTest {
     }
 
     @Test
+    void encodingRefusesAnImportChainDeeperThanReadingBackAllows() throws Exception {
+        PipelineRunDefinition atBound = PipelineRunCodec.encodeDefinition(
+                pipeline, List.of(rootAbove(PipelineRunCodec.MAX_IMPORT_DEPTH - 1)), validInput);
+        assertThat(atBound.getDescriptorSet().getFileCount())
+                .isEqualTo(PipelineRunCodec.MAX_IMPORT_DEPTH + file.getDependencies().size());
+
+        assertThatThrownBy(() -> PipelineRunCodec.encodeDefinition(pipeline,
+                        List.of(rootAbove(PipelineRunCodec.MAX_IMPORT_DEPTH)), validInput))
+                .isInstanceOf(PipelineDefinitionException.class)
+                .hasMessage("descriptor set imports run deeper than 256 files at '"
+                        + file.getName() + "'");
+    }
+
+    /** The fixture file, importing the head of a chain of {@code links} files besides. */
+    private static FileDescriptor rootAbove(int links) throws Exception {
+        FileDescriptor head = null;
+        for (int i = 0; i < links; i++) {
+            FileDescriptorProto.Builder link = FileDescriptorProto.newBuilder()
+                    .setName("chain/" + i + ".proto").setSyntax("proto3");
+            if (head != null) {
+                link.addDependency(head.getName());
+            }
+            head = FileDescriptor.buildFrom(link.build(),
+                    head == null ? new FileDescriptor[0] : new FileDescriptor[] {head});
+        }
+        List<FileDescriptor> imports = new ArrayList<>(file.getDependencies());
+        imports.add(head);
+        return FileDescriptor.buildFrom(
+                file.toProto().toBuilder().addDependency(head.getName()).build(),
+                imports.toArray(new FileDescriptor[0]));
+    }
+
+    @Test
     void viewFailsOnAMessageThatCannotPrintForAReasonOtherThanAnUnknownAnyType()
             throws Exception {
         Descriptor inputType = file.findMessageTypeByName("EnvelopeInput");
