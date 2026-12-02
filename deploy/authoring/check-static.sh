@@ -18,6 +18,8 @@ PROTOMOLT_REPO_IMAGE=example/repo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     (.services.serve.environment.PROTOMOLT_WORKFLOW_PREPARATION_TEMPLATE_PROVIDER == "normalize-record-v1") and
     (.services.serve.environment.PROTOMOLT_GRPC_ALLOWED_HOSTS == "fixture") and
     (.services.serve.environment.PROTOMOLT_GRPC_ALLOWED_PORTS == "9778") and
+    (.services.serve.environment.PROTOMOLT_GRPC_ALLOWED_CIDRS
+      == "172.16.0.0/12,192.168.0.0/16") and
     (.services.serve.healthcheck.test | join(" ") | contains("GET /health")) and
     (.services["signing-init"].command | join(" ") | contains("/identity authoring")) and
     (. as $config | ["serve", "author", "fixture", "policy-seed", "signing-init"]
