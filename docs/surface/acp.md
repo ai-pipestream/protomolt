@@ -48,6 +48,15 @@ surface/acp/build/install/protomolt-acp-agent/bin/protomolt-acp-agent
 
 The process speaks JSON-RPC on stdio; logs go to stderr.
 
+The local agent's `reflect` and `grpc-invoke` go through the
+[outbound channel policy](../operations/grpc-channel-policy.md), which refuses
+loopback, private and other special-use addresses unless a CIDR allows them.
+There is no built-in allowance. To reach a server on the same machine, launch
+the agent with `--grpc-allowed-cidrs 127.0.0.0/8,::1/128` or set
+`PROTOMOLT_GRPC_ALLOWED_CIDRS`; the flag replaces the variable. With
+`--remote-target` the agent only forwards to that coordinator, whose own policy
+applies.
+
 ## Wire it into JetBrains
 
 In the IDE's AI chat, add a custom ACP agent whose command is the launcher

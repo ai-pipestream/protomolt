@@ -10,10 +10,18 @@ and does not perform DNS resolution; the address rule below runs again on every 
 
 The policy refuses loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, which holds
 the `169.254.169.254` cloud metadata address, and `fe80::/10`), private (`10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16` and the deprecated site-local `fec0::/10`), unique-local
-(`fc00::/7`), multicast and unspecified (`0.0.0.0/8`, `::`) addresses unless an allowed CIDR
-covers them. IPv4-mapped (`::ffff:127.0.0.1`) and IPv4-compatible IPv6 addresses are judged as
-the IPv4 address they carry, so only an IPv4 CIDR admits them. Every other address is admitted.
+`172.16.0.0/12`, `192.168.0.0/16` and the deprecated site-local `fec0::/10`), shared
+carrier-grade NAT (`100.64.0.0/10`, which some clouds use for metadata and which Tailscale
+numbers tailnets from), unique-local (`fc00::/7`), multicast, reserved (`240.0.0.0/4`, which
+holds the broadcast address) and unspecified (`0.0.0.0/8`, `::`) addresses unless an allowed
+CIDR covers them. Every other address is admitted.
+
+IPv4-mapped (`::ffff:127.0.0.1`) and IPv4-compatible IPv6 addresses are judged as the IPv4
+address they carry, so only an IPv4 CIDR admits them. A NAT64 (`64:ff9b::/96`) or 6to4
+(`2002::/16`) address is judged by the IPv4 address it translates to: `64:ff9b::7f00:1` is
+refused as loopback, while a DNS64 answer for a public host passes. Only an IPv6 CIDR that
+covers such an address as written admits it, so an IPv4 allowance never opens a translated
+path. The local-use NAT64 prefix `64:ff9b:1::/48` is refused as private.
 
 - An IP literal target (`10.0.0.5:443`, `ipv4:127.0.0.1:9090`, `[::1]:443`) is checked by
   `validateTarget`, before any channel opens.
@@ -24,6 +32,15 @@ the IPv4 address they carry, so only an IPv4 CIDR admits them. Every other addre
   addresses are dropped and the call uses the rest; when none survive, the call fails
   `UNAVAILABLE` with an error naming the target and the refused address classes, never the
   addresses or credentials, and nothing falls back to another resolver.
+- An address the policy does not see resolved cannot be checked and is refused whatever
+  CIDRs are allowed. This covers every host name when the JVM routes gRPC through an HTTP
+  CONNECT proxy (`-Dhttps.proxyHost`), because the proxy resolves the name: give the target
+  a direct route with `-Dhttp.nonProxyHosts`, or the call fails `UNAVAILABLE` with the
+  refused class `proxied`.
+- gRPC's DNS resolver caches a successful answer for the JVM's `networkaddress.cache.ttl`
+  (30 seconds by default). A channel whose every address was refused stays `UNAVAILABLE` at
+  least that long, and a long-lived channel may not look again until it next leaves idle;
+  the per-call channels the actions open each start a new resolver.
 
 Openers must build their channel with `ManagedChannelBuilder.forTarget` or an equivalent that
 uses the default name resolver registry, and must not parse the target string.
@@ -86,7 +103,10 @@ the allowed ranges. A local server that calls services on the same machine passe
 `docker-compose.yml` and the documented `--demo` commands do; the starter Compose files allow
 Docker's default address pools for their own services.
 
-`protomolt-mcp`, the local ACP agent and the CLI use the defaults and have no CIDR setting yet.
+`protomolt-mcp`, the local ACP agent and `protomolt-cli` read the same
+`PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and the first two also take
+`--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
+
 The composer's remote role targets, `DOCUMENT_PLATFORM_REFLECTED_SCHEMA_TARGETS`, the ACP
 `--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` are the operator's
 own topology and admit every address until a setting is threaded through them.

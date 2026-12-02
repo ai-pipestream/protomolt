@@ -61,14 +61,15 @@ and method summaries but never the descriptor bytes.
 
 Every service workspace connection goes through the host's
 [outbound gRPC channel policy](../operations/grpc-channel-policy.md). It refuses
-loopback, private, link-local, unique-local, multicast and unspecified
-addresses unless an allowed CIDR covers them, both when the endpoint host is an
+loopback, private, link-local, shared (`100.64.0.0/10`, tailnets included),
+unique-local, multicast, reserved and unspecified addresses unless an allowed
+CIDR covers them, both when the endpoint host is an
 IP literal and for every address a host name resolves to, on the first connect
 and on every later re-resolution. The example endpoint is loopback, so start
 `protomolt-serve` with `--grpc-allowed-cidrs 127.0.0.0/8,::1/128` (or
 `PROTOMOLT_GRPC_ALLOWED_CIDRS`) to register it; without that the call fails
 with an error that names the endpoint, the refused address class and the
-setting. `protomolt-mcp` has no CIDR setting yet and refuses those addresses.
+setting. `protomolt-mcp` takes the same flag and variable.
 
 ProtoMolt tries the stable `grpc.reflection.v1` protocol first. It falls back
 to `grpc.reflection.v1alpha` only when the endpoint reports that the stable

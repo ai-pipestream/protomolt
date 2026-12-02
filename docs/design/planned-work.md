@@ -39,12 +39,12 @@ re-resolution, unless an operator CIDR allows them. Three of the five call
 sites route through it: reflection, invocation, and workflows. Still open:
 pass-through for pipelines, whose transport takes a caller-supplied channel
 resolver, and for schema gathering, whose git, Maven, and registry-publisher
-clients each carry their own transport; and a CIDR setting for the hosts that
-have none. `protomolt-mcp`, the local ACP agent and the CLI run the secure
-rule with no way to allow loopback, and the operator-topology sites (composer
-remote roles, reflected document schemas, the ACP remote target, and the
-`grpc-invoke` module target) admit every address until a setting is threaded
-through them.
+clients each carry their own transport; and a CIDR setting for the
+operator-topology sites (composer remote roles, reflected document schemas,
+the ACP remote target, and the `grpc-invoke` module target), which admit every
+address until one is threaded through them. A policy channel behind an HTTP
+CONNECT proxy is refused because the proxy resolves the name; whether to allow
+that by an explicit host setting is undecided.
 
 ### Registry federation
 

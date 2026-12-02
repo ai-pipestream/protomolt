@@ -38,7 +38,7 @@ from our proto definitions, never as a transport between our own services.
 ./gradlew :protomolt-mcp:installDist
 surface/mcp/build/install/protomolt-mcp/bin/protomolt-mcp \
   [--registry-git <path>] [--service-workspace <path>] \
-  [--workflow-workspace <path>]
+  [--workflow-workspace <path>] [--grpc-allowed-cidrs <csv>]
 ```
 
 Register it with an MCP client, for example Claude Code:
@@ -60,6 +60,15 @@ answer `unavailable` with the configuration remedy.
 run evidence. Workflow tools remain discoverable without storage: compilation
 and mapping suggestions still work, while record and replay answer
 `unavailable` with the remedy. `promote-workflow` requires `--registry-git`.
+
+Every outbound gRPC tool (`reflect`, `grpc-invoke`, the service tools and
+workflow runs) goes through one
+[outbound channel policy](../operations/grpc-channel-policy.md), which refuses
+loopback, private and other special-use addresses unless a CIDR allows them.
+There is no built-in allowance. To reach a server on the same machine, add
+`--grpc-allowed-cidrs 127.0.0.0/8,::1/128` or set
+`PROTOMOLT_GRPC_ALLOWED_CIDRS`; the flag replaces the variable. A refusal
+names the target, the refused address class and both settings.
 
 The workbench flow advertised during initialization is: inspect or reflect
 the services, use `suggest-mappings` where useful, verify and
