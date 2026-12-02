@@ -26,20 +26,25 @@ correction starter, and `DocumentPlatform` parser-profile TLS
 ### Shared outbound policy
 
 Use one policy boundary for reflection, invocation, workflows, pipelines, and
-schema gathering. Add scheme, host, port, resolved-address, deadline, payload,
-and concurrency limits. Recheck resolved addresses before connecting.
+schema gathering, with scheme, host, port, resolved-address, deadline, payload,
+and concurrency limits.
 
-`OutboundChannelPolicy` is that boundary and already enforces scheme, host
-(with wildcard suffixes), port, plaintext and TLS toggles, a deadline
-ceiling, a leased concurrency semaphore, and syntactic target hardening down
-to DNS labels and IPv6 groups. Three of the five call sites route through it:
-reflection, invocation, and workflows, and every policy channel caps message
-size in both directions. Still open: resolved-address validation
-and the re-check before connect, which the class deliberately does not do
-today (it validates without resolving); and pass-through for pipelines, whose
-transport takes a caller-supplied channel resolver, and for schema gathering,
-whose git, Maven, and registry-publisher clients each carry their own
-transport.
+`OutboundChannelPolicy` is that boundary and enforces scheme, host (with
+wildcard suffixes), port, plaintext and TLS toggles, a deadline ceiling, a
+leased concurrency semaphore, syntactic target hardening down to DNS labels
+and IPv6 groups, message size caps in both directions, and the address rule:
+loopback, private, link-local and other special-use addresses are refused at
+validation for IP literals and on every name resolution, including
+re-resolution, unless an operator CIDR allows them. Three of the five call
+sites route through it: reflection, invocation, and workflows. Still open:
+pass-through for pipelines, whose transport takes a caller-supplied channel
+resolver, and for schema gathering, whose git, Maven, and registry-publisher
+clients each carry their own transport; and a CIDR setting for the hosts that
+have none. `protomolt-mcp`, the local ACP agent and the CLI run the secure
+rule with no way to allow loopback, and the operator-topology sites (composer
+remote roles, reflected document schemas, the ACP remote target, and the
+`grpc-invoke` module target) admit every address until a setting is threaded
+through them.
 
 ### Registry federation
 
