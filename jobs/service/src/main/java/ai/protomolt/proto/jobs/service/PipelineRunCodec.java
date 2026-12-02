@@ -22,8 +22,12 @@ import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,6 +43,14 @@ import java.util.Set;
  */
 final class PipelineRunCodec {
 
+    /**
+     * The longest chain of imports a run's descriptor set may hold, counted in files. The
+     * walks in this class keep their own stack, but the expression compiler the checker uses
+     * descends one frame per import, so an unbounded chain in a submitted set would end in a
+     * stack overflow there. Real schemas import a few dozen files deep at most.
+     */
+    static final int MAX_IMPORT_DEPTH = 256;
+
     private PipelineRunCodec() {
     }
 
@@ -48,8 +60,9 @@ final class PipelineRunCodec {
                 .sorted(Comparator.comparing(FileDescriptor::getName))
                 .toList();
         Map<String, FileDescriptorProto> closure = new LinkedHashMap<>();
+        Map<String, Integer> depths = new HashMap<>();
         for (FileDescriptor file : sortedRootFiles) {
-            collectTopological(file, closure);
+            collectTopological(file, closure, depths);
         }
         PipelineRunDefinition.Builder definition = PipelineRunDefinition.newBuilder()
                 .setPipeline(pipeline)
@@ -193,15 +206,45 @@ final class PipelineRunCodec {
         }
     }
 
-    private static void collectTopological(FileDescriptor file,
-                                           Map<String, FileDescriptorProto> out) {
-        if (out.containsKey(file.getName())) {
+    /**
+     * Adds {@code root} and every file it imports to {@code out}, imports before importers,
+     * refusing a chain deeper than {@link #MAX_IMPORT_DEPTH} as reading it back would. The
+     * walk keeps its own stack: how deep an import chain runs is the submitter's choice, and
+     * a long one must not exhaust the thread's.
+     */
+    private static void collectTopological(FileDescriptor root,
+                                           Map<String, FileDescriptorProto> out,
+                                           Map<String, Integer> depths) {
+        if (out.containsKey(root.getName())) {
             return;
         }
-        for (FileDescriptor dependency : file.getDependencies()) {
-            collectTopological(dependency, out);
+        Deque<FileDescriptor> path = new ArrayDeque<>();
+        Deque<Integer> nextImport = new ArrayDeque<>();
+        path.push(root);
+        nextImport.push(0);
+        while (!path.isEmpty()) {
+            FileDescriptor file = path.peek();
+            List<FileDescriptor> imports = file.getDependencies();
+            int next = nextImport.pop();
+            while (next < imports.size() && out.containsKey(imports.get(next).getName())) {
+                next++;
+            }
+            if (next < imports.size()) {
+                // Linked descriptors cannot import in a cycle, so this file is not on the path.
+                nextImport.push(next + 1);
+                path.push(imports.get(next));
+                nextImport.push(0);
+                continue;
+            }
+            path.pop();
+            int depth = 1;
+            for (FileDescriptor imported : imports) {
+                depth = Math.max(depth, depths.get(imported.getName()) + 1);
+            }
+            requireImportDepth(file.getName(), depth);
+            depths.put(file.getName(), depth);
+            out.put(file.getName(), file.toProto());
         }
-        out.put(file.getName(), file.toProto());
     }
 
     private static Map<String, FileDescriptor> buildDescriptors(FileDescriptorSet set) {
@@ -214,44 +257,83 @@ final class PipelineRunCodec {
             }
         }
         Map<String, FileDescriptor> built = new LinkedHashMap<>();
+        Map<String, Integer> depths = new HashMap<>();
         for (FileDescriptorProto proto : set.getFileList()) {
-            buildFile(proto, protos, built, new LinkedHashSet<>());
+            buildWithImports(proto, protos, built, depths);
         }
         return built;
     }
 
-    private static FileDescriptor buildFile(FileDescriptorProto proto,
-                                            Map<String, FileDescriptorProto> protos,
-                                            Map<String, FileDescriptor> built,
-                                            Set<String> building) {
-        FileDescriptor existing = built.get(proto.getName());
-        if (existing != null) {
-            return existing;
+    /**
+     * Builds {@code root} after every file it imports, adding each to {@code built}, and
+     * refuses a chain deeper than {@link #MAX_IMPORT_DEPTH}. Like {@link #collectTopological},
+     * the walk keeps its own stack, because the set and the depth of its import chains arrive
+     * from a caller.
+     */
+    private static void buildWithImports(FileDescriptorProto root,
+                                         Map<String, FileDescriptorProto> protos,
+                                         Map<String, FileDescriptor> built,
+                                         Map<String, Integer> depths) {
+        if (built.containsKey(root.getName())) {
+            return;
         }
-        if (!building.add(proto.getName())) {
-            throw new PipelineDefinitionException("",
-                    "cyclic descriptor dependency on '" + proto.getName() + "'");
-        }
-        List<FileDescriptor> deps = new ArrayList<>(proto.getDependencyCount());
-        for (String depName : proto.getDependencyList()) {
-            FileDescriptorProto depProto = protos.get(depName);
-            if (depProto == null) {
-                throw new PipelineDefinitionException("",
-                        "unresolved descriptor dependency '" + depName + "' required by '"
-                                + proto.getName() + "'");
+        Deque<FileDescriptorProto> path = new ArrayDeque<>();
+        Deque<Integer> nextImport = new ArrayDeque<>();
+        Set<String> building = new HashSet<>();
+        path.push(root);
+        nextImport.push(0);
+        building.add(root.getName());
+        while (!path.isEmpty()) {
+            FileDescriptorProto proto = path.peek();
+            int next = nextImport.pop();
+            FileDescriptorProto unbuilt = null;
+            while (next < proto.getDependencyCount() && unbuilt == null) {
+                String depName = proto.getDependency(next++);
+                if (built.containsKey(depName)) {
+                    continue;
+                }
+                unbuilt = protos.get(depName);
+                if (unbuilt == null) {
+                    throw new PipelineDefinitionException("",
+                            "unresolved descriptor dependency '" + depName + "' required by '"
+                                    + proto.getName() + "'");
+                }
+                if (!building.add(depName)) {
+                    throw new PipelineDefinitionException("",
+                            "cyclic descriptor dependency on '" + depName + "'");
+                }
             }
-            deps.add(buildFile(depProto, protos, built, building));
+            if (unbuilt != null) {
+                nextImport.push(next);
+                path.push(unbuilt);
+                nextImport.push(0);
+                continue;
+            }
+            path.pop();
+            building.remove(proto.getName());
+            FileDescriptor[] deps = new FileDescriptor[proto.getDependencyCount()];
+            int depth = 1;
+            for (int i = 0; i < deps.length; i++) {
+                deps[i] = built.get(proto.getDependency(i));
+                depth = Math.max(depth, depths.get(proto.getDependency(i)) + 1);
+            }
+            requireImportDepth(proto.getName(), depth);
+            depths.put(proto.getName(), depth);
+            try {
+                built.put(proto.getName(), FileDescriptor.buildFrom(proto, deps));
+            } catch (DescriptorValidationException e) {
+                throw new PipelineDefinitionException("",
+                        "descriptor set does not link '" + proto.getName() + "': "
+                                + e.getMessage(), e);
+            }
         }
-        building.remove(proto.getName());
-        try {
-            FileDescriptor file = FileDescriptor.buildFrom(
-                    proto, deps.toArray(new FileDescriptor[0]));
-            built.put(proto.getName(), file);
-            return file;
-        } catch (DescriptorValidationException e) {
+    }
+
+    private static void requireImportDepth(String file, int depth) {
+        if (depth > MAX_IMPORT_DEPTH) {
             throw new PipelineDefinitionException("",
-                    "descriptor set does not link '" + proto.getName() + "': "
-                            + e.getMessage(), e);
+                    "descriptor set imports run deeper than " + MAX_IMPORT_DEPTH
+                            + " files at '" + file + "'");
         }
     }
 

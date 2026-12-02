@@ -187,9 +187,9 @@ public final class WorkflowRunSubmitter {
      * Submits a pipeline in the form a caller sends it over the wire: a descriptor set, the
      * names of the root files the pipeline is defined against, and the input serialized as
      * {@code pipeline.input_type}. The set is linked and the roots selected here, refusing a
-     * set that names a file twice, leaves an import out, does not build or lacks a root; the
-     * bytes are decoded against the linked input type and the run is then submitted exactly
-     * as {@link #submitPipeline(Pipeline, List, Message, String)} submits it.
+     * set that names a file twice, leaves an import out, imports too deeply, does not build or
+     * lacks a root; the bytes are decoded against the linked input type and the run is then
+     * submitted exactly as {@link #submitPipeline(Pipeline, List, Message, String)} submits it.
      *
      * @param pipeline the compiled pipeline contract
      * @param descriptorSet every file the root files need, imports included

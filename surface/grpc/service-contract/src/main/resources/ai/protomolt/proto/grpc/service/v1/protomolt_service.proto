@@ -2147,8 +2147,9 @@ message SubmitPipelineRequest {
     (ai.protomolt.proto.validate.v1.field) = {required: true}
   ];
   // The descriptor files the pipeline needs, with every transitive
-  // dependency. Every file must link against the others in the set; the run
-  // stores the closure the root files reach.
+  // dependency. Every file must link against the others in the set, and no
+  // chain of imports may run deeper than 256 files; the run stores the
+  // closure the root files reach.
   google.protobuf.FileDescriptorSet descriptor_set = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true}
   ];
@@ -2209,8 +2210,8 @@ message SubmitPipelineResponse {
   // The job's status after the call: 'QUEUED', or the existing job's status
   // on an idempotent resubmit.
   string status = 3;
-  // Why submission failed, when ok=false: the descriptor set does not link,
-  // a root file is missing from it, the pipeline fails the checker, the input
+  // Why submission failed, when ok=false: the descriptor set does not link
+  // or imports too deeply, a root file is missing from it, the pipeline fails the checker, the input
   // does not decode, jobs are not configured, or the job id belongs to a
   // different submission.
   string error = 4;
