@@ -5,7 +5,7 @@
 set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 cd "$repo_dir"
-buf_version=1.70.0
+buf_version=1.75.0
 if [[ "$(buf --version)" != "$buf_version" ]]; then
   echo "Console stub generation requires buf $buf_version (matching CI)." >&2
   exit 1
@@ -28,6 +28,7 @@ protos=(
   repo/proto/src/main/proto/ai/protomolt/proto/repo/archive/v1/archive_service.proto
   repo/proto/src/main/proto/ai/protomolt/proto/repo/archive/v1/archive_mutation_service.proto
   protobuf/types/src/main/proto/ai/protomolt/proto/authz/v1/console_session.proto
+  repo/proto/src/main/proto/ai/protomolt/proto/repo/external/v1/external_publication.proto
 )
 stubs=apps/console/src/gen
 work_dir=$(mktemp -d)

@@ -10,7 +10,7 @@ import org.testcontainers.utility.DockerImageName;
 class OutboxKafkaIT extends OutboxKafkaContract {
     // Same baseline image as the service eventing lane (testcontainers' own pinned tag).
     @Container static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     @Override String bootstrapServers() { return REDPANDA.getBootstrapServers(); }
 }

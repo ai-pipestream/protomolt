@@ -9,6 +9,8 @@ import com.google.protobuf.Message;
 import com.google.protobuf.MessageOrBuilder;
 import com.google.protobuf.Struct;
 
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -64,7 +66,7 @@ final class FieldAccessor {
                             // Implicit-presence proto3 fields at default (false/0/"") have no
                             // presence; surface the default only when the caller asked for it.
                             if (includeDefaults && !fd.hasPresence()) {
-                                return currentMsg.getField(fd);
+                                return exactUnsigned(fd, currentMsg.getField(fd));
                             }
                             return null;
                         }
@@ -80,7 +82,7 @@ final class FieldAccessor {
                                         e, rule);
                             }
                         }
-                        return fieldValue;
+                        return exactUnsigned(fd, fieldValue);
                     } else {
                         if (fd.isRepeated() || fd.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
                             throw new MappingException(
@@ -115,6 +117,39 @@ final class FieldAccessor {
         return current;
     }
 
+    /**
+     * Returns an unsigned field's value as its exact number instead of protobuf-java's
+     * two's-complement storage: {@code uint32}/{@code fixed32} as a {@link Long}, and
+     * {@code uint64}/{@code fixed64} as a {@link Long} when below 2^63, else a {@link BigInteger}.
+     * {@code TypeConverter} refuses a negative {@link Integer} or {@link Long} for an unsigned
+     * target, so handing the stored form back unchanged would refuse uint32 3,000,000,000
+     * (stored as -1294967296) on a plain {@code target.u32 = source.u32} copy.
+     */
+    private static Object exactUnsigned(FieldDescriptor fd, Object raw) {
+        return switch (fd.getType()) {
+            case UINT32, FIXED32, UINT64, FIXED64 -> {
+                if (raw instanceof List<?> list) {
+                    List<Object> exact = new ArrayList<>(list.size());
+                    for (Object item : list) {
+                        exact.add(exactUnsignedScalar(fd, item));
+                    }
+                    yield List.copyOf(exact);
+                }
+                yield exactUnsignedScalar(fd, raw);
+            }
+            default -> raw;
+        };
+    }
+
+    private static Object exactUnsignedScalar(FieldDescriptor fd, Object raw) {
+        return switch (raw) {
+            case Integer bits when fd.getType() == FieldDescriptor.Type.UINT32
+                    || fd.getType() == FieldDescriptor.Type.FIXED32 -> Integer.toUnsignedLong(bits);
+            case Long bits when bits < 0L -> new BigInteger(Long.toUnsignedString(bits));
+            case null, default -> raw;
+        };
+    }
+
     void setValue(Message.Builder root, String path, Object value, String rule)
             throws MappingException {
         // Assigning null clears the target field, so absent parents must not be materialised:
@@ -145,7 +180,21 @@ final class FieldAccessor {
                 return;
             }
 
-            containerBuilder.setField(fd, convertForField(value, fd, fieldName, rule));
+            if (fd.isRepeated() && !fd.isMapField() && value instanceof List<?> items) {
+                // A list assigned to a repeated field replaces its elements, each converted
+                // like an appended element. Every element converts before the field changes.
+                List<Object> converted = new ArrayList<>(items.size());
+                for (Object item : items) {
+                    if (item == null) {
+                        throw new MappingException("Cannot assign a null element to field '"
+                                + fd.getName() + "'", rule);
+                    }
+                    converted.add(convertForField(item, fd, fieldName, rule));
+                }
+                containerBuilder.setField(fd, converted);
+            } else {
+                containerBuilder.setField(fd, convertForField(value, fd, fieldName, rule));
+            }
         }
         result.commit();
     }

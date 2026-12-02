@@ -56,7 +56,7 @@ class PlatformRoleNodeIT {
     static final String OPERATOR_TOKEN = "platform-role-node-operator-token";
 
     @Container
-    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =

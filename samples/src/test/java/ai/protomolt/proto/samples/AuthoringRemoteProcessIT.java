@@ -137,7 +137,7 @@ class AuthoringRemoteProcessIT {
     void installedCoordinatorFixtureAndWorkerPrepareReviewLaunchAndPersistDistinctOperations(
             boolean failFirstReview)
             throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt").withUsername("protomolt").withPassword("test-password");
         Process coordinator = null;
         Process fixture = null;
@@ -348,7 +348,7 @@ class AuthoringRemoteProcessIT {
                         "{\"name\":\"rotated-untrusted-workflow\",\"steps\":[]}");
             }
             broker = new RedpandaContainer(DockerImageName.parse(
-                    "docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
             broker.start();
             String bootstrap = broker.getBootstrapServers();
             String topic = "accepted-launch-" + UUID.randomUUID().toString().substring(0, 8);

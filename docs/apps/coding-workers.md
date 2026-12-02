@@ -101,8 +101,8 @@ runtimes require no download:
 
 ```shell
 source "$SDKMAN_DIR/bin/sdkman-init.sh"
-sdk use java 26.0.2-tem
-sdk use java 25.2.4-graalce
+sdk use java 26.0.2.1+1-tem
+sdk use java 25.6.5.1-graalce
 ```
 
 This lets a worker run the agent host on JDK 25, exercise JDK 26, and

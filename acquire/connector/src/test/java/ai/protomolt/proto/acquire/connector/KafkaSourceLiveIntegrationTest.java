@@ -13,7 +13,7 @@ class KafkaSourceLiveIntegrationTest extends KafkaSourceLiveContract {
     // image its own test suite pins (also its minimum supported version).
     @Container
     static final RedpandaContainer KAFKA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     @Override
     String bootstrap() {

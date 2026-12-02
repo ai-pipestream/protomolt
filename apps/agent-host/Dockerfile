@@ -11,7 +11,7 @@
 # ~/.kimi-code from the host.
 #
 #   docker run --rm protomolt-agent-host:local --help
-FROM node:22.23.5-bookworm-slim AS node
+FROM node:26.14.0-bookworm-slim AS node
 
 FROM eclipse-temurin:25-jdk
 
@@ -20,11 +20,11 @@ COPY --from=node /usr/local /usr/local
 
 # git: the agents inspect and commit inside mounted worktrees.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git \
+    && apt-get install -y --no-install-recommends git libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Pin the Codex CLI to the version the deployment docs name.
-RUN npm install -g @openai/codex@0.147.0 \
+RUN npm install -g @openai/codex@0.172.0 \
     && npm cache clean --force
 
 COPY build/install/protomolt-agent-host /opt/protomolt-agent-host
