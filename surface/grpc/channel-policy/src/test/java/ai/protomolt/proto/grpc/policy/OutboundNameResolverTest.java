@@ -104,6 +104,29 @@ class OutboundNameResolverTest {
     }
 
     @Test
+    void aProxiedAnswerIsRefusedWithoutPointingAtACidrThatCouldNotAdmitIt() {
+        Scripted dns = new Scripted();
+        OutboundNameResolver resolver = new OutboundNameResolver(dns,
+                new OutboundAddressRule(Set.of(OutboundCidr.parse("0.0.0.0/0"),
+                        OutboundCidr.parse("::/0")), "PROTOMOLT_GRPC_ALLOWED_CIDRS"),
+                TARGET, logger);
+        Recording listener = new Recording();
+        resolver.start(listener);
+        dns.emit(List.of(new EquivalentAddressGroup(HttpConnectProxiedSocketAddress.newBuilder()
+                .setProxyAddress(address("8.8.4.4"))
+                .setTargetAddress(InetSocketAddress.createUnresolved("flip.example", 443))
+                .build())));
+
+        StatusOr<List<EquivalentAddressGroup>> refused = listener.only().getAddressesOrError();
+        assertThat(refused.hasValue()).isFalse();
+        assertThat(refused.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        assertThat(refused.getStatus().getDescription())
+                .isEqualTo("outbound policy refused every address resolved for " + TARGET
+                        + " (proxied); the policy checks only addresses it sees resolved, so no"
+                        + " CIDR allows these; a proxied target needs a direct route");
+    }
+
+    @Test
     void anAnswerThatFlipsToLoopbackIsRefusedOnTheNextResolution() {
         Scripted dns = new Scripted();
         Recording listener = start(dns, Set.of());

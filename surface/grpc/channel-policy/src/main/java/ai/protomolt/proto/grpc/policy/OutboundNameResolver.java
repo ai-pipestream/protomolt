@@ -23,10 +23,22 @@ import java.util.TreeSet;
  * channel never connects to them. When nothing survives, the channel receives
  * {@code UNAVAILABLE} naming the target and the refused address classes, and gRPC retries the
  * resolution with backoff; there is no fallback to another resolver or address. An address the
- * rule cannot judge, such as one behind an HTTP CONNECT proxy whose destination the proxy
- * resolves, is refused. A resolution error from DNS passes through unchanged.</p>
+ * rule cannot judge is refused whatever CIDRs are allowed. That includes every target when the
+ * JVM routes gRPC through an HTTP CONNECT proxy ({@code https.proxyHost}), because the proxy
+ * resolves the name and the policy never sees the address. A resolution error from DNS passes
+ * through unchanged.</p>
  */
 final class OutboundNameResolver extends NameResolver {
+
+    private static final String PROXIED = "proxied";
+    private static final String NON_IP = "non-IP";
+    private static final String UNRESOLVED = "unresolved";
+
+    /** Refusals of addresses the rule cannot judge; no CIDR admits them. */
+    private static final Set<String> UNJUDGED = Set.of(PROXIED, NON_IP, UNRESOLVED);
+
+    private static final String NOT_CHECKABLE = "the policy checks only addresses it sees"
+            + " resolved, so no CIDR allows these; a proxied target needs a direct route";
 
     private final NameResolver delegate;
     private final OutboundAddressRule rule;
@@ -76,6 +88,7 @@ final class OutboundNameResolver extends NameResolver {
         List<EquivalentAddressGroup> admitted = new ArrayList<>();
         Set<String> refusedClasses = new TreeSet<>();
         int refused = 0;
+        boolean judged = false;
         for (EquivalentAddressGroup group : resolved.getValue()) {
             List<SocketAddress> kept = new ArrayList<>();
             for (SocketAddress address : group.getAddresses()) {
@@ -85,6 +98,7 @@ final class OutboundNameResolver extends NameResolver {
                 } else {
                     refusedClasses.add(refusal);
                     refused++;
+                    judged |= !UNJUDGED.contains(refusal);
                 }
             }
             if (!kept.isEmpty()) {
@@ -98,7 +112,7 @@ final class OutboundNameResolver extends NameResolver {
         if (admitted.isEmpty()) {
             Status unavailable = Status.UNAVAILABLE.withDescription("outbound policy refused every"
                     + " address resolved for " + target + " (" + classes + "); "
-                    + rule.uncovered("them"));
+                    + (judged ? rule.uncovered("them") : NOT_CHECKABLE));
             logger.log(ChannelLogger.ChannelLogLevel.WARNING, unavailable.getDescription());
             return result.toBuilder().setAddressesOrError(StatusOr.fromStatus(unavailable)).build();
         }
@@ -112,13 +126,13 @@ final class OutboundNameResolver extends NameResolver {
     /** The refused class of one resolved address, or null when the rule admits it. */
     private String refusal(SocketAddress address) {
         if (address instanceof ProxiedSocketAddress) {
-            return "proxied";
+            return PROXIED;
         }
         if (!(address instanceof InetSocketAddress inet)) {
-            return "non-IP";
+            return NON_IP;
         }
         if (inet.isUnresolved()) {
-            return "unresolved";
+            return UNRESOLVED;
         }
         OutboundAddressRule.AddressClass refused = rule.refusedClass(inet.getAddress());
         return refused == null ? null : refused.label();
