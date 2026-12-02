@@ -283,15 +283,17 @@ so the candidate depth bounds how much reordering is possible. Each
 not commensurable, so neither can stand in for the other.
 
 Each result also retains the recalled `_source` map in `RankedHit.source()`,
-including nested metadata, null values and integer identities, through sorting
-and top-k selection. The map is a read-only top-level copy; nested values retain
-the engine client's representation. The original four-argument constructor
-remains available and produces a hit with no source metadata.
+including nested metadata, JSON `null` values, and numeric identifiers, through
+sorting and top-k selection. `RankedHit` copies `source` into an unmodifiable
+top-level map whose keys must be non-null and non-blank while nested values
+retain the engine client's representation; the four-argument `RankedHit`
+constructor leaves `source()` empty. `RankedHit.source()` holds an external
+engine projection, not verified retained repository evidence.
 
-This #779 follow-up prevents metadata loss at the reranking boundary. These are
-external engine projections, not verified retained repository evidence. It does
-not add a typed OpenSearch `ChunkEvidence` writer or a common `SearchHit` adapter;
-those integrations remain separate work.
+`RerankedSemanticSearch.search` fails fast on null or blank parameters,
+non-positive `k`, `candidates < k`, null/empty/non-finite query embeddings,
+missing `_source` maps or non-String `textField` values, and null, mismatched,
+or non-finite reranker scores, and returns an unmodifiable hit list.
 
 ```java
 var search = new OpenSearchSearch("http://localhost:9200");

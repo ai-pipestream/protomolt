@@ -15,10 +15,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -190,6 +192,199 @@ class RerankedSemanticSearchTest {
         assertThat(new RankedHit("a", "text", 0.5, 0.8).source()).isEmpty();
     }
 
+    @Test
+    void rankedHitRejectsNullOrBlankIdNullTextAndNonFiniteScores() {
+        assertThatThrownBy(() -> new RankedHit(null, "text", 0.5, 0.8))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("id");
+        assertThatThrownBy(() -> new RankedHit("   ", "text", 0.5, 0.8))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("id");
+        assertThatThrownBy(() -> new RankedHit("a", null, 0.5, 0.8))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("text");
+        assertThatThrownBy(() -> new RankedHit("a", "text", Double.NaN, 0.8))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("relevanceScore");
+        assertThatThrownBy(() -> new RankedHit("a", "text", Double.POSITIVE_INFINITY, 0.8))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("relevanceScore");
+        assertThatThrownBy(() -> new RankedHit("a", "text", 0.5, Double.NEGATIVE_INFINITY))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("knnScore");
+    }
+
+    @Test
+    void rankedHitRejectsNullSourceAndNullOrBlankSourceKeys() {
+        assertThatThrownBy(() -> new RankedHit("a", "text", 0.5, 0.8, null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("source");
+
+        Map<String, Object> nullKeySource = new LinkedHashMap<>();
+        nullKeySource.put(null, "value");
+        assertThatThrownBy(() -> new RankedHit("a", "text", 0.5, 0.8, nullKeySource))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("source key");
+
+        Map<String, Object> blankKeySource = new LinkedHashMap<>();
+        blankKeySource.put("   ", "value");
+        assertThatThrownBy(() -> new RankedHit("a", "text", 0.5, 0.8, blankKeySource))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("source key");
+    }
+
+    @Test
+    void blankSearchArgumentsFailBeforeCallingEngine() {
+        RerankedSemanticSearch search = search(scoringBy(text -> 0.5));
+
+        assertThatThrownBy(() -> search.search("  ", "embedding", "sentence", "young dog", 1, 2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("index");
+        assertThatThrownBy(() -> search.search("books", "", "sentence", "young dog", 1, 2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("vectorField");
+        assertThatThrownBy(() -> search.search("books", "embedding", " ", "young dog", 1, 2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("textField");
+        assertThatThrownBy(() -> search.search("books", "embedding", "sentence", "\t", 1, 2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("query");
+        assertThat(fake.requests).isEmpty();
+    }
+
+    @Test
+    void nullEmptyOrNonFiniteQueryVectorFailsNamingEmbedder() {
+        RerankedSemanticSearch nullVector = new RerankedSemanticSearch(
+                new OpenSearchSearch(baseUrl), fixedEmbedder(null), scoringBy(text -> 0.5));
+        assertThatThrownBy(() -> nullVector.search("books", "embedding", "sentence", "dog", 1, 2))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-embedder");
+
+        RerankedSemanticSearch emptyVector = new RerankedSemanticSearch(
+                new OpenSearchSearch(baseUrl), fixedEmbedder(new float[0]), scoringBy(text -> 0.5));
+        assertThatThrownBy(() -> emptyVector.search("books", "embedding", "sentence", "dog", 1, 2))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-embedder");
+
+        RerankedSemanticSearch nanVector = new RerankedSemanticSearch(
+                new OpenSearchSearch(baseUrl), fixedEmbedder(new float[]{1f, Float.NaN}),
+                scoringBy(text -> 0.5));
+        assertThatThrownBy(() -> nanVector.search("books", "embedding", "sentence", "dog", 1, 2))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-embedder");
+
+        assertThat(fake.requests).isEmpty();
+    }
+
+    @Test
+    void missingOrNullSourceFailsNamingTheHitId() {
+        fake.respondWithHits(
+                hit("a", 0.9, "the dog sat on the mat"),
+                "{\"_id\":\"b\",\"_score\":0.8}");
+        RerankedSemanticSearch search = search(scoringBy(text -> 0.5));
+
+        assertThatThrownBy(() -> search.search("books", "embedding", "sentence",
+                "a young dog", 2, 2))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'b'")
+                .hasMessageContaining("_source");
+
+        fake.respondWithHits("{\"_id\":\"c\",\"_score\":0.7,\"_source\":null}");
+        assertThatThrownBy(() -> search.search("books", "embedding", "sentence",
+                "a young dog", 1, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'c'")
+                .hasMessageContaining("_source");
+    }
+
+    @Test
+    void emptyRecallReturnsEmptyUnmodifiableListWithoutCallingReranker() throws IOException {
+        AtomicBoolean rerankerCalled = new AtomicBoolean(false);
+        RerankedSemanticSearch search = search(scoring(texts -> {
+            rerankerCalled.set(true);
+            return List.of();
+        }));
+
+        List<RankedHit> hits = search.search("books", "embedding", "sentence",
+                "a young dog", 2, 3);
+
+        assertThat(hits).isEmpty();
+        assertThat(rerankerCalled).isFalse();
+        assertThatThrownBy(() -> hits.add(new RankedHit("a", "text", 0.5, 0.8)))
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void nullExcessNullElementOrNonFiniteRerankerScoresFailNamingProvider() {
+        fake.respondWithHits(
+                hit("a", 0.9, "the dog sat on the mat"),
+                hit("b", 0.8, "the cat sat on the mat"),
+                hit("c", 0.7, "the puppy played in the garden"));
+
+        assertThatThrownBy(() -> search(scoring(texts -> null))
+                .search("books", "embedding", "sentence", "a young dog", 2, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-reranker");
+
+        assertThatThrownBy(() -> search(scoring(texts -> List.of(0.9, 0.5, 0.1, 0.0)))
+                .search("books", "embedding", "sentence", "a young dog", 2, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-reranker")
+                .hasMessageContaining("4 scores for 3");
+
+        assertThatThrownBy(() -> search(scoring(texts -> Arrays.asList(0.9, null, 0.1)))
+                .search("books", "embedding", "sentence", "a young dog", 2, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-reranker")
+                .hasMessageContaining("'b'")
+                .hasMessageContaining("index 1");
+
+        assertThatThrownBy(() -> search(scoring(texts -> List.of(0.9, 0.1, Double.NaN)))
+                .search("books", "embedding", "sentence", "a young dog", 2, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fixture-reranker")
+                .hasMessageContaining("'c'")
+                .hasMessageContaining("index 2");
+    }
+
+    @Test
+    void sourceMetadataStaysAlignedAcrossFullRerankReordering() throws IOException {
+        Map<String, Object> sourceA = new LinkedHashMap<>();
+        sourceA.put("sentence", "dog");
+        sourceA.put("tag", "canine");
+        sourceA.put("nullable", null);
+        Map<String, Object> sourceB = new LinkedHashMap<>();
+        sourceB.put("sentence", "cat");
+        sourceB.put("tag", "feline");
+        sourceB.put("nested", Map.of("rank", 2));
+        Map<String, Object> sourceC = new LinkedHashMap<>();
+        sourceC.put("sentence", "puppy");
+        sourceC.put("tag", "young-canine");
+        sourceC.put("revision", 9_007_199_254_740_993L);
+
+        fake.respondWithHits(
+                JSON.writeValueAsString(Map.of("_id", "a", "_score", 0.9, "_source", sourceA)),
+                JSON.writeValueAsString(Map.of("_id", "b", "_score", 0.8, "_source", sourceB)),
+                JSON.writeValueAsString(Map.of("_id", "c", "_score", 0.7, "_source", sourceC)));
+
+        // Reorder [a, b, c] -> [c, a, b] and verify every hit keeps its own _source and kNN score.
+        List<RankedHit> hits = search(scoringBy(text -> switch (text) {
+            case "puppy" -> 0.95;
+            case "dog" -> 0.50;
+            default -> 0.10;
+        })).search("books", "embedding", "sentence", "young dog", 3, 3);
+
+        assertThat(hits).extracting(RankedHit::id).containsExactly("c", "a", "b");
+        assertThat(hits.get(0).source()).isEqualTo(sourceC);
+        assertThat(hits.get(0).knnScore()).isEqualTo(0.7);
+        assertThat(hits.get(1).source()).isEqualTo(sourceA);
+        assertThat(hits.get(1).knnScore()).isEqualTo(0.9);
+        assertThat(hits.get(2).source()).isEqualTo(sourceB);
+        assertThat(hits.get(2).knnScore()).isEqualTo(0.8);
+        assertThatThrownBy(() -> hits.remove(0))
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
     // ---- fixtures ----
 
     private RerankedSemanticSearch search(RerankProvider reranker) {
@@ -198,6 +393,10 @@ class RerankedSemanticSearchTest {
 
     /** A two-dimensional fixture embedder; the fake engine ignores the vector anyway. */
     private static EmbeddingProvider embedder() {
+        return fixedEmbedder(new float[]{1f, 0f});
+    }
+
+    private static EmbeddingProvider fixedEmbedder(float[] vector) {
         return new EmbeddingProvider() {
             @Override
             public String providerId() {
@@ -206,12 +405,12 @@ class RerankedSemanticSearchTest {
 
             @Override
             public int dimension() {
-                return 2;
+                return vector == null ? 0 : vector.length;
             }
 
             @Override
             public float[] embed(String text) {
-                return new float[]{1f, 0f};
+                return vector;
             }
         };
     }
