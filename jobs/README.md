@@ -121,10 +121,11 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   pipeline's `descriptor_fingerprint` covers, the input serialized as
   `pipeline.input_type`, and an optional `job_id`. No JSON is parsed on this
   path. Before anything is stored the verb links every file in the set and
-  refuses a set that names a file twice, leaves an import out or does not
-  build; refuses a root file the set lacks; checks the pipeline with
-  `PipelineChecker` (the refusal names the failing step); and decodes the
-  input against the linked input type, refusing bytes that do not decode.
+  refuses a set that names a file twice, leaves an import out, imports
+  deeper than 256 files or does not build; refuses a root file the set
+  lacks; checks the pipeline with `PipelineChecker` (the refusal names the
+  failing step); and decodes the input against the linked input type,
+  refusing bytes that do not decode.
   The decoded input is stored in its deterministic encoding, so `job_id`
   keys the pipeline, its root files and the input message: an identical
   resubmission returns the stored row, the same message written with its

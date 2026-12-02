@@ -2167,8 +2167,12 @@ message SubmitPipelineRequest {
     }
   ];
   // The pipeline input, serialized as pipeline.input_type. Empty bytes are
-  // the encoding of an input with every field unset, so no length rule
-  // applies; bytes that do not decode as input_type are refused.
+  // the encoding of an input with every field unset, so there is no minimum
+  // length; bytes that do not decode as input_type are refused. There is no
+  // per-field maximum either: pipeline, descriptor_set and input are bounded
+  // together, as one request, by the request-size limit of the surface that
+  // carries it and by the caller's payload budget for the workflow-run
+  // scope when one is set.
   bytes input = 4;
   // Client-generated job id. Supplying one makes submit idempotent: a second
   // submit with the same id and the same pipeline, descriptors, root files

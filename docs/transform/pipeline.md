@@ -129,7 +129,7 @@ is protobuf throughout, with no JSON envelope:
 | `pipeline` | The compiled `Pipeline`, checked against its own `validate.v1` rules by the request contract |
 | `descriptor_set` | A `google.protobuf.FileDescriptorSet` holding the root files and every file they import |
 | `root_files` | The names of the files the pipeline's `descriptor_fingerprint` covers; at least one, no repeats |
-| `input` | The input message serialized as `pipeline.input_type`; empty bytes are the all-default message |
+| `input` | The input message serialized as `pipeline.input_type`; empty bytes are the all-default message. It has no length rule of its own: the request as a whole is bounded by the serving surface's request-size limit and by the caller's payload budget for the scope |
 | `job_id` | Optional client UUID, the idempotency key; one is minted when absent |
 
 `SubmitPipelineAction` rebuilds the descriptors with the same code that reads a
@@ -138,8 +138,13 @@ worker can read. Each of these is refused before anything is stored, with
 `ok: false` and the reason in `error`:
 
 - a descriptor set that does not link: a file named twice, an import the set
-  leaves out, or a file that does not build. Every file in the set is built,
-  including files the roots do not reach.
+  leaves out, files that import each other in a cycle, or a file that does not
+  build. Every file in the set is built, including files the roots do not
+  reach.
+- a descriptor set whose imports run deeper than 256 files
+  (`PipelineRunCodec.MAX_IMPORT_DEPTH`). The bound is explicit because the
+  depth of an import chain is the caller's choice and the expression compiler
+  behind the checker descends one stack frame per import.
 - a root file the set does not contain.
 - a pipeline that fails `PipelineChecker`, including a
   `descriptor_fingerprint` that does not match the root files. `failed_step`
