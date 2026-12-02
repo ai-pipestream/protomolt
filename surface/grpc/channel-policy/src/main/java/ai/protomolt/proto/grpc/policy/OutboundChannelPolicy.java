@@ -57,7 +57,7 @@ public final class OutboundChannelPolicy {
         maxInboundMessageBytes = builder.maxInboundMessageBytes;
         maxOutboundMessageBytes = builder.maxOutboundMessageBytes;
         channelSlots = new Semaphore(builder.maxActiveChannels, true);
-        addressRule = new OutboundAddressRule(builder.allowedCidrs);
+        addressRule = new OutboundAddressRule(builder.allowedCidrs, builder.allowanceSetting);
         route = new OutboundNameResolverProvider.Route(addressRule, builder.dnsResolver);
     }
 
@@ -171,6 +171,7 @@ public final class OutboundChannelPolicy {
         private int maxActiveChannels = 64;
         private final Set<OutboundCidr> allowedCidrs = new LinkedHashSet<>();
         private NameResolverProvider dnsResolver;
+        private String allowanceSetting = "";
 
         public Builder allowedSchemes(Set<String> schemes) {
             allowedSchemes.clear();
@@ -278,6 +279,18 @@ public final class OutboundChannelPolicy {
             if (cidrs != null) {
                 cidrs.forEach(this::allowCidr);
             }
+            return this;
+        }
+
+        /**
+         * Names the host setting that allows CIDRs, such as a command-line flag, so an address
+         * refusal tells the operator where to allow a range. It must not carry a secret.
+         */
+        public Builder allowanceSetting(String setting) {
+            if (setting == null || setting.isBlank()) {
+                throw new IllegalArgumentException("allowance setting must not be blank");
+            }
+            allowanceSetting = setting;
             return this;
         }
 

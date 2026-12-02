@@ -91,6 +91,19 @@ class OutboundNameResolverTest {
     }
 
     @Test
+    void anUnavailableAnswerNamesTheHostSettingThatAllowsARange() {
+        Scripted dns = new Scripted();
+        OutboundNameResolver resolver = new OutboundNameResolver(dns,
+                new OutboundAddressRule(Set.of(), "PROTOMOLT_GRPC_ALLOWED_CIDRS"), TARGET, logger);
+        Recording listener = new Recording();
+        resolver.start(listener);
+        dns.emit(List.of(new EquivalentAddressGroup(address("10.0.0.1"))));
+        assertThat(listener.only().getAddressesOrError().getStatus().getDescription())
+                .endsWith("(private); no allowed outbound CIDR covers them; allow a range with"
+                        + " PROTOMOLT_GRPC_ALLOWED_CIDRS");
+    }
+
+    @Test
     void anAnswerThatFlipsToLoopbackIsRefusedOnTheNextResolution() {
         Scripted dns = new Scripted();
         Recording listener = start(dns, Set.of());

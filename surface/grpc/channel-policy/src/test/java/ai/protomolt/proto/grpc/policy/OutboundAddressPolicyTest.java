@@ -169,6 +169,24 @@ class OutboundAddressPolicyTest {
     }
 
     @Test
+    void aRefusalNamesTheHostSettingThatAllowsARange() {
+        OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+                .allowanceSetting("--grpc-allowed-cidrs").build();
+        assertThatThrownBy(() -> policy.validateTarget("127.0.0.1:50051", false))
+                .isInstanceOf(OutboundChannelPolicyException.class)
+                .hasMessage("gRPC target 127.0.0.1:50051 is in the refused loopback address"
+                        + " class; no allowed outbound CIDR covers it; allow a range with"
+                        + " --grpc-allowed-cidrs");
+        assertThatThrownBy(() -> OutboundChannelPolicy.builder().allowanceSetting(" "))
+                .isInstanceOf(IllegalArgumentException.class);
+        // The setting is part of the rule, so two policies differing only in it do not share
+        // a resolver route.
+        assertThat(new OutboundAddressRule(Set.of(), "a"))
+                .isNotEqualTo(new OutboundAddressRule(Set.of(), "b"))
+                .isEqualTo(new OutboundAddressRule(Set.of(), "a"));
+    }
+
+    @Test
     void aRefusedLiteralNeverReachesTheOpenerOrHoldsASlot() {
         OutboundChannelPolicy policy = OutboundChannelPolicy.builder().maxActiveChannels(1).build();
         AtomicInteger opened = new AtomicInteger();

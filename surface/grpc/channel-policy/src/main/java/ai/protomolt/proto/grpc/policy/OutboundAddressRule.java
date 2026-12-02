@@ -44,9 +44,20 @@ final class OutboundAddressRule {
     }
 
     private final Set<OutboundCidr> allowed;
+    private final String allowanceSetting;
 
     OutboundAddressRule(Collection<OutboundCidr> allowed) {
+        this(allowed, "");
+    }
+
+    /**
+     * @param allowed the operator CIDRs
+     * @param allowanceSetting the host setting that allows CIDRs, named in refusals; empty
+     *        when the host names none
+     */
+    OutboundAddressRule(Collection<OutboundCidr> allowed, String allowanceSetting) {
         this.allowed = Set.copyOf(allowed);
+        this.allowanceSetting = allowanceSetting;
     }
 
     /** The class that refuses {@code address}, or null when the rule admits it. */
@@ -84,9 +95,15 @@ final class OutboundAddressRule {
         AddressClass refused = refusedClass(address);
         if (refused != null) {
             throw new OutboundChannelPolicyException("gRPC target " + target
-                    + " is in the refused " + refused.label()
-                    + " address class; no allowed outbound CIDR covers it");
+                    + " is in the refused " + refused.label() + " address class; "
+                    + uncovered("it"));
         }
+    }
+
+    /** The end of a refusal: no allowance covers {@code what}, and where to add one. */
+    String uncovered(String what) {
+        return "no allowed outbound CIDR covers " + what
+                + (allowanceSetting.isEmpty() ? "" : "; allow a range with " + allowanceSetting);
     }
 
     /** The operator CIDRs, as written, in a stable order. */
@@ -181,11 +198,12 @@ final class OutboundAddressRule {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof OutboundAddressRule rule && allowed.equals(rule.allowed);
+        return other instanceof OutboundAddressRule rule && allowed.equals(rule.allowed)
+                && allowanceSetting.equals(rule.allowanceSetting);
     }
 
     @Override
     public int hashCode() {
-        return allowed.hashCode();
+        return 31 * allowed.hashCode() + allowanceSetting.hashCode();
     }
 }
