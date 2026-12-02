@@ -1,18 +1,14 @@
 package ai.protomolt.proto.search.service;
 
-import ai.protomolt.proto.search.chunk.PolicyDerivation;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.embedding.EmbeddingProviders;
 import ai.protomolt.proto.search.embedding.VectorizationPolicy;
-import ai.protomolt.proto.search.index.lucene.LuceneFieldSpecs;
 import ai.protomolt.proto.search.index.lucene.ProtoLuceneMapper;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
-import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import ai.protomolt.proto.search.v1.SearchHit;
-import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.search.v1.SearchRequest;
-import ai.protomolt.proto.search.v1.StoredValue;
 import ai.protomolt.proto.search.v1.SubjectInfo;
 import com.google.protobuf.Message;
 import java.io.Closeable;
@@ -32,27 +28,22 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
-import org.apache.lucene.document.Field;
-import org.apache.lucene.document.KnnFloatVectorField;
-import org.apache.lucene.document.StoredField;
-import org.apache.lucene.document.StringField;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.KeepOnlyLastCommitDeletionPolicy;
-import org.apache.lucene.index.SnapshotDeletionPolicy;
-import org.apache.lucene.index.IndexableField;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.PostingsEnum;
+import org.apache.lucene.index.SnapshotDeletionPolicy;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.index.Terms;
 import org.apache.lucene.index.TermsEnum;
+import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.PrefixQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.SearcherManager;
-import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FSDirectory;
@@ -222,6 +213,8 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @param snapshots the snapshot component; null disables snapshots
      * @param readOnly whether this store is a reader
      * @param vectorization which sensitivity classes may reach an embedding provider
+     * @throws IllegalArgumentException if any required argument is invalid or a subject
+     *         uses the reserved {@code _protomolt_chunk_evidence} field
      */
     public LuceneSearchStore(Path indexDir, Map<String, ServedMapping> served,
             IndexSnapshots snapshots, boolean readOnly,
@@ -236,12 +229,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
             throw new IllegalArgumentException("at least one served mapping subject is required");
         }
         for (ServedMapping mapping : served.values()) {
-            if (mapping.docIdField().equals(ChunkEvidenceProjection.STORED_FIELD)
-                    || mapping.mapping().fields().stream().anyMatch(field ->
-                    field.fieldName().equals(ChunkEvidenceProjection.STORED_FIELD))) {
-                throw new IllegalArgumentException("reserved index field: "
-                        + ChunkEvidenceProjection.STORED_FIELD);
-            }
+            ChunkEvidenceProjection.requireUnreserved(mapping);
         }
         if (readOnly && snapshots != null && !snapshots.readOnly()) {
             throw new IllegalArgumentException("a read-only store must not write snapshots:"
@@ -472,42 +460,9 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                             + subjectName + "'");
         }
         List<org.apache.lucene.document.Document> block = new ArrayList<>();
-        int chunks = 0;
-        String digest = "";
-        ServedMapping.ChunkLane lane = served.chunkLane();
-        if (lane != null) {
-            String text = lane.sourceText().apply(document);
-            if (text != null && !text.isBlank()) {
-                ChunkEvidence sourceEvidence =
-                        ChunkEvidenceProjection.source(served, document, text, fieldMapper);
-                List<PolicyDerivation.DerivedChunk> derived =
-                        new PolicyDerivation(subject.embedder())
-                                .derive(text, lane.policy());
-                digest = derived.isEmpty() ? "" : lane.policy().digest().substring(0, 12);
-                for (PolicyDerivation.DerivedChunk chunk : derived) {
-                    org.apache.lucene.document.Document child =
-                            new org.apache.lucene.document.Document();
-                    child.add(new StringField(CHUNK_ID_FIELD,
-                            docId + "#" + digest + "#" + chunk.chunk().ordinal(),
-                            Field.Store.YES));
-                    child.add(new StringField(served.docIdField(), docId, Field.Store.YES));
-                    child.add(new StoredField(ChunkEvidenceProjection.STORED_FIELD,
-                            sourceEvidence.toBuilder()
-                                    .setStartOffset(chunk.chunk().startOffset())
-                                    .setEndOffset(chunk.chunk().endOffset()).build().toByteArray()));
-                    if (lane.policy().storeChunkText()) {
-                        child.add(new StoredField(CHUNK_TEXT_FIELD, chunk.chunk().text()));
-                    }
-                    child.add(new KnnFloatVectorField(
-                            lane.vectorField(),
-                            chunk.vector(),
-                            LuceneFieldSpecs.similarityFunction(
-                                    lane.policy().embedding().similarity())));
-                    block.add(child);
-                }
-                chunks = block.size();
-            }
-        }
+        String digest = ChunkEvidenceProjection.appendChunkChildren(
+                served, docId, document, subject.embedder(), fieldMapper, block);
+        int chunks = block.size();
         try {
             block.add(mapper.map(document, served.mapping()));
         } catch (Exception e) {
@@ -679,6 +634,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @param subjectName the mapping subject
      * @param request the query; its subject field is not consulted here
      * @return hits, best first
+     * @throws UncheckedIOException if reading hits or decoding stored chunk evidence fails
      */
     public List<SearchHit> search(String subjectName, SearchRequest request) {
         Subject subject = subject(subjectName);
@@ -722,36 +678,11 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                     StoredHintDecoding.storedHints(subject.served().mapping());
             List<SearchHit> hits = new ArrayList<>();
             for (ScoreDoc scored : searcher.search(query, k).scoreDocs) {
-                org.apache.lucene.document.Document doc =
-                        searcher.storedFields().document(scored.doc);
-                SearchHit.Builder hit = SearchHit.newBuilder().setScore(scored.score)
-                        .setEngineScore(scored.score);
-                for (IndexableField field : doc.getFields()) {
-                    if (field.name().equals(ChunkEvidenceProjection.STORED_FIELD)) {
-                        if (hit.hasChunkEvidence()) {
-                            throw new IOException("duplicate stored chunk evidence");
-                        }
-                        BytesRef bytes = field.binaryValue();
-                        if (bytes == null) {
-                            throw new IOException("chunk evidence is not binary protobuf");
-                        }
-                        hit.setChunkEvidence(ChunkEvidenceProjection.checked(ChunkEvidence.parseFrom(
-                                java.nio.ByteBuffer.wrap(bytes.bytes, bytes.offset, bytes.length))));
-                        continue;
-                    }
-                    StoredValue value =
-                            StoredHintDecoding.storedValue(hints.get(field.name()), field);
-                    if (value != null) {
-                        hit.putStored(field.name(), value);
-                    }
-                }
-                String docId = doc.get(subject.served().docIdField());
-                hit.setDocId(docId == null ? "" : docId);
-                String chunkId = doc.get(CHUNK_ID_FIELD);
-                if (chunkId != null) {
-                    hit.setChunkId(chunkId);
-                }
-                hits.add(hit.build());
+                hits.add(SearchHitDecoding.fromDocument(
+                        searcher.storedFields().document(scored.doc),
+                        scored.score,
+                        subject.served().docIdField(),
+                        hints));
             }
             return hits;
         } catch (IOException e) {

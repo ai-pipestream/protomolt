@@ -3,10 +3,16 @@ package ai.protomolt.proto.search.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.repo.semantic.v1.Lineage;
 import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
+import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
+import ai.protomolt.proto.search.chunk.Chunk;
+import ai.protomolt.proto.search.index.spi.ChunkingPolicy;
 import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.search.v1.IndexDocumentRequest;
 import ai.protomolt.proto.search.v1.SearchHit;
@@ -14,6 +20,7 @@ import ai.protomolt.proto.search.v1.SearchIndexServiceGrpc;
 import ai.protomolt.proto.search.v1.SearchLane;
 import ai.protomolt.proto.search.v1.SearchRequest;
 import ai.protomolt.proto.search.v1.SearchServiceGrpc;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.UnknownFieldSet;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
@@ -21,6 +28,8 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -158,7 +167,7 @@ class ChunkEvidenceTest {
         try (var store = open(mapping())) {
             assertThatThrownBy(() -> store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL)))
                     .isInstanceOf(UncheckedIOException.class)
-                    .hasCauseInstanceOf(com.google.protobuf.InvalidProtocolBufferException.class);
+                    .hasCauseInstanceOf(InvalidProtocolBufferException.class);
             store.index(SUBJECT, document(BODY));
             assertThat(store.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR)))
                     .isNotEmpty().allSatisfy(hit -> assertEvidence(hit, BODY));
@@ -203,18 +212,22 @@ class ChunkEvidenceTest {
 
     @Test
     void invalidRangesUnitsAndBindingsAreRefusedThroughSearch() throws Exception {
-        var valid = ChunkEvidence.newBuilder().setSourceField("body")
-                .setLineage(ai.protomolt.proto.repo.semantic.v1.Lineage.newBuilder()
-                        .setProducerId("chunker").setProducerVersion("1").setConfigId("policy"))
-                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT)
-                .setSourceTextBinding(ai.protomolt.proto.repo.semantic.v1.SourceTextBinding.newBuilder()
-                        .setResolvedTextSha256("a".repeat(64)).setUtf8Length(12)).build();
+        var valid = validEvidence();
         for (var invalid : List.of(
                 valid.toBuilder().setStartOffset(-1).build(),
                 valid.toBuilder().setStartOffset(10).setEndOffset(2).build(),
+                valid.toBuilder().setStartOffset(0).setEndOffset(13).build(),
+                valid.toBuilder().setSourceTextBinding(valid.getSourceTextBinding().toBuilder()
+                        .setUtf8Length(0)).setEndOffset(1).build(),
+                valid.toBuilder().setOffsetUnit(OffsetUnit.OFFSET_UNIT_UNSPECIFIED).build(),
                 valid.toBuilder().setOffsetUnitValue(999).build(),
+                valid.toBuilder().setSourceField("   ").build(),
+                valid.toBuilder().setSourceFieldPath("   ").build(),
                 valid.toBuilder().clearSourceTextBinding().build(),
                 valid.toBuilder().clearLineage().build(),
+                valid.toBuilder().setLineage(valid.getLineage().toBuilder().setProducerId(" ").build()).build(),
+                valid.toBuilder().setLineage(valid.getLineage().toBuilder().setProducerVersion(" ").build()).build(),
+                valid.toBuilder().setLineage(valid.getLineage().toBuilder().setConfigId(" ").build()).build(),
                 valid.toBuilder().setSourceTextBinding(valid.getSourceTextBinding().toBuilder()
                         .setResolvedTextSha256("not-a-digest")).build(),
                 valid.toBuilder().setSourceTextBinding(valid.getSourceTextBinding().toBuilder()
@@ -229,12 +242,185 @@ class ChunkEvidenceTest {
     }
 
     @Test
-    void reservedDocumentIdentityFieldIsRefusedBeforeOpeningTheIndex() {
+    void boundaryEvidenceRangesAreAccepted() throws Exception {
+        var zeroSpan = validEvidence().toBuilder()
+                .setStartOffset(0)
+                .setEndOffset(0)
+                .setSourceTextBinding(SourceTextBinding.newBuilder()
+                        .setResolvedTextSha256("a".repeat(64)).setUtf8Length(0))
+                .build();
+        var exactEnd = validEvidence().toBuilder()
+                .setStartOffset(0)
+                .setEndOffset(12)
+                .build();
+        for (var boundary : List.of(zeroSpan, exactEnd)) {
+            seed(boundary.toByteArray());
+            try (var store = open(mapping())) {
+                var hits = store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL));
+                assertThat(hits).hasSize(1);
+                assertThat(hits.getFirst().getChunkEvidence()).isEqualTo(boundary);
+            }
+        }
+    }
+
+    @Test
+    void reservedFieldsAreRefusedBeforeOpeningTheIndex() {
         var original = mapping();
-        var invalid = new ServedMapping(original.mapping(), ChunkEvidenceProjection.STORED_FIELD,
+        var badDocId = new ServedMapping(original.mapping(), ChunkEvidenceProjection.STORED_FIELD,
                 original.docId(), original.chunkLane());
-        assertThatThrownBy(() -> open(invalid)).isInstanceOf(IllegalArgumentException.class)
+        assertThatThrownBy(() -> open(badDocId)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("reserved index field: " + ChunkEvidenceProjection.STORED_FIELD);
+
+        var badSourceField = new ServedMapping(original.mapping(), original.docIdField(),
+                original.docId(), new ServedMapping.ChunkLane(original.chunkLane().policy(),
+                        ChunkEvidenceProjection.STORED_FIELD, original.chunkLane().sourceText()));
+        assertThatThrownBy(() -> open(badSourceField)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("reserved index field: " + ChunkEvidenceProjection.STORED_FIELD);
+
+        var badVectorPolicy = new ChunkingPolicy(
+                original.chunkLane().policy().chunking(),
+                original.chunkLane().policy().embedding(),
+                ChunkEvidenceProjection.STORED_FIELD, true);
+        var badVectorField = new ServedMapping(original.mapping(), original.docIdField(),
+                original.docId(), new ServedMapping.ChunkLane(badVectorPolicy,
+                        original.chunkLane().sourceField(), original.chunkLane().sourceText()));
+        assertThatThrownBy(() -> open(badVectorField)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("reserved index field: " + ChunkEvidenceProjection.STORED_FIELD);
+    }
+
+    @Test
+    void nonBinaryStoredEvidenceIsRefused() throws Exception {
+        seedRaw(new StoredField(ChunkEvidenceProjection.STORED_FIELD, "not-binary"),
+                "evidence", "evidence#legacy#0");
+        try (var store = open(mapping())) {
+            assertThatThrownBy(() -> store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL)))
+                    .isInstanceOf(UncheckedIOException.class)
+                    .hasRootCauseMessage("chunk evidence is not binary protobuf");
+        }
+    }
+
+    @Test
+    void storedEvidenceWithoutChunkIdOrDocIdIsRefused() throws Exception {
+        byte[] bytes = validEvidence().toByteArray();
+        seedRaw(new StoredField(ChunkEvidenceProjection.STORED_FIELD, bytes), "evidence", null);
+        try (var store = open(mapping())) {
+            assertThatThrownBy(() -> store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL)))
+                    .isInstanceOf(UncheckedIOException.class)
+                    .hasRootCauseMessage("stored chunk evidence on hit without chunk_id");
+        }
+        seedRaw(new StoredField(ChunkEvidenceProjection.STORED_FIELD, bytes), null, "evidence#legacy#0");
+        try (var store = open(mapping())) {
+            assertThatThrownBy(() -> store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL)))
+                    .isInstanceOf(UncheckedIOException.class)
+                    .hasRootCauseMessage("stored chunk evidence on hit without doc_id");
+        }
+    }
+
+    @Test
+    void nullAndMissingLaneProjectionArgumentsFailFast() {
+        var mapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
+        var served = mapping();
+        var doc = document(BODY);
+        assertThatThrownBy(() -> ChunkEvidenceProjection.checked(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("chunk evidence must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.source(null, doc, BODY, mapper))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("served mapping must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.source(served, null, BODY, mapper))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("document must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.source(served, doc, null, mapper))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("source text must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.source(served, doc, BODY, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("field mapper must not be null");
+        var lexicalOnly = RepoDocumentMapping.served();
+        assertThatThrownBy(() -> ChunkEvidenceProjection.source(lexicalOnly, doc, BODY, mapper))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("served mapping has no chunk lane");
+
+        assertThatThrownBy(() -> ChunkEvidenceProjection.requireUnreserved(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("served mapping must not be null");
+
+        var sourceEvidence = ChunkEvidenceProjection.source(served, doc, BODY, mapper);
+        var chunk = new Chunk(0, BODY.substring(0, 4), 0, 4, 1);
+        assertThatThrownBy(() -> ChunkEvidenceProjection.forChunk(null, chunk, BODY))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("source evidence must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.forChunk(sourceEvidence, null, BODY))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("chunk must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.forChunk(sourceEvidence, chunk, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("source text must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.forChunk(sourceEvidence, chunk, "hi"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("does not match source text");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.forChunk(sourceEvidence, chunk, "Other text"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("does not match source text");
+
+        assertThatThrownBy(() -> SearchHitDecoding.fromDocument(null, 1.0f, "doc_id", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("document must not be null");
+        assertThatThrownBy(() -> SearchHitDecoding.fromDocument(
+                new org.apache.lucene.document.Document(), 1.0f, " ", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("docIdField must not be blank");
+        assertThatThrownBy(() -> SearchHitDecoding.fromDocument(
+                new org.apache.lucene.document.Document(), 1.0f, "doc_id", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("hints must not be null");
+
+        var block = new ArrayList<org.apache.lucene.document.Document>();
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                null, "doc-1", doc, null, mapper, block))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("served mapping must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                served, " ", doc, null, mapper, block))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("docId must not be blank");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                served, "doc-1", doc, null, mapper, block))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("embedding provider must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                served, "doc-1", doc, null, mapper, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("block must not be null");
+    }
+
+    @Test
+    void blankSourceTextDerivesNoChunksAndSingleChunkCoversWholeText() {
+        try (var store = open(mapping())) {
+            for (String blank : List.of("", "   \n\t ")) {
+                var doc = Document.newBuilder().setDocId("blank")
+                        .setSearchMetadata(SearchMetadata.newBuilder().setTitle("needle").setBody(blank))
+                        .build();
+                var result = store.index(SUBJECT, doc);
+                assertThat(result.chunksIndexed()).isZero();
+                assertThat(result.policyDigest()).isEmpty();
+                assertThat(store.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR))).isEmpty();
+                var lexicalHits = store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL));
+                assertThat(lexicalHits).hasSize(1);
+                assertThat(lexicalHits.getFirst().hasChunkEvidence()).isFalse();
+            }
+
+            String singleSentence = "Exact needle span.";
+            var singleResult = store.index(SUBJECT, document(singleSentence));
+            assertThat(singleResult.chunksIndexed()).isEqualTo(1);
+            var vectorHits = store.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR));
+            assertThat(vectorHits).hasSize(1);
+            var evidence = vectorHits.getFirst().getChunkEvidence();
+            assertThat(evidence.getStartOffset()).isZero();
+            assertThat(evidence.getEndOffset()).isEqualTo(singleSentence.length());
+            assertThat(singleSentence.substring(0, Math.toIntExact(evidence.getEndOffset())))
+                    .isEqualTo(singleSentence);
+        }
     }
 
     @Test
@@ -282,6 +468,15 @@ class ChunkEvidenceTest {
         }
     }
 
+    private static ChunkEvidence validEvidence() {
+        return ChunkEvidence.newBuilder().setSourceField("body")
+                .setLineage(Lineage.newBuilder()
+                        .setProducerId("chunker").setProducerVersion("1").setConfigId("policy"))
+                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT)
+                .setSourceTextBinding(SourceTextBinding.newBuilder()
+                        .setResolvedTextSha256("a".repeat(64)).setUtf8Length(12)).build();
+    }
+
     private void seed(byte[] evidence) throws Exception {
         seed(evidence, false);
     }
@@ -297,6 +492,20 @@ class ChunkEvidenceTest {
             child.add(new TextField(RepoDocumentMapping.BODY_FIELD, "needle", Field.Store.YES));
             if (evidence != null) child.add(new StoredField(ChunkEvidenceProjection.STORED_FIELD, evidence));
             if (duplicate) child.add(new StoredField(ChunkEvidenceProjection.STORED_FIELD, evidence));
+            writer.addDocument(child);
+        }
+    }
+
+    private void seedRaw(Field evidenceField, String docId, String chunkId) throws Exception {
+        try (var directory = FSDirectory.open(work.resolve(SUBJECT));
+                var analyzer = new StandardAnalyzer();
+                var writer = new IndexWriter(directory, new IndexWriterConfig(analyzer))) {
+            writer.deleteAll();
+            var child = new org.apache.lucene.document.Document();
+            if (docId != null) child.add(new StringField("doc_id", docId, Field.Store.YES));
+            if (chunkId != null) child.add(new StringField(LuceneSearchStore.CHUNK_ID_FIELD, chunkId, Field.Store.YES));
+            child.add(new TextField(RepoDocumentMapping.BODY_FIELD, "needle", Field.Store.YES));
+            if (evidenceField != null) child.add(evidenceField);
             writer.addDocument(child);
         }
     }

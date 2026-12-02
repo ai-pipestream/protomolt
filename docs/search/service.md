@@ -89,13 +89,15 @@ user-mapped stored field appears, numerics and dates included.
 ### Chunk evidence
 
 New Lucene chunk children store a binary protobuf `ChunkEvidence`, returned in
-`SearchHit.chunk_evidence`. It records the half-open original source range,
-`OFFSET_UNIT_UTF16_CODE_UNIT`, the SHA-256 and UTF-8 length of the actual chunked
-text, and the chunker strategy/version and full chunking policy digest as lineage.
-The index field is recorded as `source_field`. `source_field_path` is present only
-when the descriptor-mapped value exactly equals the callback's source text;
-computed or transformed source callbacks remain unbound to a document field.
-Consumers must compare the binding with their source before highlighting.
+`SearchHit.chunk_evidence`. It records the half-open original source range
+`[start_offset, end_offset)` in `OFFSET_UNIT_UTF16_CODE_UNIT`, the SHA-256 hex
+digest and UTF-8 byte length of the exact text passed to the chunker, and the
+chunker strategy, strategy version, and full chunking policy digest as
+`lineage`. The index field is recorded as `source_field`. `source_field_path` is
+present only when a unique indexable mapping entry for `source_field` resolves
+to a string equal to the chunked text; computed or transformed source callbacks
+remain unbound to a document field. Consumers must verify `source_text_binding`
+against their source text before highlighting.
 
 `score` retains its existing lane meaning, including reciprocal-rank fusion.
 The optional `engine_score` keeps the original engine score through fusion.
@@ -103,16 +105,19 @@ The optional `engine_score` keeps the original engine score through fusion.
 absence is distinct from a measured zero.
 
 The reserved `_protomolt_chunk_evidence` stored field is decoded into the typed
-response, not exposed in `stored`. Its protobuf unknown fields survive decoding
-and fusion. Malformed, incomplete or duplicate evidence fails the query with its
-cause. Legacy index children without evidence remain readable with the field
-absent; reindexing supplies evidence. Evidence survives Lucene close/reopen and
-is replaced with the document's block on reindex.
+response, never exposed in `stored`, and refused at mount time if claimed as
+`docIdField`, a mapped field, or a chunk-lane source or vector field. Its
+protobuf unknown fields survive decoding and fusion. Non-binary, malformed,
+incomplete, duplicate, or out-of-bounds evidence (including negative, inverted,
+or `end_offset > utf8_length` spans, or evidence on a hit missing `chunk_id` or
+`doc_id`) fails the query with its cause. Legacy index children without evidence
+remain readable with `chunk_evidence` absent; reindexing supplies evidence.
+Evidence survives Lucene close/reopen and is replaced with the document's block
+on reindex.
 
-This is the first Lucene service slice of #779. It does not ingest retained
-`Segmentation`/`EmbeddingSet` parts or establish repository revision, retained
-schema identity or source URI. Solr/OpenSearch propagation, reranker integration,
-console highlighting, field-option propagation and `IndexShape` remain outstanding.
+This Lucene service projection records index-time chunk provenance only; it does
+not ingest retained `Segmentation`/`EmbeddingSet` parts or establish repository
+revision, retained schema identity, or source URI.
 
 ## Index snapshots
 
