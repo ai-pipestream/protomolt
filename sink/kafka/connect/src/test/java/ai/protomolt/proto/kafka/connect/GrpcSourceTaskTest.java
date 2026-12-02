@@ -27,6 +27,7 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -253,8 +254,10 @@ class GrpcSourceTaskTest {
         first.stop();
         task = null;
 
-        // Only c0 committed before the worker stopped. The replay starts at c1, not after the
-        // last emitted c1, and the entity keys stay stable across the worker restart.
+        // Kafka Connect persists only offsets committed by the worker; un-committed tokens from
+        // prior poll() batches exist only in the stopped task's memory. Because only c0 was
+        // committed before stop(), start() initializes from OffsetStorageReader at c0, replays
+        // seq 1..2 rather than resuming after c1, and preserves deterministic KEY_CEL keys.
         GrpcSourceTask restarted = startTask(props, Map.of(GrpcSourceTask.OFFSET_TOKEN, "c0"));
         List<SourceRecord> replayed = restarted.poll();
         assertThat(seqsOf(replayed)).containsExactly(1L, 2L);
@@ -273,11 +276,16 @@ class GrpcSourceTaskTest {
         Map<String, String> props = config();
         props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
         GrpcSourceTask source = startTask(props, null);
+        // First poll drains buffered messages emitted before UNAVAILABLE and advances the
+        // in-memory resume token to c1.
         List<SourceRecord> emitted = source.poll();
-        assertThat(seqsOf(emitted)).containsExactly(0L, 1L);         // drained before the error
+        assertThat(seqsOf(emitted)).containsExactly(0L, 1L);
         assertThat(emitted).extracting(SourceRecord::key).containsExactly("0", "1");
-        assertThat(source.poll()).isEmpty();                          // failure seen, reconnect queued
-        List<SourceRecord> resumed = source.poll();                   // fresh stream, resumed
+        // Next poll observes the drained UNAVAILABLE status, drops the stream, and schedules
+        // reconnect rather than failing the task.
+        assertThat(source.poll()).isEmpty();
+        // Subsequent poll opens a fresh stream injecting the latest emitted in-memory token c1.
+        List<SourceRecord> resumed = source.poll();
         assertThat(seqsOf(resumed)).containsExactly(2L, 3L);
         assertThat(resumed).extracting(SourceRecord::key).containsExactly("2", "3");
         assertThat(subscribes).hasSize(2);
@@ -391,5 +399,136 @@ class GrpcSourceTaskTest {
         assertThatThrownBy(() -> new GrpcSourceConnector().start(bad))
                 .isInstanceOf(ConnectException.class)
                 .hasMessageContaining(GrpcSourceConfig.REQUEST_JSON);
+    }
+
+    @Test
+    void restartWithEmptyOffsetMapReplaysFromBeginningWithStableKeys() throws Exception {
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        emitCount.set(2);
+        GrpcSourceTask first = startTask(props, null);
+        List<SourceRecord> emitted = first.poll();
+        assertThat(seqsOf(emitted)).containsExactly(0L, 1L);
+        assertThat(emitted).extracting(SourceRecord::key).containsExactly("0", "1");
+        first.stop();
+        task = null;
+
+        GrpcSourceTask restarted = startTask(props, Map.of());
+        List<SourceRecord> replayed = restarted.poll();
+        assertThat(seqsOf(replayed)).containsExactly(0L, 1L);
+        assertThat(replayed).extracting(SourceRecord::key).containsExactly("0", "1");
+        assertThat(subscribes).hasSize(2);
+        DynamicMessage resume = subscribes.get(1);
+        assertThat(resume.getField(
+                resume.getDescriptorForType().findFieldByName("resume_token")))
+                .isEqualTo("");
+    }
+
+    @Test
+    void blankCommittedOffsetTokenFailsFastAtStart() throws Exception {
+        assertThatThrownBy(() -> startTask(config(), Map.of(GrpcSourceTask.OFFSET_TOKEN, "")))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceTask.OFFSET_TOKEN);
+        assertThatThrownBy(() -> startTask(config(), Map.of(GrpcSourceTask.OFFSET_TOKEN, "   ")))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceTask.OFFSET_TOKEN);
+    }
+
+    @Test
+    void nonStringOrIncompleteCommittedOffsetFailsFastAtStart() throws Exception {
+        assertThatThrownBy(() -> startTask(config(), Map.of(GrpcSourceTask.OFFSET_TOKEN, 42L)))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceTask.OFFSET_TOKEN);
+        assertThatThrownBy(() -> startTask(config(), Map.of("unexpected", "c0")))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceTask.OFFSET_TOKEN);
+        assertThatThrownBy(() -> startTask(
+                config(), Collections.singletonMap(GrpcSourceTask.OFFSET_TOKEN, null)))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceTask.OFFSET_TOKEN);
+    }
+
+    @Test
+    void blankKeyCelConfigFailsFastAtStart() throws Exception {
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL, "   ");
+        assertThatThrownBy(() -> startTask(props, null))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
+    }
+
+    @Test
+    void blankOrNullOrCompositeKeyCelEvaluationFailsTheRecord() throws Exception {
+        for (String expr : List.of("'   '", "null", "[input.seq]")) {
+            Map<String, String> props = config();
+            props.put(GrpcSourceConfig.KEY_CEL, expr);
+            GrpcSourceTask source = startTask(props, null);
+            assertThatThrownBy(source::poll)
+                    .isInstanceOf(DataException.class)
+                    .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
+            source.stop();
+            task = null;
+        }
+    }
+
+    @Test
+    void blankOrNullOrFailingResumeTokenCelFailsTheRecord() throws Exception {
+        for (String expr : List.of("string(1 / input.seq)", "'   '", "null")) {
+            Map<String, String> props = config();
+            props.put(GrpcSourceConfig.RESUME_TOKEN_CEL, expr);
+            GrpcSourceTask source = startTask(props, null);
+            assertThatThrownBy(source::poll)
+                    .isInstanceOf(DataException.class)
+                    .hasMessageContaining(GrpcSourceConfig.RESUME_TOKEN_CEL);
+            source.stop();
+            task = null;
+        }
+    }
+
+    @Test
+    void blankOrTrailingDotResumeTokenFieldFailsFastAtStart() throws Exception {
+        Map<String, String> blankField = config();
+        blankField.put(GrpcSourceConfig.RESUME_TOKEN_FIELD, "   ");
+        assertThatThrownBy(() -> startTask(blankField, null))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceConfig.RESUME_TOKEN_FIELD);
+
+        Map<String, String> trailingDot = config();
+        trailingDot.put(GrpcSourceConfig.RESUME_TOKEN_FIELD, "resume_token.");
+        assertThatThrownBy(() -> startTask(trailingDot, null))
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining(GrpcSourceConfig.RESUME_TOKEN_FIELD);
+    }
+
+    @Test
+    void pollBeforeStartFailsFast() {
+        GrpcSourceTask unstarted = new GrpcSourceTask();
+        assertThatThrownBy(unstarted::poll)
+                .isInstanceOf(ConnectException.class)
+                .hasMessageContaining("started");
+    }
+
+    @Test
+    void recordFailureMidBatchDoesNotAdvanceResumeToken() throws Exception {
+        endMode.set(EndMode.COMPLETE);
+        emitCount.set(2);
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL,
+                "input.seq == 1 ? string(1 / 0) : string(input.seq)");
+        GrpcSourceTask source = startTask(props, null);
+
+        assertThatThrownBy(source::poll)
+                .isInstanceOf(DataException.class)
+                .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
+
+        assertThatThrownBy(source::poll)
+                .isInstanceOf(DataException.class)
+                .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
+
+        assertThat(subscribes).hasSize(2);
+        DynamicMessage secondSubscribe = subscribes.get(1);
+        assertThat(secondSubscribe.getField(
+                secondSubscribe.getDescriptorForType().findFieldByName("resume_token")))
+                .isEqualTo("");
     }
 }
