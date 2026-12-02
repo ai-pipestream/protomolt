@@ -209,12 +209,13 @@ class SubmitPipelineActionTest {
         ByteString otherInput = order("ord-3", ByteString.copyFromUtf8("b"), 1L,
                 UnknownFieldSet.getDefaultInstance()).toByteString();
         assertConflict(dispatch(submit,
-                request(ledgerPipeline(), descriptorSet, List.of(ROOT), otherInput, jobId)));
+                request(ledgerPipeline(), descriptorSet, List.of(ROOT), otherInput, jobId)),
+                jobId);
 
         Pipeline otherPipeline = ledgerPipeline().toBuilder()
                 .setDescription("a different submission").build();
         assertConflict(dispatch(submit,
-                request(otherPipeline, descriptorSet, List.of(ROOT), first, jobId)));
+                request(otherPipeline, descriptorSet, List.of(ROOT), first, jobId)), jobId);
 
         WorkflowRunRecord after = store.get(UUID.fromString(jobId)).orElseThrow();
         assertThat(after.pipelineDefinition).isEqualTo(storedDefinition);
@@ -261,6 +262,19 @@ class SubmitPipelineActionTest {
                 descriptorSet.toBuilder().addFile(dangling).build(), List.of(ROOT),
                 validInput(), UUID.randomUUID().toString()));
         assertRefused(unbuilt, "descriptor set does not link 'jobs/pipeline/verb/dangling.proto'");
+
+        // Two files that import each other have no order to build in.
+        FileDescriptorSet cyclic = descriptorSet.toBuilder()
+                .addFile(FileDescriptorProto.newBuilder().setName("jobs/pipeline/verb/a.proto")
+                        .setSyntax("proto3").addDependency("jobs/pipeline/verb/b.proto"))
+                .addFile(FileDescriptorProto.newBuilder().setName("jobs/pipeline/verb/b.proto")
+                        .setSyntax("proto3").addDependency("jobs/pipeline/verb/a.proto"))
+                .build();
+        Message looped = dispatch(submit, request(ledgerPipeline(), cyclic, List.of(ROOT),
+                validInput(), UUID.randomUUID().toString()));
+        assertThat(Fields.string(looped, "error"))
+                .isEqualTo("cyclic descriptor dependency on 'jobs/pipeline/verb/a.proto'");
+        assertRefused(looped, "cyclic descriptor dependency");
     }
 
     @Test
@@ -278,14 +292,17 @@ class SubmitPipelineActionTest {
         ByteString truncated = ByteString.copyFrom(new byte[] {0x0a, 0x05, 'a'});
         Message reply = dispatch(submit, request(ledgerPipeline(), descriptorSet, List.of(ROOT),
                 truncated, UUID.randomUUID().toString()));
-        assertRefused(reply, "pipeline input cannot be decoded as jobs.pipeline.verb.OrderInput");
+        assertRefused(reply, "pipeline input cannot be decoded as jobs.pipeline.verb.OrderInput: "
+                + "While parsing a protocol message, the input ended unexpectedly");
 
         // A proto3 string field must hold UTF-8.
         ByteString notUtf8 = ByteString.copyFrom(new byte[] {0x0a, 0x02, (byte) 0xc3, 0x28});
         Message malformedText = dispatch(submit, request(ledgerPipeline(), descriptorSet,
                 List.of(ROOT), notUtf8, UUID.randomUUID().toString()));
-        assertRefused(malformedText,
-                "pipeline input cannot be decoded as jobs.pipeline.verb.OrderInput");
+        assertThat(Fields.string(malformedText, "error")).isEqualTo(
+                "pipeline input cannot be decoded as jobs.pipeline.verb.OrderInput: "
+                        + "Protocol message had invalid UTF-8.");
+        assertRefused(malformedText, "invalid UTF-8");
     }
 
     @Test
@@ -297,15 +314,91 @@ class SubmitPipelineActionTest {
                 .build();
         Message reply = dispatch(submit, request(unknownMethod, descriptorSet, List.of(ROOT),
                 validInput(), UUID.randomUUID().toString()));
-        assertRefused(reply, "pipeline does not verify");
+        assertThat(Fields.string(reply, "error")).isEqualTo(
+                "pipeline does not verify (1 finding); first: [method] method "
+                        + "'jobs.pipeline.verb.Ledger/Missing' not found in the descriptor set "
+                        + "(files: " + ROOT + ")");
+        assertRefused(reply, "pipeline does not verify (1 finding)");
         assertThat(Fields.string(reply, "failedStep")).isEqualTo("record");
 
-        // The fingerprint names a descriptor set other than the root files supplied.
+        // The pipeline and its dependency agree on a fingerprint, and it is not the
+        // fingerprint of the root files supplied.
+        String elsewhere = "0".repeat(64);
         Pipeline otherFingerprint = ledgerPipeline().toBuilder()
-                .setDescriptorFingerprint("0".repeat(64)).build();
+                .setDescriptorFingerprint(elsewhere)
+                .setDependencies(0, ledgerPipeline().getDependencies(0).toBuilder()
+                        .setDescriptorFingerprint(elsewhere))
+                .build();
         Message drifted = dispatch(submit, request(otherFingerprint, descriptorSet,
                 List.of(ROOT), validInput(), UUID.randomUUID().toString()));
-        assertRefused(drifted, "pipeline does not verify");
+        assertThat(Fields.string(drifted, "error")).isEqualTo(
+                "pipeline does not verify (1 finding); first: [pipeline] descriptor_fingerprint "
+                        + elsewhere + " does not match the supplied descriptor set's fingerprint "
+                        + descriptorFp + " (files: " + ROOT + "); check the pipeline against "
+                        + "the exact descriptors it was compiled from");
+        assertRefused(drifted, "pipeline does not verify (1 finding)");
+        assertThat(Fields.string(drifted, "failedStep")).isEmpty();
+    }
+
+    @Test
+    void emptyInputBytesAreTheAllDefaultInput() throws Exception {
+        String jobId = UUID.randomUUID().toString();
+        Message reply = dispatch(submit, request(ledgerPipeline(), descriptorSet, List.of(ROOT),
+                ByteString.EMPTY, jobId));
+        assertThat(Fields.string(reply, "error")).isEmpty();
+        assertThat(Fields.flag(reply, "ok")).isTrue();
+
+        PipelineJobCoordinator.Definition definition = PipelineJobCoordinator.readDefinition(
+                store.get(UUID.fromString(jobId)).orElseThrow());
+        assertThat(definition.input()).isEqualTo(DynamicMessage.getDefaultInstance(
+                definition.input().getDescriptorForType()));
+        assertThat(definition.input().getDescriptorForType().getFullName())
+                .isEqualTo("jobs.pipeline.verb.OrderInput");
+    }
+
+    @Test
+    void aFileTheRootsDoNotReachIsLinkedButNeitherStoredNorCompared() throws Exception {
+        FileDescriptorProto aside = FileDescriptorProto.newBuilder()
+                .setName("jobs/pipeline/verb/aside.proto")
+                .setPackage("jobs.pipeline.aside")
+                .setSyntax("proto3")
+                .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Aside"))
+                .build();
+        FileDescriptorSet withAside = descriptorSet.toBuilder().addFile(aside).build();
+        String jobId = UUID.randomUUID().toString();
+
+        Message reply = dispatch(submit, request(ledgerPipeline(), withAside, List.of(ROOT),
+                validInput(), jobId));
+        assertThat(Fields.string(reply, "error")).isEmpty();
+        assertThat(Fields.flag(reply, "ok")).isTrue();
+        byte[] stored = store.get(UUID.fromString(jobId)).orElseThrow().pipelineDefinition;
+        assertThat(PipelineRunDefinition.parseFrom(stored).getDescriptorSet().getFileList())
+                .extracting(FileDescriptorProto::getName)
+                .containsExactly(ANY, ROOT);
+
+        // The stored run is the roots' closure, so the same submission without the
+        // unreached file is the same submission.
+        Message withoutAside = dispatch(submit, request(ledgerPipeline(), descriptorSet,
+                List.of(ROOT), validInput(), jobId));
+        assertThat(Fields.flag(withoutAside, "ok")).isTrue();
+        assertThat(Fields.string(withoutAside, "jobId")).isEqualTo(jobId);
+        assertThat(store.get(UUID.fromString(jobId)).orElseThrow().pipelineDefinition)
+                .isEqualTo(stored);
+        assertThat(store.events()).hasSize(1);
+    }
+
+    @Test
+    void theCoordinatorRefusesAnAbsentArgumentOnTheWirePath() {
+        PipelineJobCoordinator coordinator = new PipelineJobCoordinator(store, 3);
+        var outcome = coordinator.submit(ledgerPipeline(), descriptorSet, List.of(ROOT),
+                (ByteString) null, null);
+        assertThat(outcome.ok()).isFalse();
+        assertThat(outcome.conflict()).isFalse();
+        assertThat(outcome.error())
+                .isEqualTo("'pipeline', 'descriptorSet', 'rootFiles', and 'input' are required");
+        assertThat(store.list(null, null, 50, 0)).isEmpty();
+        assertThat(store.events()).isEmpty();
     }
 
     @Test
@@ -353,10 +446,13 @@ class SubmitPipelineActionTest {
         assertThat(store.events()).as("no event is written").isEmpty();
     }
 
-    private static void assertConflict(Message reply) {
+    private static void assertConflict(Message reply, String jobId) {
         assertThat(Fields.flag(reply, "ok")).isFalse();
-        assertThat(Fields.string(reply, "error"))
-                .contains("already belongs to a different pipeline submission");
+        assertThat(Fields.string(reply, "error")).isEqualTo(
+                "jobId '" + jobId + "' already belongs to a different pipeline submission");
+        assertThat(Fields.string(reply, "jobId")).isEmpty();
+        assertThat(Fields.string(reply, "status")).isEmpty();
+        assertThat(Fields.string(reply, "failedStep")).isEmpty();
     }
 
     private static Message dispatch(ProtoAction verb, Message request) throws ActionException {
