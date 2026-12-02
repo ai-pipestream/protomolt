@@ -54,6 +54,8 @@ dependencies {
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
     testImplementation libs.testcontainers.redpanda
+    // The opt-in Iggy lane.
+    testImplementation testFixtures(project(':protomolt-kafka-wire'))
     testImplementation libs.testcontainers.junit.jupiter
     testRuntimeOnly libs.slf4j.simple
     // The corpus test checks the metadata values against the house format parsers.
@@ -65,3 +67,6 @@ dependencies {
 ext.forbiddenRuntimeModules = ['protomolt-repo-container', 'protomolt-repo-engine', 'protomolt-repo-service',
         'hibernate-core', 'jedis', 'kafka-clients']
 apply from: rootProject.file('gradle/runtime-boundaries.gradle')
+
+// Opt-in suites (root build.gradle optInSuite): left out of the plain test task unless their environment is set.
+optInSuite('**/*IggyGatewayIT*', ['PROTOMOLT_INTEGRATION_IGGY=true'])
