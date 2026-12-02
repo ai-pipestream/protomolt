@@ -1,0 +1,191 @@
+package ai.protomolt.proto.grpc.policy;
+
+import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * The resolved-address half of {@link OutboundChannelPolicy}: which IP addresses a policy
+ * channel may connect to.
+ *
+ * <p>Loopback, link-local (169.254.0.0/16, which holds the 169.254.169.254 cloud metadata
+ * address, and fe80::/10), private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and the
+ * deprecated IPv6 site-local fec0::/10), unique-local IPv6 (fc00::/7), multicast and
+ * unspecified (0.0.0.0/8 and ::) addresses are refused unless an operator CIDR covers them.
+ * Every other address is admitted. IPv4-mapped ({@code ::ffff:a.b.c.d}) and IPv4-compatible
+ * ({@code ::a.b.c.d}) IPv6 addresses are judged as the IPv4 address they carry, so
+ * {@code ::ffff:127.0.0.1} is loopback and only an IPv4 CIDR admits it. Nothing here resolves
+ * a name.</p>
+ */
+final class OutboundAddressRule {
+
+    /** A special-use address class the rule refuses unless a CIDR allows it. */
+    enum AddressClass {
+        LOOPBACK("loopback"),
+        LINK_LOCAL("link-local"),
+        PRIVATE("private"),
+        UNIQUE_LOCAL("unique-local"),
+        MULTICAST("multicast"),
+        UNSPECIFIED("unspecified");
+
+        private final String label;
+
+        AddressClass(String label) {
+            this.label = label;
+        }
+
+        /** The class name used in refusals. */
+        String label() {
+            return label;
+        }
+    }
+
+    private final Set<OutboundCidr> allowed;
+
+    OutboundAddressRule(Collection<OutboundCidr> allowed) {
+        this.allowed = Set.copyOf(allowed);
+    }
+
+    /** The class that refuses {@code address}, or null when the rule admits it. */
+    AddressClass refusedClass(InetAddress address) {
+        byte[] effective = effectiveBytes(address.getAddress());
+        AddressClass special = specialUseClass(effective);
+        if (special == null) {
+            return null;
+        }
+        for (OutboundCidr cidr : allowed) {
+            if (cidr.contains(effective)) {
+                return null;
+            }
+        }
+        return special;
+    }
+
+    /**
+     * Checks a literal IP target host before any channel opens. The host is converted with
+     * {@link InetAddress#ofLiteral}, which never looks a name up.
+     *
+     * @param target the target as the caller gave it, named in the refusal
+     * @param host the policy-validated host without brackets
+     */
+    void checkLiteral(String target, String host) {
+        InetAddress address;
+        try {
+            address = InetAddress.ofLiteral(host);
+        } catch (IllegalArgumentException e) {
+            OutboundChannelPolicyException invalid = new OutboundChannelPolicyException(
+                    "gRPC target host is not an unambiguous IP literal: " + target);
+            invalid.initCause(e);
+            throw invalid;
+        }
+        AddressClass refused = refusedClass(address);
+        if (refused != null) {
+            throw new OutboundChannelPolicyException("gRPC target " + target
+                    + " is in the refused " + refused.label()
+                    + " address class; no allowed outbound CIDR covers it");
+        }
+    }
+
+    /** The operator CIDRs, as written, in a stable order. */
+    List<String> allowedCidrs() {
+        List<String> texts = new ArrayList<>();
+        allowed.forEach(cidr -> texts.add(cidr.text()));
+        texts.sort(null);
+        return List.copyOf(texts);
+    }
+
+    /**
+     * The address the rule judges: the embedded IPv4 address of an IPv4-mapped or
+     * IPv4-compatible IPv6 address, otherwise the address itself.
+     */
+    static byte[] effectiveBytes(byte[] address) {
+        return address.length == 16 && embedsIpv4(address)
+                ? Arrays.copyOfRange(address, 12, 16) : address;
+    }
+
+    /**
+     * True for {@code ::ffff:0:0/96} (IPv4-mapped) and for {@code ::/96} (IPv4-compatible)
+     * except {@code ::} and {@code ::1}, which are IPv6 unspecified and loopback.
+     */
+    static boolean embedsIpv4(byte[] address) {
+        if (address.length != 16) {
+            return false;
+        }
+        for (int i = 0; i < 10; i++) {
+            if (address[i] != 0) {
+                return false;
+            }
+        }
+        if (address[10] == (byte) 0xFF && address[11] == (byte) 0xFF) {
+            return true;
+        }
+        if (address[10] != 0 || address[11] != 0) {
+            return false;
+        }
+        boolean upperZero = address[12] == 0 && address[13] == 0 && address[14] == 0;
+        return !(upperZero && (address[15] & 0xFF) <= 1);
+    }
+
+    /** The special-use class of a 4- or 16-byte address, or null for any other address. */
+    static AddressClass specialUseClass(byte[] address) {
+        int first = address[0] & 0xFF;
+        int second = address[1] & 0xFF;
+        if (address.length == 4) {
+            if (first == 0) {
+                return AddressClass.UNSPECIFIED;
+            }
+            if (first == 127) {
+                return AddressClass.LOOPBACK;
+            }
+            if (first == 169 && second == 254) {
+                return AddressClass.LINK_LOCAL;
+            }
+            if (first == 10 || (first == 172 && (second & 0xF0) == 16)
+                    || (first == 192 && second == 168)) {
+                return AddressClass.PRIVATE;
+            }
+            return (first & 0xF0) == 224 ? AddressClass.MULTICAST : null;
+        }
+        if (isZeroThroughByte14(address)) {
+            int last = address[15] & 0xFF;
+            if (last == 0) {
+                return AddressClass.UNSPECIFIED;
+            }
+            if (last == 1) {
+                return AddressClass.LOOPBACK;
+            }
+        }
+        if (first == 0xFF) {
+            return AddressClass.MULTICAST;
+        }
+        if (first == 0xFE && (second & 0xC0) == 0x80) {
+            return AddressClass.LINK_LOCAL;
+        }
+        if (first == 0xFE && (second & 0xC0) == 0xC0) {
+            return AddressClass.PRIVATE;
+        }
+        return (first & 0xFE) == 0xFC ? AddressClass.UNIQUE_LOCAL : null;
+    }
+
+    private static boolean isZeroThroughByte14(byte[] address) {
+        for (int i = 0; i < 15; i++) {
+            if (address[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof OutboundAddressRule rule && allowed.equals(rule.allowed);
+    }
+
+    @Override
+    public int hashCode() {
+        return allowed.hashCode();
+    }
+}

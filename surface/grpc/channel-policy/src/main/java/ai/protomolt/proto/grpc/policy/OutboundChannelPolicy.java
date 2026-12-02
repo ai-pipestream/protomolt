@@ -8,6 +8,7 @@ import io.grpc.MethodDescriptor;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -20,8 +21,11 @@ import java.util.function.Function;
  *
  * <p>The policy validates the target without resolving or contacting the host, checks the
  * transport and deadline, and leases one bounded channel slot until the returned channel is shut
- * down. Credential, trust, and client-certificate references are deliberately not accepted here:
- * a host must resolve those references in its own channel factory before it can open a channel.</p>
+ * down. Its address rule refuses loopback, link-local, private, unique-local, multicast and
+ * unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}); an IP
+ * literal target is checked when it is validated. Credential, trust, and client-certificate
+ * references are deliberately not accepted here: a host must resolve those references in its
+ * own channel factory before it can open a channel.</p>
  */
 public final class OutboundChannelPolicy {
 
@@ -34,6 +38,7 @@ public final class OutboundChannelPolicy {
     private final int maxInboundMessageBytes;
     private final int maxOutboundMessageBytes;
     private final Semaphore channelSlots;
+    private final OutboundAddressRule addressRule;
 
     /** The gRPC default inbound message limit, used for both directions unless configured. */
     public static final int DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -48,9 +53,13 @@ public final class OutboundChannelPolicy {
         maxInboundMessageBytes = builder.maxInboundMessageBytes;
         maxOutboundMessageBytes = builder.maxOutboundMessageBytes;
         channelSlots = new Semaphore(builder.maxActiveChannels, true);
+        addressRule = new OutboundAddressRule(builder.allowedCidrs);
     }
 
-    /** Returns a policy suitable for existing callers, with strict target parsing and broad hosts. */
+    /**
+     * Returns a policy with strict target parsing, broad hosts, and the address rule with no
+     * CIDR allowance, so every special-use address is refused.
+     */
     public static OutboundChannelPolicy defaults() {
         return builder().build();
     }
@@ -63,7 +72,10 @@ public final class OutboundChannelPolicy {
         return new Builder();
     }
 
-    /** Validates a raw gRPC target without DNS resolution or network access. */
+    /**
+     * Validates a raw gRPC target without DNS resolution or network access. An IP literal host
+     * is also checked against the address rule here; a DNS host is checked on resolution.
+     */
     public ValidatedTarget validateTarget(String rawTarget, boolean tls) {
         ParsedTarget parsed = parse(rawTarget);
         if (!allowedSchemes.contains(parsed.scheme())) {
@@ -85,6 +97,9 @@ public final class OutboundChannelPolicy {
         if (!tls && !allowPlaintext) {
             throw new OutboundChannelPolicyException(
                     "plaintext outbound channels are disabled by policy");
+        }
+        if (!parsed.scheme().equals("dns") || looksLikeIpv4Literal(parsed.host())) {
+            addressRule.checkLiteral(rawTarget, parsed.host());
         }
         return new ValidatedTarget(parsed.original(), parsed.scheme(), parsed.host(), parsed.port(),
                 parsed.canonicalTarget(), tls);
@@ -144,6 +159,7 @@ public final class OutboundChannelPolicy {
         private int maxInboundMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxOutboundMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxActiveChannels = 64;
+        private final Set<OutboundCidr> allowedCidrs = new LinkedHashSet<>();
 
         public Builder allowedSchemes(Set<String> schemes) {
             allowedSchemes.clear();
@@ -232,6 +248,25 @@ public final class OutboundChannelPolicy {
                 throw new IllegalArgumentException("max active channels must be positive");
             }
             maxActiveChannels = count;
+            return this;
+        }
+
+        /**
+         * Admits addresses inside {@code cidr} ({@code address/prefix-length}, such as
+         * {@code 127.0.0.0/8} or {@code fd00::/8}) although they are loopback, link-local,
+         * private, unique-local, multicast or unspecified. Other addresses need no allowance.
+         */
+        public Builder allowCidr(String cidr) {
+            allowedCidrs.add(OutboundCidr.parse(cidr));
+            return this;
+        }
+
+        /** Replaces the CIDR allowances; null or empty refuses every special-use address. */
+        public Builder allowedCidrs(Set<String> cidrs) {
+            allowedCidrs.clear();
+            if (cidrs != null) {
+                cidrs.forEach(this::allowCidr);
+            }
             return this;
         }
 
@@ -486,6 +521,11 @@ public final class OutboundChannelPolicy {
     }
 
     private record HostPort(String host, int port) {
+    }
+
+    /** The CIDRs that admit special-use addresses, as configured, in a stable order. */
+    public List<String> allowedCidrs() {
+        return addressRule.allowedCidrs();
     }
 
     /** Largest single response message a policy channel accepts, in bytes. */
