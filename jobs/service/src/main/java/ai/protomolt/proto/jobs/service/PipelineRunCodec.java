@@ -87,7 +87,8 @@ final class PipelineRunCodec {
         requireValid(stored);
         Pipeline pipeline = stored.getPipeline();
         Map<String, FileDescriptor> allBuilt = buildDescriptors(stored.getDescriptorSet());
-        List<FileDescriptor> files = selectRootFiles(stored.getRootFilesList(), allBuilt);
+        List<FileDescriptor> files =
+                selectRootFiles(stored.getRootFilesList(), allBuilt, "stored descriptor set");
         verifyPipeline(pipeline, files);
         String computedPipelineFp = PipelineExecutor.pipelineFingerprint(pipeline, files);
         if (!computedPipelineFp.equals(stored.getPipelineFingerprint())) {
@@ -103,6 +104,20 @@ final class PipelineRunCodec {
                     "stored input fingerprint does not match decoded input bytes");
         }
         return new Definition(pipeline, files, input, computedPipelineFp, computedInputFp);
+    }
+
+    /**
+     * Links a descriptor set as a caller submitted it and selects its root files. Every file
+     * in the set is built, so a set that names a file twice, leaves an import out or does not
+     * build is refused even when the roots do not reach the faulty file.
+     *
+     * @param set the submitted descriptor set
+     * @param rootFiles the names of the files the pipeline is defined against
+     * @return the built root files, in the order named
+     * @throws PipelineDefinitionException when the set does not link or lacks a root
+     */
+    static List<FileDescriptor> linkRootFiles(FileDescriptorSet set, List<String> rootFiles) {
+        return selectRootFiles(rootFiles, buildDescriptors(set), "descriptor set");
     }
 
     static MethodDescriptor resolveMethod(List<FileDescriptor> files, String qualified) {
@@ -192,7 +207,11 @@ final class PipelineRunCodec {
     private static Map<String, FileDescriptor> buildDescriptors(FileDescriptorSet set) {
         Map<String, FileDescriptorProto> protos = new LinkedHashMap<>();
         for (FileDescriptorProto proto : set.getFileList()) {
-            protos.put(proto.getName(), proto);
+            // Two files under one name leave which of them an import resolves to undecided.
+            if (protos.putIfAbsent(proto.getName(), proto) != null) {
+                throw new PipelineDefinitionException("",
+                        "descriptor set lists '" + proto.getName() + "' more than once");
+            }
         }
         Map<String, FileDescriptor> built = new LinkedHashMap<>();
         for (FileDescriptorProto proto : set.getFileList()) {
@@ -237,13 +256,14 @@ final class PipelineRunCodec {
     }
 
     private static List<FileDescriptor> selectRootFiles(List<String> rootFiles,
-                                                        Map<String, FileDescriptor> allBuilt) {
+                                                        Map<String, FileDescriptor> allBuilt,
+                                                        String setName) {
         List<FileDescriptor> selected = new ArrayList<>(rootFiles.size());
         for (String name : rootFiles) {
             FileDescriptor found = allBuilt.get(name);
             if (found == null) {
                 throw new PipelineDefinitionException("",
-                        "root file '" + name + "' is absent from the stored descriptor set");
+                        "root file '" + name + "' is absent from the " + setName);
             }
             selected.add(found);
         }

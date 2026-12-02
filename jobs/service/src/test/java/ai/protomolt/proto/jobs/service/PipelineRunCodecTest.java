@@ -188,6 +188,12 @@ class PipelineRunCodecTest {
                 .isInstanceOf(PipelineDefinitionException.class)
                 .hasMessageStartingWith(
                         "unresolved descriptor dependency 'google/protobuf/any.proto'");
+        assertThatThrownBy(() -> PipelineRunCodec.readDefinition(valid.toBuilder()
+                        .setDescriptorSet(valid.getDescriptorSet().toBuilder()
+                                .addFile(file.toProto()))
+                        .build()))
+                .isInstanceOf(PipelineDefinitionException.class)
+                .hasMessage("descriptor set lists '" + file.getName() + "' more than once");
         assertThatThrownBy(() -> PipelineRunCodec.readDefinition(
                         valid.toBuilder().setPipelineFingerprint("tampered").build()))
                 .isInstanceOf(PipelineDefinitionException.class)

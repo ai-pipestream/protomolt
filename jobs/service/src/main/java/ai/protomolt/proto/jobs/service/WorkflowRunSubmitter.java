@@ -16,6 +16,8 @@ import ai.protomolt.proto.workflow.WorkflowRepository;
 import ai.protomolt.proto.workflow.WorkflowVerifier;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
@@ -32,6 +34,11 @@ import java.util.UUID;
  * parse it, verify it, parse the input as the workflow's inputType, and enforce
  * declared input rules when the workflow opts into contract validation,
  * then insert the QUEUED row and its ACCEPTED event in one transaction.
+ * <p>
+ * Pipelines take the protobuf path beside it, through
+ * {@link PipelineJobCoordinator} and the {@code submit-pipeline} verb: the
+ * pipeline is checked against its descriptors, the input decoded as its
+ * input type, and the run stored as a {@code PipelineRunDefinition}.
  * <p>
  * Submission never executes anything — the worker fleet picks the row up.
  * Validation failures come back as an {@link Outcome} with {@code ok ==
@@ -169,15 +176,56 @@ public final class WorkflowRunSubmitter {
      */
     public Outcome submitPipeline(Pipeline pipeline, List<FileDescriptor> files,
                                   Message input, String jobIdOrNull) {
-        return submitPipelineNamed(pipeline, files, input, null, jobIdOrNull);
-    }
-
-    private Outcome submitPipelineNamed(Pipeline pipeline, List<FileDescriptor> files,
-                                        Message input, String explicitName,
-                                        String jobIdOrNull) {
         if (pipeline == null || files == null || input == null) {
             return fail("", "'pipeline', 'files', and 'input' are required");
         }
+        return submitPipelineNamed(pipeline, files, new PipelineInput.Typed(input), null,
+                jobIdOrNull);
+    }
+
+    /**
+     * Submits a pipeline in the form a caller sends it over the wire: a descriptor set, the
+     * names of the root files the pipeline is defined against, and the input serialized as
+     * {@code pipeline.input_type}. The set is linked and the roots selected here, refusing a
+     * set that names a file twice, leaves an import out, does not build or lacks a root; the
+     * bytes are decoded against the linked input type and the run is then submitted exactly
+     * as {@link #submitPipeline(Pipeline, List, Message, String)} submits it.
+     *
+     * @param pipeline the compiled pipeline contract
+     * @param descriptorSet every file the root files need, imports included
+     * @param rootFiles the names of the files {@code pipeline.descriptor_fingerprint} covers
+     * @param input the input serialized as {@code pipeline.input_type}; empty bytes are the
+     *        all-default message
+     * @param jobIdOrNull the client-generated job UUID (submit idempotency key), or null/blank to mint
+     * @return the submit verdict
+     */
+    public Outcome submitPipeline(Pipeline pipeline, FileDescriptorSet descriptorSet,
+                                  List<String> rootFiles, ByteString input, String jobIdOrNull) {
+        if (pipeline == null || descriptorSet == null || rootFiles == null || input == null) {
+            return fail("", "'pipeline', 'descriptorSet', 'rootFiles', and 'input' are required");
+        }
+        List<FileDescriptor> files;
+        try {
+            files = PipelineRunCodec.linkRootFiles(descriptorSet, rootFiles);
+        } catch (PipelineJobCoordinator.PipelineDefinitionException unlinkable) {
+            return fail(unlinkable.step(), unlinkable.getMessage());
+        }
+        return submitPipelineNamed(pipeline, files, new PipelineInput.Encoded(input), null,
+                jobIdOrNull);
+    }
+
+    /** The pipeline input as submitted: a typed message, or bytes of the input type. */
+    private sealed interface PipelineInput {
+        record Typed(Message message) implements PipelineInput {
+        }
+
+        record Encoded(ByteString bytes) implements PipelineInput {
+        }
+    }
+
+    private Outcome submitPipelineNamed(Pipeline pipeline, List<FileDescriptor> files,
+                                        PipelineInput input, String explicitName,
+                                        String jobIdOrNull) {
         java.util.Set<String> fileNames = new java.util.HashSet<>();
         for (FileDescriptor file : files) {
             if (!fileNames.add(file.getName())) {
@@ -193,14 +241,24 @@ public final class WorkflowRunSubmitter {
         }
         DescriptorRegistry registry = PipelineRunCodec.buildRegistry(files, null);
         Descriptor inputType = registry.findDescriptorByFullName(pipeline.getInputType());
-        if (!PipelineRunCodec.matchesDescriptor(input.getDescriptorForType(), inputType)) {
-            return fail("", "pipeline input must be " + inputType.getFullName() + "; got "
-                    + input.getDescriptorForType().getFullName());
+        ByteString inputBytes;
+        switch (input) {
+            case PipelineInput.Typed typed -> {
+                Descriptor given = typed.message().getDescriptorForType();
+                if (!PipelineRunCodec.matchesDescriptor(given, inputType)) {
+                    return fail("", "pipeline input must be " + inputType.getFullName()
+                            + "; got " + given.getFullName());
+                }
+                inputBytes = ByteString.copyFrom(
+                        MessageFingerprints.deterministicBytes(typed.message()));
+            }
+            case PipelineInput.Encoded encoded -> inputBytes = encoded.bytes();
         }
+        // Decoding and re-encoding deterministically makes the stored input canonical, so
+        // the same message spelled with its fields in another order is the same submission.
         DynamicMessage canonicalInput;
         try {
-            canonicalInput = DynamicMessage.parseFrom(
-                    inputType, MessageFingerprints.deterministicBytes(input));
+            canonicalInput = DynamicMessage.parseFrom(inputType, inputBytes);
         } catch (InvalidProtocolBufferException e) {
             return fail("", "pipeline input cannot be decoded as "
                     + inputType.getFullName() + ": " + e.getMessage());
@@ -236,7 +294,7 @@ public final class WorkflowRunSubmitter {
                 store.insert(record, WorkflowRunEventFactory.accepted(record));
         if (outcome.conflict()) {
             return new Outcome(false, true, jobId.toString(), outcome.job().status, "",
-                    "jobId '" + jobId + "' already belongs to a different workflow submission");
+                    "jobId '" + jobId + "' already belongs to a different pipeline submission");
         }
         return new Outcome(true, false, outcome.job().jobId.toString(),
                 outcome.job().status, "", null);
