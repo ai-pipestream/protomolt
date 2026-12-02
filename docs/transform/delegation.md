@@ -237,21 +237,32 @@ state, or expose a memory-only event. On restart, elapsed active leases expire
 when their worker reconnects; unexpired leases resume their expiry timer; a
 candidate awaiting review is not affected by either.
 
-The adapter writes a complete snapshot and limits plaintext to 8 MiB. Its v2
-`SaveDocument` uses the confirmed document revision as a compare-and-set
+Both `TranscriptRepository` implementations validate every candidate snapshot
+against `DelegationValidation` and `DelegationReducer` before mutating durable
+state: null snapshots throw `NullPointerException`, and invalid identifiers,
+out-of-order sequences, conflicting duplicate frame IDs, or truncated or
+divergent histories fail fast with `IllegalArgumentException` while leaving the
+confirmed snapshot intact. Identical snapshots remain acceptable.
+
+The repository-service adapter writes a complete snapshot and limits plaintext
+to 8 MiB. It rejects unknown protobuf fields on both writes and reads, and its
+v2 `SaveDocument` uses the confirmed document revision as a compare-and-set
 precondition (`none` for first creation). A stale writer cannot overwrite a
-newer revision. The in-memory repository enforces the same history rule under
-its lock: every previously confirmed entry, including unknown fields, must be
-an exact prefix of the candidate, and snapshot-level unknown fields must stay
-unchanged. Identical snapshots remain acceptable.
+newer revision, and `load()` enforces monotonic revision progression so stale or
+mutated reads fail closed instead of regressing the CAS token. The in-memory
+repository enforces the same history rule under a single lock over immutable
+protobuf snapshots: every previously confirmed entry, including entry-level
+unknown fields, must remain an exact prefix of the candidate, and
+snapshot-level unknown fields must stay unchanged.
 
 A coordinator whose publication conflicts or becomes uncertain refuses further
-mutations, transcript reads, and event reads. Recreate it over a fresh repository
-load to resume from confirmed history; the durable adapter also requires a new
-instance after an uncertain write. This fencing prevents lost updates, but does
-not provide leader election, automatic conflict retry, or live synchronization
-between coordinator projections. Deployments should still route mutations through
-one logical coordinator unless they manage conflict recovery themselves.
+mutations, transcript reads, event reads, and state queries. Recreate it over a
+fresh repository load to resume from confirmed history; the durable adapter also
+fails closed after any read failure or unconfirmed write and requires a new
+instance for recovery. This fencing prevents lost updates, but does not provide
+leader election, automatic conflict retry, or live synchronization between
+coordinator projections. Deployments should still route mutations through one
+logical coordinator unless they manage conflict recovery themselves.
 
 The NAS coordinator deployment wires this end to end:
 [deploy/portainer/](../../deploy/portainer/README.md) runs a repo-service

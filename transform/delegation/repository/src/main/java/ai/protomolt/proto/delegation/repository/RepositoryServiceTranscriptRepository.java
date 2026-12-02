@@ -110,6 +110,16 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
         }
     }
 
+    /**
+     * Loads and authenticates the latest transcript snapshot from the repository service,
+     * verifying structural validity, lifecycle cleanliness, prefix preservation, and monotonic
+     * document revision progression. Any read failure fences this instance for recovery.
+     *
+     * @return the confirmed {@link Transcript}, or {@link Optional#empty()} when no document exists
+     *     yet and no revision has been confirmed
+     * @throws IllegalStateException if the instance is fenced, stored state is corrupt, or the
+     *     confirmed revision regressed or changed contents in place
+     */
     @Override
     public Optional<Transcript> load() {
         stateLock.lock();
@@ -117,7 +127,7 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
             requireActive();
             try {
                 return loadCurrent();
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 failed = true;
                 throw e;
             }
@@ -154,11 +164,28 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
         }
         validateTranscript(transcript, "stored transcript is invalid");
         requireExtension(transcript);
+        if (revision < confirmedRevision
+                || (confirmedRevision != 0 && revision == confirmedRevision
+                        && !transcript.equals(confirmed))) {
+            throw corrupt("stored transcript revision did not advance monotonically");
+        }
         confirmed = transcript;
         confirmedRevision = revision;
         return Optional.of(transcript);
     }
 
+    /**
+     * Validates, encrypts, and conditionally publishes {@code transcript} against the last
+     * confirmed document revision (`none` on initial creation). An unconfirmed or conflicting
+     * write leaves this instance fenced until a replacement instance reloads current state.
+     *
+     * @param transcript the complete candidate transcript snapshot to publish; must not be null
+     * @throws NullPointerException if {@code transcript} is null
+     * @throws IllegalArgumentException if {@code transcript} fails validation, exceeds the
+     *     plaintext limit, has reducer findings, or fails to preserve confirmed history
+     * @throws IllegalStateException if this instance is fenced, {@code transcript} carries
+     *     unknown fields, or the repository service acknowledgement cannot be verified
+     */
     @Override
     public void save(Transcript transcript) {
         stateLock.lock();
