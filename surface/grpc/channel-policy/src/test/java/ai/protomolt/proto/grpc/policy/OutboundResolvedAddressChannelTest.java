@@ -15,6 +15,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -34,8 +36,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>The server listens on 127.0.0.2, which each policy allows by an explicit /32 CIDR: it
  * stands in for an allowed public address, since a test cannot reach one. A canary socket on
  * 127.0.0.1, which no policy here allows, is never accepted from, so a connection attempt to it
- * stays queued and {@code accept()} reports it. Linux routes all of 127.0.0.0/8 to loopback.</p>
+ * stays queued and {@code accept()} reports it. Linux routes all of 127.0.0.0/8 to loopback;
+ * macOS and Windows configure only 127.0.0.1, so the class runs on Linux, which CI uses.</p>
  */
+@EnabledOnOs(value = OS.LINUX,
+        disabledReason = "needs a second loopback address, 127.0.0.2, to stand for a public one")
 @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class OutboundResolvedAddressChannelTest {
 
@@ -131,6 +136,9 @@ class OutboundResolvedAddressChannelTest {
         FakeDns dns = new FakeDns(canaryAddress(), serverAddress());
         ManagedChannel channel = open(dns);
         try {
+            // The policy scheme changes how the name resolves, not the authority TLS and
+            // the :authority header use.
+            assertThat(channel.authority()).isEqualTo("flip.example:443");
             assertThat(ping(channel)).containsExactly(42);
             assertThat(canary.accept()).as("connection to the refused address").isNull();
         } finally {
