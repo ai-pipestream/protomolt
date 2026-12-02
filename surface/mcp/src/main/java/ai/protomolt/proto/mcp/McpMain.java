@@ -9,6 +9,7 @@ import ai.protomolt.proto.acquire.gather.git.GatherGitAction;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.GrpcInvokeAction;
 import ai.protomolt.proto.grpc.invoke.ReflectAction;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
 import ai.protomolt.proto.grpc.workflow.ArtifactRepository;
@@ -60,6 +61,16 @@ public final class McpMain {
 
     static void run(String[] args, String envTlsConfig, InputStream in, OutputStream out)
             throws Exception {
+        run(args, envTlsConfig, in, out, OutboundChannelPolicy.defaults());
+    }
+
+    /**
+     * Runs the stdio server with the service-workspace channels bound by {@code outboundPolicy}.
+     * The launcher passes {@link OutboundChannelPolicy#defaults()}, which refuses loopback,
+     * private and other special-use addresses; it has no CIDR setting yet.
+     */
+    static void run(String[] args, String envTlsConfig, InputStream in, OutputStream out,
+                    OutboundChannelPolicy outboundPolicy) throws Exception {
         Path registryPath = null;
         Path serviceWorkspacePath = null;
         Path profileTlsConfigPath = envTlsConfig == null || envTlsConfig.isBlank()
@@ -120,7 +131,7 @@ public final class McpMain {
         RunEvidenceRepository runs = workflowWorkspacePath == null ? null
                 : new FileSystemRunEvidenceRepository(workflowWorkspacePath.resolve("runs"));
         String version = McpMain.class.getPackage().getImplementationVersion();
-        try (ChannelFactory.Closeable channels = ChannelFactory.pooled()) {
+        try (ChannelFactory.Closeable channels = ChannelFactory.pooled(outboundPolicy)) {
             if (registryPath == null) {
                 ActionCatalog catalog = catalog(ActionContext.create(), serviceProfiles,
                         artifacts, runs, null, null, channels, credentials);

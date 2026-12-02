@@ -4,6 +4,7 @@ import ai.protomolt.proto.grpc.service.contract.ProtoMoltServiceSchema;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.invoke.ReflectionClient;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -65,8 +66,14 @@ class ProtoMoltGrpcServiceTest {
     @BeforeAll
     static void start() throws Exception {
         var serviceProfiles = new FileSystemServiceProfileRepository(serviceWorkspace);
+        // protoMoltOperatesItself dials a second server on localhost, which the outbound
+        // policy admits only through an explicit loopback allowance.
+        var loopback = OutboundChannelPolicy.builder()
+                .allowCidr("127.0.0.0/8")
+                .allowCidr("::1/128")
+                .build();
         var catalog = ProtoMoltCatalog.full(ActionContext.create(), null, null, null, 0, null,
-                serviceProfiles);
+                serviceProfiles, loopback);
         server = InProcessServerBuilder.forName("protomolt-service-test")
                 .addService(ProtoMoltGrpcService.definition(catalog))
                 .addService(ProtoReflectionServiceV1.newInstance())

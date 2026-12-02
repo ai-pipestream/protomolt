@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.AccessRule;
@@ -264,7 +265,13 @@ class ReflectedSchemasIT {
     }
 
     private static ReflectedSchemas sources(int port) {
-        return ReflectedSchemas.open(List.of("localhost:" + port), false, 5_000, ChannelFactory.standard());
+        // The producer listens on localhost, which only an explicit loopback allowance admits.
+        OutboundChannelPolicy loopback = OutboundChannelPolicy.builder()
+                .allowCidr("127.0.0.0/8")
+                .allowCidr("::1/128")
+                .build();
+        return ReflectedSchemas.open(List.of("localhost:" + port), false, 5_000,
+                ChannelFactory.standard(loopback));
     }
 
     private static int freePort() throws IOException {

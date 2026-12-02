@@ -113,9 +113,13 @@ class ProtoMoltAcpAgentProcessTest {
     }
 
     private AcpClient launchAgent() throws Exception {
+        return launchAgent(ProtoMoltAcpAgent.class);
+    }
+
+    private AcpClient launchAgent(Class<?> mainClass) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         return AcpClient.launch(java, "-cp", System.getProperty("java.class.path"),
-                        ProtoMoltAcpAgent.class.getName())
+                        mainClass.getName())
                 // A real JVM plus a protoc-backed compile verb can be slow under a loaded
                 // parallel build; the bound only has to catch a genuine hang.
                 .withRequestTimeout(Duration.ofMinutes(3))
@@ -155,7 +159,9 @@ class ProtoMoltAcpAgentProcessTest {
 
     @Test
     void streamingSearchChunksEachHitThroughTheRealProcess() throws Exception {
-        try (AcpClient client = launchAgent()) {
+        // The search server listens on localhost, which the shipped agent's outbound policy
+        // refuses; this process runs the same agent with an explicit loopback allowance.
+        try (AcpClient client = launchAgent(LoopbackAcpAgentMain.class)) {
             client.initialize();
             String sessionId = client.newSession("/workspace");
 

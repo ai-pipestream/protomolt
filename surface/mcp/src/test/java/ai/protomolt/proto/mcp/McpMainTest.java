@@ -3,6 +3,7 @@ package ai.protomolt.proto.mcp;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.workspace.v1.ApprovedTlsEndpoint;
 import ai.protomolt.proto.grpc.workspace.v1.ClientCertificateMount;
 import ai.protomolt.proto.grpc.workspace.v1.ProfileTlsConfig;
@@ -252,9 +253,14 @@ class McpMainTest {
             stdin.append(MAPPER.writeValueAsString(req)).append('\n');
         }
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        // The mTLS service listens on localhost, which the launcher's secure defaults refuse;
+        // the session allows loopback explicitly.
         McpMain.run(args, envTlsConfig,
                 new ByteArrayInputStream(stdin.toString().getBytes(StandardCharsets.UTF_8)),
-                stdout);
+                stdout, OutboundChannelPolicy.builder()
+                        .allowCidr("127.0.0.0/8")
+                        .allowCidr("::1/128")
+                        .build());
         List<JsonNode> replies = new ArrayList<>();
         for (String line : stdout.toString(StandardCharsets.UTF_8).lines().toList()) {
             if (!line.isBlank()) {
