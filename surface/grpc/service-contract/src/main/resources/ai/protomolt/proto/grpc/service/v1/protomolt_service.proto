@@ -16,8 +16,10 @@ package ai.protomolt.proto.grpc.service.v1;
 import "ai/protomolt/proto/grpc/profile/v1/service_profile.proto";
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/inference/v1/structured.proto";
+import "ai/protomolt/proto/pipeline/v1/pipeline.proto";
 import "ai/protomolt/proto/receipt/v1/receipt.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "google/protobuf/descriptor.proto";
 import "google/protobuf/struct.proto";
 
 // The ProtoMolt toolkit: compile, introspect, validate, diff, render,
@@ -169,6 +171,17 @@ service ProtoMoltService {
   // completion='external', and resumes on complete-step. Requires the server
   // to be started with jobs storage configured.
   rpc SubmitWorkflow(SubmitWorkflowRequest) returns (SubmitWorkflowResponse);
+
+  // Submits a compiled pipeline for asynchronous execution as a job. The
+  // request is protobuf throughout: the Pipeline, the FileDescriptorSet it
+  // was checked against, and its input as the binary encoding of the
+  // pipeline's input type, so no JSON is parsed on the way to the stored
+  // run. The descriptor set must link, every root file must be in it, the
+  // pipeline must pass the checker and the input must decode before
+  // anything is stored. Workers, get-job, list-jobs and complete-step serve
+  // the run as they serve a workflow run. Requires the server to be started
+  // with jobs storage configured.
+  rpc SubmitPipeline(SubmitPipelineRequest) returns (SubmitPipelineResponse);
 
   // Reads one workflow run by id: status, per-step checkpoints, the result when
   // completed, and the last error verbatim when failed.
@@ -2119,6 +2132,90 @@ message SubmitWorkflowResponse {
   string error = 4;
   // The step the run was refused at, when a definition failed to compile or
   // validate. Set only when ok=false and the refusal names a step.
+  string failed_step = 5;
+}
+
+// The input of submit-pipeline: a compiled pipeline, the descriptors it was
+// checked against, and its input, all as protobuf. The input is the binary
+// encoding of the pipeline's input type and is decoded against
+// descriptor_set, so its bytes, unsigned values, Any payloads and unknown
+// fields reach the stored run unchanged.
+message SubmitPipelineRequest {
+  // The compiled pipeline to run. Its own field rules apply here, and the
+  // pipeline checker runs against root_files before anything is stored.
+  ai.protomolt.proto.pipeline.v1.Pipeline pipeline = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {required: true}
+  ];
+  // The descriptor files the pipeline needs, with every transitive
+  // dependency. Every file must link against the others in the set; the run
+  // stores the closure the root files reach.
+  google.protobuf.FileDescriptorSet descriptor_set = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {required: true}
+  ];
+  // The names of the files within descriptor_set the pipeline was checked
+  // against. pipeline.descriptor_fingerprint covers exactly these files, and
+  // pipeline.input_type resolves within them.
+  repeated string root_files = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      repeated: {
+        min_items: 1
+        max_items: 4096
+        unique: true
+        items: {string: {min_len: 1, max_len: 1024}}
+      }
+    }
+  ];
+  // The pipeline input, serialized as pipeline.input_type. Empty bytes are
+  // the encoding of an input with every field unset, so no length rule
+  // applies; bytes that do not decode as input_type are refused.
+  bytes input = 4;
+  // Client-generated job id. Supplying one makes submit idempotent: a second
+  // submit with the same id and the same pipeline, descriptors, root files
+  // and decoded input returns the existing job. Different content conflicts
+  // without mutation. The server mints one when empty.
+  string job_id = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {uuid: true}
+    }
+  ];
+}
+
+// The outcome of submit-pipeline.
+message SubmitPipelineResponse {
+  option (ai.protomolt.proto.validate.v1.message) = {
+    cel: {
+      id: "submit_pipeline.accepted_names_its_job"
+      message: "an accepted submission names its job and carries no error"
+      expression: "!this.ok || (this.job_id != '' && this.error == '')"
+    }
+    cel: {
+      id: "submit_pipeline.refusal_says_why"
+      message: "a refused submission carries the reason"
+      expression: "this.ok || this.error != ''"
+    }
+  };
+
+  // True when the job was accepted (or the same submission existed under
+  // 'job_id').
+  bool ok = 1;
+  // The job id, for get-job, complete-step and topic correlation.
+  string job_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {uuid: true}
+    }
+  ];
+  // The job's status after the call: 'QUEUED', or the existing job's status
+  // on an idempotent resubmit.
+  string status = 3;
+  // Why submission failed, when ok=false: the descriptor set does not link,
+  // a root file is missing from it, the pipeline fails the checker, the input
+  // does not decode, jobs are not configured, or the job id belongs to a
+  // different submission.
+  string error = 4;
+  // The step the checker refused, when ok=false and the finding names a
+  // step.
   string failed_step = 5;
 }
 
