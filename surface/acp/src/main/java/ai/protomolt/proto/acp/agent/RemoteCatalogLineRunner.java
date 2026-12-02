@@ -9,6 +9,7 @@ import ai.protomolt.proto.delegation.v1.ReadTranscriptResponse;
 import ai.protomolt.proto.delegation.v1.WatchEventsResponse;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.service.CatalogBridge;
 import ai.protomolt.proto.grpc.service.contract.ProtoMoltServiceSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,7 +46,14 @@ final class RemoteCatalogLineRunner implements AutoCloseable {
                 || token.chars().anyMatch(c -> c < 33 || c > 126)) {
             throw new IllegalArgumentException("remote ACP requires a valid PROTOMOLT_API_TOKEN");
         }
-        return new RemoteCatalogLineRunner(ChannelFactory.standard().open(target, tls), token);
+        // The coordinator target is the operator's own deployment, often loopback or a private
+        // network, so every resolved address is admitted until a CIDR setting is threaded here.
+        OutboundChannelPolicy operatorTopology = OutboundChannelPolicy.builder()
+                .allowCidr("0.0.0.0/0")
+                .allowCidr("::/0")
+                .build();
+        return new RemoteCatalogLineRunner(
+                ChannelFactory.standard(operatorTopology).open(target, tls), token);
     }
 
     RemoteCatalogLineRunner(ManagedChannel channel, String token) {
