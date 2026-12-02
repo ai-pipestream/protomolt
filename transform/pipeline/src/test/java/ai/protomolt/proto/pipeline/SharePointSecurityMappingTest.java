@@ -3,6 +3,7 @@ package ai.protomolt.proto.pipeline;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.grpc.workflow.v1.TypedEdge;
 import ai.protomolt.proto.repo.spi.CallerIdentityExpansion;
+import ai.protomolt.proto.repo.spi.DocumentSecurityTerms;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.IdentityLink;
@@ -100,9 +101,34 @@ class SharePointSecurityMappingTest {
         assertThat(security.getPermissionsList()).as("a claim with neither object id nor login name maps to no rule")
                 .noneSatisfy(r -> assertThat(r.getIdentity()).isBlank());
         assertThat(reads(security, "user-principal-name:ADA@contoso.com")).isTrue();
+        assertThat(reads(security, "entra-group:g-1")).isTrue();
+        assertThat(reads(security, "entra-group-owner:g-2")).isTrue();
         assertThat(reads(security, "entra-group:g-2")).as("members of a group whose owners are granted").isFalse();
         assertThat(reads(security, "sharepoint-site-admin:host,coll,web")).isTrue();
         assertThat(reads(security, "sharepoint-site-admin:other,coll,web")).isFalse();
+        assertThat(DocumentSecurityTerms.of(security, List.of()).allow())
+                .doesNotContain("sharepoint-claim:", "entra-group:");
+    }
+
+    @Test
+    void securityGroupIdentityGuardRequiresDirectoryObjectIdOrLoginName() throws Exception {
+        DocumentSecurity security = map(parseText(siteAcl, """
+                securable { list_item { site_id: "host,coll,web" list_id: "L" item_id: "9" } }
+                assignments { member { id: 33 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 34 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    directory_object_id: "g-id-only" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                completeness: ACL_COMPLETENESS_COMPLETE
+                """));
+
+        assertThat(security.getPermissionsList()).extracting(r -> r.getIdentityType() + ":" + r.getIdentity())
+                .containsExactly("entra-group:g-id-only", "sharepoint-site-admin:host,coll,web");
+        assertThat(DocumentSecurityTerms.of(security, List.of()).allow())
+                .containsExactly("entra-group:g-id-only", "sharepoint-site-admin:host,coll,web");
+        assertThat(reads(security, "entra-group:g-id-only")).isTrue();
+        assertThat(reads(security, "sharepoint-claim:any")).isFalse();
+        assertThat(reads(security, "public:public")).isFalse();
     }
 
     @Test
@@ -117,6 +143,10 @@ class SharePointSecurityMappingTest {
                 securable { list_item { site_id: "host,coll,web" list_id: "L" item_id: "8" } }
                 assignments { member { id: 4 principal_type: SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP login_name: "Visitors" }
                   roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 35 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    directory_object_id: "g-org-link"
+                    sharing_link { item_unique_id: "i-1" kind: "OrganizationView" share_id: "s-35" scope: "organization" } }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
                 """
                 + link.formatted(40, "OrganizationView", 40, "OrganizationView", 40, "organization", "Read", 138612833)
                 + link.formatted(41, "OrganizationEdit", 41, "OrganizationEdit", 41, "organization", "Contribute",
@@ -125,6 +155,7 @@ class SharePointSecurityMappingTest {
                 + link.formatted(43, "Flexible", 43, "Flexible", 43, "users", "Read", 138612833)
                 + link.formatted(44, "Flexible", 44, "Flexible", 44, "users", "Limited Access", 134287360)
                 + link.formatted(45, "LaterKind", 45, "LaterKind", 45, "", "Read", 138612833)
+                + link.formatted(46, "CustomScope", 46, "CustomScope", 46, "external", "Read", 138612833)
                 + "completeness: ACL_COMPLETENESS_COMPLETE\n"));
 
         assertThat(security.getPermissionsList()).extracting(r -> r.getIdentityType() + ":" + r.getIdentity())
@@ -137,6 +168,9 @@ class SharePointSecurityMappingTest {
         assertThat(reads(security, "sharepoint-group:host,coll,web/44"))
                 .as("a link for named people that holds only Limited Access").isFalse();
         assertThat(reads(security, "sharepoint-group:host,coll,web/45")).as("a link of an unknown kind").isFalse();
+        assertThat(reads(security, "sharepoint-group:host,coll,web/46")).as("a link with an unrecognized scope").isFalse();
+        assertThat(reads(security, "entra-group:g-org-link"))
+                .as("a security group carrying a non-users sharing link").isFalse();
     }
 
     @Test

@@ -130,13 +130,90 @@ class DocumentSecurityTermsTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Collections.singleton((Principal) null)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(Principal.getDefaultInstance())))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("", "acc-1"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal(" ", "acc-1"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("email", ""))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("email", " "))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(
                 Set.of(principal("email", "a@b.c").toBuilder().setUnknownFields(unknown).build())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void ofAndReadsRejectNullAndMalformedPoliciesFailFast() {
+        UnknownFieldSet unknown = UnknownFieldSet.newBuilder()
+                .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1L).build())
+                .build();
+        DocumentSecurity valid = DocumentSecurity.newBuilder()
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .build();
+        DocumentSecurityTerms validTerms = DocumentSecurityTerms.of(valid, null);
+
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(null, List.of()))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> validTerms.reads(null))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new DocumentSecurityTerms.Gate(null, List.of()))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder().setUnknownFields(unknown).build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("gate:unknown").setUnknownFields(unknown))
+                .build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("gate:bad-rule")
+                        .addRules(rule("", "acc-1", Access.ACCESS_READ)))
+                .build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+    }
+
+    @Test
+    void emptyAndNonReadingRequiredRuleSetsActAsDenyGates() {
+        var identities = Set.of(principal("atlassian-group", "g-staff"), principal("atlassian-account", "acc-1"));
+        var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);
+        var callerTerms = DocumentSecurityTerms.callerTerms(identities);
+
+        var emptyGate = DocumentSecurity.newBuilder()
+                .addPermissions(rule("public", "public", Access.ACCESS_READ))
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:empty"))
+                .build();
+        var emptyGateTerms = DocumentSecurityTerms.of(emptyGate, List.of());
+
+        assertThat(emptyGateTerms.allow()).containsExactly(DocumentSecurityTerms.PUBLIC, "atlassian-group:g-staff");
+        assertThat(emptyGateTerms.gates()).singleElement().satisfies(gate -> {
+            assertThat(gate.source()).isEqualTo("confluence-owner:empty");
+            assertThat(gate.allow()).isEmpty();
+        });
+        assertThat(emptyGateTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", emptyGate, List.of(), Access.ACCESS_READ)).isFalse();
+
+        var matchingAndEmptyGate = emptyGate.toBuilder()
+                .addRequiredRuleSets(0, SECURITY.getRequiredRuleSets(0))
+                .build();
+        var mixedTerms = DocumentSecurityTerms.of(matchingAndEmptyGate, List.of());
+        assertThat(mixedTerms.gates()).hasSize(2);
+        assertThat(mixedTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", matchingAndEmptyGate, List.of(), Access.ACCESS_READ))
+                .isFalse();
+
+        var writeOnlyGate = DocumentSecurity.newBuilder()
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:write-only")
+                        .addRules(rule("atlassian-account", "acc-1", Access.ACCESS_WRITE)))
+                .build();
+        var writeOnlyGateTerms = DocumentSecurityTerms.of(writeOnlyGate, List.of());
+        assertThat(writeOnlyGateTerms.gates()).singleElement().satisfies(gate -> assertThat(gate.allow()).isEmpty());
+        assertThat(writeOnlyGateTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", writeOnlyGate, List.of(), Access.ACCESS_READ))
+                .isFalse();
     }
 
     @Test
@@ -158,6 +235,8 @@ class DocumentSecurityTermsTest {
         Map<String, DocumentSecurity> documents = new LinkedHashMap<>();
         documents.put("exhaustive:gated", SECURITY);
         documents.put("exhaustive:ungated", SECURITY.toBuilder().clearRequiredRuleSets().build());
+        documents.put("exhaustive:empty-gate", SECURITY.toBuilder().clearRequiredRuleSets()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:empty")).build());
         documents.put("exhaustive:write-only", DocumentSecurity.newBuilder()
                 .addPermissions(rule("atlassian-account", "acc-w", Access.ACCESS_WRITE)).build());
         documents.put("exhaustive:gate-only", DocumentSecurity.newBuilder()

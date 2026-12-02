@@ -10,8 +10,9 @@
 # `sharepoint-group` rule `<site id>/<group id>`, a user a
 # `user-principal-name` rule (or `email` when it has no user principal name),
 # a directory group with an object id an `entra-group` rule (`entra-group-owner`
-# for the owners claim of a Microsoft 365 group) and
-# any other claim a `sharepoint-claim` rule on its login name. The hidden
+# for the owners claim of a Microsoft 365 group), any other security group
+# with a non-empty login name a `sharepoint-claim` rule, and a security group
+# with neither an object id nor a login name grants nothing. The hidden
 # group of a sharing link (`member.sharing_link`) grants read only when the
 # link is for named people (scope `users`); the group of an organization or
 # anyone link, or of a kind the connector does not know, grants nothing. Every complete
