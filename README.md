@@ -74,13 +74,17 @@ Run one process that gives you gRPC with reflection, the same verbs over
 JSON/REST, OpenAPI, Swagger UI, MCP, a task console and a git-backed registry:
 
 ```shell
-docker run -p 8080:8080 -p 8081:8081 -p 9090:9090 pipestreamai/protomolt-serve --demo
+docker run -p 8080:8080 -p 8081:8081 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 That Hub image is a Docker Hardened Image
 (`dhi.io/eclipse-temurin:25-debian13`, Debian 13 JRE, non-root uid 65532).
 `--demo` needs a writable `/tmp` for the seeded registry; do not add
-`--read-only` unless you mount a volume or tmpfs there. The NAS /
+`--read-only` unless you mount a volume or tmpfs there.
+`--grpc-allowed-cidrs` lets outbound gRPC reach loopback, where the demo
+workflow's services answer; without it the server refuses outbound calls to
+loopback, private, link-local and other special-use addresses
+([outbound policy](docs/operations/grpc-channel-policy.md)). The NAS /
 Portainer coordinator keeps pulling `ghcr.io/ai-pipestream/protomolt-serve`.
 
 What you get, all from `apps/serve`
@@ -139,7 +143,7 @@ Prefer a process over a container? Build runnable `protomolt-serve` and
 git clone https://github.com/ai-pipestream/protomolt.git
 cd protomolt
 ./gradlew :protomolt-serve:installDist
-apps/serve/build/install/protomolt-serve/bin/protomolt-serve --demo
+apps/serve/build/install/protomolt-serve/bin/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 To use the toolkit as a library, depend on the artifacts (or

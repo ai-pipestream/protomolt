@@ -2,20 +2,14 @@ package ai.protomolt.proto.grpc.policy;
 
 import io.grpc.CallOptions;
 import io.grpc.ClientCall;
-import io.grpc.ForwardingClientCall;
-import io.grpc.ForwardingClientCallListener;
-import io.grpc.KnownLength;
 import io.grpc.ManagedChannel;
-import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
-import io.grpc.Status;
+import io.grpc.NameResolverProvider;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -28,8 +22,13 @@ import java.util.function.Function;
  *
  * <p>The policy validates the target without resolving or contacting the host, checks the
  * transport and deadline, and leases one bounded channel slot until the returned channel is shut
- * down. Credential, trust, and client-certificate references are deliberately not accepted here:
- * a host must resolve those references in its own channel factory before it can open a channel.</p>
+ * down. Its address rule refuses loopback, link-local, private, shared, unique-local, multicast,
+ * reserved and unspecified addresses unless an operator CIDR allows them ({@link Builder#allowCidr}): an IP
+ * literal target is checked when it is validated, and every channel {@link #open} returns
+ * re-checks each address its name resolves to, on every resolution, before gRPC connects.
+ * Credential, trust, and client-certificate references are deliberately not accepted here: a
+ * host must resolve those references in its own channel factory before it can open a
+ * channel.</p>
  */
 public final class OutboundChannelPolicy {
 
@@ -42,6 +41,8 @@ public final class OutboundChannelPolicy {
     private final int maxInboundMessageBytes;
     private final int maxOutboundMessageBytes;
     private final Semaphore channelSlots;
+    private final OutboundAddressRule addressRule;
+    private final OutboundNameResolverProvider.Route route;
 
     /** The gRPC default inbound message limit, used for both directions unless configured. */
     public static final int DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
@@ -56,9 +57,14 @@ public final class OutboundChannelPolicy {
         maxInboundMessageBytes = builder.maxInboundMessageBytes;
         maxOutboundMessageBytes = builder.maxOutboundMessageBytes;
         channelSlots = new Semaphore(builder.maxActiveChannels, true);
+        addressRule = new OutboundAddressRule(builder.allowedCidrs, builder.allowanceSetting);
+        route = new OutboundNameResolverProvider.Route(addressRule, builder.dnsResolver);
     }
 
-    /** Returns a policy suitable for existing callers, with strict target parsing and broad hosts. */
+    /**
+     * Returns a policy with strict target parsing, broad hosts, and the address rule with no
+     * CIDR allowance, so every special-use address is refused.
+     */
     public static OutboundChannelPolicy defaults() {
         return builder().build();
     }
@@ -71,7 +77,10 @@ public final class OutboundChannelPolicy {
         return new Builder();
     }
 
-    /** Validates a raw gRPC target without DNS resolution or network access. */
+    /**
+     * Validates a raw gRPC target without DNS resolution or network access. An IP literal host
+     * is also checked against the address rule here; a DNS host is checked on resolution.
+     */
     public ValidatedTarget validateTarget(String rawTarget, boolean tls) {
         ParsedTarget parsed = parse(rawTarget);
         if (!allowedSchemes.contains(parsed.scheme())) {
@@ -94,6 +103,9 @@ public final class OutboundChannelPolicy {
             throw new OutboundChannelPolicyException(
                     "plaintext outbound channels are disabled by policy");
         }
+        if (!parsed.scheme().equals("dns") || looksLikeIpv4Literal(parsed.host())) {
+            addressRule.checkLiteral(rawTarget, parsed.host());
+        }
         return new ValidatedTarget(parsed.original(), parsed.scheme(), parsed.host(), parsed.port(),
                 parsed.canonicalTarget(), tls);
     }
@@ -110,8 +122,12 @@ public final class OutboundChannelPolicy {
     }
 
     /**
-     * Validates and opens a channel through the supplied host factory. The factory receives the
-     * canonical validated target, never the unparsed caller string.
+     * Validates and opens a channel through the supplied host factory. The factory never sees
+     * the unparsed caller string: it receives the validated target's host and port under the
+     * policy's {@code protomolt-outbound} resolver scheme, and builds its channel from that
+     * string with gRPC's default name resolver registry (as {@code ManagedChannelBuilder.forTarget}
+     * and {@code Grpc.newChannelBuilder} do). The channel then resolves through DNS and connects
+     * only to addresses the address rule admits, re-checked on every re-resolution.
      */
     public ManagedChannel open(String rawTarget, boolean tls,
                                Function<String, ManagedChannel> opener) {
@@ -124,7 +140,8 @@ public final class OutboundChannelPolicy {
                     "outbound channel concurrency limit is exhausted", true);
         }
         try {
-            ManagedChannel delegate = opener.apply(target.canonicalTarget());
+            ManagedChannel delegate = opener.apply(OutboundNameResolverProvider.channelTarget(
+                    route, target.canonicalTarget()));
             if (delegate == null) {
                 throw new IllegalStateException("channel opener returned null");
             }
@@ -152,6 +169,9 @@ public final class OutboundChannelPolicy {
         private int maxInboundMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxOutboundMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
         private int maxActiveChannels = 64;
+        private final Set<OutboundCidr> allowedCidrs = new LinkedHashSet<>();
+        private NameResolverProvider dnsResolver;
+        private String allowanceSetting = "";
 
         public Builder allowedSchemes(Set<String> schemes) {
             allowedSchemes.clear();
@@ -240,6 +260,43 @@ public final class OutboundChannelPolicy {
                 throw new IllegalArgumentException("max active channels must be positive");
             }
             maxActiveChannels = count;
+            return this;
+        }
+
+        /**
+         * Admits addresses inside {@code cidr} ({@code address/prefix-length}, such as
+         * {@code 127.0.0.0/8} or {@code fd00::/8}) although they are loopback, link-local,
+         * private or another special-use class. Other addresses need no allowance.
+         */
+        public Builder allowCidr(String cidr) {
+            allowedCidrs.add(OutboundCidr.parse(cidr));
+            return this;
+        }
+
+        /** Replaces the CIDR allowances; null or empty refuses every special-use address. */
+        public Builder allowedCidrs(Set<String> cidrs) {
+            allowedCidrs.clear();
+            if (cidrs != null) {
+                cidrs.forEach(this::allowCidr);
+            }
+            return this;
+        }
+
+        /**
+         * Names the host setting that allows CIDRs, such as a command-line flag, so an address
+         * refusal tells the operator where to allow a range. It must not carry a secret.
+         */
+        public Builder allowanceSetting(String setting) {
+            if (setting == null || setting.isBlank()) {
+                throw new IllegalArgumentException("allowance setting must not be blank");
+            }
+            allowanceSetting = setting;
+            return this;
+        }
+
+        /** Tests substitute a fake DNS resolver; without one, the channel registry's is used. */
+        Builder dnsResolver(NameResolverProvider provider) {
+            dnsResolver = provider;
             return this;
         }
 
@@ -496,6 +553,11 @@ public final class OutboundChannelPolicy {
     private record HostPort(String host, int port) {
     }
 
+    /** The CIDRs that admit special-use addresses, as configured, in a stable order. */
+    public List<String> allowedCidrs() {
+        return addressRule.allowedCidrs();
+    }
+
     /** Largest single response message a policy channel accepts, in bytes. */
     public int maxInboundMessageBytes() {
         return maxInboundMessageBytes;
@@ -614,72 +676,6 @@ public final class OutboundChannelPolicy {
         private void release() {
             if (released.compareAndSet(false, true)) {
                 slots.release();
-            }
-        }
-    }
-
-    /**
-     * Measures requests whose marshaller reports a known length, as the protobuf marshaller
-     * does, before they reach the transport. gRPC's own outbound check reports an oversized
-     * request as {@code CANCELLED}; this one reports {@code RESOURCE_EXHAUSTED} naming both
-     * sizes, and never frames the message.
-     */
-    private static final class SizedCall<RequestT, ResponseT>
-            extends ForwardingClientCall.SimpleForwardingClientCall<RequestT, ResponseT> {
-        private final MethodDescriptor<RequestT, ResponseT> method;
-        private final int limit;
-        private volatile Status refusal;
-
-        private SizedCall(ClientCall<RequestT, ResponseT> delegate,
-                          MethodDescriptor<RequestT, ResponseT> method, int limit) {
-            super(delegate);
-            this.method = method;
-            this.limit = limit;
-        }
-
-        @Override
-        public void start(Listener<ResponseT> listener, Metadata headers) {
-            super.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<>(
-                    listener) {
-                @Override
-                public void onClose(Status status, Metadata trailers) {
-                    Status refused = refusal;
-                    super.onClose(refused == null ? status : refused, trailers);
-                }
-            }, headers);
-        }
-
-        @Override
-        public void sendMessage(RequestT message) {
-            if (refusal != null) {
-                return;
-            }
-            int size = measure(message);
-            if (size > limit) {
-                refusal = Status.RESOURCE_EXHAUSTED.withDescription("request message of "
-                        + size + " bytes exceeds the outbound limit of " + limit + " bytes");
-                cancel(refusal.getDescription(), null);
-                return;
-            }
-            super.sendMessage(message);
-        }
-
-        /**
-         * The request's length from a stream opened only for measuring, closed on every path;
-         * -1 when the marshaller does not report a known length.
-         */
-        private int measure(RequestT message) {
-            try (InputStream probe = method.streamRequest(message)) {
-                return probe instanceof KnownLength sized ? sized.available() : -1;
-            } catch (IOException e) {
-                throw new UncheckedIOException("request size could not be read", e);
-            }
-        }
-
-        @Override
-        public void halfClose() {
-            if (refusal == null) {
-                super.halfClose();
             }
         }
     }

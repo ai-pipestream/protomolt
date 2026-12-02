@@ -7,7 +7,7 @@
 # Build the distribution on the host first (the image stays a thin JRE layer):
 #   ./gradlew :protomolt-serve:installDist
 #   docker build -f apps/serve/Dockerfile.dhi -t protomolt-serve:dhi apps/serve
-#   docker run --rm -p 8080:8080 -p 9090:9090 protomolt-serve:dhi --demo
+#   docker run --rm -p 8080:8080 -p 9090:9090 protomolt-serve:dhi --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 #
 # --demo writes a throwaway registry and workflow workspace under
 # java.io.tmpdir (/tmp) and may write gather caches under HOME (also /tmp

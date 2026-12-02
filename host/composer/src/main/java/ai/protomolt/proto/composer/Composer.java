@@ -233,7 +233,13 @@ public final class Composer {
         private final Map<String, ServiceModule> modules = new LinkedHashMap<>();
         private Map<String, String> environment = System.getenv();
         private Function<String, ManagedChannel> remoteOpener;
-        private OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
+        // Remote role targets are the operator's own topology, often on a private network,
+        // so the default admits every resolved address until hosts thread a CIDR setting
+        // through; a host narrows it with policy(...).
+        private OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+                .allowCidr("0.0.0.0/0")
+                .allowCidr("::/0")
+                .build();
 
         private Builder() {
         }
