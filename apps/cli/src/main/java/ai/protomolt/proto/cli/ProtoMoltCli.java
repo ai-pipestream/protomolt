@@ -3,6 +3,8 @@ package ai.protomolt.proto.cli;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.service.ProtoMoltCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -21,14 +23,28 @@ import java.nio.file.Path;
  * JSON in and JSON out: {@code protomolt <verb> <json>} runs one, {@code protomolt list} names them
  * all, and {@code protomolt console} opens an interactive REPL over the same catalog. The dispatch
  * takes its streams and catalog as arguments so it is driven directly by tests; {@code main} only
- * wires the process streams and exit code.
+ * wires the process streams, the exit code, and the outbound gRPC policy.
+ *
+ * <p>The gRPC verbs refuse loopback, private and other special-use addresses unless
+ * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS} allows a range, for example
+ * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS=127.0.0.0/8,::1/128 protomolt reflect ...} for a server
+ * on this machine. There is no built-in range.</p>
  */
 public final class ProtoMoltCli {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     public static void main(String[] args) throws IOException {
-        ActionCatalog catalog = ProtoMoltCatalog.full(ActionContext.create());
+        OutboundChannelPolicy outbound;
+        try {
+            outbound = OutboundAllowedCidrs.policyFromEnvironment();
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+            return;
+        }
+        ActionCatalog catalog = ProtoMoltCatalog.full(
+                ActionContext.create(), null, null, null, 0, null, null, outbound);
         int code = run(args, System.in, System.out, System.err, catalog);
         if (code != 0) {
             System.exit(code);
@@ -161,6 +177,11 @@ public final class ProtoMoltCli {
                 + "                                              list every verb");
         out.println("  protomolt console"
                 + "                                           open an interactive console");
+        out.println();
+        out.println("gRPC verbs reach loopback, private and other special-use addresses only"
+                + " inside " + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE + ",");
+        out.println("for example " + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE
+                + "=127.0.0.0/8,::1/128 for a server on this machine.");
         out.println();
         out.println("There are " + catalog.names().size()
                 + " verbs; run 'protomolt list' to see them.");

@@ -9,6 +9,7 @@ import ai.protomolt.proto.acquire.gather.git.GatherGitAction;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.GrpcInvokeAction;
 import ai.protomolt.proto.grpc.invoke.ReflectAction;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
@@ -54,23 +55,28 @@ public final class McpMain {
     private McpMain() {
     }
 
+    static final String FLAG_ALLOWED_CIDRS = "--grpc-allowed-cidrs";
+
+    /** Where an operator allows special-use ranges, named in every address refusal. */
+    static final String CIDR_SETTING = FLAG_ALLOWED_CIDRS + " or "
+            + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE;
+
     public static void main(String[] args) throws Exception {
         String envTlsConfig = System.getenv(ENV_PROFILE_TLS_CONFIG);
-        run(args, envTlsConfig, System.in, System.out);
-    }
-
-    static void run(String[] args, String envTlsConfig, InputStream in, OutputStream out)
-            throws Exception {
-        run(args, envTlsConfig, in, out, OutboundChannelPolicy.defaults());
+        run(args, envTlsConfig, System.getenv(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                System.in, System.out);
     }
 
     /**
-     * Runs the stdio server with the service-workspace channels bound by {@code outboundPolicy}.
-     * The launcher passes {@link OutboundChannelPolicy#defaults()}, which refuses loopback,
-     * private and other special-use addresses; it has no CIDR setting yet.
+     * Runs the stdio server. Every outbound gRPC verb shares one policy, which refuses
+     * loopback, private and other special-use addresses unless {@code --grpc-allowed-cidrs}
+     * or, without the flag, {@code envAllowedCidrs} allows a range. There is no built-in range.
+     *
+     * @param envAllowedCidrs the {@code PROTOMOLT_GRPC_ALLOWED_CIDRS} value, or null when unset
      */
-    static void run(String[] args, String envTlsConfig, InputStream in, OutputStream out,
-                    OutboundChannelPolicy outboundPolicy) throws Exception {
+    static void run(String[] args, String envTlsConfig, String envAllowedCidrs,
+                    InputStream in, OutputStream out) throws Exception {
+        String allowedCidrs = envAllowedCidrs;
         Path registryPath = null;
         Path serviceWorkspacePath = null;
         Path profileTlsConfigPath = envTlsConfig == null || envTlsConfig.isBlank()
@@ -106,11 +112,21 @@ public final class McpMain {
                     }
                     workflowWorkspacePath = Path.of(args[++i]);
                 }
+                case FLAG_ALLOWED_CIDRS -> {
+                    if (i + 1 >= args.length) {
+                        System.err.println(FLAG_ALLOWED_CIDRS + " requires a CIDR list");
+                        System.exit(2);
+                    }
+                    allowedCidrs = args[++i];
+                }
                 case "--help", "-h" -> {
                     System.err.println("usage: protomolt-mcp [--registry-git <path>] "
                             + "[--service-workspace <path>] "
                             + "[--profile-tls-config <path>] (or PROTOMOLT_PROFILE_TLS_CONFIG) "
-                            + "[--workflow-workspace <path>]");
+                            + "[--workflow-workspace <path>] "
+                            + "[" + FLAG_ALLOWED_CIDRS + " <csv>] (or "
+                            + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE + "; unset admits no"
+                            + " loopback, private or other special-use address)");
                     return;
                 }
                 default -> {
@@ -120,6 +136,8 @@ public final class McpMain {
             }
         }
 
+        OutboundChannelPolicy outboundPolicy =
+                OutboundAllowedCidrs.policy(allowedCidrs, CIDR_SETTING);
         ProfileCredentialResolver credentials = profileTlsConfigPath == null
                 ? null
                 : ProfileCredentialResolver.withTls(
@@ -187,19 +205,23 @@ public final class McpMain {
                                          SchemaRegistryStore registry,
                                          ChannelFactory channels,
                                          ProfileCredentialResolver credentials) {
+        // One policy for every outbound verb, so the host's CIDR allowance and its refusal
+        // hint apply to grpc-invoke, reflect and workflow runs as they do to the workspace.
+        ChannelFactory effectiveChannels = channels == null ? ChannelFactory.standard() : channels;
+        OutboundChannelPolicy policy = effectiveChannels.policy() == null
+                ? OutboundChannelPolicy.defaults() : effectiveChannels.policy();
         ActionCatalog catalog = ActionCatalog.defaults(context)
-                .register(new GrpcInvokeAction())
-                .register(new ReflectAction())
+                .register(new GrpcInvokeAction(effectiveChannels))
+                .register(new ReflectAction(effectiveChannels))
                 .register(new GenerateStubsAction())
                 .register(new GatherGitAction());
-        ChannelFactory effectiveChannels = channels == null ? ChannelFactory.standard() : channels;
         ServiceWorkspaceActions.register(
                 catalog, serviceProfiles, registry, effectiveChannels, credentials);
         ReflectedServiceActions.registerStored(
                 catalog, serviceProfiles, registry, effectiveChannels, credentials)
                 .forEach((profile, why) -> LOG.warn(
                         "stored service profile '{}' did not become verbs: {}", profile, why));
-        return WorkflowWorkbenchActions.register(catalog, new WorkflowRunner(), artifacts, runs,
+        return WorkflowWorkbenchActions.register(catalog, new WorkflowRunner(policy), artifacts, runs,
                 workflows);
     }
 }
