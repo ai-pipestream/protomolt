@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -22,6 +23,8 @@ import java.util.Objects;
  *
  * <p>Every {@link RankedHit} carries both scores side by side: the kNN similarity and the
  * reranker's relevance score are not commensurable, so neither may stand in for the other.
+ * The recalled {@code _source} also travels with its hit through reordering and truncation;
+ * this preserves engine metadata without interpreting it as validated repository evidence.
  */
 public final class RerankedSemanticSearch {
 
@@ -30,9 +33,13 @@ public final class RerankedSemanticSearch {
     private final RerankProvider reranker;
 
     /**
-     * @param search the OpenSearch read side
+     * Creates a reranked semantic search pipeline.
+     *
+     * @param search the OpenSearch read side (must be non-null)
      * @param embedder embeds the query into the same vector space the index was built with
-     * @param reranker scores the recalled candidates against the query
+     *        (must be non-null)
+     * @param reranker scores the recalled candidates against the query (must be non-null)
+     * @throws NullPointerException when any dependency is {@code null}
      */
     public RerankedSemanticSearch(OpenSearchSearch search, EmbeddingProvider embedder,
                                   RerankProvider reranker) {
@@ -44,27 +51,32 @@ public final class RerankedSemanticSearch {
     /**
      * Searches {@code index} for documents semantically matching {@code query}.
      *
-     * @param index index name
+     * @param index index name (non-null, non-blank)
      * @param vectorField name of the {@code knn_vector} field the query vector runs against
+     *        (non-null, non-blank)
      * @param textField name of the {@code _source} field holding each candidate's text; the
-     *        reranker scores these texts
-     * @param query the query text, embedded with {@code embedder}
+     *        reranker scores these texts (non-null, non-blank)
+     * @param query the query text, embedded with {@code embedder} (non-null, non-blank)
      * @param k how many hits to answer (must be positive)
      * @param candidates how deep the kNN recall list runs; must be at least {@code k}
-     * @return up to {@code k} hits ordered by descending rerank score
-     * @throws IllegalArgumentException when {@code k} is not positive or when {@code candidates}
+     * @return an unmodifiable list of up to {@code k} hits ordered by descending rerank score
+     * @throws NullPointerException when {@code index}, {@code vectorField}, {@code textField}, or
+     *         {@code query} is {@code null}
+     * @throws IllegalArgumentException when {@code index}, {@code vectorField}, {@code textField},
+     *         or {@code query} is blank, when {@code k} is not positive, or when {@code candidates}
      *         is smaller than {@code k}
      * @throws IOException when the engine cannot be reached or refuses the query
-     * @throws IllegalStateException when a recalled hit lacks a String {@code textField} (the
-     *         message names the hit id), or when the reranker returns a score list whose size
-     *         differs from the candidate count (the message names the provider id)
+     * @throws IllegalStateException when the embedder returns a null, empty, or non-finite query
+     *         vector; when the engine returns a null hit list, null hit, missing {@code _source},
+     *         or non-String {@code textField}; or when the reranker returns a null score list,
+     *         mismatched score count, or null/non-finite score
      */
     public List<RankedHit> search(String index, String vectorField, String textField,
                                   String query, int k, int candidates) throws IOException {
-        Objects.requireNonNull(index, "index");
-        Objects.requireNonNull(vectorField, "vectorField");
-        Objects.requireNonNull(textField, "textField");
-        Objects.requireNonNull(query, "query");
+        requireNonBlank(index, "index");
+        requireNonBlank(vectorField, "vectorField");
+        requireNonBlank(textField, "textField");
+        requireNonBlank(query, "query");
         if (k <= 0) {
             throw new IllegalArgumentException("k must be > 0, got " + k);
         }
@@ -73,17 +85,61 @@ public final class RerankedSemanticSearch {
                     + ") must be at least k (" + k
                     + "); the reranker can only reorder what the kNN pass recalled");
         }
+        List<Float> vector = embedQueryVector(query);
+        List<OpenSearchHit> hits = search.knn(index, vectorField, vector, candidates);
+        if (hits == null) {
+            throw new IllegalStateException("kNN search on index '" + index + "' returned null hits");
+        }
+        if (hits.isEmpty()) {
+            return List.of();
+        }
+        List<String> texts = extractCandidateTexts(index, textField, hits);
+        List<Double> scores = scoreCandidates(query, hits, texts);
+        List<RankedHit> ranked = new ArrayList<>(hits.size());
+        for (int i = 0; i < hits.size(); i++) {
+            OpenSearchHit hit = hits.get(i);
+            ranked.add(new RankedHit(hit.id(), texts.get(i),
+                    scores.get(i), hit.score(), hit.source()));
+        }
+        ranked.sort(Comparator.comparingDouble(RankedHit::relevanceScore).reversed());
+        return List.copyOf(k >= ranked.size() ? ranked : ranked.subList(0, k));
+    }
+
+    private List<Float> embedQueryVector(String query) {
         float[] embedding = embedder.embedQuery(query);
+        if (embedding == null || embedding.length == 0) {
+            throw new IllegalStateException("Embedding provider '" + embedder.providerId()
+                    + "' returned " + (embedding == null ? "null" : "an empty")
+                    + " query vector");
+        }
         List<Float> vector = new ArrayList<>(embedding.length);
-        for (float component : embedding) {
+        for (int i = 0; i < embedding.length; i++) {
+            float component = embedding[i];
+            if (!Float.isFinite(component)) {
+                throw new IllegalStateException("Embedding provider '" + embedder.providerId()
+                        + "' returned non-finite vector component " + component
+                        + " at index " + i);
+            }
             vector.add(component);
         }
-        List<OpenSearchHit> hits = search.knn(index, vectorField, vector, candidates);
+        return vector;
+    }
+
+    private static List<String> extractCandidateTexts(String index, String textField,
+                                                      List<OpenSearchHit> hits) {
         List<String> texts = new ArrayList<>(hits.size());
-        for (OpenSearchHit hit : hits) {
-            Object value = hit.source().get(textField);
-            // A silent drop would corrupt ranking positions, so a missing or non-String
-            // text field fails the search and names the hit.
+        for (int i = 0; i < hits.size(); i++) {
+            OpenSearchHit hit = hits.get(i);
+            if (hit == null) {
+                throw new IllegalStateException(
+                        "kNN search on index '" + index + "' returned null hit at index " + i);
+            }
+            Map<String, Object> source = hit.source();
+            if (source == null) {
+                throw new IllegalStateException("Hit '" + hit.id() + "' has no _source map");
+            }
+            Object value = source.get(textField);
+            // Fail fast so missing or non-String text fields never shift rerank score alignment.
             if (!(value instanceof String text)) {
                 throw new IllegalStateException("Hit '" + hit.id() + "' has no String field '"
                         + textField + "' in its _source; found "
@@ -91,21 +147,37 @@ public final class RerankedSemanticSearch {
             }
             texts.add(text);
         }
+        return texts;
+    }
+
+    private List<Double> scoreCandidates(String query, List<OpenSearchHit> hits,
+                                         List<String> texts) {
         List<Double> scores = reranker.score(query, texts);
+        if (scores == null) {
+            throw new IllegalStateException("Rerank provider '" + reranker.providerId()
+                    + "' returned null score list");
+        }
         if (scores.size() != hits.size()) {
             throw new IllegalStateException("Rerank provider '" + reranker.providerId()
                     + "' returned " + scores.size() + " scores for " + hits.size()
                     + " candidates");
         }
-        List<RankedHit> ranked = new ArrayList<>(hits.size());
         for (int i = 0; i < hits.size(); i++) {
-            ranked.add(new RankedHit(hits.get(i).id(), texts.get(i),
-                    scores.get(i), hits.get(i).score()));
+            Double score = scores.get(i);
+            if (score == null || !Double.isFinite(score)) {
+                throw new IllegalStateException("Rerank provider '" + reranker.providerId()
+                        + "' returned invalid score " + score + " for hit '" + hits.get(i).id()
+                        + "' at index " + i);
+            }
         }
-        ranked.sort(Comparator.comparingDouble(RankedHit::relevanceScore).reversed());
-        if (k >= ranked.size()) {
-            return ranked;
+        return scores;
+    }
+
+    private static String requireNonBlank(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
         }
-        return new ArrayList<>(ranked.subList(0, k));
+        return value;
     }
 }

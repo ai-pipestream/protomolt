@@ -282,6 +282,19 @@ so the candidate depth bounds how much reordering is possible. Each
 `RankedHit` carries both the kNN score and the rerank score; the two are
 not commensurable, so neither can stand in for the other.
 
+Each result also retains the recalled `_source` map in `RankedHit.source()`,
+including nested metadata, JSON `null` values, and numeric identifiers, through
+sorting and top-k selection. `RankedHit` copies `source` into an unmodifiable
+top-level map whose keys must be non-null and non-blank while nested values
+retain the engine client's representation; the four-argument `RankedHit`
+constructor leaves `source()` empty. `RankedHit.source()` holds an external
+engine projection, not verified retained repository evidence.
+
+`RerankedSemanticSearch.search` fails fast on null or blank parameters,
+non-positive `k`, `candidates < k`, null/empty/non-finite query embeddings,
+missing `_source` maps or non-String `textField` values, and null, mismatched,
+or non-finite reranker scores, and returns an unmodifiable hit list.
+
 ```java
 var search = new OpenSearchSearch("http://localhost:9200");
 var semantic = new RerankedSemanticSearch(search, embedder, reranker);
