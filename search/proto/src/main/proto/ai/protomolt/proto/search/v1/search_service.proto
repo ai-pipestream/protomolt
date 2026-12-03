@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.search.v1;
 
 import "ai/protomolt/proto/repo/v1/address.proto";
+import "ai/protomolt/proto/repo/semantic/v1/semantic.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -210,6 +211,35 @@ message StoredValue {
   }
 }
 
+// Evidence for a chunk derived at index time. This is an index projection,
+// not a retained repository revision, schema identity, or source URI.
+message ChunkEvidence {
+  // Inclusive start offset (in offset_unit) within the exact text identified
+  // by source_text_binding. Must be >= 0.
+  int64 start_offset = 1;
+  // Exclusive end offset (in offset_unit) within that text; together offsets
+  // form the half-open range [start_offset, end_offset), with
+  // start_offset <= end_offset <= source_text_binding.utf8_length.
+  int64 end_offset = 2;
+  // Unit of both offsets; required and never OFFSET_UNIT_UNSPECIFIED. Never
+  // infer the offset unit from the producing language.
+  ai.protomolt.proto.repo.semantic.v1.OffsetUnit offset_unit = 3;
+  // Required SHA-256 hex digest and UTF-8 byte length of the complete text
+  // passed to the chunker. Consumers must verify this binding against their
+  // source text before applying offsets.
+  ai.protomolt.proto.repo.semantic.v1.SourceTextBinding source_text_binding = 4;
+  // Required non-blank index mapping field used by the chunk lane.
+  string source_field = 5;
+  // Protobuf field path on the source message, present only when a unique
+  // indexable mapping entry for source_field resolves to a string equal to the
+  // chunked text. Absent for computed/transformed sources; never infer it from
+  // source_field, and never blank when present.
+  optional string source_field_path = 6;
+  // Required chunker provenance carrying non-blank producer_id (strategy),
+  // producer_version (strategy version), and config_id (full policy digest).
+  ai.protomolt.proto.repo.semantic.v1.Lineage lineage = 7;
+}
+
 // One search hit.
 message SearchHit {
   // The matching document's id.
@@ -221,9 +251,18 @@ message SearchHit {
   // fusion score for hybrid.
   float score = 3;
   // Stored fields of the matching document or chunk, keyed by index field
-  // name and typed by the mapping. Every stored field the engine returns
-  // appears here, numerics and dates included, not only string-valued ones.
+  // name and typed by the mapping. Every user-mapped stored field the engine
+  // returns appears here, numerics and dates included, not only string-valued
+  // ones. Reserved internal evidence fields are never exposed here.
   map<string, StoredValue> stored = 4;
+  // Index-time chunk evidence for chunk hits; absent for document hits and
+  // legacy index children written without evidence.
+  ChunkEvidence chunk_evidence = 5;
+  // Original engine score, preserved when score becomes a fusion/ranking score.
+  optional float engine_score = 6;
+  // Reranker score; absent unless a reranker actually ran (distinct from a
+  // measured zero).
+  optional float rerank_score = 7;
 }
 
 // Hits, best first.
