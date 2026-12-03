@@ -101,7 +101,7 @@ class ChunkEvidenceTest {
                                 .findFirst().orElseThrow();
                         assertThat(hit.getChunkEvidence()).isEqualTo(original.getChunkEvidence());
                         assertThat(hit.getEngineScore()).isEqualTo(original.getEngineScore());
-                        assertThat(hit.getScore()).isNotEqualTo(hit.getEngineScore());
+                        assertThat((double) hit.getScore()).isNotEqualTo(hit.getEngineScore());
                     }
                 }
             } finally {

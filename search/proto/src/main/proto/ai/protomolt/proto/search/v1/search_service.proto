@@ -248,7 +248,8 @@ message SearchHit {
   // vector-lane chunk hits; empty for document-level hits.
   string chunk_id = 2;
   // The lane score: engine score for single-lane queries, reciprocal-rank
-  // fusion score for hybrid.
+  // fusion score for hybrid, reranker score for reranked results.
+  // This legacy float may round the original double scores below.
   float score = 3;
   // Stored fields of the matching document or chunk, keyed by index field
   // name and typed by the mapping. Every user-mapped stored field the engine
@@ -259,10 +260,10 @@ message SearchHit {
   // legacy index children written without evidence.
   ChunkEvidence chunk_evidence = 5;
   // Original engine score, preserved when score becomes a fusion/ranking score.
-  optional float engine_score = 6;
+  optional double engine_score = 6;
   // Reranker score; absent unless a reranker actually ran (distinct from a
   // measured zero).
-  optional float rerank_score = 7;
+  optional double rerank_score = 7;
 }
 
 // Hits, best first.

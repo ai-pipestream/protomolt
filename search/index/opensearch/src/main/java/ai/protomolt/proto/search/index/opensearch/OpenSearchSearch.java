@@ -1,5 +1,7 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.search.index.spi.IndexMapping;
+import ai.protomolt.proto.search.v1.SearchResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -97,15 +99,38 @@ public final class OpenSearchSearch implements AutoCloseable {
                     + response.statusCode() + ": " + response.body());
         }
         JsonNode hits = JSON.readTree(response.body()).path("hits").path("hits");
+        if (!hits.isArray()) {
+            throw new IOException("OpenSearch response for '" + index + "' has no hits.hits array");
+        }
         List<OpenSearchHit> results = new ArrayList<>(hits.size());
         for (JsonNode hit : hits) {
+            JsonNode id = hit.path("_id");
+            JsonNode score = hit.path("_score");
+            if (!id.isTextual() || id.textValue().isBlank()) {
+                throw new IOException("OpenSearch hit in '" + index + "' requires a nonblank string _id");
+            }
+            if (!score.isNumber() || !Double.isFinite(score.doubleValue())) {
+                throw new IOException("OpenSearch hit '" + id.textValue() + "' requires a finite numeric _score");
+            }
             results.add(new OpenSearchHit(
-                    hit.path("_id").asText(),
-                    hit.path("_score").asDouble(),
+                    id.textValue(),
+                    score.doubleValue(),
                     JSON.convertValue(hit.path("_source"), new TypeReference<>() {
                     })));
         }
         return results;
+    }
+
+    /** Returns document-level kNN hits with scalar stored fields from the supplied index mapping. */
+    public SearchResponse knn(String index, String vectorField, List<Float> vector, int k,
+                              IndexMapping mapping) throws IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        for (OpenSearchHit hit : knn(index, vectorField, vector, k)) {
+            response.addHits(OpenSearchHitProjection.document(hit.id(), hit.source(), mapping,
+                    hit.score(), null));
+        }
+        return response.build();
     }
 
     /** Closes the underlying {@link HttpClient} when this search created it. */

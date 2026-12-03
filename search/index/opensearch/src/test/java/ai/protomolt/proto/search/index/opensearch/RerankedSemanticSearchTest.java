@@ -1,5 +1,11 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.search.index.spi.IndexFieldKind;
+import ai.protomolt.proto.search.index.spi.IndexMapping;
+import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
+import ai.protomolt.proto.search.v1.SearchHit;
+import ai.protomolt.proto.search.v1.SearchResponse;
+
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -178,6 +184,80 @@ class RerankedSemanticSearchTest {
             assertThat(hit.relevanceScore()).isZero();
             assertThat(hit.knnScore()).isEqualTo(0.8);
         });
+    }
+
+    @Test
+    void sharedResultsCarryTypedFieldsAndSeparateScoresThroughReranking() throws IOException {
+        String source = """
+                {"sentence":"puppy","revision":9007199254740993,"active":false,
+                 "observed":"1969-12-31T23:59:59.123456789Z","blob":"AP8=",
+                 "zero":0.0,"ratio":0.1,"other":null,"lineage":{"revision":7},"chunk_id":"untrusted"}
+                """;
+        fake.respondWithHits(hit("a", 0.9, "dog"),
+                "{\"_id\":\"b\",\"_score\":0.1234567890123456,\"_source\":" + source + "}");
+        IndexMapping mapping = new IndexMapping("test.Sentence", List.of(
+                field("sentence", IndexFieldKind.TEXT), field("revision", IndexFieldKind.INT64),
+                field("active", IndexFieldKind.BOOLEAN), field("observed", IndexFieldKind.DATE),
+                field("blob", IndexFieldKind.BINARY), field("zero", IndexFieldKind.DOUBLE),
+                field("ratio", IndexFieldKind.FLOAT), field("other", IndexFieldKind.TEXT),
+                new IndexMapping.IndexedField("chunk_id", "chunk_id",
+                        ResolvedFieldHint.builder(IndexFieldKind.KEYWORD).stored(false).build())));
+        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
+            SearchHit recalled = engine.knn("books", "embedding", List.of(1f), 2, mapping).getHits(1);
+            assertThat(recalled.hasEngineScore()).isTrue();
+            assertThat(recalled.getEngineScore()).isEqualTo(0.1234567890123456);
+            assertThat(recalled.getScore()).isEqualTo((float) recalled.getEngineScore());
+            assertThat(recalled.hasRerankScore()).isFalse();
+
+            RerankedSemanticSearch semantic = new RerankedSemanticSearch(engine, fixedEmbedder(new float[]{1}),
+                    scoringBy(text -> text.equals("puppy") ? 0 : -0.1234567890123456));
+            SearchResponse response = semantic.search("books", "embedding", "sentence", "dog", 2, 2, mapping);
+            SearchHit first = SearchResponse.parseFrom(response.toByteArray()).getHits(0);
+            assertThat(first.getDocId()).isEqualTo("b");
+            assertThat(first.getChunkId()).isEmpty();
+            assertThat(first.hasChunkEvidence()).isFalse();
+            assertThat(first.hasRerankScore()).isTrue();
+            assertThat(first.getRerankScore()).isZero();
+            assertThat(first.getScore()).isZero();
+            assertThat(first.getEngineScore()).isEqualTo(recalled.getEngineScore());
+            assertThat(response.getHits(1).getRerankScore()).isEqualTo(-0.1234567890123456);
+            assertThat(first.getStoredMap()).containsOnlyKeys("sentence", "revision", "active", "observed",
+                    "blob", "zero", "ratio");
+            assertThat(first.getStoredOrThrow("sentence").getStringValue()).isEqualTo("puppy");
+            assertThat(first.getStoredOrThrow("revision").getInt64Value()).isEqualTo(9007199254740993L);
+            assertThat(first.getStoredOrThrow("observed").getTimestampValue().getSeconds()).isEqualTo(-1);
+            assertThat(first.getStoredOrThrow("observed").getTimestampValue().getNanos()).isEqualTo(123456789);
+            assertThat(first.getStoredOrThrow("blob").getBytesValue().toByteArray()).containsExactly(0, -1);
+            assertThat(first.getStoredOrThrow("ratio").getDoubleValue()).isEqualTo((double) 0.1f);
+            assertThat(first.getStoredOrThrow("active").hasBoolValue()).isTrue();
+            assertThat(first.getStoredOrThrow("zero").hasDoubleValue()).isTrue();
+        }
+    }
+
+    @Test
+    void malformedStoredValuesAndMissingScoresFailWithoutPoisoningTheNextQuery() throws IOException {
+        IndexMapping mapping = new IndexMapping("test.Sentence", List.of(field("count", IndexFieldKind.INT64)));
+        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
+            for (String value : List.of("1.5", "9223372036854775808", "[]", "true")) {
+                fake.respondWithHits("{\"_id\":\"a\",\"_score\":0,\"_source\":{\"count\":" + value + "}}");
+                assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, mapping))
+                        .isInstanceOf(IOException.class).hasMessageContaining("count");
+            }
+            fake.respondWithHits("{\"_id\":\"a\",\"_source\":{}}");
+            assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, mapping))
+                    .isInstanceOf(IOException.class).hasMessageContaining("_score");
+            fake.respondWithHits(hit("a", Double.MAX_VALUE, "text"));
+            assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, mapping))
+                    .isInstanceOf(IOException.class).hasMessageContaining("overflows");
+            fake.respondWithHits(hit("a", 0, "text"));
+            SearchHit recovered = engine.knn("books", "embedding", List.of(1f), 1, mapping).getHits(0);
+            assertThat(recovered.hasEngineScore()).isTrue();
+            assertThat(recovered.getEngineScore()).isZero();
+        }
+    }
+
+    private static IndexMapping.IndexedField field(String name, IndexFieldKind kind) {
+        return new IndexMapping.IndexedField(name, name, ResolvedFieldHint.of(kind));
     }
 
     @Test

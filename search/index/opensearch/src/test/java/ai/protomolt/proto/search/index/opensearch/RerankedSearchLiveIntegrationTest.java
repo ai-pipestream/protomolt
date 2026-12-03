@@ -14,6 +14,8 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.Timestamp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -83,6 +85,9 @@ class RerankedSearchLiveIntegrationTest {
         VECTORS.put("the engine roared to life", new float[]{0.05f, 0f, 0.95f, 0.15f});
     }
 
+    private static final Timestamp OBSERVED = Timestamp.newBuilder().setSeconds(-1).setNanos(123456789).build();
+    private static final ByteString BINARY = ByteString.copyFrom(new byte[]{0, -1});
+
     private static String base;
     private static String index;
     private static OpenSearchSink sink;
@@ -98,6 +103,8 @@ class RerankedSearchLiveIntegrationTest {
         mapping = new IndexMapping(descriptor.getFullName(), List.of(
                 new IndexMapping.IndexedField("sentence", "sentence",
                         ResolvedFieldHint.of(IndexFieldKind.TEXT)),
+                new IndexMapping.IndexedField("observed", "observed", ResolvedFieldHint.of(IndexFieldKind.DATE)),
+                new IndexMapping.IndexedField("blob", "blob", ResolvedFieldHint.of(IndexFieldKind.BINARY)),
                 new IndexMapping.IndexedField("embedding", "embedding",
                         ResolvedFieldHint.builder(IndexFieldKind.VECTOR)
                                 .vectorDims(4)
@@ -124,6 +131,8 @@ class RerankedSearchLiveIntegrationTest {
         for (Map.Entry<String, String> entry : SENTENCES.entrySet()) {
             DynamicMessage message = DynamicMessage.newBuilder(descriptor)
                     .setField(descriptor.findFieldByName("sentence"), entry.getValue())
+                    .setField(descriptor.findFieldByName("blob"), BINARY)
+                    .setField(descriptor.findFieldByName("observed"), OBSERVED)
                     .build();
             documents.put(entry.getKey(), mappingEmbedder.embed(mapper.map(message, mapping)));
         }
@@ -151,6 +160,18 @@ class RerankedSearchLiveIntegrationTest {
                 .isGreaterThan(0)
                 .isLessThan(hits.get(1).knnScore());
         assertThat(hits.get(1).relevanceScore()).isEqualTo(0.90);
+        var shared = semantic.search(index, "embedding", "sentence", QUERY, 2, 4, mapping);
+        assertThat(shared.getHitsCount()).isEqualTo(2);
+        for (int i = 0; i < hits.size(); i++) {
+            var document = shared.getHits(i);
+            assertThat(document.getDocId()).isEqualTo(hits.get(i).id());
+            assertThat(document.getStoredOrThrow("sentence").getStringValue()).isEqualTo(hits.get(i).text());
+            assertThat(document.getStoredOrThrow("observed").getTimestampValue()).isEqualTo(OBSERVED);
+            assertThat(document.getStoredOrThrow("blob").getBytesValue()).isEqualTo(BINARY);
+            assertThat(document.getStoredMap()).doesNotContainKey("embedding");
+            assertThat(document.getEngineScore()).isEqualTo(hits.get(i).knnScore());
+            assertThat(document.getRerankScore()).isEqualTo(hits.get(i).relevanceScore());
+        }
         for (RankedHit hit : hits) {
             OpenSearchHit original = recall.stream()
                     .filter(candidate -> candidate.id().equals(hit.id())).findFirst().orElseThrow();
@@ -228,6 +249,7 @@ class RerankedSearchLiveIntegrationTest {
             FileDescriptorProto file = FileDescriptorProto.newBuilder()
                     .setName("reranked/sentence.proto")
                     .setPackage("reranked")
+                    .addDependency("google/protobuf/timestamp.proto")
                     .setSyntax("proto3")
                     .addMessageType(DescriptorProto.newBuilder()
                             .setName("Sentence")
@@ -236,11 +258,18 @@ class RerankedSearchLiveIntegrationTest {
                                     .setType(FieldDescriptorProto.Type.TYPE_STRING)
                                     .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL))
                             .addField(FieldDescriptorProto.newBuilder()
+                                    .setName("observed").setNumber(3)
+                                    .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                    .setTypeName(".google.protobuf.Timestamp"))
+                            .addField(FieldDescriptorProto.newBuilder()
+                                    .setName("blob").setNumber(4)
+                                    .setType(FieldDescriptorProto.Type.TYPE_BYTES))
+                            .addField(FieldDescriptorProto.newBuilder()
                                     .setName("embedding").setNumber(2)
                                     .setType(FieldDescriptorProto.Type.TYPE_FLOAT)
                                     .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)))
                     .build();
-            return FileDescriptor.buildFrom(file, new FileDescriptor[0])
+            return FileDescriptor.buildFrom(file, new FileDescriptor[]{Timestamp.getDescriptor().getFile()})
                     .findMessageTypeByName("Sentence");
         } catch (Exception e) {
             throw new IllegalStateException(e);

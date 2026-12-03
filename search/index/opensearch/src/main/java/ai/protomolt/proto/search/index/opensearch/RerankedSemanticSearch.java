@@ -1,5 +1,8 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.search.index.spi.IndexMapping;
+import ai.protomolt.proto.search.v1.SearchResponse;
+
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 
@@ -103,6 +106,18 @@ public final class RerankedSemanticSearch {
         }
         ranked.sort(Comparator.comparingDouble(RankedHit::relevanceScore).reversed());
         return List.copyOf(k >= ranked.size() ? ranked : ranked.subList(0, k));
+    }
+
+    /** Returns reranked document hits using the shared search contract and the index mapping. */
+    public SearchResponse search(String index, String vectorField, String textField, String query,
+                                 int k, int candidates, IndexMapping mapping) throws IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        for (RankedHit hit : search(index, vectorField, textField, query, k, candidates)) {
+            response.addHits(OpenSearchHitProjection.document(hit.id(), hit.source(), mapping,
+                    hit.knnScore(), hit.relevanceScore()));
+        }
+        return response.build();
     }
 
     private List<Float> embedQueryVector(String query) {
