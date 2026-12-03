@@ -1,18 +1,16 @@
-plugins {
-    alias(libs.plugins.protobuf)
-}
-
 description = 'The compiled streaming-aware pipeline contract, checker, and in-process executor'
 
 dependencies {
     api libs.protobuf.java
-    // The pipeline contract embeds the workflow's ServiceDependency, TypedEdge,
-    // FanOutSpec, StructuredGenerationSpec, StepCompletion, and CelMappingRule
-    // unchanged, and validates them with WorkflowValidation.
+    // The pipeline contract (Pipeline and the durable run state) is its own
+    // messages-only module, so the action contract can import it without the
+    // checker or the executor.
+    api project(':protomolt-pipeline-proto')
+    // The contract embeds the workflow's ServiceDependency, TypedEdge, FanOutSpec,
+    // StructuredGenerationSpec, StepCompletion, and CelMappingRule unchanged, and
+    // the checker validates them with WorkflowValidation.
     api project(':protomolt-grpc-workflow')
     implementation project(':protomolt-formats')
-    // Persisted pipeline fields carry the house validation and sensitivity
-    // metadata options.
     api project(':protomolt-protobuf-validation')
     api project(':protomolt-protobuf-metadata')
 
@@ -35,10 +33,4 @@ dependencies {
     // The end-to-end tests compile workflows into workflows with the existing
     // compiler before compiling workflows into pipelines.
     testImplementation project(':protomolt-workflow')
-}
-
-protobuf {
-    protoc {
-        artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}"
-    }
 }

@@ -297,6 +297,7 @@ naming the variable on a malformed value.
 | `PROTOMOLT_GRPC_ALLOWED_SCHEMES` | policy default | comma-separated schemes |
 | `PROTOMOLT_GRPC_ALLOWED_HOSTS` | policy default | comma-separated hosts |
 | `PROTOMOLT_GRPC_ALLOWED_PORTS` | policy default | comma-separated ports |
+| `PROTOMOLT_GRPC_ALLOWED_CIDRS` | unset = no special-use range allowed | comma-separated CIDRs such as `127.0.0.0/8,::1/128`; outbound gRPC reaches loopback, private, link-local, shared (`100.64.0.0/10`), unique-local, multicast, reserved or unspecified addresses only inside one of them; `--grpc-allowed-cidrs` replaces it. Also read by `protomolt-mcp`, the local ACP agent, `protomolt-cli` and the document platform's jobs worker |
 | `PROTOMOLT_GRPC_ALLOW_PLAINTEXT` | `true` | boolean, fails fast otherwise |
 | `PROTOMOLT_GRPC_ALLOW_TLS` | `true` | boolean |
 | `PROTOMOLT_GRPC_MAX_DEADLINE_MS` | `60000` | integer |

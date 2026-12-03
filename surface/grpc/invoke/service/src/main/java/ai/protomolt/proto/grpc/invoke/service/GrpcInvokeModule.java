@@ -33,8 +33,16 @@ public final class GrpcInvokeModule implements ServiceModule {
         };
         // Parsing validates syntax without DNS resolution or network activity. The serving
         // policy then admits only that host, port, scheme and transport, across both actions.
-        var parsed = OutboundChannelPolicy.defaults().validateTarget(target, tls);
+        // The one target is the operator's own service, often loopback or on a private
+        // network, so every address is admitted until a CIDR setting is threaded through here.
+        var parsed = OutboundChannelPolicy.builder()
+                .allowCidr("0.0.0.0/0")
+                .allowCidr("::/0")
+                .build()
+                .validateTarget(target, tls);
         var policy = OutboundChannelPolicy.builder()
+                .allowCidr("0.0.0.0/0")
+                .allowCidr("::/0")
                 .allowedSchemes(Set.of(parsed.scheme()))
                 .allowedHosts(Set.of(parsed.host()))
                 .allowedPorts(Set.of(parsed.port()))

@@ -2,7 +2,12 @@
 
 A pipeline is the checked, streaming-aware execution form of a gRPC workflow.
 Its protobuf contract is
-[`pipeline.proto`](../../transform/pipeline/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto).
+[`pipeline.proto`](../../transform/pipeline/proto/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto),
+and the durable run state is
+[`pipeline_run.proto`](../../transform/pipeline/proto/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline_run.proto).
+Both live in the messages-only module `protomolt-pipeline-proto`
+(`transform/pipeline/proto`), so a contract can import them without taking the
+checker or the executor in `protomolt-pipeline`.
 
 Each step receives data through an explicit typed edge. The edge selects
 workflow input or prior step outputs, applies mapping and CEL rules, optionally
@@ -110,6 +115,54 @@ plaintext/TLS rules, and deadline bounds before opening any channel. External
 completions validate against the parked step's descriptor and
 `validate_response` rules, accept idempotent redeliveries, and refuse altered
 intent or conflicting payloads without mutating committed outcomes.
+
+## Submitting a pipeline over the wire
+
+The `submit-pipeline` verb (`SubmitPipeline` on `ProtoMoltService`, scope
+`workflow-run`) is how a caller outside the process starts a durable pipeline
+run. Its request,
+[`SubmitPipelineRequest`](../../surface/grpc/service-contract/src/main/resources/ai/protomolt/proto/grpc/service/v1/protomolt_service.proto),
+is protobuf throughout, with no JSON envelope:
+
+| Field | Carries |
+|---|---|
+| `pipeline` | The compiled `Pipeline`, checked against its own `validate.v1` rules by the request contract |
+| `descriptor_set` | A `google.protobuf.FileDescriptorSet` holding the root files and every file they import |
+| `root_files` | The names of the files the pipeline's `descriptor_fingerprint` covers; at least one, no repeats |
+| `input` | The input message serialized as `pipeline.input_type`; empty bytes are the all-default message. It has no length rule of its own: the request as a whole is bounded by the serving surface's request-size limit and by the caller's payload budget for the scope |
+| `job_id` | Optional client UUID, the idempotency key; one is minted when absent |
+
+`SubmitPipelineAction` rebuilds the descriptors with the same code that reads a
+stored `PipelineRunDefinition` back, so a run is accepted only in a form the
+worker can read. Each of these is refused before anything is stored, with
+`ok: false` and the reason in `error`:
+
+- a descriptor set that does not link: a file named twice, an import the set
+  leaves out, files that import each other in a cycle, or a file that does not
+  build. Every file in the set is built, including files the roots do not
+  reach.
+- a descriptor set whose imports run deeper than 256 files
+  (`PipelineRunCodec.MAX_IMPORT_DEPTH`). The bound is explicit because the
+  depth of an import chain is the caller's choice and the expression compiler
+  behind the checker descends one stack frame per import.
+- a root file the set does not contain.
+- a pipeline that fails `PipelineChecker`, including a
+  `descriptor_fingerprint` that does not match the root files. `failed_step`
+  names the step when the finding belongs to one.
+- input bytes that do not decode as the input type, such as a truncated field
+  or a string that is not UTF-8.
+- a `job_id` already used for a different submission.
+
+An accepted run is stored exactly as `PipelineJobCoordinator.submit` stores
+one: a `PipelineRunDefinition` in `pipeline_definition_pb`, with the workflow
+JSON columns null. The input is decoded and stored in its deterministic
+encoding. `job_id` therefore identifies the pipeline, its root files and the
+input message. Resubmitting the same three returns the stored row and status
+without writing an event, and the same message written with its fields in
+another order counts as the same submission. Any other change is a conflict
+that leaves the stored row untouched. Files in the set that the roots do not
+reach are linked and checked but not stored, so they do not take part in the
+comparison.
 
 ## Workflows
 

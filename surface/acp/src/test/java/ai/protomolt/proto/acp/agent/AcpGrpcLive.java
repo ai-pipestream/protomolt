@@ -26,13 +26,22 @@ public final class AcpGrpcLive {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /**
+     * Docker's default address pools. The default agent reaches {@code serve:9090} at a private
+     * address on the compose network, which its outbound policy refuses unless a CIDR allows
+     * it; scripts/acp-grpc-live.sh passes the network's exact subnet instead.
+     */
+    private static final String COMPOSE_POOLS = "172.16.0.0/12,192.168.0.0/16";
+
     private AcpGrpcLive() {
     }
 
     public static void main(String[] args) throws Exception {
         String agentCommand = args.length > 0 && !args[0].isBlank()
                 ? args[0]
-                : "docker run -i --rm --network protomolt_default protomolt-acp-agent:local";
+                : "docker run -i --rm --network protomolt_default"
+                        + " -e PROTOMOLT_GRPC_ALLOWED_CIDRS=" + COMPOSE_POOLS
+                        + " protomolt-acp-agent:local";
         String target = args.length > 1 && !args[1].isBlank() ? args[1] : "serve:9090";
         String method = args.length > 2 && !args[2].isBlank()
                 ? args[2]
