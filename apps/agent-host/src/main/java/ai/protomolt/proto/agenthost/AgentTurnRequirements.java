@@ -11,6 +11,11 @@ final class AgentTurnRequirements {
     private AgentTurnRequirements() {
     }
 
+    /**
+     * Checks that the model's commands answer the packet's events for its worker or coordinator role.
+     *
+     * @throws ModelReplyException if the turn fails to supply a required response
+     */
     static void validateRequiredActions(AgentRole role, ObjectNode packet, AgentTurn turn) {
         Set<String> completionTasks = new HashSet<>();
         if (role == AgentRole.COORDINATOR) {
