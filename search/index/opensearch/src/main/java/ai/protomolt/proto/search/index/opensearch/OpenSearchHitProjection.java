@@ -85,7 +85,9 @@ final class OpenSearchHitProjection {
             return OffsetDateTime.parse(text).toInstant();
         }
         long epoch = integer(value);
-        return switch (field.hint().dateFormatOverride().orElse("epoch_millis")) {
+        String format = field.hint().engineParams(OpenSearchDocumentMapper.ENGINE_ID)
+                .getOrDefault("format", field.hint().dateFormatOverride().orElse("epoch_millis"));
+        return switch (format) {
             case "epoch_millis", "strict_date_optional_time||epoch_millis" -> Instant.ofEpochMilli(epoch);
             case "epoch_second", "strict_date_optional_time||epoch_second" -> Instant.ofEpochSecond(epoch);
             default -> throw new IllegalArgumentException("Ambiguous numeric OpenSearch date format");

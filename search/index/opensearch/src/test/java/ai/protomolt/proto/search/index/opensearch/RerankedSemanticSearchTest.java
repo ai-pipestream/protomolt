@@ -274,6 +274,22 @@ class RerankedSemanticSearchTest {
         }
     }
 
+    @Test
+    void engineDateFormatOverridesTheSharedDateFormat() throws IOException {
+        var hint = ResolvedFieldHint.builder(IndexFieldKind.DATE).dateFormat("epoch_millis")
+                .engineParams(Map.of("opensearch.format", "epoch_second")).build();
+        var mapping = new IndexMapping("test.Doc", List.of(new IndexMapping.IndexedField("date", "date", hint)));
+        var properties = (Map<?, ?>) new OpenSearchMappingGenerator().generate(mapping).get("properties");
+        assertThat(((Map<?, ?>) properties.get("date")).get("format")).isEqualTo("epoch_second");
+        fake.respondWithHits("{\"_id\":\"a\",\"_score\":0,\"_source\":{\"date\":-123}}");
+        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
+            var date = engine.knn("books", "embedding", List.of(1f), 1, mapping)
+                    .getHits(0).getStoredOrThrow("date").getTimestampValue();
+            assertThat(date.getSeconds()).isEqualTo(-123);
+            assertThat(date.getNanos()).isZero();
+        }
+    }
+
     private static IndexMapping.IndexedField field(String name, IndexFieldKind kind) {
         return new IndexMapping.IndexedField(name, name, ResolvedFieldHint.of(kind));
     }
