@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.service;
 
+import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.mapper.ProtoFieldMapper;
 import ai.protomolt.proto.repo.semantic.v1.Lineage;
@@ -96,10 +97,12 @@ final class ChunkEvidenceProjection {
                 || !evidence.hasSourceTextBinding() || evidence.getSourceField().isBlank()
                 || !evidence.hasLineage() || evidence.getLineage().getProducerId().isBlank()
                 || evidence.getLineage().getProducerVersion().isBlank()
-                || evidence.getLineage().getConfigId().isBlank()
                 || (evidence.hasSourceFieldPath() && evidence.getSourceFieldPath().isBlank())) {
             throw new IOException(
                     "invalid stored chunk evidence: missing source/unit/lineage or invalid offsets");
+        }
+        if (!Formats.isSha256Hex(evidence.getLineage().getConfigId())) {
+            throw new IOException("invalid stored chunk evidence: lineage.config_id must be a SHA-256 hex digest");
         }
         var verdict = VALIDATOR.validate(evidence.getSourceTextBinding());
         if (!verdict.valid()) {

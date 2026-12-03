@@ -180,7 +180,7 @@ class ChunkEvidenceTest {
                 UnknownFieldSet.Field.newBuilder().addVarint(9007199254740993L).build()).build();
         var evidence = ChunkEvidence.newBuilder().setUnknownFields(unknown)
                 .setLineage(ai.protomolt.proto.repo.semantic.v1.Lineage.newBuilder()
-                        .setProducerId("chunker").setProducerVersion("1").setConfigId("policy"))
+                        .setProducerId("chunker").setProducerVersion("1").setConfigId(SearchServicesTest.policy().digest()))
                 .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT).setSourceField("body")
                 .setSourceTextBinding(ai.protomolt.proto.repo.semantic.v1.SourceTextBinding.newBuilder()
                         .setResolvedTextSha256("a".repeat(64)).setUtf8Length(12)).build();
@@ -238,6 +238,19 @@ class ChunkEvidenceTest {
                         .isInstanceOf(UncheckedIOException.class)
                         .hasStackTraceContaining("invalid stored chunk evidence");
             }
+        }
+    }
+
+    @Test
+    void storedEvidenceRequiresAFullPolicyDigest() throws Exception {
+        var valid = validEvidence();
+        var invalid = valid.toBuilder().setLineage(valid.getLineage().toBuilder()
+                .setConfigId("policy")).build();
+        seed(invalid.toByteArray());
+        try (var store = open(mapping())) {
+            assertThatThrownBy(() -> store.search(SUBJECT, query(SearchLane.SEARCH_LANE_LEXICAL)))
+                    .isInstanceOf(UncheckedIOException.class)
+                    .hasRootCauseMessage("invalid stored chunk evidence: lineage.config_id must be a SHA-256 hex digest");
         }
     }
 
@@ -471,7 +484,7 @@ class ChunkEvidenceTest {
     private static ChunkEvidence validEvidence() {
         return ChunkEvidence.newBuilder().setSourceField("body")
                 .setLineage(Lineage.newBuilder()
-                        .setProducerId("chunker").setProducerVersion("1").setConfigId("policy"))
+                        .setProducerId("chunker").setProducerVersion("1").setConfigId(SearchServicesTest.policy().digest()))
                 .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT)
                 .setSourceTextBinding(SourceTextBinding.newBuilder()
                         .setResolvedTextSha256("a".repeat(64)).setUtf8Length(12)).build();
