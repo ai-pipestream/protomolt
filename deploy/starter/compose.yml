@@ -92,6 +92,8 @@ services:
         condition: service_completed_successfully
       serve:
         condition: service_healthy
+    environment:
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS-172.16.0.0/12,192.168.0.0/16}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

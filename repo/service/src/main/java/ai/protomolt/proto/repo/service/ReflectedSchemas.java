@@ -5,6 +5,7 @@ import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.ReflectionClient;
 import ai.protomolt.proto.grpc.invoke.ReflectionException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.repo.admission.BuiltinDocumentSchema;
 import ai.protomolt.proto.repo.admission.DocumentCandidateAdmission;
@@ -117,12 +118,9 @@ public final class ReflectedSchemas implements AutoCloseable {
         }
         boolean tls = flag(environment.get(ENV_TLS));
         long timeoutMs = timeout(environment.get(ENV_TIMEOUT_MS));
-        // The targets are the operator's own schema sources, often on a private network, so
-        // every resolved address is admitted until a CIDR setting is threaded through here.
-        OutboundChannelPolicy operatorTopology = OutboundChannelPolicy.builder()
-                .allowCidr("0.0.0.0/0")
-                .allowCidr("::/0")
-                .build();
+        OutboundChannelPolicy operatorTopology = OutboundAllowedCidrs.policy(
+                environment.get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
         return Optional.of(open(targets, tls, timeoutMs, ChannelFactory.standard(operatorTopology)));
     }
 

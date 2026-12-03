@@ -46,7 +46,8 @@ public final class ProtoMoltAcpAgent {
             }
             String token = System.getenv("PROTOMOLT_API_TOKEN");
             try (RemoteCatalogLineRunner runner = RemoteCatalogLineRunner.connect(
-                    args[1], args.length == 3, token)) {
+                    args[1], args.length == 3, token,
+                    System.getenv(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE))) {
                 AcpAgent.over(System.in, System.out, runner::run).run();
             }
             return;

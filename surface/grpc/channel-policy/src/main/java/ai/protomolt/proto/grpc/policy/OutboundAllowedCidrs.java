@@ -51,6 +51,11 @@ public final class OutboundAllowedCidrs {
      * @throws IllegalArgumentException naming {@code setting} when the value is malformed
      */
     public static OutboundChannelPolicy policy(String value, String setting) {
+        return policyBuilder(value, setting).build();
+    }
+
+    /** A builder with the same validated allowance, for hosts that further restrict the target. */
+    public static OutboundChannelPolicy.Builder policyBuilder(String value, String setting) {
         OutboundChannelPolicy.Builder builder = OutboundChannelPolicy.builder()
                 .allowanceSetting(setting);
         try {
@@ -58,7 +63,7 @@ public final class OutboundAllowedCidrs {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(setting + ": " + e.getMessage(), e);
         }
-        return builder.build();
+        return builder;
     }
 
     /** The policy for a host whose only allowance setting is {@link #ENVIRONMENT_VARIABLE}. */

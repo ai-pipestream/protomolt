@@ -108,8 +108,8 @@ read the same `PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and
 also take `--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
 
 The composer's remote role targets, `DOCUMENT_PLATFORM_REFLECTED_SCHEMA_TARGETS`, the ACP
-`--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` are the operator's
-own topology and admit every address until a setting is threaded through them.
+`--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` also use this variable. Set it in the dialing process to admit
+the private subnet or loopback address of the configured peer.
 
 Credential, trust, and client-certificate references are opaque to the policy. The service
 workspace resolves them through host resolvers

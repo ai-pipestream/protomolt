@@ -7,7 +7,7 @@ import ai.protomolt.proto.composer.ServiceMount;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.GrpcInvokeAction;
 import ai.protomolt.proto.grpc.invoke.ReflectAction;
-import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 
 import java.util.Map;
 import java.util.Set;
@@ -33,16 +33,10 @@ public final class GrpcInvokeModule implements ServiceModule {
         };
         // Parsing validates syntax without DNS resolution or network activity. The serving
         // policy then admits only that host, port, scheme and transport, across both actions.
-        // The one target is the operator's own service, often loopback or on a private
-        // network, so every address is admitted until a CIDR setting is threaded through here.
-        var parsed = OutboundChannelPolicy.builder()
-                .allowCidr("0.0.0.0/0")
-                .allowCidr("::/0")
-                .build()
-                .validateTarget(target, tls);
-        var policy = OutboundChannelPolicy.builder()
-                .allowCidr("0.0.0.0/0")
-                .allowCidr("::/0")
+        String setting = OutboundAllowedCidrs.ENVIRONMENT_VARIABLE;
+        var builder = OutboundAllowedCidrs.policyBuilder(context.environment().get(setting), setting);
+        var parsed = builder.build().validateTarget(target, tls);
+        var policy = builder
                 .allowedSchemes(Set.of(parsed.scheme()))
                 .allowedHosts(Set.of(parsed.host()))
                 .allowedPorts(Set.of(parsed.port()))

@@ -18,6 +18,7 @@ Configure the endpoint and explicitly choose its transport. For a local plaintex
 server on port 9090:
 
 ```shell
+PROTOMOLT_GRPC_ALLOWED_CIDRS=127.0.0.1/32 \
 PROTOMOLT_GRPC_TARGET=127.0.0.1:9090 \
 PROTOMOLT_GRPC_TRANSPORT=plaintext \
 apps/grpc-mcp/build/install/protomolt-grpc-mcp/bin/protomolt-grpc-mcp

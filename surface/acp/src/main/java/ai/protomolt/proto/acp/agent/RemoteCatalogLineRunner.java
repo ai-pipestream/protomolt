@@ -9,6 +9,7 @@ import ai.protomolt.proto.delegation.v1.ReadTranscriptResponse;
 import ai.protomolt.proto.delegation.v1.WatchEventsResponse;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.service.CatalogBridge;
 import ai.protomolt.proto.grpc.service.contract.ProtoMoltServiceSchema;
@@ -41,17 +42,13 @@ final class RemoteCatalogLineRunner implements AutoCloseable {
     private final Map<String, MethodDescriptor> methods = new LinkedHashMap<>();
     private final MethodDescriptor readTranscript;
 
-    static RemoteCatalogLineRunner connect(String target, boolean tls, String token) {
+    static RemoteCatalogLineRunner connect(String target, boolean tls, String token, String allowedCidrs) {
         if (token == null || token.isBlank() || token.length() > 4096
                 || token.chars().anyMatch(c -> c < 33 || c > 126)) {
             throw new IllegalArgumentException("remote ACP requires a valid PROTOMOLT_API_TOKEN");
         }
-        // The coordinator target is the operator's own deployment, often loopback or a private
-        // network, so every resolved address is admitted until a CIDR setting is threaded here.
-        OutboundChannelPolicy operatorTopology = OutboundChannelPolicy.builder()
-                .allowCidr("0.0.0.0/0")
-                .allowCidr("::/0")
-                .build();
+        OutboundChannelPolicy operatorTopology = OutboundAllowedCidrs.policy(
+                allowedCidrs, OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
         return new RemoteCatalogLineRunner(
                 ChannelFactory.standard(operatorTopology).open(target, tls), token);
     }

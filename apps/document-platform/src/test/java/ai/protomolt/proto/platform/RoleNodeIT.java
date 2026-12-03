@@ -96,6 +96,7 @@ class RoleNodeIT {
         intakeNode = Composer.emptyBuilder()
                 .module(intakeModule)
                 .environment(Map.of(
+                        "PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32",
                         "PROTOMOLT_REPO_TARGET", "127.0.0.1:" + repoModule.grpcPort()))
                 .remoteOpener(target -> NettyChannelBuilder.forTarget(target).usePlaintext()
                         .intercept(MetadataUtils.newAttachHeadersInterceptor(operator()))

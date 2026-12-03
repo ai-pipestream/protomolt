@@ -54,8 +54,8 @@ loopback, private and other special-use addresses unless a CIDR allows them.
 There is no built-in allowance. To reach a server on the same machine, launch
 the agent with `--grpc-allowed-cidrs 127.0.0.0/8,::1/128` or set
 `PROTOMOLT_GRPC_ALLOWED_CIDRS`; the flag replaces the variable. With
-`--remote-target` the agent only forwards to that coordinator, whose own policy
-applies.
+`--remote-target` set the variable to admit any special-use address of the coordinator. The
+coordinator applies its own outbound policy to forwarded commands.
 
 ## Wire it into JetBrains
 
