@@ -57,7 +57,7 @@ its own REST mount, so the app needs no configuration. Docker images and
 release zips ship with the console bundled.
 
 ```shell
-docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo
+docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 # NAS / Portainer still uses ghcr.io/ai-pipestream/protomolt-serve
 # or, from a release zip or a clone:
 ./gradlew :protomolt-serve:installDist
@@ -107,8 +107,12 @@ encrypted in the serve process before it reaches the repository service; see
 the restart semantics.
 
 Outbound reflection, invocation, service refresh, and workflow execution share
-one host-configured target, transport, deadline, and channel-concurrency
-boundary. See [Outbound gRPC channel policy](../operations/grpc-channel-policy.md) for its
+one host-configured target, transport, address, deadline, and channel-concurrency
+boundary. Loopback, private, link-local and other special-use addresses are refused,
+whether written as a literal or resolved from a name, unless `--grpc-allowed-cidrs`
+(or `PROTOMOLT_GRPC_ALLOWED_CIDRS`) allows a range that covers them; a local server
+that calls services on the same machine passes `127.0.0.0/8,::1/128`. See
+[Outbound gRPC channel policy](../operations/grpc-channel-policy.md) for its
 launcher flags, environment variables, defaults, and embedding API.
 
 Inference catalog entries use this repeatable form:

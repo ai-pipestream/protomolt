@@ -79,6 +79,7 @@ that only needs the built-ins does not pull them in. Each implements the same
 | `evaluate-work-record` | `protomolt-workflow` | Evaluate a signed record beside its stored evidence: verification, reprojection match, and offline replay under the predeclared policy |
 | `emit-okf` | `protomolt-emit-okf` | Render a schema as an Open Knowledge Format (OKF v0.1) bundle: linked markdown concept documents for every message, enum, and service, inline plus zipped |
 | `submit-workflow` | `protomolt-jobs-service` | Submit a workflow for durable asynchronous execution |
+| `submit-pipeline` | `protomolt-jobs-service` | Submit a compiled pipeline, its descriptor set and its binary input for durable asynchronous execution, in protobuf throughout |
 | `get-job` | `protomolt-jobs-service` | Read one workflow run and its step checkpoints |
 | `list-jobs` | `protomolt-jobs-service` | List durable workflow runs |
 | `complete-step` | `protomolt-jobs-service` | Resume a parked external-completion step with its result |

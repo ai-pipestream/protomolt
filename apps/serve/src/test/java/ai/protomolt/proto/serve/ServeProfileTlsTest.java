@@ -181,7 +181,8 @@ class ServeProfileTlsTest {
                 "--grpc-port", "0",
                 "--http-port", "0",
                 "--service-workspace", serviceWorkspace.toString(),
-                "--profile-tls-config", tlsConfigFile.toString()
+                "--profile-tls-config", tlsConfigFile.toString(),
+                "--grpc-allowed-cidrs", LoopbackOutbound.CIDRS
         });
         assertThat(parsed.profileTlsConfig()).isEqualTo(tlsConfigFile);
 
@@ -259,7 +260,8 @@ class ServeProfileTlsTest {
             String operatorToken = "operator-api-token";
             ProtoMoltServe.Options options = new ProtoMoltServe.Options(
                     "127.0.0.1", 0, 0, null, 0, operatorToken, false, null, null,
-                    List.of(), dir.resolve("composed-workspace"), null, null, null,
+                    List.of(), dir.resolve("composed-workspace"), LoopbackOutbound.policy(),
+                    null, null,
                     new ProtoMoltServe.TaskConsoleOptions(CONSOLE_TOKEN, Duration.ofMinutes(30)),
                     null, null, null, null, null, null, tlsConfigFile);
 
@@ -307,7 +309,8 @@ class ServeProfileTlsTest {
                     "--host", "127.0.0.1",
                     "--grpc-port", "0",
                     "--http-port", "0",
-                    "--service-workspace", dir.resolve("unconfigured-ws").toString()
+                    "--service-workspace", dir.resolve("unconfigured-ws").toString(),
+                    "--grpc-allowed-cidrs", LoopbackOutbound.CIDRS
             });
             try (ProtoMoltServe serve = ProtoMoltServe.start(unconfigured)) {
                 HttpResponse<String> restRefused = postRest(
@@ -336,7 +339,8 @@ class ServeProfileTlsTest {
                 String operatorToken = "operator-api-token";
                 ProtoMoltServe.Options bearerOnly = new ProtoMoltServe.Options(
                         "127.0.0.1", 0, 0, null, 0, operatorToken, false, null, null,
-                        List.of(), dir.resolve("bearer-only-ws"), null, null, null,
+                        List.of(), dir.resolve("bearer-only-ws"), LoopbackOutbound.policy(),
+                        null, null,
                         new ProtoMoltServe.TaskConsoleOptions(CONSOLE_TOKEN,
                                 Duration.ofMinutes(30)));
                 try (ProtoMoltServe serve = ProtoMoltServe.start(bearerOnly, starter)) {

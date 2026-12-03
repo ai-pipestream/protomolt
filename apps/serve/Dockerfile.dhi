@@ -7,7 +7,7 @@
 # Build the distribution on the host first (the image stays a thin JRE layer):
 #   ./gradlew :protomolt-serve:installDist
 #   docker build -f apps/serve/Dockerfile.dhi -t protomolt-serve:dhi apps/serve
-#   docker run --rm -p 8080:8080 -p 9090:9090 protomolt-serve:dhi --demo
+#   docker run --rm -p 8080:8080 -p 9090:9090 protomolt-serve:dhi --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 #
 # --demo writes a throwaway registry and workflow workspace under
 # java.io.tmpdir (/tmp) and may write gather caches under HOME (also /tmp
@@ -30,13 +30,13 @@
 # GHCR / NAS keeps apps/serve/Dockerfile (uid 10001, bash HEALTHCHECK). Do
 # not fold this file into that path: Portainer chowns /data to 10001.
 
-FROM dhi.io/eclipse-temurin:25-jdk-debian13-dev@sha256:0e087ecee1fa1104c0fb907a213cacc02b850d0fed915e40f41c7826451ad29a AS staged
+FROM dhi.io/eclipse-temurin:25-jdk-debian13-dev@sha256:c1da2f170b6e8dd92785738268bd381f37ba6965b2dad7126dc2369c007af334 AS staged
 COPY build/install/protomolt-serve /opt/protomolt-serve
 # Jars inherit the build host's cache permissions (some are 0600). The -dev
 # variant has a shell so we can normalize read bits before the runtime COPY.
 RUN chmod -R a+rX /opt/protomolt-serve
 
-FROM dhi.io/eclipse-temurin:25-debian13@sha256:399ea88ab39ace309b200b9be85b24661d3d80822a6b8e2a6d78ef54522ac9b9
+FROM dhi.io/eclipse-temurin:25-debian13@sha256:6a7e317b49b7479f10d12d799475430b5bd08733b693d01ac7b9990f74cfb1b2
 COPY --from=staged /opt/protomolt-serve /opt/protomolt-serve
 USER nonroot
 ENV HOME=/tmp

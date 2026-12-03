@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@bufbuild/protoc-gen-es": "2.17.0",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "^26.6.11",
     "@vitejs/plugin-vue": "^6.0.11",
     "@vue/test-utils": "^2.6.0",
@@ -39,5 +39,11 @@
     "vite": "^8.4.0",
     "vitest": "^5.1.2",
     "vue-tsc": "^3.3.14"
+  },
+  "overrides": {
+    "js-beautify@2.0.3": {
+      "editorconfig": "^4.0.2",
+      "glob": "^14.0.7"
+    }
   }
 }

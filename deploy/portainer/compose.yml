@@ -60,6 +60,13 @@ services:
       PROTOMOLT_TASK_CONSOLE_TOKEN: ${PROTOMOLT_TASK_CONSOLE_TOKEN:?set PROTOMOLT_TASK_CONSOLE_TOKEN in Portainer}
       PROTOMOLT_TASK_CONSOLE_SESSION_SECONDS: ${PROTOMOLT_TASK_CONSOLE_SESSION_SECONDS:-43200}
       PROTOMOLT_TRANSCRIPT_KEY: ${PROTOMOLT_TRANSCRIPT_KEY:?set PROTOMOLT_TRANSCRIPT_KEY in Portainer}
+      # Outbound gRPC refuses loopback, private, tailnet (100.64.0.0/10) and other
+      # special-use addresses unless a CIDR allows them. The --demo workflow calls
+      # this container's own gRPC port, so loopback is allowed here. To reflect or
+      # invoke a service on the stack network or on the tailnet, set this variable
+      # in Portainer to the full list, for example
+      # 127.0.0.0/8,::1/128,100.64.0.0/10.
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS:-127.0.0.0/8,::1/128}
       # Opt-in type-uniform enum rendering: strict MCP tool-schema validators
       # (Kimi) reject a single enum array mixing names and numbers. The flag
       # renders every enum array single-type; accepted values are unchanged.

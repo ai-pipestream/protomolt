@@ -87,7 +87,7 @@ class OutboundMessageLimitTest {
 
     @Test
     void anOversizedRequestFailsBeforeTheServerSeesIt() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+        OutboundChannelPolicy policy = loopback()
                 .maxOutboundMessageBytes(1024).build();
         ManagedChannel channel = open(policy);
         try {
@@ -101,7 +101,7 @@ class OutboundMessageLimitTest {
 
     @Test
     void theMeasuringStreamIsClosedWhetherTheRequestIsSentOrRefused() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+        OutboundChannelPolicy policy = loopback()
                 .maxOutboundMessageBytes(1024).build();
         ManagedChannel channel = open(policy);
         try {
@@ -121,7 +121,7 @@ class OutboundMessageLimitTest {
 
     @Test
     void anOversizedResponseFailsTheCall() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+        OutboundChannelPolicy policy = loopback()
                 .maxInboundMessageBytes(1024).build();
         ManagedChannel channel = open(policy);
         try {
@@ -134,7 +134,7 @@ class OutboundMessageLimitTest {
 
     @Test
     void aCallerMayLowerTheLimitsButNotRaiseThem() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.builder()
+        OutboundChannelPolicy policy = loopback()
                 .maxInboundMessageBytes(1024).maxOutboundMessageBytes(1024).build();
         ManagedChannel channel = open(policy);
         try {
@@ -157,9 +157,14 @@ class OutboundMessageLimitTest {
 
     @Test
     void theDefaultIsTheGrpcFourMebibyteLimitInBothDirections() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
-        assertThat(policy.maxInboundMessageBytes()).isEqualTo(4 * 1024 * 1024);
-        assertThat(policy.maxOutboundMessageBytes()).isEqualTo(4 * 1024 * 1024);
+        OutboundChannelPolicy defaults = OutboundChannelPolicy.defaults();
+        assertThat(defaults.maxInboundMessageBytes()).isEqualTo(4 * 1024 * 1024);
+        assertThat(defaults.maxOutboundMessageBytes()).isEqualTo(4 * 1024 * 1024);
+        // The test server listens on loopback, which only an explicit allowance admits.
+        OutboundChannelPolicy policy = loopback().build();
+        assertThat(policy.maxInboundMessageBytes()).isEqualTo(defaults.maxInboundMessageBytes());
+        assertThat(policy.maxOutboundMessageBytes())
+                .isEqualTo(defaults.maxOutboundMessageBytes());
         ManagedChannel channel = open(policy);
         try {
             assertNotSent(() -> call(channel, CallOptions.DEFAULT, 4 * 1024 * 1024 + 1, 8));
@@ -172,6 +177,11 @@ class OutboundMessageLimitTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> OutboundChannelPolicy.builder().maxOutboundMessageBytes(-1))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** The test server is on 127.0.0.1, so each policy allows loopback explicitly. */
+    private static OutboundChannelPolicy.Builder loopback() {
+        return OutboundChannelPolicy.builder().allowCidr("127.0.0.0/8");
     }
 
     private ManagedChannel open(OutboundChannelPolicy policy) {

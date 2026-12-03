@@ -14,6 +14,8 @@ public final class AcpStreamingDemo {
 
     private static final String AGENT = "surface/acp/build/install/protomolt-acp-agent/bin/protomolt-acp-agent";
 
+    private static final String LOOPBACK_CIDRS = "127.0.0.0/8,::1/128";
+
     private static final String SCHEMA_TEXT = """
             syntax = "proto3";
             package demo.search.v1;
@@ -34,7 +36,9 @@ public final class AcpStreamingDemo {
 
     public static void main(String[] args) throws Exception {
         long t0 = System.currentTimeMillis();
-        try (AcpClient client = AcpClient.launch(AGENT)
+        // The demo server listens on localhost, which the agent's outbound policy refuses
+        // unless its CIDR setting allows loopback.
+        try (AcpClient client = AcpClient.launch(AGENT, "--grpc-allowed-cidrs", LOOPBACK_CIDRS)
                 .onSessionUpdate(params -> {
                     JsonNode update = params.path("update");
                     if ("agent_message_chunk".equals(update.path("sessionUpdate").asText())) {
