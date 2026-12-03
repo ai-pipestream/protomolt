@@ -112,11 +112,19 @@ public final class OpenSearchSearch implements AutoCloseable {
             if (!score.isNumber() || !Double.isFinite(score.doubleValue())) {
                 throw new IOException("OpenSearch hit '" + id.textValue() + "' requires a finite numeric _score");
             }
-            results.add(new OpenSearchHit(
-                    id.textValue(),
-                    score.doubleValue(),
-                    JSON.convertValue(hit.path("_source"), new TypeReference<>() {
-                    })));
+            JsonNode source = hit.path("_source");
+            Map<String, Object> fields = null;
+            if (!source.isMissingNode() && !source.isNull()) {
+                try {
+                    if (!source.isObject()) {
+                        throw new IllegalArgumentException("Expected a JSON object, found " + source.getNodeType());
+                    }
+                    fields = JSON.convertValue(source, new TypeReference<>() {});
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Invalid _source on OpenSearch hit '" + id.textValue() + "'", e);
+                }
+            }
+            results.add(new OpenSearchHit(id.textValue(), score.doubleValue(), fields));
         }
         return results;
     }

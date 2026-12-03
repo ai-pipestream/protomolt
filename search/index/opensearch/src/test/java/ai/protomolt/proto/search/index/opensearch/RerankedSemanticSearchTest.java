@@ -256,6 +256,24 @@ class RerankedSemanticSearchTest {
         }
     }
 
+    @Test
+    void malformedSourcesAndUnusableMappingsFailAtTheQueryBoundary() throws IOException {
+        IndexMapping mapping = new IndexMapping("test.Doc", List.of(field("observed", IndexFieldKind.DATE)));
+        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
+            fake.respondWithHits("{\"_id\":\"a\",\"_score\":0,\"_source\":[]}");
+            assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, mapping))
+                    .isInstanceOf(IOException.class).hasMessageContaining("'a'").hasMessageContaining("_source")
+                    .hasCauseInstanceOf(IllegalArgumentException.class);
+            fake.respondWithHits("{\"_id\":\"a\",\"_score\":0,\"_source\":{\"observed\":9223372036854775807}}");
+            assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, mapping))
+                    .isInstanceOf(IOException.class).hasMessageContaining("'a'").hasMessageContaining("observed")
+                    .hasCauseInstanceOf(IllegalArgumentException.class);
+            var reserved = new IndexMapping("test.Doc", List.of(field("_protomolt_chunk_evidence", IndexFieldKind.TEXT)));
+            assertThatThrownBy(() -> engine.knn("books", "embedding", List.of(1f), 1, reserved))
+                    .isInstanceOf(IOException.class).hasMessageContaining("_protomolt_chunk_evidence");
+        }
+    }
+
     private static IndexMapping.IndexedField field(String name, IndexFieldKind kind) {
         return new IndexMapping.IndexedField(name, name, ResolvedFieldHint.of(kind));
     }

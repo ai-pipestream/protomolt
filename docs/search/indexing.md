@@ -346,7 +346,9 @@ The existing overloads still return the backend hits and their full source maps.
 The shared projection reads non-null, declared, stored scalar fields by engine
 field name. Text, keyword and JSON-folded map strings, signed integers, floating
 point numbers, booleans, RFC 3339 timestamps and base64 binary values use their
-respective `StoredValue` arms. The embedding vector stays in the backend source.
+respective `StoredValue` arms. Numeric date substitutes use epoch milliseconds
+by default or epoch seconds with an explicit `epoch_second` format.
+The embedding vector stays in the backend source.
 A selected repeated or structured value without a scalar arm, or a malformed
 selected scalar, fails the shared query.
 

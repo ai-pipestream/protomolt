@@ -103,7 +103,10 @@ class RerankedSearchLiveIntegrationTest {
         mapping = new IndexMapping(descriptor.getFullName(), List.of(
                 new IndexMapping.IndexedField("sentence", "sentence",
                         ResolvedFieldHint.of(IndexFieldKind.TEXT)),
-                new IndexMapping.IndexedField("observed", "observed", ResolvedFieldHint.of(IndexFieldKind.DATE)),
+                new IndexMapping.IndexedField("observed", "observed",
+                        ResolvedFieldHint.builder(IndexFieldKind.DATE).nullValue("-123").build()),
+                new IndexMapping.IndexedField("epoch", "epoch",
+                        ResolvedFieldHint.builder(IndexFieldKind.DATE).nullValue("0").build()),
                 new IndexMapping.IndexedField("blob", "blob", ResolvedFieldHint.of(IndexFieldKind.BINARY)),
                 new IndexMapping.IndexedField("embedding", "embedding",
                         ResolvedFieldHint.builder(IndexFieldKind.VECTOR)
@@ -129,12 +132,13 @@ class RerankedSearchLiveIntegrationTest {
         MappingEmbedder mappingEmbedder = new MappingEmbedder(embedder, mapping);
         Map<String, Map<String, Object>> documents = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : SENTENCES.entrySet()) {
-            DynamicMessage message = DynamicMessage.newBuilder(descriptor)
+            DynamicMessage.Builder message = DynamicMessage.newBuilder(descriptor)
                     .setField(descriptor.findFieldByName("sentence"), entry.getValue())
-                    .setField(descriptor.findFieldByName("blob"), BINARY)
-                    .setField(descriptor.findFieldByName("observed"), OBSERVED)
-                    .build();
-            documents.put(entry.getKey(), mappingEmbedder.embed(mapper.map(message, mapping)));
+                    .setField(descriptor.findFieldByName("blob"), BINARY);
+            if (entry.getKey().equals("puppy")) {
+                message.setField(descriptor.findFieldByName("observed"), OBSERVED);
+            }
+            documents.put(entry.getKey(), mappingEmbedder.embed(mapper.map(message.build(), mapping)));
         }
         sink.bulkWrite(index, documents, true);
 
@@ -166,7 +170,10 @@ class RerankedSearchLiveIntegrationTest {
             var document = shared.getHits(i);
             assertThat(document.getDocId()).isEqualTo(hits.get(i).id());
             assertThat(document.getStoredOrThrow("sentence").getStringValue()).isEqualTo(hits.get(i).text());
-            assertThat(document.getStoredOrThrow("observed").getTimestampValue()).isEqualTo(OBSERVED);
+            Timestamp expected = hits.get(i).id().equals("puppy") ? OBSERVED
+                    : Timestamp.newBuilder().setSeconds(-1).setNanos(877000000).build();
+            assertThat(document.getStoredOrThrow("observed").getTimestampValue()).isEqualTo(expected);
+            assertThat(document.getStoredOrThrow("epoch").getTimestampValue()).isEqualTo(Timestamp.getDefaultInstance());
             assertThat(document.getStoredOrThrow("blob").getBytesValue()).isEqualTo(BINARY);
             assertThat(document.getStoredMap()).doesNotContainKey("embedding");
             assertThat(document.getEngineScore()).isEqualTo(hits.get(i).knnScore());
@@ -259,6 +266,10 @@ class RerankedSearchLiveIntegrationTest {
                                     .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL))
                             .addField(FieldDescriptorProto.newBuilder()
                                     .setName("observed").setNumber(3)
+                                    .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                    .setTypeName(".google.protobuf.Timestamp"))
+                            .addField(FieldDescriptorProto.newBuilder()
+                                    .setName("epoch").setNumber(5)
                                     .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
                                     .setTypeName(".google.protobuf.Timestamp"))
                             .addField(FieldDescriptorProto.newBuilder()

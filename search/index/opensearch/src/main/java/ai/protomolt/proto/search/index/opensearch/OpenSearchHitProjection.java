@@ -38,6 +38,9 @@ final class OpenSearchHitProjection {
             hit.setRerankScore(rerankScore);
         }
         for (IndexMapping.IndexedField field : mapping.fields()) {
+            if (field.fieldName().equals("_protomolt_chunk_evidence")) {
+                throw new IOException("Reserved chunk evidence field in mapping: " + field.fieldName());
+            }
             Object value = source.get(field.fieldName());
             if (!field.stored() || field.hint().isSkip() || field.type() == IndexFieldKind.VECTOR || value == null) {
                 continue;
@@ -68,12 +71,24 @@ final class OpenSearchHitProjection {
             case INT64 -> cell.setInt64Value(integer(value)).build();
             case FLOAT, DOUBLE -> cell.setDoubleValue(floating(value, field.type())).build();
             case DATE -> {
-                Instant instant = OffsetDateTime.parse((String) value).toInstant();
+                Instant instant = date(field, value);
                 yield cell.setTimestampValue(Timestamps.checkValid(Timestamp.newBuilder()
                         .setSeconds(instant.getEpochSecond()).setNanos(instant.getNano()).build())).build();
             }
             case BINARY -> cell.setBytesValue(ByteString.copyFrom(Base64.getDecoder().decode((String) value))).build();
             default -> throw new IllegalArgumentException("StoredValue cannot represent " + field.type());
+        };
+    }
+
+    private static Instant date(IndexMapping.IndexedField field, Object value) {
+        if (value instanceof String text) {
+            return OffsetDateTime.parse(text).toInstant();
+        }
+        long epoch = integer(value);
+        return switch (field.hint().dateFormatOverride().orElse("epoch_millis")) {
+            case "epoch_millis", "strict_date_optional_time||epoch_millis" -> Instant.ofEpochMilli(epoch);
+            case "epoch_second", "strict_date_optional_time||epoch_second" -> Instant.ofEpochSecond(epoch);
+            default -> throw new IllegalArgumentException("Ambiguous numeric OpenSearch date format");
         };
     }
 
