@@ -60,6 +60,13 @@ services:
       PROTOMOLT_TASK_CONSOLE_TOKEN: ${PROTOMOLT_TASK_CONSOLE_TOKEN:?set PROTOMOLT_TASK_CONSOLE_TOKEN in Portainer}
       PROTOMOLT_TASK_CONSOLE_SESSION_SECONDS: ${PROTOMOLT_TASK_CONSOLE_SESSION_SECONDS:-43200}
       PROTOMOLT_TRANSCRIPT_KEY: ${PROTOMOLT_TRANSCRIPT_KEY:?set PROTOMOLT_TRANSCRIPT_KEY in Portainer}
+      # Outbound gRPC refuses loopback, private, tailnet (100.64.0.0/10) and other
+      # special-use addresses unless a CIDR allows them. The --demo workflow calls
+      # this container's own gRPC port, so loopback is allowed here. To reflect or
+      # invoke a service on the stack network or on the tailnet, set this variable
+      # in Portainer to the full list, for example
+      # 127.0.0.0/8,::1/128,100.64.0.0/10.
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS:-127.0.0.0/8,::1/128}
       # Opt-in type-uniform enum rendering: strict MCP tool-schema validators
       # (Kimi) reject a single enum array mixing names and numbers. The flag
       # renders every enum array single-type; accepted values are unchanged.
@@ -144,15 +151,15 @@ services:
     restart: "no"
 
   repo-postgres:
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
     container_name: protomolt-repo-postgres
     environment:
       POSTGRES_USER: ${PROTOMOLT_REPO_DB_USER:-documents}
       POSTGRES_PASSWORD: ${PROTOMOLT_REPO_DB_PASSWORD:?set PROTOMOLT_REPO_DB_PASSWORD in Portainer}
       POSTGRES_DB: ${PROTOMOLT_REPO_DB_NAME:-documents}
     volumes:
-      # The 18 images moved PGDATA into a version-scoped subdirectory
-      # (/var/lib/postgresql/18/docker) and declare /var/lib/postgresql as the
+      # The PostgreSQL image stores PGDATA in a version-scoped subdirectory
+      # (/var/lib/postgresql/19/docker) and declare /var/lib/postgresql as the
       # volume; 17 used /var/lib/postgresql/data for both. Mounting the 17 path
       # under 18 does not fail loudly: the server initialises a fresh cluster on
       # a path this file does not mount, reports healthy on an empty database,
@@ -223,7 +230,7 @@ services:
     # client matches the server. The role password rides PGPASSWORD, never
     # argv. Covered by test/jobs-init-test.sh, which runs this exact script
     # with a fake psql and is part of scripts/check-deployment-statics.sh.
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
     depends_on:
       repo-postgres:
         condition: service_healthy

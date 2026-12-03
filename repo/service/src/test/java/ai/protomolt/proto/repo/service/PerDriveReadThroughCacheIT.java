@@ -101,7 +101,7 @@ class PerDriveReadThroughCacheIT {
     private static final Status.Code MISSING_PART_CODE = Status.Code.DATA_LOSS;
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer S3_A =

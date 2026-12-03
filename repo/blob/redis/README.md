@@ -128,7 +128,7 @@ be rebuilt; an authoritative store must not be discarded or silently redirected.
 
 ## Server qualification
 
-The default integration target is `valkey/valkey:9.2.0-alpine`, pinned from the
+The default integration target is `valkey/valkey:9.2.1-alpine`, pinned from the
 [official stable 9.2 release page](https://valkey.io/download/9.2/).
 Keep its Lua engine enabled: EVAL and cmsgpack are required. The same tests can
 exercise a Redis server with explicit environment overrides, including the server

@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.*;
 /** The fresh baseline initializes an empty catalog, continues its own, and refuses anything else. */
 @Testcontainers
 class CatalogBaselineIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Test void initializesAnEmptySchemaAndReopensItsOwnCatalog() throws Exception {
         var url = database("fresh");

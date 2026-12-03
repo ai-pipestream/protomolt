@@ -48,7 +48,7 @@ class KafkaChangeSinkIT {
     // The image the connector module's own Kafka suite pins (its baseline).
     @Container
     static final RedpandaContainer KAFKA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     private static String unique(String prefix) {
         return prefix + "-" + Long.toUnsignedString(System.nanoTime(), 36);

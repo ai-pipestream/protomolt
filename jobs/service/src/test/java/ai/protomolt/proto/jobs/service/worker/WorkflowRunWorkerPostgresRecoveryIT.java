@@ -66,7 +66,7 @@ class WorkflowRunWorkerPostgresRecoveryIT {
             """;
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     private static WorkflowRunDatabase database;
     private static JdbcWorkflowRunStore store;

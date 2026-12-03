@@ -27,8 +27,8 @@
  * {@code ai.protomolt.proto.sources} produces descriptors that can be fed
  * back into one.</p>
  *
- * <p>See the Descriptor sources guide ({@code docs/core/descriptor-sources.md}) for the full
- * loader table and usage.</p>
+ * <p>See the Descriptor sources guide in {@code docs/core/descriptor-sources.md} for the
+ * full loader table and usage.</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.descriptors;

@@ -2,6 +2,8 @@ package ai.protomolt.proto.jobs.service.worker;
 
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.actions.CatalogContract;
+import ai.protomolt.proto.actions.Fields;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.profile.ServiceProfileValidation;
 import ai.protomolt.proto.grpc.workflow.v1.ServiceDependency;
@@ -10,6 +12,7 @@ import ai.protomolt.proto.grpc.workflow.v1.TypedEdge;
 import ai.protomolt.proto.jobs.service.PipelineJobCoordinator;
 import ai.protomolt.proto.jobs.service.WorkflowRunsConfig;
 import ai.protomolt.proto.jobs.service.actions.CompleteStepAction;
+import ai.protomolt.proto.jobs.service.actions.SubmitPipelineAction;
 import ai.protomolt.proto.jobs.service.events.WorkflowRunEventFactory;
 import ai.protomolt.proto.jobs.service.store.ClaimLostException;
 import ai.protomolt.proto.jobs.service.store.JdbcWorkflowRunStore;
@@ -36,11 +39,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Message;
 import com.google.protobuf.StringValue;
 import com.google.protobuf.UnknownFieldSet;
 import io.grpc.Context;
@@ -70,6 +76,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -83,7 +90,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * PostgreSQL-backed durability qualification for pipeline external-completion jobs:
  * store/worker reconstruction before and after {@code complete-step}, lost-response
  * duplicate completion, altered-intent refusal, expired lease sweep, worker reassignment,
- * and {@link ClaimLostException} claim fencing with operation-idempotency verification.
+ * {@link ClaimLostException} claim fencing with operation-idempotency verification, and a run
+ * submitted through the typed {@code submit-pipeline} verb carried to completion.
  */
 @Testcontainers
 class PipelineJobPostgresRecoveryIT {
@@ -139,7 +147,7 @@ class PipelineJobPostgresRecoveryIT {
             """;
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     private static WorkflowRunDatabase database;
     private static JdbcWorkflowRunStore store;
@@ -485,6 +493,132 @@ class PipelineJobPostgresRecoveryIT {
                 throw new IllegalStateException(e);
             }
         })).hasStackTraceContaining("chk_workflow_run_one_definition");
+    }
+
+    @Test
+    void aPipelineSubmittedThroughTheVerbIsStoredAsProtobufAndRunsToCompletion()
+            throws Exception {
+        Pipeline pipeline = buildPipeline();
+        ByteString hash = ByteString.copyFrom(new byte[] {0x01, (byte) 0xfe});
+        DynamicMessage input = buildInput("req-verb-1", hash, 9L,
+                Any.pack(StringValue.of("verb-payload")), UnknownFieldSet.getDefaultInstance());
+        UUID jobId = UUID.randomUUID();
+        SubmitPipelineAction verb = new SubmitPipelineAction(store, 4);
+        Message request = submitPipelineRequest(pipeline, input.toByteString(), jobId);
+
+        Message accepted = ActionCatalog.defaults(ActionContext.create()).replace(verb)
+                .execute(verb.name(), request);
+        assertThat(Fields.string(accepted, "error")).isEmpty();
+        assertThat(Fields.flag(accepted, "ok")).isTrue();
+        assertThat(Fields.string(accepted, "jobId")).isEqualTo(jobId.toString());
+        assertThat(Fields.string(accepted, "status")).isEqualTo(WorkflowRunRecord.STATUS_QUEUED);
+
+        database.inTransaction(c -> {
+            try (var ps = c.prepareStatement("""
+                    SELECT workflow_definition IS NULL, input IS NULL, checkpoints IS NULL,
+                           result IS NULL, pipeline_definition_pb
+                      FROM workflow_run WHERE job_id = ?""")) {
+                ps.setObject(1, jobId);
+                try (var rs = ps.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getBoolean(1)).as("workflow_definition is null").isTrue();
+                    assertThat(rs.getBoolean(2)).as("input is null").isTrue();
+                    assertThat(rs.getBoolean(3)).as("checkpoints is null").isTrue();
+                    assertThat(rs.getBoolean(4)).as("result is null").isTrue();
+                    PipelineRunDefinition stored = PipelineRunDefinition.parseFrom(rs.getBytes(5));
+                    assertThat(stored.getPipeline()).isEqualTo(pipeline);
+                    assertThat(stored.getRootFilesList()).containsExactly(file.getName());
+                }
+            } catch (SQLException | com.google.protobuf.InvalidProtocolBufferException e) {
+                throw new IllegalStateException(e);
+            }
+            return null;
+        });
+
+        // An identical resubmission against Postgres returns the stored row untouched.
+        Message again = ActionCatalog.defaults(ActionContext.create()).replace(verb)
+                .execute(verb.name(), request);
+        assertThat(Fields.flag(again, "ok")).isTrue();
+        assertThat(Fields.string(again, "jobId")).isEqualTo(jobId.toString());
+        assertThat(store.pollPendingEvents(50)).extracting(e -> e.eventType)
+                .containsExactly(WorkflowRunEventRecord.TYPE_ACCEPTED);
+
+        WorkflowRunWorker parkingWorker = newWorker(store, "verb-worker-park");
+        try {
+            assertThat(parkingWorker.workOnce()).isTrue();
+        } finally {
+            parkingWorker.close();
+        }
+        assertThat(store.get(jobId).orElseThrow().status)
+                .isEqualTo(WorkflowRunRecord.STATUS_WAITING);
+
+        PipelineJobCoordinator coordinator = new PipelineJobCoordinator(store, 4);
+        ByteString token = ByteString.copyFromUtf8("verb-token");
+        assertThat(coordinator.completeStep(jobId, "signoff",
+                List.of(buildSignoff("verb-reviewer", token))))
+                .isInstanceOf(ParkedCompletion.Completed.class);
+
+        WorkflowRunWorker finishingWorker = newWorker(store, "verb-worker-finish");
+        try {
+            assertThat(finishingWorker.workOnce()).isTrue();
+        } finally {
+            finishingWorker.close();
+        }
+
+        WorkflowRunRecord completed = store.get(jobId).orElseThrow();
+        assertThat(completed.status).isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
+        assertThat(completed.workflowDefinition).isNull();
+        assertThat(completed.result).isNull();
+        assertThat(completed.pipelineResult).isNotNull();
+        assertThat(stageCalls.get()).isEqualTo(1);
+        assertThat(ledgerExecutions.get()).isEqualTo(1);
+
+        List<Checkpoint> checkpoints = coordinator.checkpoints(jobId);
+        assertThat(checkpoints).hasSize(3);
+        DynamicMessage outcome = checkpoints.get(2).messages().getFirst();
+        Descriptor outcomeType = outcome.getDescriptorForType();
+        assertThat(outcome.getField(outcomeType.findFieldByName("committed_key")))
+                .isEqualTo("req-verb-1:verb-reviewer");
+        assertThat(outcome.getField(outcomeType.findFieldByName("payload_hash")))
+                .isEqualTo(hash);
+        assertThat(outcome.getField(outcomeType.findFieldByName("token"))).isEqualTo(token);
+    }
+
+    /**
+     * The typed {@code submit-pipeline} request: the pipeline, its descriptor closure, its
+     * root file and the input bytes, built as protobuf against the service contract.
+     */
+    private static Message submitPipelineRequest(Pipeline pipeline, ByteString input, UUID jobId)
+            throws Exception {
+        Descriptor type = CatalogContract.request("SubmitPipelineRequest");
+        FieldDescriptor pipelineField = type.findFieldByName("pipeline");
+        FieldDescriptor setField = type.findFieldByName("descriptor_set");
+        return DynamicMessage.newBuilder(type)
+                .setField(pipelineField, DynamicMessage.parseFrom(
+                        pipelineField.getMessageType(), pipeline.toByteString()))
+                .setField(setField, DynamicMessage.parseFrom(
+                        setField.getMessageType(), closure(file).toByteString()))
+                .addRepeatedField(type.findFieldByName("root_files"), file.getName())
+                .setField(type.findFieldByName("input"), input)
+                .setField(type.findFieldByName("job_id"), jobId.toString())
+                .build();
+    }
+
+    /** {@code root} and every file it imports, dependencies first. */
+    private static FileDescriptorSet closure(FileDescriptor root) {
+        Map<String, FileDescriptorProto> collected = new LinkedHashMap<>();
+        collect(root, collected);
+        return FileDescriptorSet.newBuilder().addAllFile(collected.values()).build();
+    }
+
+    private static void collect(FileDescriptor descriptor, Map<String, FileDescriptorProto> out) {
+        if (out.containsKey(descriptor.getName())) {
+            return;
+        }
+        for (FileDescriptor dependency : descriptor.getDependencies()) {
+            collect(dependency, out);
+        }
+        out.put(descriptor.getName(), descriptor.toProto());
     }
 
     private static void expireLeaseInPostgres(UUID jobId) {

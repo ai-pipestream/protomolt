@@ -61,7 +61,7 @@ class ParseCoordinatorIT {
             .build();
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =

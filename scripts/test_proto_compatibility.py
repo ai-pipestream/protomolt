@@ -2,6 +2,7 @@
 """Exercise the public compatibility script with real Buf and isolated Git fixtures."""
 
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,26 +37,14 @@ class ProtoCompatibilityTest(unittest.TestCase):
         cls.git("checkout", "--quiet", "--detach", APPROVED)
         for name in ("check-proto-compatibility.sh", "check-approved-proto-migration.py"):
             shutil.copy2(ROOT / "scripts" / name, cls.repo / "scripts" / name)
-        # Use the real current gate configuration, including every FILE rule.
-        # Modules added after the fixture snapshot have no sources there, and
-        # Buf fails on an empty module, so only those module entries are left
-        # out. Rules, ignores and every module the snapshot has are kept.
-        (cls.repo / "buf.yaml").write_text(cls.modules_present_in_snapshot(
-            (ROOT / "buf.yaml").read_text()))
-
-    @classmethod
-    def modules_present_in_snapshot(cls, config):
-        kept = []
-        skipping = False
-        for line in config.splitlines(keepends=True):
-            if line.startswith("  - path: "):
-                path = line[len("  - path: "):].strip()
-                skipping = not (cls.repo / path).is_dir()
-            elif not line.startswith("    "):
-                skipping = False
-            if not skipping:
-                kept.append(line)
-        return "".join(kept)
+        # Build the pinned sources with their own module roots, including modules
+        # moved since APPROVED. Keep the current gate's top-level rules and ignores.
+        fixture_config = cls.repo / "buf.yaml"
+        current = (ROOT / "buf.yaml").read_text()
+        modules = re.compile(r"^modules:\n(?:[ \t#].*\n|\n)+", re.MULTILINE)
+        snapshot_modules, = modules.findall(fixture_config.read_text())
+        current_modules, = modules.findall(current)
+        fixture_config.write_text(current.replace(current_modules, snapshot_modules, 1))
 
     @classmethod
     def git(cls, *args):

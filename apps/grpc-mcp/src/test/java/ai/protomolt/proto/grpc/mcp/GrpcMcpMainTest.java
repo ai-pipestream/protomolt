@@ -31,7 +31,14 @@ class GrpcMcpMainTest {
                 .addService(ProtoReflectionServiceV1.newInstance()).build().start();
         try {
             String target = "127.0.0.1:" + server.getPort();
-            Map<String, String> env = Map.of("PROTOMOLT_GRPC_TARGET", target,
+            String hostname = "localhost:" + server.getPort();
+            var denied = exchange(Map.of("PROTOMOLT_GRPC_TARGET", hostname,
+                    "PROTOMOLT_GRPC_TRANSPORT", "plaintext"), tool("reflect",
+                    mapper.createObjectNode().put("target", hostname).put("tls", false)));
+            assertThat(denied.path("result").path("structuredContent").path("error").asText())
+                    .contains("loopback", "PROTOMOLT_GRPC_ALLOWED_CIDRS");
+            Map<String, String> env = Map.of("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.0/8",
+                    "PROTOMOLT_GRPC_TARGET", target,
                     "PROTOMOLT_GRPC_TRANSPORT", "plaintext");
             var listed = exchange(env, mapper.createObjectNode().put("method", "tools/list"));
             assertThat(listed.path("result").path("tools").findValuesAsText("name"))
@@ -73,6 +80,7 @@ class GrpcMcpMainTest {
         for (var env : List.of(Map.<String, String>of(),
                 Map.of("PROTOMOLT_GRPC_TARGET", "localhost:9090"),
                 Map.of("PROTOMOLT_GRPC_TARGET", "localhost:9090", "PROTOMOLT_GRPC_TRANSPORT", "guess"),
+                Map.of("PROTOMOLT_GRPC_TARGET", "127.0.0.1:9090", "PROTOMOLT_GRPC_TRANSPORT", "tls"),
                 Map.of("PROTOMOLT_GRPC_TARGET", "not a target", "PROTOMOLT_GRPC_TRANSPORT", "tls"))) {
             var output = new ByteArrayOutputStream();
             assertThatThrownBy(() -> GrpcMcpMain.run(env, new ByteArrayInputStream(new byte[0]), output))

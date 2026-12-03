@@ -183,6 +183,7 @@ class PipelineOutboundPolicyTest {
         int otherPort = plainPort == 65535 ? 65534 : plainPort + 1;
         OutboundChannelPolicy denyPortPolicy = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .allowedPorts(Set.of(otherPort))
                 .build();
         try (WorkflowRunWorker worker = new WorkflowRunWorker(
@@ -207,6 +208,7 @@ class PipelineOutboundPolicyTest {
 
         OutboundChannelPolicy tlsRequiredPolicy = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .allowedPorts(Set.of(plainPort, tlsPort))
                 .allowPlaintext(false)
                 .allowTls(true)
@@ -268,6 +270,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 1);
         OutboundChannelPolicy oneSlotPolicy = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .allowedPorts(Set.of(plainPort, secondaryPort))
                 .maxActiveChannels(1)
                 .build();
@@ -297,6 +300,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 1);
         OutboundChannelPolicy oneSlotPolicy = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .allowedPorts(Set.of(plainPort, secondaryPort))
                 .maxActiveChannels(1)
                 .build();
@@ -369,6 +373,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         try (WorkflowRunWorker worker = new WorkflowRunWorker(
                 store, context, null, new WorkflowRunner(allowLoopback),
@@ -390,6 +395,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         Pipeline live = echoPipeline(schema, "echo", "plain");
         Pipeline external = live.toBuilder()
@@ -420,6 +426,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         Pipeline live = echoPipeline(schema, "echo", "plain");
         Pipeline gatedOff = live.toBuilder()
@@ -461,6 +468,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .maxActiveChannels(4)
                 .build();
         // The run's first step is an external step its gate skips; the call comes second.
@@ -504,6 +512,7 @@ class PipelineOutboundPolicyTest {
     void timeSpentOpeningTheChannelCountsAgainstTheStepDeadline() throws Exception {
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         ChannelFactory standard = ChannelFactory.standard(allowLoopback);
         // Opening the channel takes longer than the whole pipeline deadline.
@@ -567,6 +576,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         WorkflowRunWorker worker = new WorkflowRunWorker(
                 store, context, null, new WorkflowRunner(allowLoopback),
@@ -599,6 +609,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         try (WorkflowRunWorker worker = new WorkflowRunWorker(
                 store, context, null, new WorkflowRunner(allowLoopback),
@@ -661,6 +672,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         try (WorkflowRunWorker worker = new WorkflowRunWorker(
                 store, context, null, new WorkflowRunner(allowLoopback),
@@ -742,6 +754,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .maxActiveChannels(4)
                 .build();
 
@@ -815,6 +828,7 @@ class PipelineOutboundPolicyTest {
         WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 4);
         OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
                 .allowedHosts(Set.of("127.0.0.1"))
+                .allowCidr("127.0.0.0/8")
                 .build();
         try (WorkflowRunWorker worker = new WorkflowRunWorker(
                 store, context, null, new WorkflowRunner(allowLoopback),

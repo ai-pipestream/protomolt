@@ -57,7 +57,7 @@ class RoleNodeIT {
     static final String OPERATOR_TOKEN = "role-node-operator-token";
 
     @Container
-    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =
@@ -96,6 +96,7 @@ class RoleNodeIT {
         intakeNode = Composer.emptyBuilder()
                 .module(intakeModule)
                 .environment(Map.of(
+                        "PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32",
                         "PROTOMOLT_REPO_TARGET", "127.0.0.1:" + repoModule.grpcPort()))
                 .remoteOpener(target -> NettyChannelBuilder.forTarget(target).usePlaintext()
                         .intercept(MetadataUtils.newAttachHeadersInterceptor(operator()))

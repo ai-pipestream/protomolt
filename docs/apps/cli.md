@@ -53,6 +53,21 @@ one is a usage error.
 Blank input becomes an empty object. A JSON array, string, or number is
 rejected before dispatch with its detected shape.
 
+## Outbound gRPC
+
+`reflect`, `grpc-invoke` and workflow runs go through the
+[outbound channel policy](../operations/grpc-channel-policy.md), which refuses
+loopback, private and other special-use addresses unless a CIDR allows them.
+There is no built-in allowance; name the ranges in
+`PROTOMOLT_GRPC_ALLOWED_CIDRS`:
+
+```shell
+PROTOMOLT_GRPC_ALLOWED_CIDRS=127.0.0.0/8,::1/128 \
+  protomolt-cli reflect '{"target": "localhost:9090"}'
+```
+
+A malformed list exits 2 before any verb runs.
+
 ## Output and exit codes
 
 Results go to stdout as pretty-printed JSON. Failures go to stderr as

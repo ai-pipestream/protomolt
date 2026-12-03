@@ -1,5 +1,6 @@
 package ai.protomolt.proto.repo.accession.external;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -57,6 +58,18 @@ class ExternalBindingConfigLaneTest {
         FileDescriptor rebuilt = FileDescriptor.buildFrom(
                 older.build(), current.getDependencies().toArray(new FileDescriptor[0]));
         return rebuilt.findMessageTypeByName("ExternalSystemBinding");
+    }
+
+    @Test
+    void theMirrorEnvelopeParsesBackToTheBinding() throws Exception {
+        String envelope = ExternalBindingConfigLane.toConfigEnvelopeJson(binding());
+        com.fasterxml.jackson.databind.JsonNode root =
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(envelope);
+        assertThat(root.path("messageType").asText())
+                .isEqualTo(ExternalSystemBinding.getDescriptor().getFullName());
+        ExternalSystemBinding.Builder parsed = ExternalSystemBinding.newBuilder();
+        com.google.protobuf.util.JsonFormat.parser().merge(root.path("config").toString(), parsed);
+        assertThat(parsed.build()).isEqualTo(binding());
     }
 
     @Test

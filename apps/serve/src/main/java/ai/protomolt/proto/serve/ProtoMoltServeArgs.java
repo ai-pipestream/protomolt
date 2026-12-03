@@ -42,6 +42,9 @@ final class ProtoMoltServeArgs {
                     + "--workflow-preparation-template-provider <id>] "
                     + "[--grpc-allowed-schemes <csv>] [--grpc-allowed-hosts <csv>] "
                     + "[--grpc-allowed-ports <csv>] "
+                    + "[--grpc-allowed-cidrs <csv>] (unset or empty admits no loopback, "
+                    + "private, link-local or other special-use address; local development "
+                    + "passes 127.0.0.0/8,::1/128) "
                     + "[--grpc-allow-plaintext <true|false>] "
                     + "[--grpc-allow-tls <true|false>] "
                     + "[--grpc-max-deadline-ms <n>] "
@@ -95,6 +98,7 @@ final class ProtoMoltServeArgs {
         String allowedSchemes;
         String allowedHosts;
         String allowedPorts;
+        String allowedCidrs;
         boolean allowPlaintext;
         boolean allowTls;
         long maxDeadlineMs;
@@ -150,6 +154,7 @@ final class ProtoMoltServeArgs {
         s.allowedSchemes = System.getenv("PROTOMOLT_GRPC_ALLOWED_SCHEMES");
         s.allowedHosts = System.getenv("PROTOMOLT_GRPC_ALLOWED_HOSTS");
         s.allowedPorts = System.getenv("PROTOMOLT_GRPC_ALLOWED_PORTS");
+        s.allowedCidrs = System.getenv("PROTOMOLT_GRPC_ALLOWED_CIDRS");
         s.allowPlaintext = envBoolean("PROTOMOLT_GRPC_ALLOW_PLAINTEXT", true);
         s.allowTls = envBoolean("PROTOMOLT_GRPC_ALLOW_TLS", true);
         s.maxDeadlineMs = envLong("PROTOMOLT_GRPC_MAX_DEADLINE_MS", 60_000L);
@@ -275,6 +280,7 @@ final class ProtoMoltServeArgs {
             case "--grpc-allowed-schemes" -> s.allowedSchemes = requireValue(args, i + 1);
             case "--grpc-allowed-hosts" -> s.allowedHosts = requireValue(args, i + 1);
             case "--grpc-allowed-ports" -> s.allowedPorts = requireValue(args, i + 1);
+            case "--grpc-allowed-cidrs" -> s.allowedCidrs = requireValue(args, i + 1);
             case "--grpc-allow-plaintext" ->
                     s.allowPlaintext = parseBoolean(
                             requireValue(args, i + 1), "--grpc-allow-plaintext");

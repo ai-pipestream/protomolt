@@ -112,6 +112,7 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.sql.DriverManager;
@@ -150,7 +151,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 class ExternalPublicationIT {
 
     private static final PostgreSQLContainer POSTGRES =
-            new PostgreSQLContainer("postgres:18-alpine");
+            new PostgreSQLContainer("postgres:19-alpine");
     private static final LocalStackContainer S3 =
             new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
                     .withServices("s3");
@@ -428,6 +429,40 @@ class ExternalPublicationIT {
             assertThat(nonInternalEvents).hasSize(1);
             assertThat(nonInternalEvents.getFirst().event().getAddress()).isEqualTo(sourceAddr);
             assertThat(nonInternalEvents.getFirst().event().getRevision()).isEqualTo(1L);
+        }
+    }
+
+    @Test
+    void servingRefreshRefusesAnObservationForASupersededLink(@TempDir Path tempDir) throws Exception {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            h.saveActiveBinding("tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-main", "ns-alpha", ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind");
+            NodeAddress source = sourceAddress("tenant-alpha", "refresh-race");
+            h.saveSourceDocument("save-r1", source, 0L, "First", "alice");
+            h.coordinator.publish(new ExternalPublicationCoordinator.PublishRequest(
+                    "publish-r1", source, 1L, "rust-search", 1L, "ext-doc", null, null));
+            h.saveSourceDocument("save-r2", source, 1L, "Second", "alice");
+            AtomicReference<ExternalLink> replacement = new AtomicReference<>();
+            provider.nextStatusBehavior = query -> {
+                // Commit the replacement while the refresh is waiting for its provider receipt.
+                replacement.set(h.coordinator.publish(new ExternalPublicationCoordinator.PublishRequest(
+                        "publish-r2", source, 2L, "rust-search", 1L, "ext-doc", null, null))
+                        .currentLink().orElseThrow());
+                return new ExternalProviderGateway.ProviderStatusResult.Receipt(
+                        provider.recordedByOperation.get(query.operationId()));
+            };
+
+            assertThatThrownBy(() -> h.coordinator.reconcileOperation(source, "rust-search", "publish-r1", true))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                        assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+                        assertThat(failure.getStatus().getDescription())
+                                .contains("Serving observation not recorded", "publish-r1");
+                    });
+            assertThat(replacement.get().getConfirmedByOperationId()).isEqualTo("publish-r2");
+            assertThat(h.coordinator.getLedgerView(source, "rust-search").orElseThrow().currentLink())
+                    .contains(replacement.get());
         }
     }
 
@@ -1256,6 +1291,150 @@ class ExternalPublicationIT {
     }
 
     @Test
+    void aBindingSaveReplaysItsCommittedEndpointAfterTheServiceProfileMoves(@TempDir Path tempDir) throws Exception {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
+            ExternalSystemBinding original = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            h.profileRepo.save(serviceProfile(
+                    "search-profile-v1", "ingest", "decommissioned-host.internal", 9999,
+                    Transport.TRANSPORT_TLS, "env:PROTOMOLT_TEST_SEARCH_TOKEN_V1"));
+            ExternalSystemBinding recovered = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            assertThat(recovered).isEqualTo(original);
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(original);
+        }
+    }
+
+    @Test
+    void aBindingSaveReplaysItsCommittedRevisionAfterRetirement(@TempDir Path tempDir) throws Exception {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
+            ExternalSystemBinding original = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            ExternalSystemBinding retired = h.bindingStore.retireBinding(
+                    "tenant-alpha", "rust-search", "retired by writer", "retire-original");
+            ExternalSystemBinding recovered = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
+            assertGrpcCode(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "retire-original"),
+                    Status.Code.ALREADY_EXISTS);
+            assertThat(recovered).isEqualTo(original);
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(retired);
+        }
+    }
+
+    @Test
+    void aSaveBindingRetriedUnderTheSameOperationIdReplaysTheFirstRevision(
+            @TempDir Path tempDir) throws Exception {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            ExternalSystemBinding saved = h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-main",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay");
+            assertThat(saved.getBindingRevision()).isEqualTo(1L);
+
+            // The same call again, as after a lost reply: the same operation ID and the
+            // same spec must return revision 1 (and re-write its mirror), not compute a
+            // revision 2 whose different document the repository refuses for that operation.
+            ExternalSystemBinding replayed = h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-main",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay");
+            assertThat(replayed).isEqualTo(saved);
+            assertThat(h.bindingStore.mirrorRevision("tenant-alpha", "rust-search", 1L))
+                    .isEqualTo(saved);
+
+            // The same operation ID carrying a different spec is a different request.
+            assertThatThrownBy(() -> h.saveActiveBinding(
+                    "tenant-alpha",
+                    "rust-search",
+                    "search-profile-v1",
+                    "ingest",
+                    "corpus-other",
+                    "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-replay"))
+                    .isInstanceOf(StatusRuntimeException.class);
+        }
+    }
+
+    @Test
+    void aReplayedOperationIdIsCheckedAgainstWhatThatOperationCommitted(
+            @TempDir Path tempDir) throws Exception {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
+            String mirrorA = ExternalPublicationCoordinates.configRevisionDocumentName(
+                    "tenant-alpha", "rust-search", 1L);
+            String mirrorB = ExternalPublicationCoordinates.configRevisionDocumentName(
+                    "tenant-alpha", "rust-search", 2L);
+            // Hold the registry branch lock so the first save commits its binding but cannot mirror it.
+            Path gitDir = tempDir.resolve("git-config-lane/.git");
+            String head = Files.readString(gitDir.resolve("HEAD")).strip();
+            assertThat(head).startsWith("ref: refs/heads/");
+            Path lock = Files.createFile(gitDir.resolve(head.substring("ref: ".length()) + ".lock"));
+            try {
+                assertGrpcCode(() -> h.saveActiveBinding(
+                        "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                        "corpus-main", "ns-alpha",
+                        ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                        "op-bind-x"), Status.Code.UNAVAILABLE);
+            } finally {
+                Files.delete(lock);
+            }
+            ExternalSystemBinding revA = h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")
+                    .orElseThrow();
+            assertThat(revA.getBindingRevision()).isEqualTo(1L);
+            assertThat(h.gitRegistry.config(mirrorA)).isEmpty();
+
+            ExternalSystemBinding revB = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-other", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-y");
+            assertThat(revB.getBindingRevision()).isEqualTo(2L);
+            String secondEnvelope = h.gitRegistry.config(mirrorB).orElseThrow();
+
+            // B under X: X belongs to A, so this is a different intent for that operation.
+            assertThatThrownBy(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-other", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-x"))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, ex ->
+                            assertThat(ex.getStatus().getCode())
+                                    .isEqualTo(Status.Code.ALREADY_EXISTS));
+
+            assertThat(h.gitRegistry.config(mirrorA)).isEmpty();
+            ExternalSystemBinding replayedA = h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest",
+                    "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
+                    "op-bind-x");
+            assertThat(replayedA).isEqualTo(revA);
+
+            assertThat(h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search")).contains(revB);
+            assertThat(h.gitRegistry.config(mirrorA))
+                    .contains(ExternalBindingConfigLane.toConfigEnvelopeJson(revA));
+            assertThat(h.gitRegistry.config(mirrorB)).contains(secondEnvelope);
+        }
+    }
+
+    @Test
     void aBindingRevisionCannotChangeTheRetentionPolicyItsLedgersWereWrittenUnder(
             @TempDir Path tempDir) throws Exception {
         SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
@@ -1897,6 +2076,10 @@ class ExternalPublicationIT {
             // rotation leaves no config-lane mirror behind.
             ExternalSystemBinding beforeBob =
                     h.bindingStore.getCurrentBinding("tenant-alpha", "rust-search").orElseThrow();
+            assertGrpcCode(() -> h.saveActiveBinding(
+                    "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
+                    ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "op-bind-1"),
+                    Status.Code.PERMISSION_DENIED);
             assertGrpcCode(
                     () -> h.saveActiveBinding(
                             "tenant-alpha",

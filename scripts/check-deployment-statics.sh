@@ -386,7 +386,7 @@ for tool in ["buf", "bun", "docker", "grpcurl", "protoc", "uv"]:
     if tool not in workers:
         print("worker Dockerfile is missing common tool", tool)
         sys.exit(1)
-for version in ["25.0.4-tem", "26.0.2-tem", "25.2.4-graalce"]:
+for version in ["25.0.5.1+2-tem", "26.0.2.1+1-tem", "25.6.5.1-graalce"]:
     if version not in workers:
         print("worker Java target is missing SDKMAN candidate", version)
         sys.exit(1)
