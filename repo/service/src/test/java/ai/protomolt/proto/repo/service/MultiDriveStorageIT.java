@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Public parts saves/reads and administrator purge over real, separately selected providers. */
 @Testcontainers
 class MultiDriveStorageIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final LocalStackContainer S3_A = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
     @Container static final LocalStackContainer S3_B = new LocalStackContainer(

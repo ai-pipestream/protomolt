@@ -70,7 +70,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AccountScopedCallersIT {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     private static final String REPO_INPROCESS = "scoped-it-repo";
     private static final String OPERATOR_TOKEN = "scoped-it-operator-token";

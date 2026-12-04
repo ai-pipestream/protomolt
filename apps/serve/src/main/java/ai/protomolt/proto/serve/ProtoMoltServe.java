@@ -39,7 +39,8 @@ public final class ProtoMoltServe implements AutoCloseable {
      * secret; documentation surfaces (health, OpenAPI, Swagger UI) stay open.
      *
      * @param jobs workflow-runs configuration; null disables the jobs worker
-     * @param outboundPolicy process-wide outbound policy; null selects permissive defaults
+     * @param outboundPolicy process-wide outbound policy; null selects the policy defaults,
+     *        which refuse loopback, private and other special-use addresses
      * @param profileTlsConfig optional host TLS configuration for {@code trust_ref} and
      *        {@code client_certificate_ref} mounts
      */

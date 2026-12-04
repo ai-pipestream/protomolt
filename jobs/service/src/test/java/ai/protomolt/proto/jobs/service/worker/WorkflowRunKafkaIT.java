@@ -62,12 +62,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WorkflowRunKafkaIT {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     // Same baseline image as the serde lane (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     static TestWorkflows workflows;
     static String target;
@@ -129,8 +129,7 @@ class WorkflowRunKafkaIT {
         WorkflowRunsConfig config = new WorkflowRunsConfig("it-worker", 2,
                 Duration.ofSeconds(30), Duration.ofMillis(50), 1, 3, 4,
                 requestTopic, eventsTopic, REDPANDA.getBootstrapServers(), null);
-        worker = new WorkflowRunWorker(store, context, repository, new ai.protomolt.proto.workflow
-                .WorkflowRunner(), config);
+        worker = new WorkflowRunWorker(store, context, repository, workflows.tcpRunner(), config);
         relayProducer = WorkflowRunEventRelay.newProducer(REDPANDA.getBootstrapServers(), null);
         relay = new WorkflowRunEventRelay(store, relayProducer, eventsTopic,
                 Duration.ofMillis(50), 100);

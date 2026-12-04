@@ -60,6 +60,7 @@ import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.OidcCallerResolver;
 import ai.protomolt.proto.authz.jdbc.CallerStoreConfig;
 import ai.protomolt.proto.authz.jdbc.JdbcCallerResolver;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import io.grpc.Metadata;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.MetadataUtils;
@@ -272,7 +273,15 @@ public final class DocumentPlatform implements AutoCloseable {
                         null,
                         WorkflowRunsConfig.DEFAULT_EVENTS_TOPIC,
                         null,
-                        null))
+                        null),
+                        // Workflow step targets are stored data, not operator topology, so
+                        // the worker refuses loopback, private and other special-use
+                        // addresses unless the operator names the ranges. In-process steps
+                        // to co-mounted roles never reach this policy.
+                        OutboundAllowedCidrs.policy(
+                                config.environment().get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                        null)
                 : null;
         this.intake = config.mounts(IntakeModule.ROLE)
                 ? new IntakeModule(new IntakeModule.Config(

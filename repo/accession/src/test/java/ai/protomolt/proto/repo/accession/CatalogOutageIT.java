@@ -20,7 +20,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class CatalogOutageIT {
     @Test void anUnreachableCatalogIsUnavailableForSavesAndOutcomeLookups() {
         AccessionFixture.start();
-        var postgres = new PostgreSQLContainer("postgres:18-alpine");
+        var postgres = new PostgreSQLContainer("postgres:19-alpine");
         postgres.start();
         try (var catalog = new PostgresCatalog(new CatalogConfig(postgres.getJdbcUrl(), postgres.getUsername(),
                 postgres.getPassword(), 2))) {

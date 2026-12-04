@@ -211,6 +211,43 @@ class ProtoMoltServeTest {
     }
 
     @Test
+    void outboundPolicyAdmitsSpecialUseAddressesOnlyThroughTheExplicitCidrFlag() {
+        // An explicit empty value, so an exported PROTOMOLT_GRPC_ALLOWED_CIDRS cannot leak in.
+        ProtoMoltServe.Options empty = ProtoMoltServe.Options.parse(new String[]{
+                "--grpc-allowed-cidrs", ""});
+        assertThat(empty.outboundPolicy().allowedCidrs()).isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                empty.outboundPolicy().validateTarget("127.0.0.1:9090", false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("loopback")
+                .hasMessageContaining("--grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        // Options built in code without a policy get the same rule and the same hint.
+        var codeDefault = new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0).outboundPolicy();
+        assertThat(codeDefault.allowedCidrs()).isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                codeDefault.validateTarget("[::1]:9090", false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("loopback")
+                .hasMessageContaining("--grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS");
+
+        ProtoMoltServe.Options local = ProtoMoltServe.Options.parse(new String[]{
+                "--grpc-allowed-cidrs", "127.0.0.0/8,::1/128"});
+        assertThat(local.outboundPolicy().allowedCidrs())
+                .containsExactly("127.0.0.0/8", "::1/128");
+        assertThat(local.outboundPolicy().validateTarget("127.0.0.1:9090", false).host())
+                .isEqualTo("127.0.0.1");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                local.outboundPolicy().validateTarget("10.1.2.3:9090", false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("private");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                ProtoMoltServe.Options.parse(new String[]{"--grpc-allowed-cidrs", "10.0.0.1/8"}))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10.0.0.1/8");
+    }
+
+    @Test
     void parsesStableMeshIdentityOptions() {
         ProtoMoltServe.Options options = ProtoMoltServe.Options.parse(new String[]{
                 "--mesh-cluster-id", "protomolt",

@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.*;
 
 @Testcontainers
 class ManagedBackendLedgerIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     static LedgerDatabase database;
     static Tx tx;
     static ManagedBackendLedger ledger;

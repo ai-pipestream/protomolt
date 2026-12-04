@@ -58,7 +58,8 @@ try {
 
   // ACP forwards to the same coordinator, so its workspace must contain the MCP registration.
   child = spawn(launcher, ['--remote-target', process.env.GRPC_TARGET ?? '127.0.0.1:9090'],
-    {stdio: ['pipe', 'pipe', 'inherit']});
+    {stdio: ['pipe', 'pipe', 'inherit'], env: {...process.env,
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: process.env.PROTOMOLT_GRPC_ALLOWED_CIDRS ?? '127.0.0.1/32'}});
   const pending = new Map();
   let chunks = '';
   const rejectAll = error => { for (const call of pending.values()) call.reject(error); pending.clear(); };

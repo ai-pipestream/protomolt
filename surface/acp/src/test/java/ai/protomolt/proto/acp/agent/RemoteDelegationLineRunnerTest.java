@@ -277,7 +277,7 @@ class RemoteDelegationLineRunnerTest {
                                 .findServiceByName("DelegationService")));
 
         RemoteCatalogLineRunner runner(String token) {
-            return RemoteCatalogLineRunner.connect("127.0.0.1:" + server.port(), false, token);
+            return RemoteCatalogLineRunner.connect("127.0.0.1:" + server.port(), false, token, "127.0.0.1/32");
         }
 
         @Override public void close() {

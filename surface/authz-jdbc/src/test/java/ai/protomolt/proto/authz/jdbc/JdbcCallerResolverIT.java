@@ -29,7 +29,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class JdbcCallerResolverIT {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     static JdbcCallerResolver resolver;
 
