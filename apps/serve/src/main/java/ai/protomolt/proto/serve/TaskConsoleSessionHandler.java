@@ -33,7 +33,11 @@ final class TaskConsoleSessionHandler implements HttpHandler {
                 case "GET" -> status(exchange);
                 case "POST" -> login(exchange);
                 case "DELETE" -> logout(exchange);
-                default -> exchange.sendResponseHeaders(405, -1);
+                default -> {
+                    // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+                    exchange.getResponseHeaders().set("Allow", "GET, POST, DELETE");
+                    exchange.sendResponseHeaders(405, -1);
+                }
             }
         }
     }

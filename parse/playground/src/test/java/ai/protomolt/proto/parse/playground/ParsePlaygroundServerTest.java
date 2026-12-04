@@ -121,4 +121,22 @@ class ParsePlaygroundServerTest {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("\"error\"");
     }
+
+    @Test
+    @Order(4)
+    void wrongMethodsAre405WithAllow() throws Exception {
+        // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+        HttpResponse<String> page = http.send(
+                HttpRequest.newBuilder(base.resolve("/"))
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(page.statusCode()).isEqualTo(405);
+        assertThat(page.headers().allValues("Allow")).containsExactly("GET");
+
+        HttpResponse<String> parse = http.send(
+                HttpRequest.newBuilder(base.resolve("/parse")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(parse.statusCode()).isEqualTo(405);
+        assertThat(parse.headers().allValues("Allow")).containsExactly("POST");
+    }
 }

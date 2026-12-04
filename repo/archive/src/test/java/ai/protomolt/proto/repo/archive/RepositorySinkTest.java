@@ -54,6 +54,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -269,6 +272,30 @@ class RepositorySinkTest {
             assertThat(incompatible.getStatus())
                     .isEqualTo(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE);
             assertThat(incompatible.getIncompatibilityReason()).contains("Requires Document");
+        }
+    }
+
+    @Test
+    void terminalJobLookupPropagatesOutcomeUnavailabilityWithoutChangingTheReceipt() {
+        ArchiveBindings bindings = (acct, name) -> Optional.of(new ArchiveBinding(
+                acct, name, "ds-archive", "", VersioningPolicy.VERSIONING_POLICY_RETAINED));
+        DocumentArchive archive = new DocumentArchive(dummyChannel, bindings, FIXED_CLOCK);
+        var store = new InMemoryRepositorySinkJobStore();
+        var failed = new RepositorySinkJobStore.StoredJob(RepositorySinkJob.newBuilder()
+                .setAccountId("acct-1").setOperationId("unavailable-outcome")
+                .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED).build(),
+                samplePublishRequest("acct-1"), null);
+        store.insertOrGet(failed);
+        try (RepositorySink sink = new RepositorySink(
+                "reader", archive, new RenditionUploads(archive, dummyChannel),
+                new RenditionReads(archive), RepositorySinkRenderers::none, store,
+                RepositorySinkAuthorizer.PASS_THROUGH, () -> RepositorySink.LeaseConfig.DEFAULT,
+                FIXED_CLOCK)) {
+            assertThatThrownBy(() -> sink.getJob(GetRepositorySinkJobRequest.newBuilder()
+                            .setAccountId("acct-1").setOperationId("unavailable-outcome").build()))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, failure ->
+                            assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE));
+            assertThat(store.find("acct-1", "unavailable-outcome").orElseThrow()).isEqualTo(failed);
         }
     }
 
@@ -552,6 +579,144 @@ class RepositorySinkTest {
                 .build();
     }
 
+    @Test
+    void syncPublishAwaitingAJobWhoseFailureCannotPersistDoesNotHang() throws Exception {
+        // The store refuses terminal FAILED transitions, standing in for an outage that hits
+        // exactly while the runner persists its own failure.
+        RepositorySinkJobStore failingPersistStore = new RepositorySinkJobStore() {
+            private final InMemoryRepositorySinkJobStore delegate =
+                    new InMemoryRepositorySinkJobStore();
+
+            @Override
+            public Optional<StoredJob> find(String accountId, String operationId) {
+                return delegate.find(accountId, operationId);
+            }
+
+            @Override
+            public StoredJob insertOrGet(StoredJob candidate) {
+                return delegate.insertOrGet(candidate);
+            }
+
+            @Override
+            public Optional<LeaseRenewal> renewLease(
+                    String accountId, String operationId, String ownerId, long leaseEpoch,
+                    Instant newExpiresAt) {
+                return delegate.renewLease(accountId, operationId, ownerId, leaseEpoch, newExpiresAt);
+            }
+
+            @Override
+            public PreCommitDecision prepareCommit(StoredJob preCommit, String ownerId, long leaseEpoch) {
+                return delegate.prepareCommit(preCommit, ownerId, leaseEpoch);
+            }
+
+            @Override
+            public boolean transitionOwned(StoredJob updated, String ownerId, long leaseEpoch) {
+                if (updated.job().getState()
+                        == RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED) {
+                    throw Status.UNAVAILABLE.withDescription("job store unavailable")
+                            .asRuntimeException();
+                }
+                return delegate.transitionOwned(updated, ownerId, leaseEpoch);
+            }
+
+            @Override
+            public boolean reconcileTerminalCommit(StoredJob expected, RepositorySinkJob committed) {
+                return delegate.reconcileTerminalCommit(expected, committed);
+            }
+
+            @Override
+            public Optional<StoredJob> requestCancel(
+                    String accountId, String operationId, String reason) {
+                return delegate.requestCancel(accountId, operationId, reason);
+            }
+
+            @Override
+            public Optional<StoredJob> tryClaimExpiredOrUnresolved(
+                    String accountId, String operationId, long expectedLeaseEpoch,
+                    String newOwnerId, Instant now, Instant newExpiresAt) {
+                return delegate.tryClaimExpiredOrUnresolved(
+                        accountId, operationId, expectedLeaseEpoch, newOwnerId, now, newExpiresAt);
+            }
+
+            @Override
+            public Optional<StoredJob> tryClaimRetryableFailure(
+                    String accountId, String operationId, long expectedLeaseEpoch,
+                    RepositorySinkJob requeuedJob, String newOwnerId, Instant newExpiresAt) {
+                return delegate.tryClaimRetryableFailure(
+                        accountId, operationId, expectedLeaseEpoch, requeuedJob, newOwnerId,
+                        newExpiresAt);
+            }
+        };
+        CountDownLatch renderStarted = new CountDownLatch(1);
+        CountDownLatch releaseRender = new CountDownLatch(1);
+        RendererProvider blockingThenFailing = blockingThenFailingMarkdownProvider(
+                "md.blocking-fail.v1", renderStarted, releaseRender);
+        RepositorySinkRenderers renderers = RepositorySinkRenderers.of(
+                List.of(blockingThenFailing), Set.of("md.blocking-fail.v1"));
+        ArchiveBindings bindings = (acct, name) -> Optional.of(new ArchiveBinding(
+                acct, name, "ds-archive", "", VersioningPolicy.VERSIONING_POLICY_RETAINED));
+        DocumentArchive archive = new DocumentArchive(dummyChannel, bindings, FIXED_CLOCK);
+        RepositorySink.LeaseConfig fastLease = new RepositorySink.LeaseConfig(
+                Duration.ofSeconds(5), Duration.ofMillis(20), Duration.ofMillis(500));
+
+        try (RepositorySink sink = new RepositorySink(
+                "owner-A",
+                archive,
+                new RenditionUploads(archive, dummyChannel),
+                new RenditionReads(archive),
+                () -> renderers,
+                failingPersistStore,
+                RepositorySinkAuthorizer.PASS_THROUGH,
+                () -> fastLease,
+                FIXED_CLOCK)) {
+            PublishRepositorySinkRequest asyncReq = PublishRepositorySinkRequest.newBuilder()
+                    .setOperationId("op-hang-1")
+                    .setAsync(true)
+                    .setSource(processingStateSource(
+                            "acct-1", SearchMetadata.newBuilder().setTitle("Live").build()))
+                    .setConversion(ConversionSpec.newBuilder()
+                            .setProviderId("md.blocking-fail.v1")
+                            .setProviderVersion("1.0.0")
+                            .setSourceProfile("search-metadata")
+                            .setMediaType("text/markdown")
+                            .setExtension("md")
+                            .setOptionsType(Empty.getDescriptor().getFullName())
+                            .setOptionsFingerprint(
+                                    DescriptorFingerprints.fingerprintOf(Empty.getDescriptor())))
+                    .setDestination(SinkDestination.newBuilder()
+                            .setAddress(EntryAddress.newBuilder()
+                                    .setAccountId("acct-1")
+                                    .setArchive("reports")
+                                    .setEntryId("entry-hang-1"))
+                            .setRendition(RenditionDescriptor.newBuilder()
+                                    .setName("summary_md")
+                                    .setMediaType("text/markdown")))
+                    .build();
+            sink.publish(asyncReq);
+            assertThat(renderStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // A synchronous duplicate publish awaits the in-flight job. Releasing the render
+            // makes execution fail; persisting that failure also fails. The waiter must be
+            // answered (with the store failure), never left blocked on the tracker future.
+            var waiter = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> syncPublish = waiter.submit(() -> {
+                    sink.publish(asyncReq.toBuilder().setAsync(false).build());
+                    return null;
+                });
+                releaseRender.countDown();
+                assertThatThrownBy(() -> syncPublish.get(10, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class)
+                        .cause()
+                        .isInstanceOf(StatusRuntimeException.class)
+                        .hasMessageContaining("job store unavailable");
+            } finally {
+                releaseRender.countDown();
+                waiter.shutdownNow();
+            }
+        }
+    }
+
     private static RendererProvider markdownSearchMetadataProvider(String providerId) {
         RendererCapability capability = RendererCapability.newBuilder()
                 .setProviderId(providerId)
@@ -635,6 +800,57 @@ class RepositorySinkTest {
                     Message input, Message options, OutputStream output, Cancellation cancellation)
                     throws java.io.IOException {
                 output.write("doc".getBytes(StandardCharsets.UTF_8));
+            }
+        };
+    }
+
+    private static RendererProvider blockingThenFailingMarkdownProvider(
+            String providerId, CountDownLatch started, CountDownLatch release) {
+        RendererCapability capability = RendererCapability.newBuilder()
+                .setProviderId(providerId)
+                .setProviderVersion("1.0.0")
+                .setSourceProfile("search-metadata")
+                .setMediaType("text/markdown")
+                .setExtension("md")
+                .setOptionsType(Empty.getDescriptor().getFullName())
+                .setOptionsFingerprint(DescriptorFingerprints.fingerprintOf(Empty.getDescriptor()))
+                .setLossDescription("Omits non-textual search metadata fields")
+                .setMaxInputBytes(1024 * 1024)
+                .setMaxOutputBytes(1024 * 1024)
+                .build();
+        return new RendererProvider() {
+            @Override
+            public RendererCapability capability() {
+                return capability;
+            }
+
+            @Override
+            public Descriptor optionsDescriptor() {
+                return Empty.getDescriptor();
+            }
+
+            @Override
+            public void check(Message input, Message options) throws RenderFailure {
+                if (!SearchMetadata.getDescriptor().getFullName()
+                        .equals(input.getDescriptorForType().getFullName())) {
+                    throw new RenderFailure(
+                            RenderFailure.Kind.UNSUPPORTED, "Requires SearchMetadata");
+                }
+            }
+
+            @Override
+            public void render(
+                    Message input, Message options, OutputStream output, Cancellation cancellation) {
+                started.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Render latch timed out");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted", interrupted);
+                }
+                throw new IllegalStateException("render blew up");
             }
         };
     }

@@ -619,6 +619,8 @@ class ProfileMutualTlsTest {
                         clientCertificateFile, clientKeyFile)));
         OutboundChannelPolicy singleSlotPolicy = OutboundChannelPolicy.builder()
                 .maxActiveChannels(1)
+                .allowCidr("127.0.0.0/8")
+                .allowCidr("::1/128")
                 .build();
         FileSystemServiceProfileRepository repository =
                 new FileSystemServiceProfileRepository(directory.resolve("pooled-profiles"));

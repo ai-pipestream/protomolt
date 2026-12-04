@@ -61,7 +61,7 @@ import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
  */
 @Testcontainers
 class UploadHttpServerV2DelegationIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final LocalStackContainer S3 = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
 
@@ -181,6 +181,25 @@ class UploadHttpServerV2DelegationIT {
         assertThat(receipt.getSizeBytes()).isEqualTo(body.length);
         assertThat(receipt.getRootChecksum()).isNotBlank();
         assertThat(receipt.getOperationId()).isNotBlank();
+    }
+
+    @Test void aDisallowedMethodOnTheDocumentRouteIs405WithAllow() throws Exception {
+        URI target = URI.create("http://127.0.0.1:" + server.port() + UploadHttpServer.UPLOAD_PATH);
+        for (String method : new String[] {"GET", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}) {
+            var response = client.send(HttpRequest.newBuilder(target)
+                    .header("api_token", TOKEN)
+                    .method(method, HttpRequest.BodyPublishers.noBody())
+                    .build(), HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).as(method).isEqualTo(405);
+            // RFC 9110 section 15.5.6: a 405 names the methods the route does support.
+            assertThat(response.headers().allValues("Allow")).as(method).containsExactly("POST");
+        }
+        // The credential check runs first, so a probe without one learns no method list.
+        var unauthenticated = client.send(HttpRequest.newBuilder(target).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(unauthenticated.statusCode()).isEqualTo(401);
+        assertThat(unauthenticated.headers().firstValue("Allow")).isEmpty();
     }
 
     @Test void bothRoutesDemandTheOneOperatorCredential() throws Exception {

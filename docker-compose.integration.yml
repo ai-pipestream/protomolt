@@ -14,7 +14,7 @@ name: protomolt-it
 services:
   apicurio:
     # Keep in sync with the apicurio version in gradle/libs.versions.toml.
-    image: apicurio/apicurio-registry:3.3.4
+    image: apicurio/apicurio-registry:3.3.6
     ports:
       - "18780:8080"
     environment:
@@ -29,7 +29,7 @@ services:
   # Kafka-API compatible, starts in seconds, and needs no ZooKeeper/KRaft tuning,
   # which keeps this stack practical in CI.
   kafka:
-    image: docker.redpanda.com/redpandadata/redpanda:v24.3.18
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.1
     command:
       - redpanda
       - start
@@ -184,7 +184,7 @@ services:
 
   opensearch:
     # Keep in sync with opensearch-image in gradle/libs.versions.toml.
-    image: opensearchproject/opensearch:3.9.0
+    image: opensearchproject/opensearch:3.10.1
     ports:
       - "19200:9200"
     environment:

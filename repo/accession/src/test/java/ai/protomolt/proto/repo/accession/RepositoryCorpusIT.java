@@ -41,7 +41,7 @@ import org.testcontainers.utility.DockerImageName;
  * large blob. An integration suite: it runs in {@code integrationTest}, not {@code test}.
  */
 class RepositoryCorpusIT {
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     static final LocalStackContainer S3 = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
             .withServices("s3");
 

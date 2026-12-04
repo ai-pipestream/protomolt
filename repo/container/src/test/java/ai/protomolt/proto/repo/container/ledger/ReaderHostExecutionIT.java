@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.*;
 
 @Testcontainers
 class ReaderHostExecutionIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Test void bindingAndTombstonesArePermanentAndFenceDoesNotAttestQuiescence() {
         try (var c = context(POSTGRES)) {

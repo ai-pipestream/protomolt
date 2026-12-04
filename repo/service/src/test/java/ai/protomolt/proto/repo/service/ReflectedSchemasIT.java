@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-import ai.protomolt.proto.grpc.invoke.ChannelFactory;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.AccessRule;
@@ -50,6 +50,7 @@ import io.grpc.protobuf.services.ProtoReflectionServiceV1;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -71,7 +72,7 @@ import org.testcontainers.utility.DockerImageName;
 @Testcontainers
 class ReflectedSchemasIT {
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =
@@ -83,6 +84,20 @@ class ReflectedSchemasIT {
     private static final String SHAPE_URL = "type.googleapis.com/grpc.health.v1.HealthCheckResponse";
     private static final HealthCheckResponse SHAPE = HealthCheckResponse.newBuilder()
             .setStatus(HealthCheckResponse.ServingStatus.SERVING).build();
+
+    @Test
+    void configuredSourcesRefusePrivateAddressesOutsideTheAllowanceAndInvalidCidrs() {
+        String target = "127.0.0.1:9090";
+        String setting = OutboundAllowedCidrs.ENVIRONMENT_VARIABLE;
+        assertThatThrownBy(() -> ReflectedSchemas.fromEnvironment(Map.of(ReflectedSchemas.ENV_TARGETS, target)))
+                .hasMessageContaining("loopback").hasMessageContaining(setting);
+        assertThatThrownBy(() -> ReflectedSchemas.fromEnvironment(Map.of(
+                ReflectedSchemas.ENV_TARGETS, target, setting, "10.2.3.0/24")))
+                .hasMessageContaining("loopback").hasMessageContaining(setting);
+        assertThatThrownBy(() -> ReflectedSchemas.fromEnvironment(Map.of(
+                ReflectedSchemas.ENV_TARGETS, target, setting, "invalid")))
+                .hasMessageStartingWith(setting + ":").hasCauseInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test
     void aTypeAConfiguredServerDefinesIsAdmittedTypedAndReadBackByteForByte() throws Exception {
@@ -264,7 +279,10 @@ class ReflectedSchemasIT {
     }
 
     private static ReflectedSchemas sources(int port) {
-        return ReflectedSchemas.open(List.of("localhost:" + port), false, 5_000, ChannelFactory.standard());
+        return ReflectedSchemas.fromEnvironment(Map.of(
+                ReflectedSchemas.ENV_TARGETS, "localhost:" + port,
+                ReflectedSchemas.ENV_TLS, "false",
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE, "127.0.0.1/32,::1/128")).orElseThrow();
     }
 
     private static int freePort() throws IOException {

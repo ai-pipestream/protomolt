@@ -84,6 +84,7 @@ public final class SwaggerUiHandler implements HttpHandler {
     @Override
     public void handle(HttpExchange exchange) throws IOException {
         if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Allow", "GET");
             write(exchange, 405, "text/plain", "Method not allowed".getBytes(StandardCharsets.UTF_8));
             return;
         }

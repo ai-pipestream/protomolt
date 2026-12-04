@@ -5,6 +5,8 @@ import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.ReflectionClient;
 import ai.protomolt.proto.grpc.invoke.ReflectionException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.repo.admission.BuiltinDocumentSchema;
 import ai.protomolt.proto.repo.admission.DocumentCandidateAdmission;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
@@ -116,7 +118,10 @@ public final class ReflectedSchemas implements AutoCloseable {
         }
         boolean tls = flag(environment.get(ENV_TLS));
         long timeoutMs = timeout(environment.get(ENV_TIMEOUT_MS));
-        return Optional.of(open(targets, tls, timeoutMs, ChannelFactory.standard()));
+        OutboundChannelPolicy operatorTopology = OutboundAllowedCidrs.policy(
+                environment.get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
+        return Optional.of(open(targets, tls, timeoutMs, ChannelFactory.standard(operatorTopology)));
     }
 
     /**
