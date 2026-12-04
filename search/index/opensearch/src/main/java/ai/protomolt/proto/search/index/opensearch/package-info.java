@@ -25,8 +25,7 @@
  * candidate set with kNN, score the candidates with a rerank provider, and answer the
  * reordered top-k.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/search/indexing.md">Search
- * indexing guide</a> for the hint surface and for how declared sensitivity classes are applied to
- * the search layer.
+ * <p>See the Search indexing guide ({@code docs/search/indexing.md}) for the hint surface and for
+ * how declared sensitivity classes are applied to the search layer.
  */
 package ai.protomolt.proto.search.index.opensearch;

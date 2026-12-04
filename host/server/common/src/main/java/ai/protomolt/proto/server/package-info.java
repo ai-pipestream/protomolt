@@ -17,8 +17,7 @@
  * {@code servers/vertx}, {@code servers/quarkus}, {@code servers/spring}, and
  * {@code servers/micronaut}, each depending on this package rather than on one another.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide for the request contract these hosts share.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}) for the request
+ * contract these hosts share.
  */
 package ai.protomolt.proto.server;

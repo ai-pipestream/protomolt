@@ -19,8 +19,7 @@
  * <p>Descriptors produced here are consumed through
  * {@link ai.protomolt.proto.descriptors.DescriptorRegistry} like any other.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/acquire/gathering.md">Gathering
- * proto sources guide</a>.</p>
+ * <p>See the Gathering proto sources guide ({@code docs/acquire/gathering.md}).</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.sources;
