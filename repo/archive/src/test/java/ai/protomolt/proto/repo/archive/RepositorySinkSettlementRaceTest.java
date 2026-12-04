@@ -1,6 +1,7 @@
 package ai.protomolt.proto.repo.archive;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.repo.archive.v1.EntryAddress;
@@ -32,25 +33,23 @@ import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeResponse;
 import ai.protomolt.proto.repo.v2.RecordedOutcome;
+import ai.protomolt.proto.repo.v2.RejectionReason;
 import ai.protomolt.proto.repo.v2.RevisionValidation;
+import ai.protomolt.proto.repo.v2.SaveRejection;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -77,6 +76,7 @@ class RepositorySinkSettlementRaceTest {
     private final AtomicBoolean readObservedBoundCaller = new AtomicBoolean();
     private final AtomicInteger getDocumentRevisionCalls = new AtomicInteger();
 
+    private RecordedOutcome recordedOutcome;
     private Server docServer;
     private ManagedChannel docChannel;
     private SearchMetadata payload;
@@ -88,6 +88,10 @@ class RepositorySinkSettlementRaceTest {
         payload = SearchMetadata.newBuilder().setTitle("Committed Report").build();
         closureBytes = DescriptorFingerprints.closure(SearchMetadata.getDescriptor()).toByteString();
         committedProvenance = sampleProvenance(payload.toByteString(), closureBytes);
+        recordedOutcome = RecordedOutcome.newBuilder().setAccession(Accession.newBuilder()
+                .setAddress(ArchiveCoordinates.address(entryAddress()))
+                .setRevision(1L).setCommittedAt(Timestamp.newBuilder().setSeconds(NOW.getEpochSecond()))
+                .setValidation(RevisionValidation.newBuilder().setCandidateSha256("c".repeat(64)))).build();
         String serverName = InProcessServerBuilder.generateName();
         docServer = InProcessServerBuilder.forName(serverName)
                 .directExecutor().addService(stubDocumentService()).build().start();
@@ -106,7 +110,7 @@ class RepositorySinkSettlementRaceTest {
         RepositorySinkJobStore.StoredJob initialFailed = seedRetryableFailure(delegate);
         Instant peerExpiry = NOW.plusSeconds(30);
         RepositorySinkJobStore racingStore =
-                peerWinsRetryClaimOnTerminalReconcile(delegate, peerExpiry, null);
+                peerWinsRetryClaimOnTerminalReconcile(delegate, peerExpiry);
 
         try (RepositorySinkLeaseCoordinator leases = new RepositorySinkLeaseCoordinator(
                 "owner-A", racingStore, () -> RepositorySink.LeaseConfig.DEFAULT, FIXED_CLOCK)) {
@@ -126,41 +130,85 @@ class RepositorySinkSettlementRaceTest {
     }
 
     @Test
-    void syncPublishAwaitsWinningPeerCleanlyWhenTerminalReconcileLosesRace() throws Exception {
+    void syncPublishAwaitsWinningPeerCleanlyWhenTerminalReconcileLosesRace() {
         InMemoryRepositorySinkJobStore delegate = new InMemoryRepositorySinkJobStore();
         seedRetryableFailure(delegate);
-        CountDownLatch peerClaimed = new CountDownLatch(1);
-        RepositorySinkJobStore racingStore =
-                peerWinsRetryClaimOnTerminalReconcile(delegate, NOW.plusSeconds(30), peerClaimed);
+        RepositorySinkJobStore racingStore = peerWinsRetryClaimOnTerminalReconcile(delegate, NOW.plusSeconds(30));
+        RepositorySinkJobStore store = new ForwardingJobStore(racingStore) {
+            @Override
+            public Optional<StoredJob> find(String accountId, String operationId) {
+                Optional<StoredJob> snapshot = super.find(accountId, operationId);
+                if (snapshot.isPresent() && snapshot.get().job().getState()
+                        == RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_QUEUED) {
+                    // A receives B's active lease. Its next lookup will observe B's completion.
+                    StoredJob peer = snapshot.get();
+                    RepositorySinkJob succeeded = peer.job().toBuilder()
+                            .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED)
+                            .setBytesRendered(payload.getSerializedSize()).setBytesCommitted(payload.getSerializedSize())
+                            .setDestinationVersion(1L).setEntryUuid(RepositorySinkRequests.entryUuid(entryAddress()))
+                            .setRootChecksum("c".repeat(64)).setReplayed(true)
+                            .setProvenance(committedProvenance).clearFailure().build();
+                    assertThat(delegate.transitionOwned(
+                            peer.withTransition(succeeded, committedProvenance, NOW), "owner-B", 2L)).isTrue();
+                }
+                return snapshot;
+            }
+
+            @Override
+            public boolean transitionOwned(StoredJob updated, String ownerId, long leaseEpoch) {
+                throw new AssertionError("Publishing instance tried to execute the peer's job");
+            }
+        };
         DocumentArchive archive = noneVersioningArchive();
-        RepositorySink.LeaseConfig fastLease = new RepositorySink.LeaseConfig(
-                Duration.ofSeconds(5), Duration.ofMillis(25), Duration.ofMillis(500));
-        var peerExecutor = Executors.newSingleThreadExecutor();
-        try (RepositorySink sinkA = new RepositorySink(
+        try (RepositorySink sink = new RepositorySink(
                 "owner-A", archive, new RenditionUploads(archive, docChannel),
                 new RenditionReads(archive), RepositorySinkRenderers::none,
-                racingStore, scopingAuthorizer(), () -> fastLease, FIXED_CLOCK)) {
-            Future<?> peerCompletion = peerExecutor.submit(() -> {
-                assertThat(peerClaimed.await(5, TimeUnit.SECONDS)).isTrue();
-                Thread.sleep(30L);
-                var claimedByB = delegate.find(ACCOUNT_ID, OP_ID).orElseThrow();
-                RepositorySinkJob succeeded = claimedByB.job().toBuilder()
-                        .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED)
-                        .setBytesRendered(payload.getSerializedSize()).setBytesCommitted(payload.getSerializedSize())
-                        .setDestinationVersion(1L).setEntryUuid(RepositorySinkRequests.entryUuid(entryAddress()))
-                        .setRootChecksum("c".repeat(64)).setReplayed(true)
-                        .setProvenance(committedProvenance).clearFailure().build();
-                assertThat(delegate.transitionOwned(
-                        claimedByB.withTransition(succeeded, committedProvenance, NOW), "owner-B", 2L)).isTrue();
-                return null;
-            });
-            PublishRepositorySinkResponse response = sinkA.publish(publishRequest(false));
-            peerCompletion.get(5, TimeUnit.SECONDS);
+                store, authorizer(scopingCaller()), () -> RepositorySink.LeaseConfig.DEFAULT, FIXED_CLOCK)) {
+            PublishRepositorySinkResponse response = sink.publish(publishRequest(false));
             assertThat(response.getJob().getState()).isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED);
             assertThat(response.getJob().getDestinationVersion()).isEqualTo(1L);
             assertThat(response.getJob().getReplayed()).isTrue();
-        } finally {
-            peerExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void syncPublishReturnsTheRecordedRejectionWhenJobReadsFailAfterSettlement() {
+        recordedOutcome = RecordedOutcome.newBuilder().setRejection(SaveRejection.newBuilder()
+                .setReason(RejectionReason.REJECTION_REASON_VALIDATION_FAILED)
+                .setMessage("Invalid rendition")).build();
+        var caller = new RepositorySinkAuthorizer.CapturedCaller() {
+            @Override
+            public <T> T callForCommit(EntryAddress destination, String datasourceId,
+                    WriteAttribution writtenBy, Supplier<T> action) {
+                throw Status.UNAVAILABLE.withDescription("Upload reply lost").asRuntimeException();
+            }
+        };
+        InMemoryRepositorySinkJobStore delegate = new InMemoryRepositorySinkJobStore();
+        RepositorySinkJobStore store = new ForwardingJobStore(delegate) {
+            @Override
+            public Optional<StoredJob> find(String accountId, String operationId) {
+                Optional<StoredJob> row = super.find(accountId, operationId);
+                if (row.isPresent() && row.get().job().getState()
+                        == RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED) {
+                    throw Status.UNAVAILABLE.withDescription("Job lookup unavailable").asRuntimeException();
+                }
+                return row;
+            }
+        };
+        DocumentArchive archive = noneVersioningArchive();
+        try (RepositorySink sink = new RepositorySink(
+                "owner-A", archive, new RenditionUploads(archive, docChannel),
+                new RenditionReads(archive), RepositorySinkRenderers::none,
+                store, authorizer(caller), () -> RepositorySink.LeaseConfig.DEFAULT, FIXED_CLOCK)) {
+            assertThatExceptionOfType(StatusRuntimeException.class)
+                    .isThrownBy(() -> sink.publish(publishRequest(false)))
+                    .satisfies(failure -> {
+                        assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+                        assertThat(failure.getStatus().getDescription()).isEqualTo("Invalid rendition");
+                    });
+            RepositorySinkFailure failure = delegate.find(ACCOUNT_ID, OP_ID).orElseThrow().job().getFailure();
+            assertThat(failure.getReasonCode()).isEqualTo("SAVE_REJECTED_REJECTION_REASON_VALIDATION_FAILED");
+            assertThat(failure.getRetryable()).isFalse();
         }
     }
 
@@ -225,13 +273,8 @@ class RepositorySinkSettlementRaceTest {
             public void getOperationOutcome(
                     GetOperationOutcomeRequest req,
                     StreamObserver<GetOperationOutcomeResponse> observer) {
-                Accession accession = Accession.newBuilder()
-                        .setAddress(ArchiveCoordinates.address(entryAddress()))
-                        .setRevision(1L).setCommittedAt(commitTs)
-                        .setValidation(RevisionValidation.newBuilder().setCandidateSha256("c".repeat(64)))
-                        .build();
                 observer.onNext(GetOperationOutcomeResponse.newBuilder()
-                        .setCommitted(RecordedOutcome.newBuilder().setAccession(accession)).build());
+                        .setCommitted(recordedOutcome).build());
                 observer.onCompleted();
             }
 
@@ -271,11 +314,9 @@ class RepositorySinkSettlementRaceTest {
                 acct, name, "ds-archive", "", VersioningPolicy.VERSIONING_POLICY_NONE)), FIXED_CLOCK);
     }
 
-    private RepositorySinkAuthorizer scopingAuthorizer() {
+    private static RepositorySinkAuthorizer authorizer(RepositorySinkAuthorizer.CapturedCaller caller) {
         return new RepositorySinkAuthorizer() {
-            @Override public void checkAccountAccess(String accountId) {}
-            @Override public void checkWriteAccess(EntryAddress d, String ds, WriteAttribution w) {}
-            @Override public CapturedCaller captureCaller() { return scopingCaller(); }
+            @Override public CapturedCaller captureCaller() { return caller; }
         };
     }
 
@@ -314,7 +355,7 @@ class RepositorySinkSettlementRaceTest {
     }
 
     private static RepositorySinkJobStore peerWinsRetryClaimOnTerminalReconcile(
-            InMemoryRepositorySinkJobStore delegate, Instant peerExpiry, CountDownLatch claimed) {
+            InMemoryRepositorySinkJobStore delegate, Instant peerExpiry) {
         return new ForwardingJobStore(delegate) {
             @Override
             public boolean reconcileTerminalCommit(StoredJob expected, RepositorySinkJob committed) {
@@ -324,7 +365,6 @@ class RepositorySinkSettlementRaceTest {
                 assertThat(delegate.tryClaimRetryableFailure(expected.job().getAccountId(),
                         expected.job().getOperationId(), expected.lease().leaseEpoch(),
                         requeued, "owner-B", peerExpiry)).isPresent();
-                if (claimed != null) claimed.countDown();
                 return delegate.reconcileTerminalCommit(expected, committed);
             }
         };

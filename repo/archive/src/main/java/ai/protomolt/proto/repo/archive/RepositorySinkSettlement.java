@@ -158,7 +158,7 @@ final class RepositorySinkSettlement {
             if (outcome.hasCommitted() && !outcome.getCommitted().hasRejection()) {
                 return caller.callForRead(
                         jobKey.accountId(),
-                        () -> settleStoredFromRecordedOutcome(stored, outcome.getCommitted()));
+                        () -> settleRecordedCommit(stored, outcome.getCommitted()));
             }
             return stored;
         }
@@ -258,12 +258,7 @@ final class RepositorySinkSettlement {
                         failed, claimed.pendingProvenance(), clock.instant()));
     }
 
-    RepositorySinkJob settleFromRecordedOutcome(
-            RepositorySinkJobStore.StoredJob stored, RecordedOutcome recorded) {
-        return settleStoredFromRecordedOutcome(stored, recorded).job();
-    }
-
-    RepositorySinkJobStore.StoredJob settleStoredFromRecordedOutcome(
+    private RepositorySinkJob settleFromRecordedOutcome(
             RepositorySinkJobStore.StoredJob stored, RecordedOutcome recorded) {
         if (recorded.hasRejection()) {
             SaveRejection rejection = recorded.getRejection();
@@ -273,17 +268,18 @@ final class RepositorySinkSettlement {
                     sanitizeMessage(rejection.getMessage(), "Repository save was rejected"),
                     false,
                     false);
-            RepositorySinkJob failed = persistFailure(
+            return persistFailure(
                     stored,
                     RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED,
                     rejected,
                     stored.job().getBytesRendered(),
                     stored.pendingProvenance());
-            return leases.find(stored.job().getAccountId(), stored.job().getOperationId())
-                    .orElseGet(() -> stored.withTransition(
-                            failed, stored.pendingProvenance(), clock.instant()));
         }
+        return settleRecordedCommit(stored, recorded).job();
+    }
 
+    private RepositorySinkJobStore.StoredJob settleRecordedCommit(
+            RepositorySinkJobStore.StoredJob stored, RecordedOutcome recorded) {
         Accession accession =
                 recorded.hasAccession() ? recorded.getAccession() : recorded.getUnchanged();
         long committedVersion = accession.getRevision();
