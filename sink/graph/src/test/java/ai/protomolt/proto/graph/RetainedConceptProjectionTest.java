@@ -161,6 +161,50 @@ class RetainedConceptProjectionTest {
         }
     }
 
+    @Test void denialOfParsedFramePrecedesAllRetainedReads() throws Exception {
+        var f = fixture();
+        var denied = new SecurityException("PARSED denied");
+        var reads = new AtomicInteger();
+        var retained = reader(hash -> {
+            reads.incrementAndGet();
+            return Optional.ofNullable(f.artifacts.get(hash));
+        });
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (source, snapshot, evidence, selected) -> {
+                if (snapshot instanceof PartData part && part.getSelector().equals(PARSED)) throw denied;
+            });
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), f.manifest, f.validation, f.parts, retained))
+                    .isSameAs(denied);
+            assertThat(reads).hasValue(0);
+        }
+    }
+
+    @Test void readerRefusesUnknownNestedBindingBeforeArtifactLookup() throws Exception {
+        var f = fixture();
+        var validation = f.validation.toBuilder();
+        validation.getPartSchemasBuilder(0).getFragmentSchemaBuilder().setUnknownFields(
+                com.google.protobuf.UnknownFieldSet.newBuilder().mergeVarintField(900, 1).build());
+        var retained = reader(hash -> { throw new AssertionError("unexpected artifact read"); });
+        assertThatThrownBy(() -> retained.read(ADDRESS.getDocId(), f.parts.getFirst(), f.manifest.getParts(0),
+                validation.build(), Instant.EPOCH)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown fields");
+    }
+
+    @Test void oversizedEvidenceStopsBeforePartAuthorizationAndRetainedReads() throws Exception {
+        var f = fixture();
+        var small = new DocumentSchemaAdmission.Limits(LIMITS.maxFragments(), LIMITS.maxFragmentBytes(),
+                LIMITS.maxRoots(), 1, LIMITS.maxBindings(), LIMITS.maxRetainedBytes(), LIMITS.maxDecodedBytes());
+        var retained = new DocumentRetainedConcepts(hash -> { throw new AssertionError("unexpected artifact read"); },
+                small, bytes -> () -> {}, () -> {});
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (source, snapshot, evidence, selected) -> {
+                if (snapshot instanceof PartData) throw new AssertionError("over-budget evidence reached frame processing");
+            });
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), f.manifest, f.validation, f.parts, retained))
+                    .isInstanceOf(DocumentCandidateAdmission.BudgetExhausted.class);
+        }
+    }
+
     @Test void equalTypedAndOpaqueBytesRemainDistinctByPartAndLocator() throws Exception {
         var fixture = fixture();
         var typed = fixture.validation.getResolvedOccurrencesList().stream()
@@ -175,13 +219,25 @@ class RetainedConceptProjectionTest {
                         .addSteps(RepositorySchemaOccurrenceStep.newBuilder().setFieldNumber(Document.STRUCTURED_DATA_FIELD_NUMBER)))
                         .setTypeUrl(typed.getSchema().getTypeUrl()).setSha256(typed.getPayloadSha256()).setLength(typed.getPayloadLength()))
                 .build();
-        assertThat(fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), fixture.manifest.getParts(0),
+        var core = fixture.manifest.getParts(0);
+        var opaqueCore = core.toBuilder().setOpaque(true).build();
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), core,
+                validation, Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
+                .hasMessageContaining("opaque flag");
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), opaqueCore,
+                fixture.validation, Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
+                .hasMessageContaining("opaque flag");
+        var noOpaque = fixture.validation.toBuilder().setStatus(ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED).build();
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), core,
+                noOpaque, Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
+                .hasMessageContaining("status");
+        assertThat(fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), opaqueCore,
                 validation, Instant.EPOCH)).isEmpty();
         assertThat(fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getLast(), fixture.manifest.getParts(1),
                 validation, Instant.EPOCH)).hasSize(2);
         var changed = validation.toBuilder().setOpaqueOccurrences(0, validation.getOpaqueOccurrences(0).toBuilder()
                 .setSha256("c".repeat(64))).build();
-        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), fixture.manifest.getParts(0),
+        assertThatThrownBy(() -> fixture.reader().read(ADDRESS.getDocId(), fixture.parts.getFirst(), opaqueCore,
                 changed, Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class).hasMessageContaining("Opaque occurrences differ");
     }
 

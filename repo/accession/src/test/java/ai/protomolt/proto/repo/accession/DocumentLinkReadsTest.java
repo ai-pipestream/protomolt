@@ -45,6 +45,7 @@ import ai.protomolt.proto.repo.v2.LinksProto;
 import ai.protomolt.proto.repo.v2.ListLinksRequest;
 import ai.protomolt.proto.repo.v2.OccurrenceLocator;
 import ai.protomolt.proto.repo.v2.OpaqueOccurrence;
+import ai.protomolt.proto.repo.v2.GetDocumentRequest;
 import ai.protomolt.proto.repo.v2.PartManifestEntry;
 import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartState;
@@ -308,6 +309,25 @@ class DocumentLinkReadsTest {
         assertThatThrownBy(() -> harness.reads.decodeRetained(stored, DocumentSaves.CORE_SELECTOR, coreBytes))
                 .isInstanceOfSatisfying(AccessionException.class,
                         e -> assertThat(e.code()).isEqualTo(Status.Code.DATA_LOSS));
+    }
+
+    @Test
+    void interruptedRetainedDocumentReadReportsCancellation() {
+        var harness = new Harness();
+        var source = address("interrupted");
+        harness.storeAdmitted(source, 1L, document("interrupted", citation(c -> {})), List.of());
+        var request = GetDocumentRequest.newBuilder().setAddress(source).build();
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> harness.reads.getDocument(READER, request))
+                    .isInstanceOfSatisfying(AccessionException.class, failure -> {
+                        assertThat(failure.code()).isEqualTo(Status.Code.CANCELLED);
+                        assertThat(failure.getCause()).isInstanceOf(java.util.concurrent.CancellationException.class);
+                    });
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

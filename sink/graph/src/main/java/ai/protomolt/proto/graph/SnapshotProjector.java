@@ -247,7 +247,10 @@ public final class SnapshotProjector {
     public Result replaceConcepts(SourceRevision source, DocumentManifest manifest,
             RevisionValidation validation, List<PartData> parts, DocumentRetainedConcepts reader) {
         authorize(source, manifest, null, null);
-        authorize(source, validation, null, null);
+        Objects.requireNonNull(validation, "retained validation record");
+        authorization.requireAuthorized(source, validation, null, null);
+        Objects.requireNonNull(reader, "retained concept reader").requireEvidenceWithinLimit(validation);
+        valid(validation);
         if (manifest.getTombstone() || !manifest.getAddress().equals(source.getAddress())
                 || manifest.getRevision() != source.getRevision())
             throw new IllegalArgumentException("Concept snapshot must name the same live exact revision");
@@ -256,10 +259,14 @@ public final class SnapshotProjector {
             throw new IllegalArgumentException(
                     "Concept snapshot requires content validation status, got " + validation.getStatus());
         Objects.requireNonNull(parts, "concept fragments");
-        Objects.requireNonNull(reader, "retained concept reader");
         var entries = collectConceptEntries(manifest);
-        validateConceptRecords(entries, validation);
+        var bindings = conceptBindings(entries, validation);
         var supplied = matchConceptParts(entries, parts);
+        for (var selector : entries.keySet()) {
+            var evidence = new Evidence(bindings.get(selector), validation.getResolvedOccurrencesList().stream()
+                    .filter(o -> o.getOccurrence().getPart().equals(selector)).toList());
+            authorize(source, supplied.get(selector), evidence, null);
+        }
         try (ModelScope model = new ModelScope(base(source, "concepts"))) {
             var root = model.value.createResource(sourceIri(source));
             var stableManifest = manifest.toBuilder().clearParts();
@@ -268,7 +275,7 @@ public final class SnapshotProjector {
             binary(root, "validationProto", validation);
             var context = new ConceptProjection(model.value, root, source, manifest, validation);
             for (var entry : entries.values()) {
-                projectConceptPart(context, entry, supplied.get(entry.getSelector()), reader);
+                projectConceptPart(context, entry, supplied.get(entry.getSelector()), bindings.get(entry.getSelector()), reader);
             }
             return replace(source, model.value, false);
         }
@@ -294,18 +301,18 @@ public final class SnapshotProjector {
         return entries;
     }
 
-    private static void validateConceptRecords(
+    private static Map<PartSelector, PartSchemaBinding> conceptBindings(
             Map<PartSelector, PartManifestEntry> entries, RevisionValidation validation) {
-        var boundParts = new HashSet<PartSelector>();
+        var bindings = new LinkedHashMap<PartSelector, PartSchemaBinding>();
         for (var binding : validation.getPartSchemasList()) {
             var part = binding.getPart();
             if (!conceptPart(part)) continue;
             if (!entries.containsKey(part))
                 throw new IllegalArgumentException("Validation retains schema binding for non-present " + part.getPart());
-            if (!boundParts.add(part))
+            if (bindings.putIfAbsent(part, binding) != null)
                 throw new IllegalArgumentException("Part needs one retained binding");
         }
-        if (!boundParts.equals(entries.keySet()))
+        if (!bindings.keySet().equals(entries.keySet()))
             throw new IllegalArgumentException("Part needs one retained binding");
         for (var occurrence : validation.getResolvedOccurrencesList()) {
             var part = occurrence.getOccurrence().getPart();
@@ -317,6 +324,7 @@ public final class SnapshotProjector {
             if (conceptPart(part) && !entries.containsKey(part))
                 throw new IllegalArgumentException("Validation retains opaque occurrence for non-present " + part.getPart());
         }
+        return bindings;
     }
 
     private static Map<PartSelector, PartData> matchConceptParts(
@@ -335,14 +343,8 @@ public final class SnapshotProjector {
             ConceptProjection context,
             PartManifestEntry entry,
             PartData part,
+            PartSchemaBinding binding,
             DocumentRetainedConcepts reader) {
-        var binding = context.validation().getPartSchemasList().stream()
-                .filter(candidate -> candidate.getPart().equals(entry.getSelector()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Part needs one retained binding"));
-        var evidence = new Evidence(binding, context.validation().getResolvedOccurrencesList().stream()
-                .filter(o -> o.getOccurrence().getPart().equals(entry.getSelector())).toList());
-        authorize(context.source(), part, evidence, null);
         var committedAt = context.manifest().getCommittedAt();
         var tags = reader.read(
                 context.source().getAddress().getDocId(),

@@ -442,6 +442,8 @@ public final class DocumentReads {
             return new Retained(decoded.links(), decoded.concepts());
         } catch (DocumentSchemaAdmission.DataLoss failure) {
             throw lost("Stored part does not decode with its retained schema: " + failure.getMessage(), failure);
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw new AccessionException(Status.Code.CANCELLED, "Retained document read cancelled", null, cancelled);
         } catch (DocumentCandidateAdmission.BudgetExhausted budget) {
             throw new AccessionException(Status.Code.RESOURCE_EXHAUSTED, "Retained schema budget exhausted: "
                     + budget.getMessage(), null, budget);

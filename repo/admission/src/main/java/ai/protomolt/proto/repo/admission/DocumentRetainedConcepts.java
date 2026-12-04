@@ -6,7 +6,6 @@ import ai.protomolt.proto.repo.v2.PartManifestEntry;
 import ai.protomolt.proto.repo.v2.PartState;
 import ai.protomolt.proto.repo.v2.RevisionValidation;
 import ai.protomolt.proto.repo.v2.ValidationStatus;
-import com.google.protobuf.Message;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -104,9 +103,10 @@ public final class DocumentRetainedConcepts {
         Objects.requireNonNull(entry, "retained manifest entry");
         Objects.requireNonNull(validation, "retained validation record");
         Objects.requireNonNull(evaluatedAt, "evaluation timestamp");
-        requireKnownFields(data);
-        requireKnownFields(entry);
-        requireKnownFields(validation);
+        requireEvidenceWithinLimit(validation);
+        DocumentSchemaAssetBinding.rejectUnknownFields(data, this::active, "Unknown fields in retained frame");
+        DocumentSchemaAssetBinding.rejectUnknownFields(entry, this::active, "Unknown fields in retained entry");
+        DocumentSchemaAssetBinding.rejectUnknownFields(validation, this::active, "Unknown fields in retained validation");
 
         var selector = data.getSelector();
         if (data.getOffset() != 0 || !data.getLast() || !selector.hasPart()
@@ -117,19 +117,19 @@ public final class DocumentRetainedConcepts {
         if (data.getData().size() > limits.maxFragmentBytes()) {
             throw new DocumentCandidateAdmission.BudgetExhausted("Retained fragment exceeds byte limit", null);
         }
-        if (validation.getSerializedSize() > limits.maxEvidenceBytes()) {
-            throw new DocumentCandidateAdmission.BudgetExhausted(
-                    "Retained validation exceeds evidence byte limit", null);
-        }
         if (validation.getStatus() != ValidationStatus.VALIDATION_STATUS_TYPED_VALID
                 && validation.getStatus() != ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED) {
             throw new DocumentSchemaAdmission.DataLoss(
                     "Retained validation status is not content-admitted: " + validation.getStatus());
         }
-        if (validation.getStatus() == ValidationStatus.VALIDATION_STATUS_TYPED_VALID
-                && !validation.getOpaqueOccurrencesList().isEmpty()) {
-            throw new DocumentSchemaAdmission.DataLoss(
-                    "Typed-valid revision cannot retain opaque occurrences");
+        boolean hasOpaque = validation.getOpaqueOccurrencesCount() != 0;
+        if ((validation.getStatus() == ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED) != hasOpaque) {
+            throw new DocumentSchemaAdmission.DataLoss("Validation status disagrees with retained opaque occurrences");
+        }
+        boolean partHasOpaque = validation.getOpaqueOccurrencesList().stream()
+                .anyMatch(o -> o.getOccurrence().getPart().equals(selector));
+        if (entry.getOpaque() != partHasOpaque) {
+            throw new DocumentSchemaAdmission.DataLoss("Manifest opaque flag disagrees with retained occurrences");
         }
         if (!entry.getSelector().equals(selector)
                 || entry.getState() != PartState.PART_STATE_PRESENT
@@ -139,10 +139,16 @@ public final class DocumentRetainedConcepts {
         }
     }
 
-    private static void requireKnownFields(Message message) {
-        if (!message.getUnknownFields().asMap().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "Unknown fields in " + message.getDescriptorForType().getFullName());
+    /**
+     * Checks the evidence budget before snapshot validation and RDF serialization.
+     *
+     * @param validation exact-revision evidence supplied to the projection
+     * @throws DocumentCandidateAdmission.BudgetExhausted when the record exceeds the host's limit
+     */
+    public void requireEvidenceWithinLimit(RevisionValidation validation) {
+        if (validation.getSerializedSize() > limits.maxEvidenceBytes()) {
+            throw new DocumentCandidateAdmission.BudgetExhausted(
+                    "Retained validation exceeds evidence byte limit", null);
         }
     }
 }

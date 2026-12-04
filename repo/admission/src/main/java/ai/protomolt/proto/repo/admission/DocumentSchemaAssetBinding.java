@@ -54,7 +54,7 @@ final class DocumentSchemaAssetBinding {
         if (metadata.getSerializedSize() > MAX_METADATA_BYTES) {
             throw new IllegalArgumentException("schema asset metadata exceeds byte limit");
         }
-        rejectUnknownFields(metadata, control);
+        rejectUnknownFields(metadata, control, "unsupported schema asset metadata fields");
         if (!VALIDATOR.validate(metadata).valid()) {
             throw new IllegalArgumentException("invalid schema asset metadata");
         }
@@ -67,14 +67,14 @@ final class DocumentSchemaAssetBinding {
         return new DocumentSchemaAssetBinding(metadata, schema);
     }
 
-    private static void rejectUnknownFields(Message root, Runnable control) {
+    static void rejectUnknownFields(Message root, Runnable control, String errorMessage) {
         var pending = new ArrayDeque<Message>();
         pending.add(root);
         while (!pending.isEmpty()) {
             control.run();
             var value = pending.removeFirst();
             if (!value.getUnknownFields().asMap().isEmpty()) {
-                throw new IllegalArgumentException("unsupported schema asset metadata fields");
+                throw new IllegalArgumentException(errorMessage);
             }
             for (var entry : value.getAllFields().entrySet()) {
                 if (entry.getKey().getJavaType() != com.google.protobuf.Descriptors.FieldDescriptor.JavaType.MESSAGE) continue;
