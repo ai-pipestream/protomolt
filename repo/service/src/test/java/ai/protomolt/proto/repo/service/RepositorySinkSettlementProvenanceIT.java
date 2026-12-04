@@ -134,7 +134,14 @@ class RepositorySinkSettlementProvenanceIT {
                 .setBytesCommitted(0).setDestinationVersion(0).build();
         RepositorySinkJob retryJob = stored.job().toBuilder()
                 .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_RUNNING)
-                .setBytesRendered(pendingRetry.getBytesRendered()).build();
+                .setBytesRendered(pendingRetry.getBytesRendered())
+                .clearBytesCommitted()
+                .clearDestinationVersion()
+                .clearEntryUuid()
+                .clearRootChecksum()
+                .clearReplayed()
+                .clearProvenance()
+                .build();
         try (var conn = services.ledgerDataSource().getConnection();
                 var ps = conn.prepareStatement("""
                         UPDATE sink_jobs
@@ -151,12 +158,18 @@ class RepositorySinkSettlementProvenanceIT {
         }
         var crashed = directStore.find(accountId, opId).orElseThrow();
         assertThat(crashed.job().getState()).isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_RUNNING);
+        assertThat(crashed.job().hasProvenance()).isFalse();
+        assertThat(crashed.job().getBytesCommitted()).isZero();
+        assertThat(crashed.job().getDestinationVersion()).isZero();
         assertThat(crashed.pendingProvenance().getOutputSha256()).isEqualTo("f".repeat(64));
 
         RepositorySinkJob settled = as(READER_TOKEN, RepositorySinkServiceGrpc.newBlockingStub(repoChannel))
                 .getRepositorySinkJob(GetRepositorySinkJobRequest.newBuilder()
                         .setAccountId(accountId).setOperationId(opId).build()).getJob();
         assertMatchesCommitted(settled, committedProv);
+        assertThat(settled.getEntryUuid()).isEqualTo(first.getJob().getEntryUuid());
+        assertThat(settled.getRootChecksum()).isEqualTo(first.getJob().getRootChecksum());
+        assertThat(settled.getReplayed()).isTrue();
     }
 
     @Test
@@ -214,6 +227,7 @@ class RepositorySinkSettlementProvenanceIT {
     private static void assertMatchesCommitted(RepositorySinkJob settled, RenditionProvenance committedProv) {
         assertThat(settled.getState()).isEqualTo(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED);
         assertThat(settled.getDestinationVersion()).isEqualTo(1L);
+        assertThat(settled.hasProvenance()).isTrue();
         assertThat(settled.getProvenance().getDestinationVersion()).isEqualTo(1L);
         assertThat(settled.getBytesRendered()).isEqualTo(committedProv.getBytesRendered());
         assertThat(settled.getProvenance().getBytesRendered()).isEqualTo(committedProv.getBytesRendered());
