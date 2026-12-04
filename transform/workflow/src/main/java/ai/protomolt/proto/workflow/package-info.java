@@ -19,7 +19,7 @@
  * {@code ai.protomolt.proto.shapes}; the calls themselves are made through
  * {@code ai.protomolt.proto.grpc.invoke}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/workflow-manager.md">workflow
- * manager design note</a> for the model behind these types.</p>
+ * <p>See the workflow manager design note ({@code docs/transform/workflow-manager.md}) for the
+ * model behind these types.</p>
  */
 package ai.protomolt.proto.workflow;

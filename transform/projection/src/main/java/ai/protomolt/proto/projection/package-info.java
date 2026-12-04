@@ -22,8 +22,7 @@
  * {@link ai.protomolt.proto.cel.CelEvaluator}; this package adds the descriptor-option layer
  * that makes a mapping part of the schema rather than external configuration.</p>
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/projection.md">Projections
- * guide</a> for the option syntax and resolution semantics.</p>
+ * <p>See the Projections guide ({@code docs/transform/projection.md}) for the option syntax and
+ * resolution semantics.</p>
  */
 package ai.protomolt.proto.projection;

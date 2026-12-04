@@ -19,7 +19,7 @@
  * {@code ai.protomolt.proto.mapper} and {@code ai.protomolt.proto.cel}; this package adds
  * the named-source scope on top of them.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/join-shapes.md">join
- * shapes design note</a> for the rule syntax and the derived-shape kinds.</p>
+ * <p>See the join shapes design note ({@code docs/transform/join-shapes.md}) for the rule syntax
+ * and the derived-shape kinds.</p>
  */
 package ai.protomolt.proto.shapes;

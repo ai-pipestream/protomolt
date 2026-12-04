@@ -13,7 +13,6 @@ import ai.protomolt.proto.repo.external.v1.ExternalLink;
 import ai.protomolt.proto.repo.external.v1.ExternalPartDigest;
 import ai.protomolt.proto.repo.external.v1.ExternalPendingPhase;
 import ai.protomolt.proto.repo.external.v1.ExternalProcessingIdentity;
-import ai.protomolt.proto.repo.external.v1.ExternalProjectionLifecycle;
 import ai.protomolt.proto.repo.external.v1.ExternalProviderEvidence;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationAction;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationAttempt;
@@ -24,14 +23,10 @@ import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;
 import ai.protomolt.proto.repo.external.v1.ExternalPurgePreparation;
 import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
-import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
-import ai.protomolt.proto.repo.v2.DocumentSummary;
 import ai.protomolt.proto.repo.v2.IntakeOrigin;
-import ai.protomolt.proto.repo.v2.ListDocumentsRequest;
-import ai.protomolt.proto.repo.v2.ListDocumentsResponse;
 import ai.protomolt.proto.repo.v2.SaveOwner;
 import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
@@ -39,7 +34,6 @@ import io.grpc.Channel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -946,6 +940,41 @@ public final class ExternalPublicationCoordinator {
     }
 
     /**
+     * One bounded page of caller-readable active {@link ExternalLink} projections.
+     *
+     * @param links active external links on this page
+     * @param nextPageToken continuation token for the next page, or empty on the last page
+     */
+    public record ActiveLinksPage(List<ExternalLink> links, String nextPageToken) {
+
+        /** Copies and validates page fields. */
+        public ActiveLinksPage {
+            links = List.copyOf(Objects.requireNonNull(links, "links"));
+            nextPageToken = Objects.requireNonNull(nextPageToken, "nextPageToken");
+        }
+    }
+
+    /**
+     * Lists one bounded page of active {@link ExternalLink} projections in {@code accountId}
+     * for {@code bindingId} whose source documents the current caller may read.
+     *
+     * @param accountId owning account ID
+     * @param bindingId external-system binding ID
+     * @param pageSize maximum links to return ({@code 0} selects default {@code 50}, max {@code 200})
+     * @param pageToken continuation token from the previous page, or empty for the first page
+     * @return the bounded {@link ActiveLinksPage}
+     */
+    public ActiveLinksPage listActiveExternalLinks(
+            String accountId, String bindingId, int pageSize, String pageToken) {
+        ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
+        ExternalPublicationCoordinates.requireBindingId(bindingId);
+        String graphId = ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId;
+        ExternalPageTokens.Page<ExternalLink> page = ExternalPageTokens.scanPage(
+                documents, accountId, graphId, bindingId, pageSize, pageToken, sources::loadVisibleActiveLink);
+        return new ActiveLinksPage(page.items(), page.nextPageToken());
+    }
+
+    /**
      * Lists all active {@link ExternalLink} projections in {@code accountId} for {@code bindingId}
      * whose source documents the current caller is authorized to read.
      *
@@ -957,34 +986,8 @@ public final class ExternalPublicationCoordinator {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
         ExternalPublicationCoordinates.requireBindingId(bindingId);
         String graphId = ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId;
-        List<ExternalLink> visibleLinks = new ArrayList<>();
-        String pageToken = "";
-        do {
-            ListDocumentsResponse page = documents.listDocuments(
-                    ListDocumentsRequest.newBuilder()
-                            .setAccountId(accountId)
-                            .setGraphId(graphId)
-                            .setGraphAddressId(bindingId)
-                            .setPageSize(100)
-                            .setPageToken(pageToken)
-                            .build());
-            for (DocumentSummary summary : page.getDocumentsList()) {
-                Optional<ExternalLedgerStore.LoadedLedger> loaded = ledgers.loadOptionalLedger(summary.getAddress(), null);
-                if (loaded.isEmpty() || !loaded.get().ledger().hasCurrentLink()) {
-                    continue;
-                }
-                ExternalLink link = loaded.get().ledger().getCurrentLink();
-                if (link.getProjectionLifecycle()
-                        != ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_ACTIVE) {
-                    continue;
-                }
-                if (sources.canCallerReadSource(link.getSourceAddress())) {
-                    visibleLinks.add(link);
-                }
-            }
-            pageToken = page.getNextPageToken();
-        } while (!pageToken.isEmpty());
-        return List.copyOf(visibleLinks);
+        return ExternalPageTokens.scanAll(
+                documents, accountId, graphId, bindingId, sources::loadVisibleActiveLink);
     }
 
 }

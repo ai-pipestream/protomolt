@@ -281,7 +281,6 @@ public final class GrpcSourceTask extends SourceTask {
             dropStream();
             return List.of();
         }
-        Status terminal = stream.terminalStatus();
         List<SourceRecord> records = new ArrayList<>(messages.size());
         String batchToken = lastToken;
         try {
@@ -296,7 +295,11 @@ public final class GrpcSourceTask extends SourceTask {
             dropStream();
             throw e;
         }
-        if (terminal != null && terminal.isOk()) {
+        // Resubscribe only once the stream has ended and been drained. A take that filled its
+        // batch can leave messages buffered behind a completed stream; dropping the stream
+        // then would discard records that already arrived. A failed stream stays until the
+        // next take throws its status into the reconnect handling above.
+        if (stream.isClosed() && stream.terminalStatus().isOk()) {
             LOG.debug("stream completed; resubscribing");
             dropStream();
         }

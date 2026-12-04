@@ -14,8 +14,6 @@
  * server starts. The {@code servers/netty} and {@code servers/vertx} modules serve the same routes
  * on their own stacks.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}).
  */
 package ai.protomolt.proto.server.jdk;

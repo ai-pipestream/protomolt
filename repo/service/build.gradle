@@ -64,6 +64,8 @@ dependencies {
     api project(':protomolt-descriptors')
     // Server reflection as a schema source for admission (ReflectedSchemas).
     implementation project(':protomolt-grpc-invoke')
+    // Inbound schema rule enforcement on ExternalPublicationService.
+    implementation project(':protomolt-grpc-validation')
 
     runtimeOnly libs.slf4j.simple
 
@@ -81,6 +83,8 @@ dependencies {
     testImplementation project(':protomolt-workflow')
     testImplementation project(':protomolt-jobs-service')
     testImplementation project(':protomolt-sources')
+    testImplementation project(':protomolt-schema-registry-git-service')
+    testImplementation project(':protomolt-schema-registry-composer')
     testImplementation libs.hikari
     testImplementation libs.parquet.hadoop
     testCompileOnly libs.hadoop.client.api

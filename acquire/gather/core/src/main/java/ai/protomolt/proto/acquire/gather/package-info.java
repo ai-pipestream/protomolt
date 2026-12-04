@@ -21,7 +21,7 @@
  * repositories and {@code ai.protomolt.proto.acquire.gather.maven} for artifacts resolved by
  * coordinate.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/acquire/gathering.md">gathering
- * guide</a> for how source sets reach the registry.</p>
+ * <p>See the gathering guide ({@code docs/acquire/gathering.md}) for how source sets reach the
+ * registry.</p>
  */
 package ai.protomolt.proto.acquire.gather;

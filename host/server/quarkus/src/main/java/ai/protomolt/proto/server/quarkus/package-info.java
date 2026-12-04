@@ -13,8 +13,6 @@
  * Quarkus 3.x runs on Vert.x 4; the {@code servers/vertx} module targets Vert.x 5 and is the
  * preferred host once Quarkus moves to it.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}).
  */
 package ai.protomolt.proto.server.quarkus;

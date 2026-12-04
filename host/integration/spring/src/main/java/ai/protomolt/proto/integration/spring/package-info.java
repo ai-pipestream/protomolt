@@ -21,8 +21,6 @@
  * <p>This package provides beans, not HTTP endpoints — the Spring MVC host lives in
  * {@code servers/spring}.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/framework-integrations.md">Framework
- * integrations</a> guide.
+ * <p>See the Framework integrations guide ({@code docs/surface/framework-integrations.md}).
  */
 package ai.protomolt.proto.integration.spring;

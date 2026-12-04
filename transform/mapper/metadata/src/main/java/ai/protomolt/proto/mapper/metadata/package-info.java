@@ -12,8 +12,7 @@
  * covers metadata read from message contents at runtime, as distinct from descriptive metadata
  * declared on schemas as descriptor options under {@code ai.protomolt.proto.meta}.</p>
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/metadata.md">Schema metadata
- * guide</a> for how the two kinds relate.</p>
+ * <p>See the Schema metadata guide ({@code docs/schema/metadata.md}) for how the two kinds
+ * relate.</p>
  */
 package ai.protomolt.proto.mapper.metadata;
