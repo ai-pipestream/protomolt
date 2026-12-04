@@ -79,7 +79,7 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_EXTERNAL_DRIVE` | unset = external publication off | non-blank repository drive name for external binding and ledger documents; all five `PROTOMOLT_EXTERNAL_*` variables are required once any is set (composed `RepoServiceModule` only; `RepoServiceMain` refuses them) |
 | `PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external binding saves act as |
 | `PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external publication ledger saves act as |
-| `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals granted WRITE on external binding documents |
+| `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
 | `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode; currently `unsigned` |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
