@@ -2,11 +2,9 @@ package ai.protomolt.proto.repo.service;
 
 import static ai.protomolt.proto.repo.service.DriveNamespaces.DOCUMENTS_SUBPATH;
 import static ai.protomolt.proto.repo.service.DriveNamespaces.TEMPORARY_PREFIX;
-import static ai.protomolt.proto.repo.service.DriveNamespaces.PhysicalNamespace;
 import static ai.protomolt.proto.repo.service.DriveNamespaces.formatNamespace;
 import static ai.protomolt.proto.repo.service.DriveNamespaces.physicalNamespace;
 import static ai.protomolt.proto.repo.service.DriveNamespaces.temporaryKeyPrefix;
-import static ai.protomolt.proto.repo.service.DriveNamespaces.temporaryNamespace;
 
 import ai.protomolt.proto.repo.blob.cache.CachingBlobStore;
 import ai.protomolt.proto.repo.blob.spi.BlobCapability;
@@ -18,6 +16,8 @@ import ai.protomolt.proto.repo.blob.spi.OpenedBlobStore;
 import ai.protomolt.proto.repo.catalog.CatalogEntries;
 import ai.protomolt.proto.repo.codec.RepositoryNamespaces;
 import ai.protomolt.proto.repo.container.ledger.DriveRecord;
+import ai.protomolt.proto.repo.service.DriveNamespaces.NamespaceSpec;
+import ai.protomolt.proto.repo.service.DriveNamespaces.PhysicalNamespace;
 import ai.protomolt.proto.repo.service.DriveStoreIdentities.BackingIdentity;
 import ai.protomolt.proto.repo.service.DriveStoreIdentities.CacheIdentity;
 import ai.protomolt.proto.repo.service.DriveStoreIdentities.StoreIdentity;
@@ -104,8 +104,16 @@ final class DriveBackingPool implements AutoCloseable {
             return ttlSeconds > 0;
         }
 
+        NamespaceSpec namespaceSpec() {
+            return namespaceSpec(provider);
+        }
+
+        NamespaceSpec namespaceSpec(String requestedProvider) {
+            return new NamespaceSpec(requestedProvider, region, pathStyle, ttlSeconds, writePolicy, keyPrefix);
+        }
+
         String namespace(String bucket, String prefix) {
-            return formatNamespace(provider, region, pathStyle, ttlSeconds, writePolicy, keyPrefix, bucket, prefix);
+            return formatNamespace(namespaceSpec(), bucket, prefix);
         }
     }
 
@@ -117,16 +125,11 @@ final class DriveBackingPool implements AutoCloseable {
             CacheIdentity identity) {}
 
     private record OpenSpec(
-            String provider,
+            NamespaceSpec namespace,
             Map<String, String> rawOptions,
             CacheOpenSpec cache,
             BackingIdentity identity,
-            String endpoint,
-            String keyPrefix,
-            String writePolicy,
-            String region,
-            boolean pathStyle,
-            int ttlSeconds) {}
+            String endpoint) {}
 
     private final RepoServiceConfig config;
     private final BlobStores providers;
@@ -252,14 +255,7 @@ final class DriveBackingPool implements AutoCloseable {
                 new SelectedDriveBackend(config).accept(drive);
                 String requestedProvider = blank(drive.provider) ? defaults.provider() : drive.provider;
                 PhysicalNamespace ns = physicalNamespace(
-                        drive,
-                        requestedProvider,
-                        defaults.endpoint(),
-                        defaults.keyPrefix(),
-                        defaults.writePolicy(),
-                        defaults.region(),
-                        defaults.pathStyle(),
-                        defaults.ttlSeconds());
+                        drive, defaults.endpoint(), defaults.namespaceSpec(requestedProvider));
                 checkNamespaceCompatible(ns, defaults.identity());
                 Backing resolved = requestedProvider.equals(defaults.provider())
                         ? defaults
@@ -297,17 +293,9 @@ final class DriveBackingPool implements AutoCloseable {
                             .setMaxObjectBytes(config.redisMaxObjectBytes())).build();
         }
         OpenSpec spec = buildOpenSpec(drive, stored);
-        PhysicalNamespace ns = physicalNamespace(
-                drive,
-                spec.provider(),
-                spec.endpoint(),
-                spec.keyPrefix(),
-                spec.writePolicy(),
-                spec.region(),
-                spec.pathStyle(),
-                spec.ttlSeconds());
+        PhysicalNamespace ns = physicalNamespace(drive, spec.endpoint(), spec.namespace());
         checkNamespaceCompatible(ns, spec.identity());
-        BackingKey backingKey = new BackingKey(spec.provider(), spec.identity());
+        BackingKey backingKey = new BackingKey(spec.namespace().provider(), spec.identity());
         Backing resolved = backings.get(backingKey);
         if (resolved == null) {
             Backing opened = open(spec);
@@ -390,17 +378,14 @@ final class DriveBackingPool implements AutoCloseable {
         BackingIdentity backingIdentity = new BackingIdentity(
                 authIdentity,
                 cacheSpec == null ? null : cacheSpec.identity());
-        return new OpenSpec(
+        var namespace = new NamespaceSpec(
                 provider,
-                rawOptions,
-                cacheSpec,
-                backingIdentity,
-                resolvedEndpoint,
-                rawOptions.getOrDefault(OPT_KEY_PREFIX, ""),
-                rawOptions.getOrDefault(OPT_WRITE_POLICY, WRITE_POLICY_REPLACE),
                 region,
                 pathStyle,
-                ttlSeconds);
+                ttlSeconds,
+                rawOptions.getOrDefault(OPT_WRITE_POLICY, WRITE_POLICY_REPLACE),
+                rawOptions.getOrDefault(OPT_KEY_PREFIX, ""));
+        return new OpenSpec(namespace, rawOptions, cacheSpec, backingIdentity, resolvedEndpoint);
     }
 
     private CacheOpenSpec resolveCacheSpec(DriveCacheConfig cache) {
@@ -458,9 +443,10 @@ final class DriveBackingPool implements AutoCloseable {
     }
 
     private Backing open(OpenSpec spec) {
+        NamespaceSpec ns = spec.namespace();
         SingleFlightStoreHandles.HandleLease authLease = authoritativeHandles.acquire(
                 spec.identity().authoritative(),
-                () -> openAuthoritativeHandle(spec.provider(), spec.rawOptions(), spec.ttlSeconds()));
+                () -> openAuthoritativeHandle(ns.provider(), spec.rawOptions(), ns.ttlSeconds()));
         try {
             OpenedBlobStore handle = authLease.handle();
             BlobStore store = handle.store();
@@ -476,21 +462,21 @@ final class DriveBackingPool implements AutoCloseable {
                         cacheHandle.store(),
                         spec.cache().identity().ttlSeconds(),
                         spec.cache().identity().maxCacheableBytes(),
-                        DriveStoreIdentities.s3CacheNamespace(spec.endpoint(), spec.region(), spec.pathStyle()));
+                        DriveStoreIdentities.s3CacheNamespace(spec.endpoint(), ns.region(), ns.pathStyle()));
                 store = cachingStore;
                 reclaimer = cachingStore.reclaimer(handle.reclaimer());
             }
             var backing = new Backing(
-                    spec.provider(),
+                    ns.provider(),
                     spec.endpoint(),
                     store,
                     handle::ensureNamespace,
                     reclaimer,
-                    spec.keyPrefix(),
-                    spec.writePolicy(),
-                    spec.region(),
-                    spec.pathStyle(),
-                    spec.ttlSeconds(),
+                    ns.keyPrefix(),
+                    ns.writePolicy(),
+                    ns.region(),
+                    ns.pathStyle(),
+                    ns.ttlSeconds(),
                     spec.identity());
             authLease.commit(owned);
             return backing;
