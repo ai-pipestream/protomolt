@@ -18,10 +18,13 @@ import ai.protomolt.proto.repo.sink.v1.RepositorySinkJob;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJobState;
 import ai.protomolt.proto.repo.v1.Blob;
 import ai.protomolt.proto.repo.v2.Accession;
+import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeResponse;
 import ai.protomolt.proto.repo.v2.PartManifestEntry;
+import ai.protomolt.proto.repo.v2.PartSelection;
 import ai.protomolt.proto.repo.v2.RecordedOutcome;
+import ai.protomolt.proto.repo.v2.RevisionSelector;
 import ai.protomolt.proto.repo.v2.SaveRejection;
 import com.google.protobuf.Timestamp;
 import io.grpc.Status;
@@ -36,6 +39,11 @@ import java.util.Optional;
  * commit from the catalog's recorded outcome.
  */
 final class RepositorySinkSettlement {
+    static final PartSelection CORE_AND_BLOBS = PartSelection.newBuilder()
+            .addSelectors(ArchiveCoordinates.CORE)
+            .addSelectors(ArchiveCoordinates.BLOBS)
+            .build();
+
     private final DocumentArchive archive;
     private final Clock clock;
     private final RepositorySinkLeaseCoordinator leases;
@@ -111,7 +119,9 @@ final class RepositorySinkSettlement {
         }
 
         if (outcome.hasCommitted()) {
-            return settleFromRecordedOutcome(stored, outcome.getCommitted());
+            return caller.callForRead(
+                    jobKey.accountId(),
+                    () -> settleFromRecordedOutcome(stored, outcome.getCommitted()));
         }
 
         RepositorySinkFailure notCommitted = RepositorySinkFailures.commitNotRecorded(
@@ -213,7 +223,9 @@ final class RepositorySinkSettlement {
         }
 
         if (outcome.hasCommitted()) {
-            RepositorySinkJob settled = settleFromRecordedOutcome(claimed, outcome.getCommitted());
+            RepositorySinkJob settled = caller.callForRead(
+                    accountId,
+                    () -> settleFromRecordedOutcome(claimed, outcome.getCommitted()));
             return leases.find(accountId, operationId)
                     .orElseGet(() -> claimed.withTransition(
                             settled, settled.getProvenance(), clock.instant()));
@@ -271,8 +283,8 @@ final class RepositorySinkSettlement {
         // Always recover provenance from the committed revision. Pending provenance cannot
         // be trusted here: a terminal snapshot may belong to a later failed render or have
         // discarded its pending metadata on cancellation, and a crashed retry may have
-        // rendered different bytes whose idempotent upload replayed the earlier commit —
-        // its pending provenance then describes bytes that were never committed (#918).
+        // rendered different bytes whose idempotent upload replayed the earlier commit:
+        // its pending provenance then describes bytes that were never committed.
         RenditionProvenance baseProvenance = readProvenanceFromCommittedEntry(
                         stored.job().getDestinationAddress(),
                         stored.job().getDestinationRendition(),
@@ -319,22 +331,25 @@ final class RepositorySinkSettlement {
 
     Optional<RenditionProvenance> readProvenanceFromCommittedEntry(
             EntryAddress address, RenditionDescriptor rendition, long version) {
-        DocumentArchive.ServedEntry served = archive.readEntryDocument(address, version);
+        GetDocumentResponse committed = archive.read(
+                ArchiveCoordinates.address(address),
+                RevisionSelector.newBuilder().setRevision(version).build(),
+                CORE_AND_BLOBS);
         if (rendition.getName().equals(ArchiveCoordinates.PARSED)) {
             PartManifestEntry part = findPartManifestEntry(
-                            served.served().getManifest(), ArchiveCoordinates.PARSED_PART)
+                            committed.getManifest(), ArchiveCoordinates.PARSED_PART)
                     .orElse(null);
             if (part == null) {
                 return Optional.empty();
             }
             return RepositorySinkProvenanceCodec.readParsedProvenance(
-                    served.served().getDocument().getSearchMetadata(),
+                    committed.getDocument().getSearchMetadata(),
                     part.getWrittenInRevision(),
                     part.hasWrittenAt() ? part.getWrittenAt() : null,
                     part.getSizeBytes());
         }
         String blobId = ArchiveCoordinates.blobId(rendition.getName(), rendition.getSubKey());
-        for (Blob blob : served.served().getDocument().getBlobBag().getBlobs().getBlobList()) {
+        for (Blob blob : committed.getDocument().getBlobBag().getBlobs().getBlobList()) {
             if (blob.getBlobId().equals(blobId)) {
                 return RepositorySinkProvenanceCodec.readBlobProvenance(blob);
             }
