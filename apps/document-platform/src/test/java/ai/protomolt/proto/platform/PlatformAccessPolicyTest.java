@@ -54,6 +54,7 @@ class PlatformAccessPolicyTest {
 
     private DocumentPlatformConfig config(Map<String, String> extra) {
         Map<String, String> environment = new HashMap<>();
+        environment.put("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32");
         environment.put("PROTOMOLT_REPO_TARGET", "127.0.0.1:1");
         environment.put(DocumentPlatformConfig.ENV_API_TOKEN, OPERATOR);
         environment.putAll(extra);
@@ -144,6 +145,7 @@ class PlatformAccessPolicyTest {
     @Test
     void anAccessPolicyWithoutTheOperatorTokenRefusesAtBoot() throws Exception {
         Map<String, String> environment = new HashMap<>();
+        environment.put("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32");
         environment.put("PROTOMOLT_REPO_TARGET", "127.0.0.1:1");
         environment.put(DocumentPlatformConfig.ENV_ACCESS_POLICY,
                 policyFile().toString());
@@ -220,6 +222,7 @@ class PlatformAccessPolicyTest {
     @Test
     void anExternalStoreWithoutTheOperatorTokenRefusesAtBoot() {
         Map<String, String> environment = new HashMap<>();
+        environment.put("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32");
         environment.put("PROTOMOLT_REPO_TARGET", "127.0.0.1:1");
         environment.put(OidcCallerResolver.ENV_INTROSPECTION_URL,
                 "http://127.0.0.1:1/introspect");
@@ -238,6 +241,7 @@ class PlatformAccessPolicyTest {
     @Test
     void aGuardedNodeServesTheConsoleThroughPrincipalSessions() throws Exception {
         Map<String, String> environment = new HashMap<>();
+        environment.put("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32");
         environment.put("PROTOMOLT_REPO_TARGET", "127.0.0.1:1");
         environment.put(DocumentPlatformConfig.ENV_API_TOKEN, OPERATOR);
         environment.put(DocumentPlatformConfig.ENV_ACCESS_POLICY,

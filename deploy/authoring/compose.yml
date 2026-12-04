@@ -276,6 +276,10 @@ services:
       PROTOMOLT_GRPC_ALLOWED_SCHEMES: dns
       PROTOMOLT_GRPC_ALLOWED_HOSTS: fixture
       PROTOMOLT_GRPC_ALLOWED_PORTS: "9778"
+      # The fixture answers on this Compose network, whose private addresses outbound gRPC
+      # refuses unless a CIDR allows them. Docker numbers the network from its default
+      # pools; narrow this to its subnet, or widen it for custom default-address-pools.
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS:-172.16.0.0/12,192.168.0.0/16}
       PROTOMOLT_GRPC_ALLOW_TLS: "false"
     depends_on:
       bootstrap:

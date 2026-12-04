@@ -9,8 +9,8 @@
  * {@link ai.protomolt.proto.workflow.WorkflowRunner#runSegment}, checkpointing
  * every step; {@link ai.protomolt.proto.jobs.service.events.WorkflowRunEventRelay}
  * drains the outbox to the workflow-run-events topic; the verbs
- * ({@code submit-workflow}, {@code get-job}, {@code list-jobs},
- * {@code complete-step}) live in
+ * ({@code submit-workflow}, {@code submit-pipeline}, {@code get-job},
+ * {@code list-jobs}, {@code complete-step}) live in
  * {@link ai.protomolt.proto.jobs.service.actions}.</p>
  */
 package ai.protomolt.proto.jobs.service;
