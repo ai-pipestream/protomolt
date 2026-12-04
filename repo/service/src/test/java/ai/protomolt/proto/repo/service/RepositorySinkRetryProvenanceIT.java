@@ -133,7 +133,7 @@ class RepositorySinkRetryProvenanceIT {
                 holder.rollback();
             }
             assertThat(awaitCommittedVersion(dest)).isEqualTo(1L);
-            RepositorySinkJob terminal = awaitTerminalJobOn(instanceB.channel, WRITER_TOKEN, opId);
+            RepositorySinkJob terminal = awaitWorkerResult(directStore, opId);
             byte[] committedBytes = readAllRenditionBytes(dest, "readme_md");
             assertThat(new String(committedBytes, StandardCharsets.UTF_8))
                     .contains(ATTEMPT_ONE_SUFFIX).doesNotContain(ATTEMPT_TWO_SUFFIX);
@@ -179,7 +179,7 @@ class RepositorySinkRetryProvenanceIT {
             assertThat(superseding.getJob().getDestinationVersion()).isEqualTo(2L);
             assertThat(awaitCommittedVersion(dest)).isEqualTo(2L);
             releaseAttemptTwo.countDown();
-            RepositorySinkJob terminal = awaitTerminalJobOn(instanceB.channel, WRITER_TOKEN, opId);
+            RepositorySinkJob terminal = awaitWorkerResult(directStore, opId);
             assertCommittedProvenanceMatches(terminal, expectedAttemptOneBytes);
         } finally {
             releaseAttemptTwo.countDown();
@@ -357,12 +357,11 @@ class RepositorySinkRetryProvenanceIT {
         throw new AssertionError("Timed out waiting for committed entry version");
     }
 
-    private RepositorySinkJob awaitTerminalJobOn(ManagedChannel ch, String token, String opId) throws Exception {
+    private RepositorySinkJob awaitWorkerResult(JdbcRepositorySinkJobStore store, String opId) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         while (System.nanoTime() < deadline) {
-            RepositorySinkJob job = as(token, RepositorySinkServiceGrpc.newBlockingStub(ch))
-                    .getRepositorySinkJob(GetRepositorySinkJobRequest.newBuilder()
-                            .setAccountId(accountId).setOperationId(opId).build()).getJob();
+            // GetRepositorySinkJob can repair a failed retry from the committed revision on read.
+            RepositorySinkJob job = store.find(accountId, opId).orElseThrow().job();
             if (job.getState() != RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_QUEUED
                     && job.getState() != RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_RUNNING) return job;
             Thread.sleep(25L);
