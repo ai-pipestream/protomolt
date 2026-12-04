@@ -314,7 +314,7 @@ class TemporaryDriveStorageIT {
 
     private static ai.protomolt.proto.repo.blob.spi.OpenedBlobStore probe(RedisDriveConfig redis, int ttlSeconds) {
         String keyPrefix = redis.getKeyPrefix();
-        if (ttlSeconds > 0) keyPrefix = DriveBackingPool.temporaryKeyPrefix(keyPrefix, ttlSeconds);
+        if (ttlSeconds > 0) keyPrefix = DriveNamespaces.temporaryKeyPrefix(keyPrefix, ttlSeconds);
         var options = Map.of("uri", redis.getUri(), "ttl-seconds", Integer.toString(ttlSeconds),
                 "key-prefix", keyPrefix, "max-object-bytes", Long.toString(redis.getMaxObjectBytes()),
                 "write-policy", "replace");

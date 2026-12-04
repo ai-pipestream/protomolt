@@ -214,7 +214,7 @@ final class RepoV2Wiring {
         return stackId -> {
             var recorded = catalog.stack(stackId);
             if (recorded.isPresent())
-                return recorded.map(row -> DriveBackingPool.temporaryNamespace(row.getNamespace()));
+                return recorded.map(row -> DriveNamespaces.temporaryNamespace(row.getNamespace()));
             if (!stackId.startsWith("stack-")) return Optional.empty();
             final UUID driveId;
             try {
