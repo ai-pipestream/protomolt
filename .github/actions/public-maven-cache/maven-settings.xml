@@ -1,0 +1,9 @@
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <mirrors>
+    <mirror>
+      <id>public-maven-cache</id>
+      <mirrorOf>central</mirrorOf>
+      <url>${env.PROTOMOLT_PUBLIC_MAVEN_URL}</url>
+    </mirror>
+  </mirrors>
+</settings>
