@@ -110,6 +110,25 @@ class RendererRegistryTest {
                 .isInstanceOfSatisfying(RenderFailure.class, e -> assertThat(e.kind()).isEqualTo(RenderFailure.Kind.LIMIT));
         assertThat(writes.get()).isEqualTo(16);
     }
+    @Test void cancellationDuringProviderCheckPreventsRenderFromStarting() {
+        var cancelled = new AtomicBoolean();
+        var renderStarted = new AtomicBoolean();
+        var provider = new Echo() {
+            @Override public void check(Message input, Message options) {
+                cancelled.set(true);
+            }
+            @Override public void render(Message input, Message options, OutputStream output, Cancellation cancellation) {
+                renderStarted.set(true);
+            }
+        };
+
+        assertThatThrownBy(() -> registry(provider).render(
+                "test.echo", StringValue.of("test"), Empty.getDefaultInstance(), ALLOW, cancelled::get))
+                .isInstanceOfSatisfying(RenderFailure.class,
+                        failure -> assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.CANCELLED));
+        assertThat(renderStarted.get()).isFalse();
+    }
+
     @Test void cancellationCannotReturnPartialSuccess() {
         var cancelled = new AtomicBoolean();
         var provider = new Echo() { @Override public void render(Message i, Message o, OutputStream output, Cancellation c) throws IOException {

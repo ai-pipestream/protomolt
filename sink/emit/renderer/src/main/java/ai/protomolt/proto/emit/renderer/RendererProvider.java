@@ -41,6 +41,7 @@ public interface RendererProvider {
             Message input, Message options, OutputStream output, Cancellation cancellation)
             throws IOException {
         check(input, options, cancellation);
+        cancellation.check();
         render(input, options, output, cancellation);
     }
 
