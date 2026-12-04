@@ -18,10 +18,13 @@ import ai.protomolt.proto.repo.sink.v1.RepositorySinkJob;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJobState;
 import ai.protomolt.proto.repo.v1.Blob;
 import ai.protomolt.proto.repo.v2.Accession;
+import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeResponse;
 import ai.protomolt.proto.repo.v2.PartManifestEntry;
+import ai.protomolt.proto.repo.v2.PartSelection;
 import ai.protomolt.proto.repo.v2.RecordedOutcome;
+import ai.protomolt.proto.repo.v2.RevisionSelector;
 import ai.protomolt.proto.repo.v2.SaveRejection;
 import com.google.protobuf.Timestamp;
 import io.grpc.Status;
@@ -36,6 +39,11 @@ import java.util.Optional;
  * commit from the catalog's recorded outcome.
  */
 final class RepositorySinkSettlement {
+    static final PartSelection CORE_AND_BLOBS = PartSelection.newBuilder()
+            .addSelectors(ArchiveCoordinates.CORE)
+            .addSelectors(ArchiveCoordinates.BLOBS)
+            .build();
+
     private final DocumentArchive archive;
     private final Clock clock;
     private final RepositorySinkLeaseCoordinator leases;
@@ -111,7 +119,9 @@ final class RepositorySinkSettlement {
         }
 
         if (outcome.hasCommitted()) {
-            return settleFromRecordedOutcome(stored, outcome.getCommitted());
+            return caller.callForRead(
+                    jobKey.accountId(),
+                    () -> settleFromRecordedOutcome(stored, outcome.getCommitted()));
         }
 
         RepositorySinkFailure notCommitted = RepositorySinkFailures.commitNotRecorded(
@@ -146,12 +156,9 @@ final class RepositorySinkSettlement {
                                             jobKey.accountId(), jobKey.operationId()))
                                     .build()));
             if (outcome.hasCommitted() && !outcome.getCommitted().hasRejection()) {
-                // settleFromRecordedOutcome already accounts for losing its transition race
-                // (it re-reads and returns the winning snapshot), so its result is the
-                // settled snapshot; no second store read is needed to obtain it.
-                RepositorySinkJob settled = caller.callForRead(jobKey.accountId(),
-                        () -> settleFromRecordedOutcome(stored, outcome.getCommitted()));
-                return stored.withTransition(settled, settled.getProvenance(), clock.instant());
+                return caller.callForRead(
+                        jobKey.accountId(),
+                        () -> settleStoredFromRecordedOutcome(stored, outcome.getCommitted()));
             }
             return stored;
         }
@@ -216,7 +223,9 @@ final class RepositorySinkSettlement {
         }
 
         if (outcome.hasCommitted()) {
-            RepositorySinkJob settled = settleFromRecordedOutcome(claimed, outcome.getCommitted());
+            RepositorySinkJob settled = caller.callForRead(
+                    accountId,
+                    () -> settleFromRecordedOutcome(claimed, outcome.getCommitted()));
             return leases.find(accountId, operationId)
                     .orElseGet(() -> claimed.withTransition(
                             settled, settled.getProvenance(), clock.instant()));
@@ -251,6 +260,11 @@ final class RepositorySinkSettlement {
 
     RepositorySinkJob settleFromRecordedOutcome(
             RepositorySinkJobStore.StoredJob stored, RecordedOutcome recorded) {
+        return settleStoredFromRecordedOutcome(stored, recorded).job();
+    }
+
+    RepositorySinkJobStore.StoredJob settleStoredFromRecordedOutcome(
+            RepositorySinkJobStore.StoredJob stored, RecordedOutcome recorded) {
         if (recorded.hasRejection()) {
             SaveRejection rejection = recorded.getRejection();
             RepositorySinkFailure rejected = failureOf(
@@ -259,12 +273,15 @@ final class RepositorySinkSettlement {
                     sanitizeMessage(rejection.getMessage(), "Repository save was rejected"),
                     false,
                     false);
-            return persistFailure(
+            RepositorySinkJob failed = persistFailure(
                     stored,
                     RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED,
                     rejected,
                     stored.job().getBytesRendered(),
                     stored.pendingProvenance());
+            return leases.find(stored.job().getAccountId(), stored.job().getOperationId())
+                    .orElseGet(() -> stored.withTransition(
+                            failed, stored.pendingProvenance(), clock.instant()));
         }
 
         Accession accession =
@@ -308,37 +325,44 @@ final class RepositorySinkSettlement {
                 .setUpdatedAt(timestamp(clock))
                 .build();
         DocumentArchive.requireValidView(settledJob);
-        boolean applied = isTerminalState(stored.job().getState())
-                ? leases.reconcileTerminalCommit(stored, settledJob)
-                : leases.transitionOwned(
-                        stored.withTransition(settledJob, settledProvenance, clock.instant()),
-                        stored.lease().leaseEpoch());
-        if (!applied) {
+        if (isTerminalState(stored.job().getState())) {
+            if (leases.reconcileTerminalCommit(stored, settledJob)) {
+                return stored.withTransition(
+                        settledJob, settledProvenance, stored.lease().leaseExpiresAt());
+            }
             return leases.find(stored.job().getAccountId(), stored.job().getOperationId())
-                    .map(RepositorySinkJobStore.StoredJob::job)
-                    .orElse(settledJob);
+                    .orElse(stored);
         }
-        return settledJob;
+        RepositorySinkJobStore.StoredJob updated =
+                stored.withTransition(settledJob, settledProvenance, clock.instant());
+        if (leases.transitionOwned(updated, stored.lease().leaseEpoch())) {
+            return updated;
+        }
+        return leases.find(stored.job().getAccountId(), stored.job().getOperationId())
+                .orElse(updated);
     }
 
     Optional<RenditionProvenance> readProvenanceFromCommittedEntry(
             EntryAddress address, RenditionDescriptor rendition, long version) {
-        DocumentArchive.ServedEntry served = archive.readEntryDocument(address, version);
+        GetDocumentResponse committed = archive.read(
+                ArchiveCoordinates.address(address),
+                RevisionSelector.newBuilder().setRevision(version).build(),
+                CORE_AND_BLOBS);
         if (rendition.getName().equals(ArchiveCoordinates.PARSED)) {
             PartManifestEntry part = findPartManifestEntry(
-                            served.served().getManifest(), ArchiveCoordinates.PARSED_PART)
+                            committed.getManifest(), ArchiveCoordinates.PARSED_PART)
                     .orElse(null);
             if (part == null) {
                 return Optional.empty();
             }
             return RepositorySinkProvenanceCodec.readParsedProvenance(
-                    served.served().getDocument().getSearchMetadata(),
+                    committed.getDocument().getSearchMetadata(),
                     part.getWrittenInRevision(),
                     part.hasWrittenAt() ? part.getWrittenAt() : null,
                     part.getSizeBytes());
         }
         String blobId = ArchiveCoordinates.blobId(rendition.getName(), rendition.getSubKey());
-        for (Blob blob : served.served().getDocument().getBlobBag().getBlobs().getBlobList()) {
+        for (Blob blob : committed.getDocument().getBlobBag().getBlobs().getBlobList()) {
             if (blob.getBlobId().equals(blobId)) {
                 return RepositorySinkProvenanceCodec.readBlobProvenance(blob);
             }
