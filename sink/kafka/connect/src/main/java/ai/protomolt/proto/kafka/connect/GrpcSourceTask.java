@@ -34,6 +34,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -48,7 +49,9 @@ import java.util.function.Function;
  *       converted into records without failure. Transient stream errors
  *       ({@code UNAVAILABLE}, {@code DEADLINE_EXCEEDED}, {@code RESOURCE_EXHAUSTED},
  *       {@code ABORTED}) and graceful stream completions resubscribe from {@code lastToken}
- *       after {@code reconnect.backoff.ms}.</li>
+ *       after {@code reconnect.backoff.ms}. Delivery is at-least-once: after a mid-stream
+ *       failure the task resubscribes from the latest emitted token, which may replay
+ *       messages Kafka already has.</li>
  *   <li>Across task restarts, Kafka Connect persists only offsets that the worker has
  *       committed. Records returned by {@link #poll()} whose offsets were not committed before
  *       {@link #stop()} are not present in {@link OffsetStorageReader}, so {@link #start(Map)}
@@ -88,6 +91,8 @@ public final class GrpcSourceTask extends SourceTask {
     private String lastToken;
     private long reopenNotBeforeNanos;
     private volatile boolean stopped;
+    // Released by stop() so a poll waiting out the reconnect backoff returns at once.
+    private volatile CountDownLatch stopSignal = new CountDownLatch(0);
 
     /**
      * Pre-validated descriptors, request template, token field path, and compiled CEL evaluator
@@ -178,6 +183,7 @@ public final class GrpcSourceTask extends SourceTask {
         }
         shutdownChannel();
         stream = null;
+        stopSignal = new CountDownLatch(1);
         stopped = false;
         channel = channelFactory.apply(config);
         if (channel == null) {
@@ -483,9 +489,9 @@ public final class GrpcSourceTask extends SourceTask {
     }
 
     /**
-     * Sleeps out the remainder of the reconnect backoff (bounded by {@code poll.timeout.ms} so
-     * the task stays responsive to {@link #stop()}). Returns whether the backoff window has
-     * fully elapsed.
+     * Waits out the remainder of the reconnect backoff, bounded by {@code poll.timeout.ms}.
+     * {@link #stop()} ends the wait at once. Returns whether the backoff window has fully
+     * elapsed; a stopped task reports that it has not.
      */
     private boolean awaitReconnectWindow() throws InterruptedException {
         long remainingNanos = reopenNotBeforeNanos - System.nanoTime();
@@ -494,7 +500,9 @@ public final class GrpcSourceTask extends SourceTask {
         }
         long sleepMs = Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos) + 1,
                 config.pollTimeoutMs());
-        Thread.sleep(sleepMs);
+        if (stopSignal.await(sleepMs, TimeUnit.MILLISECONDS) || stopped) {
+            return false;
+        }
         return System.nanoTime() >= reopenNotBeforeNanos;
     }
 
@@ -513,6 +521,7 @@ public final class GrpcSourceTask extends SourceTask {
     @Override
     public void stop() {
         stopped = true;
+        stopSignal.countDown();
         DynamicGrpcStream active = stream;
         if (active != null) {
             active.cancel();

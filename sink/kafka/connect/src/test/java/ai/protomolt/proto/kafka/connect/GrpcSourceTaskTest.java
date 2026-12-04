@@ -155,7 +155,12 @@ class GrpcSourceTaskTest {
         props.put(GrpcSourceConfig.TOPIC, "ticks");
         props.put(GrpcSourceConfig.RESUME_TOKEN_CEL, "input.cursor");
         props.put(GrpcSourceConfig.RESUME_TOKEN_FIELD, "resume_token");
-        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "250");
+        // A poll ends when it has as many records as the feed emits by default, or when the
+        // stream ends; the timeout is only a bound on a broken test. No assertion depends on
+        // how fast the in-process server delivers. Tests that emit fewer ticks on an open
+        // stream lower poll.max.records to match.
+        props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "3");
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "30000");
         props.put(GrpcSourceConfig.RECONNECT_BACKOFF_MS, "0");
         return props;
     }
@@ -247,6 +252,7 @@ class GrpcSourceTaskTest {
     void restartBeforeOffsetCommitReplaysFromTheCommittedTokenWithStableKeys() throws Exception {
         Map<String, String> props = config();
         props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "2");
         emitCount.set(2);
         GrpcSourceTask first = startTask(props, null);
         List<SourceRecord> emitted = first.poll();
@@ -276,7 +282,6 @@ class GrpcSourceTaskTest {
         Map<String, String> props = config();
         props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
         props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "2");
-        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
         Map<String, Object> committed = new HashMap<>();
         GrpcSourceTask source = startTask(props, committed);
         List<SourceRecord> first = source.poll();
@@ -297,7 +302,6 @@ class GrpcSourceTaskTest {
         props.remove(GrpcSourceConfig.RESUME_TOKEN_CEL);
         props.put(GrpcSourceConfig.REQUEST_JSON, "{\"resumeToken\":\"c2\"}");
         props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "1");
-        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
         GrpcSourceTask source = startTask(props, Map.of(GrpcSourceTask.OFFSET_TOKEN, "c9"));
 
         List<SourceRecord> records = source.poll();
@@ -331,28 +335,56 @@ class GrpcSourceTaskTest {
                 .isEqualTo("c1");
     }
 
-    @Test
-    void stopDuringReconnectBackoffEndsPollWithoutAnotherSubscription() throws Exception {
+    /**
+     * Starts a task whose first poll sees the stream complete with nothing in it, so the next
+     * poll has to wait out a reconnect backoff far longer than any test run.
+     */
+    private GrpcSourceTask startTaskInLongReconnectBackoff() throws Exception {
         endMode.set(EndMode.COMPLETE);
         emitCount.set(0);
         Map<String, String> props = config();
-        props.put(GrpcSourceConfig.RECONNECT_BACKOFF_MS, "2000");
-        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
+        props.put(GrpcSourceConfig.RECONNECT_BACKOFF_MS, "60000");
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "60000");
         GrpcSourceTask source = startTask(props, null);
         assertThat(source.poll()).isEmpty();
+        assertThat(subscribes).hasSize(1);
+        return source;
+    }
+
+    @Test
+    void stopBeforeReconnectPollEndsPollWithoutAnotherSubscription() throws Exception {
+        GrpcSourceTask source = startTaskInLongReconnectBackoff();
+        source.stop();
 
         FutureTask<List<SourceRecord>> reconnect = new FutureTask<>(source::poll);
         Thread poller = Thread.ofPlatform().start(reconnect);
         try {
-            // Stop after poll has entered the reconnect wait, while the channel is idle.
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (poller.getState() != Thread.State.TIMED_WAITING
-                    && !reconnect.isDone() && System.nanoTime() < deadline) {
-                Thread.sleep(1);
+            // The backoff and poll timeout are 60 s, so poll can only return within this bound
+            // because the task is stopped.
+            assertThat(reconnect.get(30, TimeUnit.SECONDS)).isEmpty();
+            assertThat(subscribes).hasSize(1);
+        } finally {
+            reconnect.cancel(true);
+            poller.join();
+        }
+    }
+
+    @Test
+    void stopDuringReconnectBackoffEndsPollWithoutAnotherSubscription() throws Exception {
+        GrpcSourceTask source = startTaskInLongReconnectBackoff();
+
+        FutureTask<List<SourceRecord>> reconnect = new FutureTask<>(source::poll);
+        Thread poller = Thread.ofPlatform().start(reconnect);
+        try {
+            // Wait until poll is parked in the reconnect wait. Nothing bounds this by time: the
+            // backoff is 60 s, so the poller stays parked until stop() releases it.
+            while (poller.getState() != Thread.State.TIMED_WAITING && !reconnect.isDone()) {
+                Thread.onSpinWait();
             }
-            assertThat(poller.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            assertThat(reconnect.isDone()).isFalse();
             source.stop();
-            assertThat(reconnect.get(5, TimeUnit.SECONDS)).isEmpty();
+            // poll can only return within this bound because stop() ended the backoff wait.
+            assertThat(reconnect.get(30, TimeUnit.SECONDS)).isEmpty();
             assertThat(subscribes).hasSize(1);
         } finally {
             reconnect.cancel(true);
@@ -470,6 +502,7 @@ class GrpcSourceTaskTest {
     void restartWithEmptyOffsetMapReplaysFromBeginningWithStableKeys() throws Exception {
         Map<String, String> props = config();
         props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "2");
         emitCount.set(2);
         GrpcSourceTask first = startTask(props, null);
         List<SourceRecord> emitted = first.poll();
@@ -586,6 +619,8 @@ class GrpcSourceTaskTest {
                 .isInstanceOf(DataException.class)
                 .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
 
+        // Connect does not poll a failed task again; this second poll models a task restart,
+        // which resubscribes from the last emitted token and meets the same message again.
         assertThatThrownBy(source::poll)
                 .isInstanceOf(DataException.class)
                 .hasMessageContaining(GrpcSourceConfig.KEY_CEL);
