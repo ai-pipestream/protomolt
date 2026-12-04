@@ -486,6 +486,25 @@ final class ExternalSourceAccess {
         }
     }
 
+    Optional<ai.protomolt.proto.repo.external.v1.ExternalLink> loadVisibleActiveLink(
+            NodeAddress ledgerAddress) {
+        Optional<ExternalLedgerStore.LoadedLedger> loaded =
+                ledgers.loadOptionalLedger(ledgerAddress, null);
+        if (loaded.isEmpty() || !loaded.get().ledger().hasCurrentLink()) {
+            return Optional.empty();
+        }
+        ai.protomolt.proto.repo.external.v1.ExternalLink link =
+                loaded.get().ledger().getCurrentLink();
+        if (link.getProjectionLifecycle()
+                != ai.protomolt.proto.repo.external.v1.ExternalProjectionLifecycle
+                        .EXTERNAL_PROJECTION_LIFECYCLE_ACTIVE) {
+            return Optional.empty();
+        }
+        return canCallerReadSource(link.getSourceAddress())
+                ? Optional.of(link)
+                : Optional.empty();
+    }
+
     boolean canCallerReadSource(NodeAddress sourceAddress) {
         try {
             documents.listRevisions(ListRevisionsRequest.newBuilder()

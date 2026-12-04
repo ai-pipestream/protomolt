@@ -15,7 +15,6 @@
  * the serde's Micrometer module; the interceptors themselves live in
  * {@link ai.protomolt.proto.grpc.validate}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">Validation
- * guide</a> for the meter list.</p>
+ * <p>See the Validation guide ({@code docs/transform/validation.md}) for the meter list.</p>
  */
 package ai.protomolt.proto.grpc.validate.micrometer;

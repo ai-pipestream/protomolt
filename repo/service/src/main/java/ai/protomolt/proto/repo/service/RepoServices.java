@@ -273,112 +273,7 @@ public final class RepoServices implements AutoCloseable {
      */
     public static ai.protomolt.proto.config.ConceptSchemeMounts loadConceptSchemes(
             java.util.List<java.nio.file.Path> paths) {
-        java.util.Objects.requireNonNull(paths, "paths");
-        if (paths.isEmpty()) {
-            return ai.protomolt.proto.config.ConceptSchemeMounts.empty();
-        }
-        var loaded = new java.util.LinkedHashMap<String, ai.protomolt.proto.config.ConfigSource.Fetched>();
-        for (java.nio.file.Path entry : paths) {
-            java.util.Objects.requireNonNull(entry, "path entry");
-            String raw = entry.toString();
-            int eq = raw.indexOf('=');
-            if (eq > 0 && !java.nio.file.Files.exists(entry)) {
-                String schemeId = raw.substring(0, eq).trim();
-                java.nio.file.Path file = java.nio.file.Path.of(raw.substring(eq + 1).trim());
-                loadSingleConceptSchemeFile(schemeId, file, loaded);
-                continue;
-            }
-            if (!java.nio.file.Files.exists(entry)) {
-                throw new IllegalArgumentException("Concept scheme path does not exist: " + entry);
-            }
-            if (java.nio.file.Files.isDirectory(entry)) {
-                try (var stream = java.nio.file.Files.list(entry)) {
-                    var files = stream
-                            .filter(java.nio.file.Files::isRegularFile)
-                            .filter(RepoServices::isSupportedConceptSchemeFile)
-                            .sorted(java.util.Comparator.comparing(p -> p.getFileName().toString()))
-                            .toList();
-                    for (java.nio.file.Path file : files) {
-                        loadSingleConceptSchemeFile(schemeIdFromFileName(file), file, loaded);
-                    }
-                } catch (IOException failure) {
-                    throw new IllegalArgumentException(
-                            "Failed to list concept scheme directory " + entry + ": " + failure.getMessage(),
-                            failure);
-                }
-            } else {
-                loadSingleConceptSchemeFile(schemeIdFromFileName(entry), entry, loaded);
-            }
-        }
-        if (loaded.isEmpty()) {
-            return ai.protomolt.proto.config.ConceptSchemeMounts.empty();
-        }
-        var schemeIds = new java.util.ArrayList<String>(loaded.size());
-        var bySubject = new java.util.LinkedHashMap<String, ai.protomolt.proto.config.ConfigSource.Fetched>();
-        for (var e : loaded.entrySet()) {
-            schemeIds.add(e.getKey());
-            bySubject.put(ai.protomolt.proto.config.ConceptSchemeMounts.SUBJECT_PREFIX + e.getKey(), e.getValue());
-        }
-        ai.protomolt.proto.config.ConfigSource source = subject -> java.util.Optional.ofNullable(bySubject.get(subject));
-        try (var distributed = ai.protomolt.proto.config.DistributedConfig.over(source)) {
-            var mounts = ai.protomolt.proto.config.ConceptSchemeMounts.follow(distributed, schemeIds);
-            var refresh = distributed.refresh();
-            if (!refresh.refused().isEmpty()) {
-                var first = refresh.refused().getFirst();
-                throw new IllegalArgumentException(
-                        "Invalid concept scheme '" + first.subject() + "': " + first.reason());
-            }
-            return mounts;
-        }
-    }
-
-    private static boolean isSupportedConceptSchemeFile(java.nio.file.Path file) {
-        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
-        return name.endsWith(".pb") || name.endsWith(".binpb");
-    }
-
-    private static String schemeIdFromFileName(java.nio.file.Path file) {
-        String name = file.getFileName().toString();
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
-        if (lower.endsWith(".binpb")) {
-            return name.substring(0, name.length() - ".binpb".length());
-        }
-        if (lower.endsWith(".pb")) {
-            return name.substring(0, name.length() - ".pb".length());
-        }
-        return name;
-    }
-
-    private static void loadSingleConceptSchemeFile(
-            String schemeId,
-            java.nio.file.Path file,
-            java.util.Map<String, ai.protomolt.proto.config.ConfigSource.Fetched> out) {
-        if (schemeId == null || schemeId.isBlank()) {
-            throw new IllegalArgumentException("Concept scheme ID must not be blank for file: " + file);
-        }
-        if (!java.nio.file.Files.isRegularFile(file)) {
-            throw new IllegalArgumentException("Concept scheme file does not exist: " + file);
-        }
-        if (!isSupportedConceptSchemeFile(file)) {
-            throw new IllegalArgumentException(
-                    "Concept scheme file must be a binary protobuf (.pb or .binpb): " + file);
-        }
-        if (out.containsKey(schemeId)) {
-            throw new IllegalArgumentException("Duplicate concept scheme ID '" + schemeId + "' at " + file);
-        }
-        try {
-            ai.protomolt.proto.types.ConceptScheme scheme =
-                    ai.protomolt.proto.types.ConceptScheme.parseFrom(
-                            java.nio.file.Files.readAllBytes(file));
-            byte[] encoded = scheme.toByteArray();
-            String version = java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(encoded)).substring(0, 16);
-            out.put(schemeId, new ai.protomolt.proto.config.ConfigSource.Fetched(version, encoded));
-        } catch (IOException | java.security.NoSuchAlgorithmException failure) {
-            throw new IllegalArgumentException(
-                    "Failed to load concept scheme '" + schemeId + "' from " + file + ": " + failure.getMessage(),
-                    failure);
-        }
+        return ConceptSchemeFiles.load(paths);
     }
 
     /**
@@ -444,6 +339,14 @@ public final class RepoServices implements AutoCloseable {
     private final List<Thread> lifecycleThreads = new CopyOnWriteArrayList<>();
     private volatile boolean lifecycleClosed;
 
+    private record BuildOptions(
+            BridgeEngine bridges,
+            ai.protomolt.proto.repo.blob.spi.BlobStores providers,
+            BoundedArchiveProfile bounded,
+            ReaderHostOptions readerHost,
+            RepoExternalPublications.Spec external) {
+    }
+
     private RepoServices(RepoServiceConfig config) {
         this(config, BridgeEngine.standard());
     }
@@ -453,23 +356,34 @@ public final class RepoServices implements AutoCloseable {
     }
 
     RepoServices(RepoServiceConfig config, BridgeEngine bridges, ai.protomolt.proto.repo.blob.spi.BlobStores providers) {
-        this(config, bridges, providers, null, null);
+        this(config, new BuildOptions(bridges, providers, null, null, null));
     }
 
     /** Internal local qualification path; transport allocation is not yet bounded. */
     RepoServices(RepoServiceConfig config, BridgeEngine bridges,
             ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded) {
-        this(config, bridges, providers, java.util.Objects.requireNonNull(bounded), null);
+        this(config, new BuildOptions(bridges, providers, java.util.Objects.requireNonNull(bounded), null, null));
     }
 
     RepoServices(RepoServiceConfig config, BridgeEngine bridges,
             ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded,
             ReaderHostOptions readerHost) {
+        this(config, new BuildOptions(bridges, providers, bounded, readerHost, null));
+    }
+
+    private RepoServices(RepoServiceConfig config, BuildOptions options) {
+        BoundedArchiveProfile bounded = options.bounded();
+        ReaderHostOptions readerHostOpt = options.readerHost();
+        RepoExternalPublications.Spec external = options.external();
+        if (external != null && bounded != null) {
+            throw new IllegalArgumentException(
+                    "External publication is not available in the bounded archive profile");
+        }
         if (RepoServiceConfig.BLOB_STORE_REPO.equals(config.blobStore())
                 || RepoServiceConfig.BLOB_STORE_REPO_INPROCESS.equals(config.blobStore()))
             throw new IllegalArgumentException("Remote repository blob storage is retired: " + config.blobStore());
-        this.readerHost = readerHost;
-        if (readerHost != null && !config.managedStorage().retentionQualified())
+        this.readerHost = readerHostOpt;
+        if (readerHostOpt != null && !config.managedStorage().retentionQualified())
             throw new IllegalArgumentException("Host-bound readers require qualified managed storage");
         Tx registeredHostTx = null;
         this.readBudget = new ReadByteBudget(config.readBudgetBytes());
@@ -491,17 +405,17 @@ public final class RepoServices implements AutoCloseable {
                 throw new IllegalArgumentException("Managed storage requires an S3 backing store and enabled lifecycle recovery");
             this.database = owned.add(new LedgerDatabase(config.ledger()));
             this.tx = new Tx(database.entityManagerFactory());
-            if (readerHost != null) {
+            if (readerHostOpt != null) {
                 ai.protomolt.proto.repo.container.ledger.ReaderHostExecutions.register(tx,
-                        readerHost.execution(), readerHost.hostIdentity(), readerHost.bootIdentity());
-                // Only an acknowledged fresh registration belongs to this constructor.
-                // A duplicate or uncertain reply must not fence another live execution.
+                        readerHostOpt.execution(), readerHostOpt.hostIdentity(), readerHostOpt.bootIdentity());
                 registeredHostTx = tx;
             }
             String selectedDriveProvider = config.hasS3Backing() ? "s3" : config.redisCompatibleProvider();
-            var storage = RepoStorageWiring.wire(config, providers, bounded != null, owned, tx, readerHost);
+            var storage = RepoStorageWiring.wire(
+                    config, options.providers(), bounded != null, owned, tx, readerHostOpt);
             this.readerIncarnation = startingReader = storage.readerIncarnation();
-            var pool = owned.add(new DriveBackingPool(config, providers, storage, bounded != null, System::getenv));
+            var pool = owned.add(new DriveBackingPool(
+                    config, options.providers(), storage, bounded != null, System::getenv));
             java.util.function.Consumer<ai.protomolt.proto.repo.container.ledger.DriveRecord> driveGate =
                     record -> pool.requireStorable(record, pool.resolve(record));
             this.driveLedger = new DriveLedger(tx, pool::resolve);
@@ -510,109 +424,133 @@ public final class RepoServices implements AutoCloseable {
                     config.defaultBucketBase(), config.s3Region(), selectedDriveProvider, driveGate,
                     record -> pool.resolve(record).namespaces());
             this.driveOperations = new ai.protomolt.proto.repo.engine.DriveOperations(driveLedger, driveProvisioner);
-            RepoV2Wiring.Wired v2 = RepoV2Wiring.wire(config, owned, driveLedger, pool,
-                    V2_CATALOG_SCHEMA, () -> admittedSchemas, this::reflectedSchema, auth -> ArchiveCallerHandoff.bindCaller(auth, stepSave::bindCaller), readBudget,
-                    () -> conceptSchemes);
+            RepoV2Wiring.Wired v2 = RepoV2Wiring.wire(new RepoV2Wiring.WireSpec(
+                    new RepoV2Wiring.StorageSpine(config, owned, driveLedger, pool, V2_CATALOG_SCHEMA),
+                    new RepoV2Wiring.SchemaWiring(
+                            () -> admittedSchemas, this::reflectedSchema, () -> conceptSchemes, external != null),
+                    auth -> ArchiveCallerHandoff.bindCaller(auth, stepSave::bindCaller),
+                    readBudget));
             this.catalog = v2.catalog();
             this.v2Uploads = v2.uploads();
             this.v2Drives = v2.drives();
             this.v2Resolver = v2.resolver();
             this.v2Limits = v2.limits();
             this.v2OutboxRelay = bounded == null ? v2.relay() : null;
-            var accessionImpl = v2.accession();
-            var stepSaveInterceptor = stepSave.interceptor();
-            String internalName = InProcessServerBuilder.generateName();
-            var internalBuilder = InProcessServerBuilder.forName(internalName)
-                    .directExecutor()
-                    .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
-                    .addService(io.grpc.ServerInterceptors.intercept(
-                            accessionImpl,
-                            stepSaveInterceptor,
-                            ArchiveCallerHandoff.serverInterceptor()));
-            try {
-                GrpcServerLifetime.start(internalBuilder, servers::add);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-            var internalChannel = io.grpc.inprocess.InProcessChannelBuilder.forName(internalName)
-                    .directExecutor()
-                    .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
-                    .build();
-            owned.add(internalChannel::shutdownNow);
-            var interceptedChannel = ArchiveCallerHandoff.interceptChannel(internalChannel);
-            var bindingsChannel = ArchiveCallerHandoff.interceptBindingsChannel(internalChannel, callerBindings);
-            var archiveBindings = ai.protomolt.proto.repo.archive.ArchiveBindings.overDocuments(
-                    bindingsChannel,
-                    "ds-archive",
-                    (acct, drive) -> driveLedger.findByName(acct, drive).isPresent()
-                            || ("default".equals(drive) && driveLedger.findByName(acct, "intake").isPresent()));
-            long maxUnaryGetBytes = bounded == null
-                    ? ai.protomolt.proto.repo.archive.DocumentArchive.DEFAULT_MAX_UNARY_GET_BYTES
-                    : bounded.readLimits().maxResponseBytes();
-            this.archiveGrpcService = new ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService(
-                    interceptedChannel,
-                    archiveBindings,
-                    java.time.Clock.systemUTC(),
-                    maxUnaryGetBytes,
-                    bridges);
-            this.v2Archive = archiveGrpcService.archive();
-            this.archiveRepository = new DocumentArchiveRepository(
-                    v2Archive,
-                    new ai.protomolt.proto.repo.archive.RenditionUploads(v2Archive, interceptedChannel),
-                    new ai.protomolt.proto.repo.archive.RenditionReads(v2Archive),
-                    archiveAdmission,
-                    bounded != null);
-            var archiveInterceptor = DocumentArchiveRepository.archiveInterceptor(
-                    callerBindings, archiveAdmission, bounded != null);
-            var configuredServices = new java.util.ArrayList<BindableService>();
-            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
-                    archiveGrpcService, archiveInterceptor));
-            if (bounded == null) {
-                var sinkJobStore = new JdbcRepositorySinkJobStore(database.dataSource());
-                var sinkAuth = new RepoSinkAuthorization(callerBindings, this::stepGrantCatalog);
-                this.v2Sink = owned.add(new ai.protomolt.proto.repo.archive.RepositorySink(
-                        v2Archive,
-                        new ai.protomolt.proto.repo.archive.RenditionUploads(v2Archive, interceptedChannel),
-                        new ai.protomolt.proto.repo.archive.RenditionReads(v2Archive),
-                        () -> sinkRenderers,
-                        sinkJobStore,
-                        sinkAuth,
-                        () -> sinkLeaseConfig,
-                        java.time.Clock.systemUTC()));
-                configuredServices.add(new DriveGrpcService(driveOperations, callerBindings));
-                configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
+            var wiredSurface = wireGrpcSurface(v2.accession(), options.bridges(), bounded, external);
+            this.archiveGrpcService = wiredSurface.archiveGrpcService();
+            this.v2Archive = wiredSurface.archive();
+            this.archiveRepository = wiredSurface.archiveRepository();
+            this.v2Sink = wiredSurface.sink();
+            this.services = wiredSurface.services();
+        } catch (RuntimeException | Error failure) {
+            rollbackConstructorFailure(failure, startingReader, registeredHostTx);
+            throw failure;
+        }
+    }
+
+    private record WiredGrpcSurface(
+            ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService archiveGrpcService,
+            ai.protomolt.proto.repo.archive.DocumentArchive archive,
+            DocumentArchiveRepository archiveRepository,
+            ai.protomolt.proto.repo.archive.RepositorySink sink,
+            List<BindableService> services) {
+    }
+
+    private WiredGrpcSurface wireGrpcSurface(
+            ai.protomolt.proto.repo.accession.AccessionGrpcService accessionImpl,
+            BridgeEngine bridges,
+            BoundedArchiveProfile bounded,
+            RepoExternalPublications.Spec external) {
+        var stepSaveInterceptor = stepSave.interceptor();
+        String internalName = InProcessServerBuilder.generateName();
+        var internalBuilder = InProcessServerBuilder.forName(internalName)
+                .directExecutor()
+                .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
+                .addService(io.grpc.ServerInterceptors.intercept(
                         accessionImpl,
                         stepSaveInterceptor,
                         ArchiveCallerHandoff.serverInterceptor()));
-                var mutationGrpc = new ai.protomolt.proto.repo.archive.DocumentArchiveMutationGrpcService(v2Archive);
-                configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
-                        mutationGrpc, archiveInterceptor));
-                var sinkGrpc = new ai.protomolt.proto.repo.archive.RepositorySinkGrpcService(v2Sink);
-                configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
-                        sinkGrpc, sinkAuth.serverInterceptor()));
-            } else {
-                this.v2Sink = null;
-            }
-            this.services = List.copyOf(configuredServices);
-        } catch (RuntimeException | Error failure) {
-            if (archiveIngress != null) archiveIngress.close();
-            if (archiveAdmission != null) archiveAdmission.close();
-            if (archiveReadAdmission != null) archiveReadAdmission.close();
-            if (startingReader != null && registeredHostTx != null) {
-                try {
-                    fenceReaderIncarnation(registeredHostTx, startingReader);
-                    attestReaderQuiescence(registeredHostTx, startingReader);
-                } catch (RuntimeException | Error cleanup) {
-                    if (cleanup != failure) failure.addSuppressed(cleanup);
-                }
-            }
-            if (registeredHostTx != null) {
-                try { fenceReaderHost(registeredHostTx, java.time.Duration.ofSeconds(5)); }
-                catch (RuntimeException | Error cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-            }
-            try { owned.close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
+        try {
+            GrpcServerLifetime.start(internalBuilder, servers::add);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
+        var internalChannel = io.grpc.inprocess.InProcessChannelBuilder.forName(internalName)
+                .directExecutor()
+                .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
+                .build();
+        owned.add(internalChannel::shutdownNow);
+        var interceptedChannel = ArchiveCallerHandoff.interceptChannel(internalChannel);
+        var bindingsChannel = ArchiveCallerHandoff.interceptBindingsChannel(internalChannel, callerBindings);
+        var archiveBindings = ai.protomolt.proto.repo.archive.ArchiveBindings.overDocuments(
+                bindingsChannel,
+                "ds-archive",
+                (acct, drive) -> driveLedger.findByName(acct, drive).isPresent()
+                        || ("default".equals(drive) && driveLedger.findByName(acct, "intake").isPresent()));
+        long maxUnaryGetBytes = bounded == null
+                ? ai.protomolt.proto.repo.archive.DocumentArchive.DEFAULT_MAX_UNARY_GET_BYTES
+                : bounded.readLimits().maxResponseBytes();
+        var builtArchiveService = new ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService(
+                interceptedChannel, archiveBindings, java.time.Clock.systemUTC(), maxUnaryGetBytes, bridges);
+        var builtArchive = builtArchiveService.archive();
+        var builtArchiveRepository = new DocumentArchiveRepository(
+                builtArchive,
+                new ai.protomolt.proto.repo.archive.RenditionUploads(builtArchive, interceptedChannel),
+                new ai.protomolt.proto.repo.archive.RenditionReads(builtArchive),
+                archiveAdmission,
+                bounded != null);
+        var archiveInterceptor = DocumentArchiveRepository.archiveInterceptor(
+                callerBindings, archiveAdmission, bounded != null);
+        var configuredServices = new java.util.ArrayList<BindableService>();
+        configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
+                builtArchiveService, archiveInterceptor));
+        ai.protomolt.proto.repo.archive.RepositorySink builtSink = null;
+        if (bounded == null) {
+            var sinkJobStore = new JdbcRepositorySinkJobStore(database.dataSource());
+            var sinkAuth = new RepoSinkAuthorization(callerBindings, this::stepGrantCatalog);
+            builtSink = owned.add(new ai.protomolt.proto.repo.archive.RepositorySink(
+                    builtArchive,
+                    new ai.protomolt.proto.repo.archive.RenditionUploads(builtArchive, interceptedChannel),
+                    new ai.protomolt.proto.repo.archive.RenditionReads(builtArchive),
+                    () -> sinkRenderers,
+                    sinkJobStore,
+                    sinkAuth,
+                    () -> sinkLeaseConfig,
+                    java.time.Clock.systemUTC()));
+            configuredServices.add(new DriveGrpcService(driveOperations, callerBindings));
+            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
+                    accessionImpl, stepSaveInterceptor, ArchiveCallerHandoff.serverInterceptor()));
+            var mutationGrpc = new ai.protomolt.proto.repo.archive.DocumentArchiveMutationGrpcService(builtArchive);
+            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(mutationGrpc, archiveInterceptor));
+            var sinkGrpc = new ai.protomolt.proto.repo.archive.RepositorySinkGrpcService(builtSink);
+            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(sinkGrpc, sinkAuth.serverInterceptor()));
+            if (external != null) {
+                configuredServices.add(
+                        RepoExternalPublications.bindableService(external, interceptedChannel, callerBindings));
+            }
+        }
+        return new WiredGrpcSurface(
+                builtArchiveService, builtArchive, builtArchiveRepository, builtSink, List.copyOf(configuredServices));
+    }
+
+    private void rollbackConstructorFailure(
+            Throwable failure, java.util.UUID startingReader, Tx registeredHostTx) {
+        if (archiveIngress != null) archiveIngress.close();
+        if (archiveAdmission != null) archiveAdmission.close();
+        if (archiveReadAdmission != null) archiveReadAdmission.close();
+        if (startingReader != null && registeredHostTx != null) {
+            try {
+                fenceReaderIncarnation(registeredHostTx, startingReader);
+                attestReaderQuiescence(registeredHostTx, startingReader);
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
+        }
+        if (registeredHostTx != null) {
+            try { fenceReaderHost(registeredHostTx, java.time.Duration.ofSeconds(5)); }
+            catch (RuntimeException | Error cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
+        }
+        try { owned.close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
     }
 
     /**
@@ -623,6 +561,37 @@ public final class RepoServices implements AutoCloseable {
      */
     public static RepoServices build(RepoServiceConfig config) {
         return new RepoServices(config);
+    }
+
+    /**
+     * Builds the hosted services with external-system bindings wired in: the binding and
+     * ledger schemas are admitted, and the external publication administration and read
+     * surface serves alongside the document and archive services. Every dependency is
+     * explicit; there is no default drive, datasource, writer set, or verifier.
+     *
+     * @param config the resolved service configuration
+     * @param externalConfig the external publication host configuration
+     * @param profiles the durable service-profile repository binding saves resolve against
+     * @param credentials the host-owned outbound credential resolver
+     * @param configStore the config-lane store bindings mirror to, or {@code null} when
+     *        the composition mounts no config lane (mirroring then stays off)
+     * @return the wired service set, ready to serve over either transport
+     */
+    public static RepoServices buildWithExternalPublications(
+            RepoServiceConfig config,
+            ExternalPublicationHostConfig externalConfig,
+            ai.protomolt.proto.grpc.profile.ServiceProfileRepository profiles,
+            ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver credentials,
+            ai.protomolt.proto.registry.ConfigDocumentStore configStore) {
+        var spec = new RepoExternalPublications.Spec(externalConfig, profiles, credentials, configStore);
+        return new RepoServices(
+                java.util.Objects.requireNonNull(config),
+                new BuildOptions(
+                        BridgeEngine.standard(),
+                        ai.protomolt.proto.repo.blob.spi.BlobStores.discover(),
+                        null,
+                        null,
+                        spec));
     }
 
     /** Bounded archive profile with the same supervisor identity rules as a hosted build. */
@@ -751,7 +720,8 @@ public final class RepoServices implements AutoCloseable {
      * The wired gRPC services for hosts that register them on their own builder.
      * Mounts {@code DocumentArchiveGrpcService}, {@code DriveGrpcService},
      * {@code AccessionGrpcService}, {@code DocumentArchiveMutationGrpcService},
-     * and {@code RepositorySinkGrpcService}.
+     * {@code RepositorySinkGrpcService}, and {@code ExternalPublicationGrpcService}
+     * when external publication is configured.
      *
      * @return the service implementations, unmodifiable
      */

@@ -20,7 +20,7 @@
  * as CEL, with the format functions in {@link ai.protomolt.proto.validate.cel} registered into the
  * validation environment.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">
- * validation guide</a> for the rule surface and its semantics.
+ * <p>See the validation guide ({@code docs/transform/validation.md}) for the rule surface and its
+ * semantics.
  */
 package ai.protomolt.proto.validate;

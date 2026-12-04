@@ -15,7 +15,7 @@
  * catalog's {@code io-impl} property; the {@code ai.protomolt.proto.iceberg.s3} package in
  * the sibling module does the same for S3-compatible object stores.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/iceberg.md">Apache
- * Iceberg guide</a> for the type mapping and catalog setup.</p>
+ * <p>See the Apache Iceberg guide ({@code docs/sink/iceberg.md}) for the type mapping and catalog
+ * setup.</p>
  */
 package ai.protomolt.proto.iceberg;

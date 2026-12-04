@@ -1,8 +1,12 @@
 package ai.protomolt.proto.repo.service;
 
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.alias;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.blankToNull;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.defaultRedisTtlSeconds;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.parseConceptSchemePaths;
+
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -616,23 +620,6 @@ public record RepoServiceConfig(
     /** Persisted drive identity remains Redis-compatible across the explicit Valkey alias. */
     String driveProvider() { return hasS3Backing() ? "s3" : "redis"; }
 
-    static int defaultRedisTtlSeconds(String blobStore) {
-        if (blobStore == null) {
-            return DEFAULT_REDIS_TTL_SECONDS;
-        }
-        String normalized = blobStore.trim().toLowerCase(java.util.Locale.ROOT);
-        return BLOB_STORE_S3_VALKEY_CACHE.equals(normalized)
-                || BLOB_STORE_S3_REDIS_CACHE.equals(normalized)
-                ? DEFAULT_REDIS_CACHE_TTL_SECONDS
-                : DEFAULT_REDIS_TTL_SECONDS;
-    }
-
-    private static String alias(java.util.Map<String, String> environment, String preferred, String legacy) {
-        if (environment.containsKey(preferred) && environment.containsKey(legacy)
-                && !java.util.Objects.equals(environment.get(preferred), environment.get(legacy)))
-            throw new IllegalArgumentException(preferred + " conflicts with " + legacy);
-        return environment.containsKey(preferred) ? preferred : legacy;
-    }
 
     /**
      * Whether Kafka eventing is on (bootstrap servers configured). When off:
@@ -688,38 +675,6 @@ public record RepoServiceConfig(
                 ManagedStoragePolicy.fromEnvironment(environment),
                 env.number(ENV_READ_BUDGET_BYTES, DEFAULT_READ_BUDGET_BYTES, 1, Long.MAX_VALUE),
                 parseConceptSchemePaths(environment));
-    }
-
-    static List<Path> parseConceptSchemePaths(java.util.Map<String, String> environment) {
-        String raw = blankToNull(environment.get(ENV_CONCEPT_SCHEMES));
-        if (raw == null) {
-            raw = blankToNull(environment.get(ENV_CONCEPT_SCHEME_PATHS));
-        }
-        return parseConceptSchemePaths(raw);
-    }
-
-    static List<Path> parseConceptSchemePaths(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return List.of();
-        }
-        List<Path> paths = new ArrayList<>();
-        int start = 0;
-        int len = raw.length();
-        for (int i = 0; i <= len; i++) {
-            char c = i < len ? raw.charAt(i) : ',';
-            if (c == ',' || c == ';') {
-                String trimmed = raw.substring(start, i).trim();
-                if (!trimmed.isEmpty()) {
-                    paths.add(Path.of(trimmed));
-                }
-                start = i + 1;
-            }
-        }
-        return List.copyOf(paths);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
     }
 
 }

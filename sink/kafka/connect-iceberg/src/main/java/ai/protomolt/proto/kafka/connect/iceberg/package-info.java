@@ -18,7 +18,7 @@
  * transforms in {@code ai.protomolt.proto.kafka.connect}, so a worker can install either without
  * the other's dependencies.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/iceberg.md">Iceberg
- * guide</a> for catalog setup and sink configuration.</p>
+ * <p>See the Iceberg guide ({@code docs/sink/iceberg.md}) for catalog setup and sink
+ * configuration.</p>
  */
 package ai.protomolt.proto.kafka.connect.iceberg;

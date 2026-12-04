@@ -89,7 +89,8 @@ Install the ACP adapter from a source checkout with JDK 25:
 Configure an ACP client to launch the absolute path to
 `surface/acp/build/install/protomolt-acp-agent/bin/protomolt-acp-agent` with arguments
 `--remote-target 127.0.0.1:9090`. Supply the same authorized API credential through
-the child process's `PROTOMOLT_API_TOKEN` environment variable. Use your configured
+the child process's `PROTOMOLT_API_TOKEN` environment variable and set
+`PROTOMOLT_GRPC_ALLOWED_CIDRS=127.0.0.1/32` there for this target. Use your configured
 gRPC port if different. Remote TLS connections also take `--tls`.
 
 This launcher speaks JSON-RPC over stdio; it is not an interactive shell prompt.

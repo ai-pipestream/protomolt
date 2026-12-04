@@ -1,6 +1,7 @@
 package ai.protomolt.proto.mcp;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.grpc.workspace.v1.ApprovedTlsEndpoint;
@@ -121,7 +122,42 @@ class McpMainTest {
         assertThat(captured.toString(StandardCharsets.UTF_8))
                 .contains("usage: protomolt-mcp")
                 .contains("--registry-git", "--service-workspace", "--profile-tls-config",
-                        "PROTOMOLT_PROFILE_TLS_CONFIG", "--workflow-workspace");
+                        "PROTOMOLT_PROFILE_TLS_CONFIG", "--workflow-workspace",
+                        "--grpc-allowed-cidrs", "PROTOMOLT_GRPC_ALLOWED_CIDRS");
+    }
+
+    @Test
+    void outboundVerbsRefuseLoopbackUntilTheCidrSettingAllowsIt() throws Exception {
+        // Port 1 has no listener: an admitted target fails to connect, a refused one never
+        // gets that far.
+        ObjectNode reflect = MAPPER.createObjectNode().put("target", "127.0.0.1:1");
+        List<ObjectNode> call = List.of(toolCall(5, "reflect", reflect));
+
+        String unset = responseForId(
+                runStdioSession(new String[0], null, null, call), 5).toString();
+        assertThat(unset)
+                .contains("gRPC target 127.0.0.1:1 is in the refused loopback address class")
+                .contains("allow a range with --grpc-allowed-cidrs or"
+                        + " PROTOMOLT_GRPC_ALLOWED_CIDRS");
+
+        String fromEnvironment = responseForId(
+                runStdioSession(new String[0], null, "127.0.0.0/8", call), 5).toString();
+        assertThat(fromEnvironment).doesNotContain("refused loopback address class");
+
+        // The flag replaces the variable instead of adding to it.
+        String flagWins = responseForId(runStdioSession(
+                new String[]{"--grpc-allowed-cidrs", "10.0.0.0/8"}, null, "127.0.0.0/8", call),
+                5).toString();
+        assertThat(flagWins)
+                .contains("gRPC target 127.0.0.1:1 is in the refused loopback address class");
+    }
+
+    @Test
+    void aMalformedCidrSettingStopsTheLauncherNamingTheSetting() {
+        assertThatThrownBy(() -> runStdioSession(new String[0], null, "127.0.0.1/8", List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("--grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS: allowed CIDR"
+                        + " 127.0.0.1/8 has address bits set below its /8 prefix");
     }
 
     @Test
@@ -243,6 +279,14 @@ class McpMainTest {
 
     private static List<JsonNode> runStdioSession(
             String[] args, String envTlsConfig, List<ObjectNode> requests) throws Exception {
+        // The mTLS service listens on localhost, which the launcher refuses unless its CIDR
+        // setting allows loopback; these sessions pass it as the environment value.
+        return runStdioSession(args, envTlsConfig, "127.0.0.0/8,::1/128", requests);
+    }
+
+    private static List<JsonNode> runStdioSession(
+            String[] args, String envTlsConfig, String envAllowedCidrs,
+            List<ObjectNode> requests) throws Exception {
         StringBuilder stdin = new StringBuilder();
         stdin.append("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":")
                 .append("{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},")
@@ -252,7 +296,7 @@ class McpMainTest {
             stdin.append(MAPPER.writeValueAsString(req)).append('\n');
         }
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
-        McpMain.run(args, envTlsConfig,
+        McpMain.run(args, envTlsConfig, envAllowedCidrs,
                 new ByteArrayInputStream(stdin.toString().getBytes(StandardCharsets.UTF_8)),
                 stdout);
         List<JsonNode> replies = new ArrayList<>();

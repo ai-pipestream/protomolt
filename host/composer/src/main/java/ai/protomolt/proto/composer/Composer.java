@@ -1,5 +1,6 @@
 package ai.protomolt.proto.composer;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import io.grpc.ManagedChannel;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -24,12 +25,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Boots a protomolt node from a role list. Modules come from
- * {@link ServiceLoader} (or are injected for tests), are topologically
- * ordered by {@link ServiceModule#requires()}, wired in order, and started
- * in order; shutdown closes everything in reverse. See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/apps/role-nodes.md">role
- * nodes guide</a> for the architecture.
+ * Boots a protomolt node from a role list. Modules come from {@link ServiceLoader} (or are
+ * injected for tests), are topologically ordered by {@link ServiceModule#requires()}, wired in
+ * order, and started in order; shutdown closes everything in reverse. See the role nodes guide
+ * ({@code docs/apps/role-nodes.md}) for the architecture.
  *
  * <p>The composer carries no transport: remote channels are opened through
  * the injected {@linkplain Builder#remoteOpener(Function) opener} under the
@@ -52,7 +51,9 @@ public final class Composer {
         this.modules = Map.copyOf(builder.modules);
         this.environment = Map.copyOf(builder.environment);
         this.remoteOpener = builder.remoteOpener;
-        this.policy = builder.policy;
+        this.policy = builder.policy != null ? builder.policy : OutboundAllowedCidrs.policy(
+                environment.get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
     }
 
     /** Starts a builder over the modules found by {@link ServiceLoader}. */
@@ -233,7 +234,7 @@ public final class Composer {
         private final Map<String, ServiceModule> modules = new LinkedHashMap<>();
         private Map<String, String> environment = System.getenv();
         private Function<String, ManagedChannel> remoteOpener;
-        private OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
+        private OutboundChannelPolicy policy;
 
         private Builder() {
         }

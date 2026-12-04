@@ -41,6 +41,7 @@ PROTOMOLT_VERSION=1.2.3 \
     config --format json | jq -e '
       .services.bootstrap.image == "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       and .services["acp-agent"].image == "example/acp@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      and (.services["acp-agent"].environment.PROTOMOLT_GRPC_ALLOWED_CIDRS == "172.16.0.0/12,192.168.0.0/16")
       and (.services["acp-agent"].volumes | map(.source) == ["coordination-secret"])
       and ([.services["acp-agent"].volumes[].source] | index("operator-secret") == null)
       and ([.services["acp-agent"].volumes[].source] | index("signing-identity") == null)

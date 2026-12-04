@@ -39,6 +39,7 @@ public final class ProtoMoltServiceSchema {
             "ai/protomolt/proto/inference/v1/inference.proto",
             "ai/protomolt/proto/inference/v1/structured.proto",
             "ai/protomolt/proto/meta/v1/metadata.proto",
+            "ai/protomolt/proto/pipeline/v1/pipeline.proto",
             "ai/protomolt/proto/prompt/v1/prompt.proto",
             "ai/protomolt/proto/receipt/v1/receipt.proto");
 

@@ -1,3 +1,7 @@
+plugins {
+    id 'java-test-fixtures'
+}
+
 description = 'The Confluent protobuf wire format: a framework-neutral frame reader and writer'
 
 dependencies {
@@ -9,4 +13,8 @@ dependencies {
     // fixture schemas to exercise indexPath/messageAt; neither reaches the main classpath.
     testImplementation libs.kafka.clients
     testImplementation project(':protomolt-sources')
+
+    // The opt-in Iggy Kafka-gateway lane: Kafka suites in other modules start the
+    // gateway pair from these fixtures.
+    testFixturesApi libs.testcontainers.junit.jupiter
 }

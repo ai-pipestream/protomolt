@@ -18,6 +18,7 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.ServerCalls;
 import io.grpc.stub.StreamObserver;
@@ -29,8 +30,11 @@ import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -224,6 +228,93 @@ class DynamicGrpcStreamTest {
             assertThat(stream.isClosed()).isTrue();
             assertThat(stream.terminalStatus().isOk()).isTrue();
         }
+    }
+
+    /**
+     * onNext and onCompleted landing between take's empty-buffer check and its terminal read:
+     * the buffer fires both callbacks the moment it first reports empty, the exact window in
+     * which take used to end with nothing while the message sat behind a completed stream.
+     */
+    @Test
+    void aMessageAndCompletionLandingBetweenTheBufferCheckAndTheTerminalReadAreTaken() {
+        AtomicReference<ClientResponseObserver<DynamicMessage, DynamicMessage>>
+                observer = new AtomicReference<>();
+        AtomicBoolean armed = new AtomicBoolean(true);
+        LinkedBlockingQueue<DynamicMessage> buffer = new LinkedBlockingQueue<>() {
+            @Override
+            public DynamicMessage poll() {
+                DynamicMessage head = super.poll();
+                if (head == null && armed.getAndSet(false)) {
+                    observer.get().onNext(tick(7, ""));
+                    observer.get().onCompleted();
+                }
+                return head;
+            }
+        };
+        DynamicGrpcStream stream = new DynamicGrpcStream(buffer);
+        observer.set(stream.observer());
+
+        List<DynamicMessage> taken = stream.take(10, Duration.ofSeconds(5));
+
+        assertThat(armed).isFalse();
+        assertThat(taken).extracting(DynamicGrpcStreamTest::seqOf).containsExactly(7L);
+        assertThat(stream.isClosed()).isTrue();
+        assertThat(stream.terminalStatus().isOk()).isTrue();
+    }
+
+    /**
+     * The same window ahead of a failure: the message that arrived first is returned, and the
+     * failure surfaces on the next take rather than replacing it.
+     */
+    @Test
+    void aMessageAndFailureLandingInTheSameWindowKeepTheMessage() {
+        AtomicReference<ClientResponseObserver<DynamicMessage, DynamicMessage>>
+                observer = new AtomicReference<>();
+        AtomicBoolean armed = new AtomicBoolean(true);
+        LinkedBlockingQueue<DynamicMessage> buffer = new LinkedBlockingQueue<>() {
+            @Override
+            public DynamicMessage poll() {
+                DynamicMessage head = super.poll();
+                if (head == null && armed.getAndSet(false)) {
+                    observer.get().onNext(tick(3, ""));
+                    observer.get().onError(Status.UNAVAILABLE.asRuntimeException());
+                }
+                return head;
+            }
+        };
+        DynamicGrpcStream stream = new DynamicGrpcStream(buffer);
+        observer.set(stream.observer());
+
+        assertThat(stream.take(10, Duration.ofSeconds(5)))
+                .extracting(DynamicGrpcStreamTest::seqOf).containsExactly(3L);
+        assertThatThrownBy(() -> stream.take(10, Duration.ofSeconds(5)))
+                .isInstanceOf(StatusRuntimeException.class)
+                .satisfies(e -> assertThat(((StatusRuntimeException) e).getStatus().getCode())
+                        .isEqualTo(Status.Code.UNAVAILABLE));
+    }
+
+    /**
+     * A take that fills its batch at stream end leaves the rest buffered: the stream reports
+     * its terminal status but is not closed until those messages are taken. A consumer that
+     * resubscribes on the status alone discards them; isClosed is the signal to act on.
+     */
+    @Test
+    void aFullBatchAtStreamEndLeavesTheRestBufferedAndTheStreamOpen() {
+        DynamicGrpcStream stream = new DynamicGrpcStream();
+        var observer = stream.observer();
+        for (long seq = 0; seq < 3; seq++) {
+            observer.onNext(tick(seq, ""));
+        }
+        observer.onCompleted();
+
+        assertThat(stream.take(1, Duration.ofSeconds(5)))
+                .extracting(DynamicGrpcStreamTest::seqOf).containsExactly(0L);
+        assertThat(stream.terminalStatus().isOk()).isTrue();
+        assertThat(stream.isClosed()).isFalse();
+
+        assertThat(stream.take(5, Duration.ofSeconds(5)))
+                .extracting(DynamicGrpcStreamTest::seqOf).containsExactly(1L, 2L);
+        assertThat(stream.isClosed()).isTrue();
     }
 
     @Test

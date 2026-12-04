@@ -15,7 +15,6 @@
  * {@code ai.protomolt.proto.emit.okf} for Open Knowledge Format documents and
  * {@code ai.protomolt.proto.emit.parquet} for columnar message data.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/emitting.md">Emitting
- * bundles guide</a> for the end-to-end flow.</p>
+ * <p>See the Emitting bundles guide ({@code docs/sink/emitting.md}) for the end-to-end flow.</p>
  */
 package ai.protomolt.proto.emit;

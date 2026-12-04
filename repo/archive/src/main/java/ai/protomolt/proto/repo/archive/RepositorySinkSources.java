@@ -67,6 +67,13 @@ import java.util.Objects;
 final class RepositorySinkSources {
     static final int MAX_SOURCE_PAYLOAD_BYTES = 64 * 1024 * 1024;
 
+    /**
+     * Provenance records at most 128 source digests
+     * ({@code RenditionProvenance.source_digests}) and the synthesized primary digest always
+     * occupies one of them, so a processing-state source may carry at most 127 input digests.
+     */
+    static final int MAX_INPUT_DIGESTS = 127;
+
     private final DocumentArchive archive;
     private final RenditionReads reads;
     private final RepositorySinkOccurrences occurrences;
@@ -90,6 +97,13 @@ final class RepositorySinkSources {
     }
 
     ResolvedSource resolveProcessingState(ProcessingStateSource ps) {
+        if (ps.getInputDigestsCount() > MAX_INPUT_DIGESTS) {
+            throw ArchiveErrors.invalid(
+                    "source.processing_state.input_digests",
+                    "at most " + MAX_INPUT_DIGESTS + " input digests may be supplied: the"
+                            + " synthesized primary digest occupies one of provenance's 128"
+                            + " source-digest slots, got " + ps.getInputDigestsCount());
+        }
         Descriptor rootDescriptor = linkDescriptor(
                 ps.getDescriptors(),
                 ps.getMessageType(),

@@ -20,8 +20,7 @@
  * path, by CI checks and by pre-publish guards, and compilation of schema text is delegated to
  * {@link ai.protomolt.proto.sources.ProtoSourceCompiler}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/compatibility.md">compatibility
- * checking guide</a> for usage.</p>
+ * <p>See the compatibility checking guide ({@code docs/schema/compatibility.md}) for usage.</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.compat;

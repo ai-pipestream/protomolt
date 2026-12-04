@@ -21,7 +21,7 @@
  * {@link ai.protomolt.proto.quality.QualityScorer} — so this package holds only the call-path
  * wiring, and the same contract governs a topic and a service.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">Validation
- * guide</a> for the rule dialects and the gRPC boundary.</p>
+ * <p>See the Validation guide ({@code docs/transform/validation.md}) for the rule dialects and the
+ * gRPC boundary.</p>
  */
 package ai.protomolt.proto.grpc.validate;

@@ -13,7 +13,7 @@
  * package adds no verbs of its own; {@code ai.protomolt.proto.mcp} and
  * {@code ai.protomolt.proto.acp.agent} serve the same catalog to agents.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/actions.md">action
- * catalog guide</a> for the verbs and their envelopes.</p>
+ * <p>See the action catalog guide ({@code docs/surface/actions.md}) for the verbs and their
+ * envelopes.</p>
  */
 package ai.protomolt.proto.cli;

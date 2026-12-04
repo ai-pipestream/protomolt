@@ -17,7 +17,7 @@
  * {@code buf/validate/validate.proto} schema is vendored verbatim at a pinned version, under its
  * original {@code build.buf.validate} package, and attributed in this module's {@code NOTICE}.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">
- * validation guide</a> for the interoperability notes and conformance results.
+ * <p>See the validation guide ({@code docs/transform/validation.md}) for the interoperability
+ * notes and conformance results.
  */
 package ai.protomolt.proto.validate.protovalidate;

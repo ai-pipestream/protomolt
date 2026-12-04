@@ -1,0 +1,37 @@
+name: Cache public Maven artifacts
+description: Serve Central and Gradle Plugin Portal artifacts from a job-local Reposilite
+runs:
+  using: composite
+  steps:
+    - uses: gradle/actions/wrapper-validation@v6
+
+    - name: Select the release cache
+      shell: bash
+      env:
+        # Keep the pinned published consumer and the changing candidate graph separate.
+        CACHE_KEY: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/libs.versions.toml', '**/gradle-wrapper.properties', '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
+      run: echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_KEY" >> "$GITHUB_ENV"
+
+    - name: Restore public releases (read only)
+      if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ${{ runner.temp }}/public-maven/repositories/releases
+          ${{ runner.temp }}/public-maven/reposilite.jar
+          ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
+        key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
+
+    - name: Restore and save public releases on main
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@v5
+      with:
+        path: |
+          ${{ runner.temp }}/public-maven/repositories/releases
+          ${{ runner.temp }}/public-maven/reposilite.jar
+          ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
+        key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
+
+    - name: Start loopback mirror
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/start.sh"

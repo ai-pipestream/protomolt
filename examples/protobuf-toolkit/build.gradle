@@ -19,6 +19,11 @@ repositories {
     }
 }
 
+// A new staging run may publish different bytes under the same candidate SNAPSHOT.
+if (toolkitRepository.isPresent()) {
+    configurations.configureEach { resolutionStrategy.cacheChangingModulesFor 0, 'seconds' }
+}
+
 java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
 
 def protomoltVersion = providers.gradleProperty('protomoltVersion').getOrElse('0.1.0-SNAPSHOT')
