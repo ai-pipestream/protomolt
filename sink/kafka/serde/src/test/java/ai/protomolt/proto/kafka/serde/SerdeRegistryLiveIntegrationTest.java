@@ -12,6 +12,7 @@ import org.apache.kafka.common.errors.SerializationException;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.redpanda.RedpandaContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -45,7 +46,10 @@ class SerdeRegistryLiveIntegrationTest {
     // Same baseline image as the connector lane (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REGISTRY = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"))
+            // The broker log the container waits for precedes schema-registry readiness;
+            // setup registers a subject immediately (#1013, #1016).
+            .waitingFor(Wait.forHttp("/subjects").forPort(8081).forStatusCode(200));
 
     /** What the deployment packages: no `note`. */
     private static final String PACKAGED = """

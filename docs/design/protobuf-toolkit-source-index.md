@@ -1767,7 +1767,7 @@ This is a navigation inventory, not a claim that each file was individually revi
 - [java/ai/protomolt/proto/pipeline/StreamPaths.java](../../transform/pipeline/src/main/java/ai/protomolt/proto/pipeline/StreamPaths.java)
 - [java/ai/protomolt/proto/pipeline/WorkflowPipelineCompiler.java](../../transform/pipeline/src/main/java/ai/protomolt/proto/pipeline/WorkflowPipelineCompiler.java)
 - [java/ai/protomolt/proto/pipeline/package-info.java](../../transform/pipeline/src/main/java/ai/protomolt/proto/pipeline/package-info.java)
-- [proto/ai/protomolt/proto/pipeline/v1/pipeline.proto](../../transform/pipeline/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto)
+- [proto/ai/protomolt/proto/pipeline/v1/pipeline.proto](../../transform/pipeline/proto/src/main/proto/ai/protomolt/proto/pipeline/v1/pipeline.proto) (moved to `transform/pipeline/proto` after this baseline)
 
 ### Existing test sources (not executed in this audit)
 

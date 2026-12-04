@@ -115,7 +115,7 @@ class WorkflowWorkbenchMcpTest {
         String fingerprint;
         try (ProtoMoltServe serve = ProtoMoltServe.start(new ProtoMoltServe.Options(
                 "127.0.0.1", 0, 0, registry, 0, null, false, null, null, List.of(),
-                null, null, workflows));
+                null, LoopbackOutbound.policy(), workflows));
              McpClient mcp = new McpClient(serve.httpPort())) {
             assertThat(mcp.instructions()).contains("compile-workflow", "record-workflow-run",
                     "replay-workflow", "promote-workflow");

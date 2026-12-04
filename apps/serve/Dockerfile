@@ -6,7 +6,7 @@
 # chowns /data to 10001; do not switch this path to DHI uid 65532. The
 # hardened public demo on Docker Hub is apps/serve/Dockerfile.dhi.
 #
-#   docker run -p 8080:8080 -p 9090:9090 ghcr.io/ai-pipestream/protomolt-serve --demo
+#   docker run -p 8080:8080 -p 9090:9090 ghcr.io/ai-pipestream/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 FROM eclipse-temurin:25-jre
 
 COPY build/install/protomolt-serve /opt/protomolt-serve

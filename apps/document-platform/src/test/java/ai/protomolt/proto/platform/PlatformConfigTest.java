@@ -33,6 +33,7 @@ class PlatformConfigTest {
         Map<String, String> environment = new HashMap<>();
         // The parse role wires a repo channel; this node has no repo role
         // and the config lane never dials it.
+        environment.put("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32");
         environment.put("PROTOMOLT_REPO_TARGET", "127.0.0.1:1");
         environment.put(DocumentPlatformConfig.ENV_CONFIG_REFRESH_SECONDS, "1");
         return new DocumentPlatformConfig(
