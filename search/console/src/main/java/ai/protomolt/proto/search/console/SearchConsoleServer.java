@@ -205,8 +205,12 @@ public final class SearchConsoleServer implements AutoCloseable {
                 exchange.sendResponseHeaders(204, -1);
                 exchange.close();
             }
-            default -> respond(exchange, 405, "text/plain; charset=utf-8",
-                    "GET, POST or DELETE");
+            default -> {
+                // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+                exchange.getResponseHeaders().set("Allow", "GET, POST, DELETE");
+                respond(exchange, 405, "text/plain; charset=utf-8",
+                        "GET, POST or DELETE");
+            }
         }
     }
 
@@ -298,6 +302,7 @@ public final class SearchConsoleServer implements AutoCloseable {
 
     private void serveSearch(HttpExchange exchange) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Allow", "POST");
             respond(exchange, 405, "text/plain; charset=utf-8", "POST only");
             return;
         }

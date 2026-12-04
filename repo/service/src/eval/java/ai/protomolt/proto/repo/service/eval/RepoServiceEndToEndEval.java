@@ -167,7 +167,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RepoServiceEndToEndEval {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final RustFsContainer RUSTFS = new RustFsContainer();
@@ -175,7 +175,7 @@ class RepoServiceEndToEndEval {
     // Same broker image as the service's own Kafka lane.
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     private static final String OPERATOR = "eval-operator-token-" + UUID.randomUUID();
     private static final String READER_CREDENTIAL = "eval-reader-credential-" + UUID.randomUUID();

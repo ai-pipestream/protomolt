@@ -282,6 +282,19 @@ so the candidate depth bounds how much reordering is possible. Each
 `RankedHit` carries both the kNN score and the rerank score; the two are
 not commensurable, so neither can stand in for the other.
 
+Each result also retains the recalled `_source` map in `RankedHit.source()`,
+including nested metadata, JSON `null` values, and numeric identifiers, through
+sorting and top-k selection. `RankedHit` copies `source` into an unmodifiable
+top-level map whose keys must be non-null and non-blank while nested values
+retain the engine client's representation; the four-argument `RankedHit`
+constructor leaves `source()` empty. `RankedHit.source()` holds an external
+engine projection, not verified retained repository evidence.
+
+`RerankedSemanticSearch.search` fails fast on null or blank parameters,
+non-positive `k`, `candidates < k`, null/empty/non-finite query embeddings,
+missing `_source` maps or non-String `textField` values, and null, mismatched,
+or non-finite reranker scores, and returns an unmodifiable hit list.
+
 ```java
 var search = new OpenSearchSearch("http://localhost:9200");
 var semantic = new RerankedSemanticSearch(search, embedder, reranker);
@@ -321,3 +334,28 @@ the cache into the job container at the same absolute path as on the Docker host
 a directory created only inside the job container does not provision host storage.
 The runner must be able to create/write the directory, and the TEI containers need
 network access to the Hugging Face hub on a cold start. No pre-download is required.
+
+### OpenSearch document results
+
+Pass the index's `IndexMapping` to `OpenSearchSearch.knn` or
+`RerankedSemanticSearch.search` to receive the shared protobuf `SearchResponse`.
+These document queries use the OpenSearch document ID. They do not infer chunk
+identity, source bindings or repository lineage from arbitrary source fields.
+The existing overloads still return the backend hits and their full source maps.
+
+The shared projection reads non-null, declared, stored scalar fields by engine
+field name. Text, keyword and JSON-folded map strings, signed integers, floating
+point numbers, booleans, RFC 3339 timestamps and base64 binary values use their
+respective `StoredValue` arms. Numeric date substitutes use epoch milliseconds
+by default or epoch seconds with an explicit `epoch_second` format.
+The embedding vector stays in the backend source.
+A selected repeated or structured value without a scalar arm, or a malformed
+selected scalar, fails the shared query.
+
+The optional double `engine_score` preserves the recall measurement. A reranked
+hit also carries the optional double `rerank_score`, including measured zero.
+The original field 3, `score`, is the float approximation of the score that
+ordered this result. A ranking score outside its finite float range fails the
+projection. Fields 6 and 7 in the original, unmerged #1046 draft used the
+protobuf float wire type. Regenerate clients built from that draft before
+exchanging these fields with this version.

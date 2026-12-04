@@ -1,0 +1,28 @@
+plugins {
+    alias(libs.plugins.protobuf)
+}
+
+description = 'The pipeline wire contract: the compiled Pipeline and the durable pipeline run state, without the checker or the executor'
+
+dependencies {
+    api libs.protobuf.java
+    // The pipeline contract embeds the workflow's ServiceDependency, TypedEdge,
+    // FanOutSpec, StructuredGenerationSpec, StepCompletion, and CelMappingRule
+    // unchanged.
+    api project(':protomolt-grpc-workflow')
+    // Persisted pipeline fields carry the house validation and sensitivity
+    // metadata options.
+    api project(':protomolt-protobuf-validation')
+    api project(':protomolt-protobuf-metadata')
+}
+
+// Messages only. The checker and the executor live in protomolt-pipeline, and the
+// action contract imports these files without taking either.
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}"
+    }
+}
+
+ext.forbiddenRuntimeModules = ['protomolt-pipeline', 'protomolt-actions']
+apply from: rootProject.file('gradle/runtime-boundaries.gradle')

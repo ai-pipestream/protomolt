@@ -11,6 +11,12 @@ while the call is still running. Three moving parts, one command each.
 - `AcpStreamingDemo` (`samples`): a driver that launches the agent, prompts
   it, and prints every chunk with its arrival time.
 
+The agent's outbound gRPC refuses loopback and other special-use addresses
+unless a CIDR allows them, and it has no built-in allowance. The demo server
+is on `localhost`, so the driver launches the agent with
+`--grpc-allowed-cidrs 127.0.0.0/8,::1/128`; `PROTOMOLT_GRPC_ALLOWED_CIDRS`
+sets the same list from the environment.
+
 ## Run it
 
 Terminal 1: install the agent and start the demo server:
@@ -44,7 +50,8 @@ of the run.
 ## The same thing in an IDE
 
 Point a custom ACP agent (JetBrains AI chat, or Zed) at
-`surface/acp/build/install/protomolt-acp-agent/bin/protomolt-acp-agent`, then prompt:
+`surface/acp/build/install/protomolt-acp-agent/bin/protomolt-acp-agent` with the
+arguments `--grpc-allowed-cidrs 127.0.0.0/8,::1/128`, then prompt:
 
 ```
 grpc-invoke {"target":"localhost:9777","method":"demo.search.v1.DemoSearch/Search","schema":{"sources":{"demo.proto":"syntax = \"proto3\"; package demo.search.v1; service DemoSearch { rpc Search(SearchRequest) returns (stream SearchHit); } message SearchRequest { string query = 1; int32 hits = 2; int32 delay_ms = 3; } message SearchHit { string doc_id = 1; float score = 2; string text = 3; }"}},"request":{"query":"nearest neighbor search","hits":5,"delayMs":400}}

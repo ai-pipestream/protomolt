@@ -54,28 +54,30 @@ permissions:
 
 jobs:
   dmg:
-    # macos-15 GitHub-hosted runners are Apple silicon; jpackage embeds the
+    # macos-26 GitHub-hosted runners are Apple silicon; jpackage embeds the
     # runtime of the JDK it runs on, so an arm64 runner yields an arm64 app
     # with an arm64 runtime, without a self-hosted Mac.
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version != '' && inputs.version != null && format('v{0}', inputs.version) || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
       # Temurin 25 matches the release build JDK and ships jpackage.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v4
-
-      - uses: actions/setup-node@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          node-version: 22
+          cache-provider: basic
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/console/package-lock.json
 
@@ -218,7 +220,7 @@ jobs:
           spctl --assess --type open --context context:primary-signature \
             -v "${{ steps.ver.outputs.dmg }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.ver.outputs.dmg }}
           path: ${{ steps.ver.outputs.dmg }}

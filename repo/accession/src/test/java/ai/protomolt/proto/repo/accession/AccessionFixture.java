@@ -60,7 +60,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
  * its own catalog database and bucket prefix, so tests never see each other's rows.
  */
 final class AccessionFixture implements AutoCloseable {
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     static final LocalStackContainer S3 = new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
             .withServices("s3");
     static final String BUCKET = "repo-v2-slice";
