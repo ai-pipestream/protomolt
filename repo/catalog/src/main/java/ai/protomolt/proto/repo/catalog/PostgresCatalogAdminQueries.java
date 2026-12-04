@@ -9,8 +9,9 @@ import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeCursor;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeFilter;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutboxSummary;
 import ai.protomolt.proto.repo.v2.RecordedOutcome;
-import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -26,10 +27,10 @@ import java.util.UUID;
  * corrupt or identity-mismatched rows with {@link CatalogDataLoss}.
  */
 final class PostgresCatalogAdminQueries {
-    /** Earliest instant safely representable in PostgreSQL {@code timestamptz} and {@link Timestamp}. */
-    private static final Instant MIN_CURSOR_INSTANT = Instant.parse("-4711-01-01T00:00:00Z");
-    /** Latest instant safely representable in PostgreSQL {@code timestamptz} and {@link Timestamp}. */
-    private static final Instant MAX_CURSOR_INSTANT = Instant.parse("+294276-12-31T23:59:59.999999999Z");
+    /** Earliest instant safely representable in PostgreSQL {@code timestamptz} ({@code 4713-01-01 00:00:00+00 BC}). */
+    static final Instant MIN_CURSOR_INSTANT = Instant.parse("-4712-01-01T00:00:00Z");
+    /** Latest microsecond instant safely representable in PostgreSQL {@code timestamptz}. */
+    static final Instant MAX_CURSOR_INSTANT = Instant.parse("+294275-12-31T23:59:59.999999Z");
 
     private PostgresCatalogAdminQueries() {}
 
@@ -65,7 +66,8 @@ final class PostgresCatalogAdminQueries {
                 try (var rows = select.executeQuery()) {
                     while (rows.next()) {
                         String grantId = rows.getString(1);
-                        Grant parsed = PostgresCatalog.grant(rows.getBytes(2), rows.getString(3), rows.getBoolean(4));
+                        Grant parsed = PostgresCatalogRows.grant(
+                                rows.getBytes(2), rows.getString(3), rows.getBoolean(4));
                         if (!parsed.grant().getGrantId().equals(grantId)
                                 || !parsed.grant().getAccountId().equals(accountId)) {
                             throw new CatalogDataLoss("Writer grant snapshot identity differs from catalog columns");
@@ -140,7 +142,7 @@ final class PostgresCatalogAdminQueries {
         requireAdminPage(accountId, limit);
         Objects.requireNonNull(filter, "filter");
         Objects.requireNonNull(after, "after");
-        Timestamp cursorTime = after.isPresent() ? toCursorTimestamp(after.get().recordedAt()) : null;
+        OffsetDateTime cursorTime = after.isPresent() ? toCursorTimestamp(after.get().recordedAt()) : null;
         String selection = switch (filter) {
             case ALL -> "";
             case REJECTED -> " AND document_id IS NULL";
@@ -158,21 +160,21 @@ final class PostgresCatalogAdminQueries {
                 select.setString(1, accountId);
                 int index = 2;
                 if (after.isPresent()) {
-                    select.setTimestamp(index++, cursorTime);
-                    select.setTimestamp(index++, cursorTime);
+                    select.setObject(index++, cursorTime);
+                    select.setObject(index++, cursorTime);
                     select.setString(index++, after.get().operationId());
                 }
                 select.setInt(index, limit);
                 var result = new ArrayList<ListedOutcome>();
                 try (var rows = select.executeQuery()) {
                     while (rows.next()) {
-                        Outcome value = PostgresCatalog.readOutcome(rows);
+                        Outcome value = PostgresCatalogRows.readOutcome(rows);
                         if (value.outcome().getResultCase() == RecordedOutcome.ResultCase.RESULT_NOT_SET
                                 || value.outcome().hasRejection() != (rows.getObject(9) == null)) {
                             throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
                         }
                         result.add(new ListedOutcome(value, new OutcomeCursor(
-                                rows.getTimestamp(8).toInstant(), rows.getString(7))));
+                                rows.getObject(8, OffsetDateTime.class).toInstant(), rows.getString(7))));
                     }
                 }
                 return List.copyOf(result);
@@ -202,9 +204,10 @@ final class PostgresCatalogAdminQueries {
                 select.setString(1, accountId);
                 try (var rows = select.executeQuery()) {
                     rows.next();
-                    Timestamp oldest = rows.getTimestamp(2);
+                    OffsetDateTime oldest = rows.getObject(2, OffsetDateTime.class);
                     return new OutboxSummary(rows.getLong(1),
-                            Optional.ofNullable(oldest).map(Timestamp::toInstant), rows.getTimestamp(3).toInstant());
+                            Optional.ofNullable(oldest).map(OffsetDateTime::toInstant),
+                            rows.getObject(3, OffsetDateTime.class).toInstant());
                 }
             }
         });
@@ -224,10 +227,10 @@ final class PostgresCatalogAdminQueries {
         if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
     }
 
-    private static Timestamp toCursorTimestamp(Instant value) {
+    private static OffsetDateTime toCursorTimestamp(Instant value) {
         if (value.isBefore(MIN_CURSOR_INSTANT) || value.isAfter(MAX_CURSOR_INSTANT)) {
             throw new IllegalArgumentException("Outcome cursor timestamp is outside PostgreSQL range");
         }
-        return Timestamp.from(value);
+        return OffsetDateTime.ofInstant(value, ZoneOffset.UTC);
     }
 }

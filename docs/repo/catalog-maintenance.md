@@ -46,10 +46,11 @@ These methods require non-null, nonblank scopes (`accountId` or `issuer`) withou
 characters and page sizes from 1 through 1000 (`Catalog.MAX_ADMIN_PAGE_SIZE`). Null
 arguments fail fast with `NullPointerException`; blank/NUL scopes, blank/NUL cursors,
 out-of-range cursor timestamps, and out-of-range page sizes fail fast with
-`IllegalArgumentException` before opening a database transaction. These are internal
-operator primitives, with no RPC, CLI command, or console exposure. An exposing host
-must enforce administrator authorization; the catalog does not interpret an end-user
-token or apply document ACL filtering.
+`IllegalArgumentException` before opening a database transaction. Unimplemented
+`Catalog` instances refuse these default methods with `UnsupportedOperationException`.
+These are internal operator primitives, with no RPC, CLI command, or console exposure.
+An exposing host must enforce administrator authorization; the catalog does not
+interpret an end-user token or apply document ACL filtering.
 
 Grant pages use unsigned UTF-8 grant-ID order; credential pages use unsigned 128-bit
 UUID order. Outcome pages use descending database timestamp, then ascending unsigned

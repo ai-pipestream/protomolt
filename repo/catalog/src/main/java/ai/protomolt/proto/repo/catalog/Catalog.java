@@ -227,8 +227,11 @@ public interface Catalog extends AutoCloseable {
      *         or if {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}
      * @throws CatalogDataLoss if a selected grant snapshot fails digest verification, protobuf decoding, or row identity checks
      * @throws CatalogException if the catalog backend is unavailable or a database query fails
+     * @throws UnsupportedOperationException if this catalog implementation does not support administrative grant listing
      */
-    List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit);
+    default List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit) {
+        throw new UnsupportedOperationException("Administrative grant listing is unsupported");
+    }
 
     /**
      * Credential authority rows for one issuer, ordered by unsigned 128-bit UUID bytes
@@ -243,8 +246,12 @@ public interface Catalog extends AutoCloseable {
      * @throws IllegalArgumentException if {@code issuer} is blank or contains NUL,
      *         or if {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}
      * @throws CatalogException if the catalog backend is unavailable or a database query fails
+     * @throws UnsupportedOperationException if this catalog implementation does not support administrative credential listing
      */
-    List<CatalogRecords.ListedCredential> listCredentials(String issuer, Optional<UUID> afterCredentialId, int limit);
+    default List<CatalogRecords.ListedCredential> listCredentials(
+            String issuer, Optional<UUID> afterCredentialId, int limit) {
+        throw new UnsupportedOperationException("Administrative credential listing is unsupported");
+    }
 
     /**
      * Recorded outcomes in one account, newest database timestamp first, then operation
@@ -265,9 +272,12 @@ public interface Catalog extends AutoCloseable {
      * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
      *         or disagrees with its accession identity
      * @throws CatalogException if the catalog backend is unavailable or a database query fails
+     * @throws UnsupportedOperationException if this catalog implementation does not support administrative outcome listing
      */
-    List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId, CatalogRecords.OutcomeFilter filter,
-            Optional<CatalogRecords.OutcomeCursor> after, int limit);
+    default List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId,
+            CatalogRecords.OutcomeFilter filter, Optional<CatalogRecords.OutcomeCursor> after, int limit) {
+        throw new UnsupportedOperationException("Administrative outcome listing is unsupported");
+    }
 
     /**
      * Pending relay count and oldest pending time for one account, including revision-zero purge events.
@@ -279,8 +289,11 @@ public interface Catalog extends AutoCloseable {
      * @throws NullPointerException if {@code accountId} is null
      * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL
      * @throws CatalogException if the catalog backend is unavailable or a database query fails
+     * @throws UnsupportedOperationException if this catalog implementation does not support administrative outbox summaries
      */
-    CatalogRecords.OutboxSummary outboxSummary(String accountId);
+    default CatalogRecords.OutboxSummary outboxSummary(String accountId) {
+        throw new UnsupportedOperationException("Administrative outbox summary is unsupported");
+    }
 
     /** Provisions an immutable grant. Administrative; never reachable from DocumentService. */
     Grant installGrant(WriterGrant grant);

@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.*;
 /** Administrative catalog reads through real PostgreSQL, without a network admin surface. */
 @Testcontainers
 class CatalogAdminQueriesIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     private static final String INTENT = "0".repeat(64);
     private static final Timestamp TIME = Timestamp.newBuilder().setSeconds(1_800_000_000L).setNanos(123456789).build();
     private static final UnknownFieldSet UNKNOWN = UnknownFieldSet.newBuilder().addField(900,
@@ -214,10 +214,22 @@ class CatalogAdminQueriesIT {
             assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.now(), "op\0"))
                     .isInstanceOf(IllegalArgumentException.class);
 
-            for (Instant outOfRange : new Instant[]{Instant.MIN, Instant.MAX, Instant.ofEpochSecond(10_000_000_000_000L)}) {
+            for (Instant outOfRange : new Instant[]{
+                    Instant.MIN,
+                    Instant.MAX,
+                    PostgresCatalogAdminQueries.MIN_CURSOR_INSTANT.minusNanos(1),
+                    PostgresCatalogAdminQueries.MAX_CURSOR_INSTANT.plusNanos(1),
+                    Instant.ofEpochSecond(10_000_000_000_000L)}) {
                 var badCursor = new CatalogRecords.OutcomeCursor(outOfRange, "op");
                 assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.of(badCursor), 1))
                         .isInstanceOf(IllegalArgumentException.class);
+            }
+            for (Instant boundary : new Instant[]{
+                    PostgresCatalogAdminQueries.MIN_CURSOR_INSTANT,
+                    PostgresCatalogAdminQueries.MAX_CURSOR_INSTANT}) {
+                var validBoundary = new CatalogRecords.OutcomeCursor(boundary, "op");
+                assertThat(catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.of(validBoundary), 1))
+                        .isEmpty();
             }
             var cred = new CatalogRecords.Credential(1, "p", false);
             assertThatThrownBy(() -> new CatalogRecords.ListedCredential(null, cred))
@@ -300,7 +312,33 @@ class CatalogAdminQueriesIT {
             }
             assertThatThrownBy(() -> catalog.listRecentOutcomes("acct3", OutcomeFilter.ALL, Optional.empty(), 10))
                     .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("disagrees");
+
+            var orphanAccession = RecordedOutcome.newBuilder()
+                    .setAccession(Accession.newBuilder().setAddress(address("acct4", "doc")).setRevision(1))
+                    .setRecordedAt(TIME).build();
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO catalog_operation_outcomes(account_id,operation_id,intent_sha256,outcome,recorded_at)
+                    VALUES ('acct4','accession-without-doc-id',?,?,current_timestamp)""")) {
+                insert.setString(1, INTENT);
+                insert.setBytes(2, orphanAccession.toByteArray());
+                insert.executeUpdate();
+            }
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct4", OutcomeFilter.REJECTED, Optional.empty(), 10))
+                    .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("disagrees");
         }
+    }
+
+    @Test void closedCatalogSurfacesCatalogExceptionRatherThanEmptyAdminResults() throws Exception {
+        var catalog = new PostgresCatalog(database());
+        catalog.close();
+        assertThatThrownBy(() -> catalog.listGrants("acct", Optional.empty(), 1))
+                .isInstanceOf(CatalogException.class);
+        assertThatThrownBy(() -> catalog.listCredentials("issuer", Optional.empty(), 1))
+                .isInstanceOf(CatalogException.class);
+        assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.empty(), 1))
+                .isInstanceOf(CatalogException.class);
+        assertThatThrownBy(() -> catalog.outboxSummary("acct"))
+                .isInstanceOf(CatalogException.class);
     }
 
     @Test void additiveMigrationPreservesExistingOutcomeBytesAndReopens() throws Exception {
