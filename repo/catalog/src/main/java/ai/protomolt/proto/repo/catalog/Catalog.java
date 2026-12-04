@@ -268,7 +268,7 @@ public interface Catalog extends AutoCloseable {
      * @throws NullPointerException if {@code accountId}, {@code filter}, or {@code after} is null
      * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL,
      *         {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}, or a present cursor timestamp
-     *         exceeds PostgreSQL {@code timestamptz} bounds
+     *         exceeds the range or microsecond precision of PostgreSQL {@code timestamptz}
      * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
      *         or disagrees with its accession identity
      * @throws CatalogException if the catalog backend is unavailable or a database query fails

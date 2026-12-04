@@ -108,6 +108,46 @@ class CatalogAdminQueriesIT {
         }
     }
 
+    @Test void returnedCursorsPageAcrossBothFinitePostgresTimestampLimits() throws Exception {
+        var config = database();
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password());
+                var insert = connection.prepareStatement("""
+                        INSERT INTO catalog_operation_outcomes(account_id, operation_id, intent_sha256, outcome, recorded_at)
+                        VALUES ('acct', ?, ?, ?, ?::timestamptz)""")) {
+            for (String time : List.of("294276-12-31 23:59:59.999999+00", "4714-11-24 00:00:00+00 BC")) {
+                for (String id : List.of("a", "b")) {
+                    insert.setString(1, time + id);
+                    insert.setString(2, INTENT);
+                    insert.setBytes(3, rejection(TIME).toByteArray());
+                    insert.setString(4, time);
+                    insert.executeUpdate();
+                }
+            }
+            Optional<CatalogRecords.OutcomeCursor> after = Optional.empty();
+            for (Instant time : List.of(Instant.parse("+294276-12-31T23:59:59.999999Z"),
+                    Instant.parse("-4713-11-24T00:00:00Z"))) {
+                for (String suffix : List.of("a", "b")) {
+                    var page = catalog.listRecentOutcomes("acct", OutcomeFilter.REJECTED, after, 1);
+                    assertThat(page).hasSize(1);
+                    var cursor = page.getFirst().cursor();
+                    assertThat(cursor.recordedAt()).isEqualTo(time);
+                    assertThat(cursor.operationId()).endsWith(suffix);
+                    after = Optional.of(cursor);
+                }
+            }
+            assertThat(catalog.listRecentOutcomes("acct", OutcomeFilter.REJECTED, after, 1)).isEmpty();
+            for (String infinity : List.of("infinity", "-infinity")) {
+                insert.setString(1, infinity);
+                insert.setString(4, infinity);
+                insert.executeUpdate();
+                Optional<CatalogRecords.OutcomeCursor> previous = infinity.equals("infinity") ? Optional.empty() : after;
+                assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.REJECTED, previous, 1))
+                        .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("finite");
+            }
+        }
+    }
+
     @Test void outboxSummaryIncludesPurgesAndExcludesOtherAccountsAndRelayedEvents() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
             String first = commit(catalog, "acct", "one", "op-one", TIME);
@@ -217,6 +257,7 @@ class CatalogAdminQueriesIT {
             for (Instant outOfRange : new Instant[]{
                     Instant.MIN,
                     Instant.MAX,
+                    Instant.EPOCH.plusNanos(1),
                     PostgresCatalogAdminQueries.MIN_CURSOR_INSTANT.minusNanos(1),
                     PostgresCatalogAdminQueries.MAX_CURSOR_INSTANT.plusNanos(1),
                     Instant.ofEpochSecond(10_000_000_000_000L)}) {
@@ -325,6 +366,36 @@ class CatalogAdminQueriesIT {
             }
             assertThatThrownBy(() -> catalog.listRecentOutcomes("acct4", OutcomeFilter.REJECTED, Optional.empty(), 10))
                     .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("disagrees");
+        }
+    }
+
+    @Test void grantListingVerifiesBothCredentialAuthorityColumns() throws Exception {
+        var config = database();
+        UUID authorityId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var authority = WriterCredential.newBuilder().setIssuer("issuer").setCredentialId(authorityId.toString()).build();
+        var mismatches = List.of(authority.toBuilder().setIssuer("other").build(),
+                authority.toBuilder().setCredentialId("00000000-0000-0000-0000-000000000002").build(),
+                authority.toBuilder().setCredentialId("invalid-uuid").build());
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password());
+                var insert = connection.prepareStatement("""
+                        INSERT INTO catalog_writer_grants(grant_id, account_id, issuer, credential_id,
+                            snapshot, snapshot_sha256, created_at)
+                        VALUES (?, ?, ?, ?, ?, encode(sha256(?), 'hex'), current_timestamp)""")) {
+            for (var credential : mismatches) {
+                String account = UUID.randomUUID().toString();
+                String id = "grant-" + account;
+                byte[] snapshot = grant(account, id).toBuilder().setCredential(credential).build().toByteArray();
+                insert.setString(1, id);
+                insert.setString(2, account);
+                insert.setString(3, authority.getIssuer());
+                insert.setObject(4, authorityId);
+                insert.setBytes(5, snapshot);
+                insert.setBytes(6, snapshot);
+                insert.executeUpdate();
+                assertThatThrownBy(() -> catalog.listGrants(account, Optional.empty(), 1))
+                        .isInstanceOf(CatalogDataLoss.class);
+            }
         }
     }
 

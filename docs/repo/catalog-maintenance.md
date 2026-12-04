@@ -45,7 +45,8 @@ The internal `Catalog` interface provides bounded read methods for an operator h
 These methods require non-null, nonblank scopes (`accountId` or `issuer`) without NUL
 characters and page sizes from 1 through 1000 (`Catalog.MAX_ADMIN_PAGE_SIZE`). Null
 arguments fail fast with `NullPointerException`; blank/NUL scopes, blank/NUL cursors,
-out-of-range cursor timestamps, and out-of-range page sizes fail fast with
+cursor timestamps outside the finite PostgreSQL range or finer than one microsecond,
+and out-of-range page sizes fail fast with
 `IllegalArgumentException` before opening a database transaction. Unimplemented
 `Catalog` instances refuse these default methods with `UnsupportedOperationException`.
 These are internal operator primitives, with no RPC, CLI command, or console exposure.
@@ -63,7 +64,7 @@ appear on refresh, and revocation state can change between calls.
 The additive V5 migration adds listing indexes without rewriting authoritative
 records. Queries use SQL scope, filter, cursor and limit before loading protobuf
 bytes. Selected grant rows verify their SHA-256 digest, protobuf encoding, and row
-identity (`grant_id` and `account_id`); selected outcome rows verify protobuf decoding,
+identity (grant ID, account, issuer and credential UUID); selected outcome rows verify protobuf decoding,
 non-empty result, and accession `document_id` consistency. Malformed or mismatched
 selected records fail with `CatalogDataLoss`; unavailable storage remains a
 `CatalogException` rather than an empty successful page. Outbox aggregation scans
