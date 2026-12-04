@@ -14,8 +14,8 @@ import java.util.Optional;
  *
  * <p>Every {@link #save(Transcript)} call must validate the candidate transcript, verify it
  * reduces cleanly under {@link DelegationReducer}, and reject divergent or truncated histories
- * before mutating durable state. Saving an identical snapshot is idempotent, while any failed
- * or rejected save must leave previously confirmed state intact.</p>
+ * before publication. Implementations that accept unknown protobuf fields must preserve them
+ * in confirmed history. Saving identical content may advance the storage revision.</p>
  */
 public interface TranscriptRepository {
 
@@ -36,9 +36,10 @@ public interface TranscriptRepository {
      * <p>Implementations must check the current history and publish within one atomic boundary, or
      * enforce the backing store's compare-and-set revision precondition. Divergent or truncated
      * snapshots are refused; identical snapshots may be saved again. Returning normally guarantees
-     * that a subsequent {@link #load()} observes this transcript or a newer valid extension. A
-     * coordinator whose publication fails must recover from a fresh {@link #load()} before making
-     * another mutation.</p>
+     * that a subsequent successful {@link #load()} observes this transcript or a newer valid
+     * extension. Rejection before dispatch leaves storage untouched. Once dispatched, a write
+     * can commit even if its acknowledgement fails. Reload the same backing store before retrying
+     * a mutation, using a fresh adapter if the failed instance is fenced.</p>
      *
      * @param transcript the complete candidate transcript snapshot to publish; must not be null
      * @throws NullPointerException if {@code transcript} is null

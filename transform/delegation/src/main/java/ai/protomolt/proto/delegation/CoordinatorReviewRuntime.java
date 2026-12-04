@@ -11,7 +11,6 @@ import ai.protomolt.proto.delegation.v1.ReviewDeferred;
 import ai.protomolt.proto.delegation.v1.ReviewFailed;
 import ai.protomolt.proto.delegation.v1.ReviewFailureCode;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
-import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 
 import java.time.Clock;
@@ -148,8 +147,7 @@ final class CoordinatorReviewRuntime {
      */
     private DelegationReducer.Result reduction() {
         if (reduced == null || reducedVersion != state.transcriptVersion) {
-            reduced = reducer.reduce(
-                    Transcript.newBuilder().addAllEntries(state.entries).build());
+            reduced = reducer.reduce(state.transcriptBuilder().build());
             reducedVersion = state.transcriptVersion;
         }
         return reduced;

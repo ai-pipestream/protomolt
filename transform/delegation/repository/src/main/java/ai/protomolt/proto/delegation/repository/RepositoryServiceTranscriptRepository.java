@@ -34,9 +34,8 @@ import java.util.function.Supplier;
  * integrity verification happen in the ProtoMolt process, so the repository service
  * and every storage or cache layer below it only receive ciphertext. Writes compare
  * and set on the confirmed document revision (ExpectedRevision none for the first
- * write, then the confirmed revision), where the legacy blob flow used ETags. A
- * failed or unconfirmed write makes this instance unusable; recovery requires a new
- * instance and a fresh load.
+ * write, then the confirmed revision). Once dispatched, an unconfirmed write fences
+ * this instance. Recovery requires a new instance and a fresh load.
  */
 public final class RepositoryServiceTranscriptRepository implements TranscriptRepository {
 
@@ -162,8 +161,12 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
         if (transcript.getEntriesCount() != envelope.getRecordCount()) {
             throw corrupt("decrypted transcript entry count does not match");
         }
-        validateTranscript(transcript, "stored transcript is invalid");
-        requireExtension(transcript);
+        try {
+            validateTranscript(transcript, "stored transcript is invalid");
+            requireExtension(transcript);
+        } catch (IllegalArgumentException invalidHistory) {
+            throw corrupt("invalid stored transcript history", invalidHistory);
+        }
         if (revision < confirmedRevision
                 || (confirmedRevision != 0 && revision == confirmedRevision
                         && !transcript.equals(confirmed))) {
@@ -176,7 +179,7 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
 
     /**
      * Validates, encrypts, and conditionally publishes {@code transcript} against the last
-     * confirmed document revision (`none` on initial creation). An unconfirmed or conflicting
+     * confirmed document revision ({@code none} on initial creation). An unconfirmed or conflicting
      * write leaves this instance fenced until a replacement instance reloads current state.
      *
      * @param transcript the complete candidate transcript snapshot to publish; must not be null

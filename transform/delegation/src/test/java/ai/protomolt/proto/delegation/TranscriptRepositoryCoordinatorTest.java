@@ -81,6 +81,7 @@ class TranscriptRepositoryCoordinatorTest {
             assertThat(confirmed.getEntriesCount()).isEqualTo(initial.getEntriesCount() + 1);
             assertThat(confirmed.getEntriesList().subList(0, initial.getEntriesCount()))
                     .containsExactlyElementsOf(initial.getEntriesList());
+            assertThatThrownBy(loser::state).hasMessage("transcript publication is unavailable");
             assertThatThrownBy(loser::transcript).hasMessage("transcript publication is unavailable");
             assertThatThrownBy(() -> loser.eventsAfter(TASK, 0))
                     .hasMessage("transcript publication is unavailable");
@@ -153,6 +154,19 @@ class TranscriptRepositoryCoordinatorTest {
                 .setEntries(0, base.getEntries(0)).build()))
                 .hasMessage("transcript must preserve confirmed history");
         assertThat(repository.load()).contains(confirmed);
+
+        try (var recovered = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            Transcript replayed = recovered.transcript();
+            recovered.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE,
+                    "after recovery", "", List.of());
+            Transcript continued = repository.load().orElseThrow();
+            assertThat(replayed).isEqualTo(confirmed);
+            assertThat(continued.getEntriesCount()).isEqualTo(confirmed.getEntriesCount() + 1);
+            assertThat(continued.toBuilder().removeEntries(confirmed.getEntriesCount()).build())
+                    .isEqualTo(confirmed);
+            assertThat(recovered.transcript()).isEqualTo(continued);
+        }
     }
 
     @Test

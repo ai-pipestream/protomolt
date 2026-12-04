@@ -789,7 +789,7 @@ public final class InProcessDelegationCoordinator
         lock.lock();
         try {
             projection.requireOpen();
-            return Transcript.newBuilder().addAllEntries(projection.entries).build();
+            return projection.transcriptBuilder().build();
         } finally {
             lock.unlock();
         }
@@ -843,8 +843,7 @@ public final class InProcessDelegationCoordinator
         lock.lock();
         try {
             projection.requireOpen();
-            return reducer.reduce(
-                    Transcript.newBuilder().addAllEntries(projection.entries).build());
+            return reducer.reduce(projection.transcriptBuilder().build());
         } finally {
             lock.unlock();
         }
@@ -1083,10 +1082,7 @@ public final class InProcessDelegationCoordinator
 
     private void appendAll(List<TranscriptEntry> batch) {
         projection.requireOpen();
-        Transcript candidate = Transcript.newBuilder()
-                .addAllEntries(projection.entries)
-                .addAllEntries(batch)
-                .build();
+        Transcript candidate = projection.transcriptBuilder().addAllEntries(batch).build();
         DelegationReducer.Result result = reducer.reduce(
                 candidate);
         if (!result.clean()) {
