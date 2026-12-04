@@ -139,14 +139,45 @@ class RepositorySinkTest {
                 sources.resolveSource(sourceWithInputDigests(127), null);
         assertThat(accepted.sourceDigests()).hasSize(128);
 
-        // 128 supplied digests are valid on the request but leave no provenance slot for
-        // the primary: refused at resolution, before any rendering happens.
+        // 128 supplied digests leave no provenance slot for the primary: refused both at
+        // source resolution and at the public RepositorySink request boundary before any
+        // job admission, rendering, or downstream call happens.
         assertThatThrownBy(() -> sources.resolveSource(sourceWithInputDigests(128), null))
                 .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
                     assertThat(failure.getStatus().getCode())
                             .isEqualTo(Status.Code.INVALID_ARGUMENT);
                     assertThat(failure).hasMessageContaining("input_digests");
                 });
+
+        InMemoryRepositorySinkJobStore store = new InMemoryRepositorySinkJobStore();
+        try (RepositorySink sink = new RepositorySink(
+                archive,
+                new RenditionUploads(archive, dummyChannel),
+                new RenditionReads(archive),
+                RepositorySinkRenderers.none(),
+                store,
+                RepositorySinkAuthorizer.PASS_THROUGH,
+                FIXED_CLOCK)) {
+            ListSaveAsCapabilitiesResponse capabilitiesAtLimit = sink.listSaveAsCapabilities(
+                    ListSaveAsCapabilitiesRequest.newBuilder()
+                            .setSource(sourceWithInputDigests(127))
+                            .build());
+            assertThat(capabilitiesAtLimit.getSourceSchemaType())
+                    .isEqualTo(SearchMetadata.getDescriptor().getFullName());
+
+            PublishRepositorySinkRequest overLimitPublish = PublishRepositorySinkRequest.newBuilder()
+                    .setOperationId("op-over-digest-limit")
+                    .setSource(sourceWithInputDigests(128))
+                    .setDestination(sampleDestination("acct-1"))
+                    .build();
+            assertThatThrownBy(() -> sink.publish(overLimitPublish))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                        assertThat(failure.getStatus().getCode())
+                                .isEqualTo(Status.Code.INVALID_ARGUMENT);
+                        assertThat(failure).hasMessageContaining("input_digests");
+                    });
+            assertThat(store.find("acct-1", "op-over-digest-limit")).isEmpty();
+        }
     }
 
     private static SinkSource sourceWithInputDigests(int digestCount) {
