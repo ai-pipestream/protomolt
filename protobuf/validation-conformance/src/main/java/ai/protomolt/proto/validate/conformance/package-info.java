@@ -17,7 +17,7 @@
  * {@link ai.protomolt.proto.validate.protovalidate.ProtovalidateRuleSource}, which this module
  * puts on the classpath.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">
- * validation guide</a> for how the two conformance modes are run.
+ * <p>See the validation guide ({@code docs/transform/validation.md}) for how the two conformance
+ * modes are run.
  */
 package ai.protomolt.proto.validate.conformance;

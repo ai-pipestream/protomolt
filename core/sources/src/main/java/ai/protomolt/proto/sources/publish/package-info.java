@@ -20,7 +20,6 @@
  * outcome for that file; {@link SchemaPublishException} is reserved for
  * registry-level failures such as an unreachable endpoint.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/publishing.md">Publishing
- * schemas to registries guide</a>.</p>
+ * <p>See the Publishing schemas to registries guide ({@code docs/schema/publishing.md}).</p>
  */
 package ai.protomolt.proto.sources.publish;

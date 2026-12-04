@@ -171,11 +171,11 @@ class DriveBackingPoolTest {
         };
         try (var pool = new DriveBackingPool(CONFIG, BlobStores.of(List.of(provider)), DEFAULTS)) {
             var backing = pool.resolve(redis("redis://host:6379", 300));
-            String prefix = DriveBackingPool.temporaryKeyPrefix("", 300);
+            String prefix = DriveNamespaces.temporaryKeyPrefix("", 300);
             assertThat(seen.getFirst()).containsEntry("ttl-seconds", "300").containsEntry("key-prefix", prefix);
             assertThat(backing.namespace("bucket", "documents")).isEqualTo("redis-expiring:300:replace:"
                     + encode(prefix) + ":" + encode("bucket") + ":" + encode("documents"));
-            assertThat(DriveBackingPool.temporaryNamespace(backing.namespace("bucket", "documents"))).isTrue();
+            assertThat(DriveNamespaces.temporaryNamespace(backing.namespace("bucket", "documents"))).isTrue();
             assertThat(pool.resolve(redis("redis://host:6379", 300))).isSameAs(backing);
             assertThat(pool.resolve(redis("redis://host:6379", 120))).isNotSameAs(backing);
             assertThat(opened).hasValue(2);
@@ -274,24 +274,92 @@ class DriveBackingPoolTest {
                     .isNotEqualTo(durable.namespace("bucket", "documents"))
                     .isNotEqualTo(longTtl.namespace("bucket", "documents"));
             assertThat(shortTtl.namespace("bucket", "documents"))
-                    .contains(encode(DriveBackingPool.temporaryKeyPrefix("p:", 60)));
+                    .contains(encode(DriveNamespaces.temporaryKeyPrefix("p:", 60)));
             assertThatThrownBy(() -> pool.resolve(redis("redis://host:6379", 0,
-                    DriveBackingPool.temporaryKeyPrefix("p:", 60))))
+                    DriveNamespaces.temporaryKeyPrefix("p:", 60))))
                     .hasMessageContaining("reserved temporary-drive prefix");
         }
     }
 
     @Test void temporaryKeyPrefixEncodesIdentityAndRejectsDurablePrefixCollision() {
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p:", 60))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p:", 60))
                 .isEqualTo("protomolt:temporary:v1:60:cDo");
-        assertThat(DriveBackingPool.temporaryKeyPrefix("", 60))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("", 60))
                 .isEqualTo("protomolt:temporary:v1:60:");
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p:ttl=60", 60))
-                .isNotEqualTo(DriveBackingPool.temporaryKeyPrefix("p", 60));
-        assertThat(DriveBackingPool.temporaryKeyPrefix("p", 60))
-                .isNotEqualTo(DriveBackingPool.temporaryKeyPrefix("p", 120));
-        assertThatThrownBy(() -> DriveBackingPool.temporaryKeyPrefix("p", 0))
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p:ttl=60", 60))
+                .isNotEqualTo(DriveNamespaces.temporaryKeyPrefix("p", 60));
+        assertThat(DriveNamespaces.temporaryKeyPrefix("p", 60))
+                .isNotEqualTo(DriveNamespaces.temporaryKeyPrefix("p", 120));
+        assertThatThrownBy(() -> DriveNamespaces.temporaryKeyPrefix("p", 0))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void driveNamespacesEncodesPhysicalAndStackNamespacesAcrossProviders() {
+        var unregionalS3 = DriveNamespaces.NamespaceSpec.s3("", false);
+        var virtualS3 = DriveNamespaces.NamespaceSpec.s3("us-east-1", false);
+        var pathS3 = DriveNamespaces.NamespaceSpec.s3("us-east-1", true);
+        assertThat(DriveNamespaces.formatNamespace(unregionalS3, "bucket-a", "documents"))
+                .isEqualTo("bucket-a/documents");
+        assertThat(DriveNamespaces.formatNamespace(virtualS3, "bucket-a", "sub/documents"))
+                .isEqualTo("s3:" + encode("us-east-1") + ":virtual:bucket-a/sub/documents");
+        assertThat(DriveNamespaces.formatNamespace(pathS3, "bucket-a", "sub/documents"))
+                .isEqualTo("s3:" + encode("us-east-1") + ":path:bucket-a/sub/documents");
+        assertThat(DriveNamespaces.temporaryNamespace(
+                DriveNamespaces.formatNamespace(pathS3, "bucket-a", "documents"))).isFalse();
+
+        var valkeyDurable = DriveNamespaces.NamespaceSpec.redis("valkey", 0, "replace", "ns:");
+        var redisDurable = DriveNamespaces.NamespaceSpec.redis("redis", 0, "replace", "ns:");
+        var redisCreateOnly = DriveNamespaces.NamespaceSpec.redis("redis", 0, "create-only", "ns:");
+        String tempPrefix = DriveNamespaces.temporaryKeyPrefix("ns:", 90);
+        var valkeyExpiring = DriveNamespaces.NamespaceSpec.redis("valkey", 90, "replace", tempPrefix);
+
+        assertThat(DriveNamespaces.formatNamespace(valkeyDurable, "bucket-a", "documents"))
+                .isEqualTo("redis:replace:" + encode("ns:") + ":" + encode("bucket-a") + ":" + encode("documents"))
+                .isEqualTo(DriveNamespaces.formatNamespace(redisDurable, "bucket-a", "documents"))
+                .isNotEqualTo(DriveNamespaces.formatNamespace(redisCreateOnly, "bucket-a", "documents"));
+        String expiringEncoded = DriveNamespaces.formatNamespace(valkeyExpiring, "bucket-a", "documents");
+        assertThat(expiringEncoded)
+                .isEqualTo("redis-expiring:90:replace:" + encode(tempPrefix) + ":"
+                        + encode("bucket-a") + ":" + encode("documents"));
+        assertThat(DriveNamespaces.temporaryNamespace(expiringEncoded)).isTrue();
+
+        var unbound = new DriveRecord();
+        assertThat(DriveNamespaces.physicalNamespace(unbound, "http://s3:9000", pathS3)).isNull();
+        unbound.bucket = "   ";
+        assertThat(DriveNamespaces.physicalNamespace(unbound, "http://s3:9000", pathS3)).isNull();
+
+        var s3Drive = new DriveRecord();
+        s3Drive.bucket = "bucket-a";
+        s3Drive.prefix = "///nested/dir";
+        var s3Physical = DriveNamespaces.physicalNamespace(s3Drive, "http://s3:9000", pathS3);
+        assertThat(s3Physical).isEqualTo(new DriveNamespaces.PhysicalNamespace(
+                "s3",
+                "http://s3:9000",
+                "s3:" + encode("us-east-1") + ":path:bucket-a/nested/dir/documents"));
+
+        var valkeyDrive = new DriveRecord();
+        valkeyDrive.bucket = "bucket-a";
+        valkeyDrive.prefix = "/shared";
+        var redisDrive = new DriveRecord();
+        redisDrive.bucket = "bucket-a";
+        redisDrive.prefix = "shared";
+        var valkeyPhysical = DriveNamespaces.physicalNamespace(valkeyDrive, "redis://host:6379/0", valkeyDurable);
+        var redisPhysical = DriveNamespaces.physicalNamespace(redisDrive, "redis://host:6379/0", redisDurable);
+        assertThat(valkeyPhysical)
+                .isEqualTo(redisPhysical)
+                .extracting(DriveNamespaces.PhysicalNamespace::canonicalProvider)
+                .isEqualTo("redis");
+
+        var expiringPhysical = DriveNamespaces.physicalNamespace(valkeyDrive, "redis://host:6379/0", valkeyExpiring);
+        assertThat(expiringPhysical.canonicalProvider()).isEqualTo("redis");
+        assertThat(DriveNamespaces.temporaryNamespace(expiringPhysical.namespace())).isTrue();
+
+        assertThatThrownBy(() -> new DriveNamespaces.NamespaceSpec(null, "", false, 0, "replace", ""))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> DriveNamespaces.physicalNamespace(null, "", pathS3))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> DriveNamespaces.formatNamespace(null, "bucket-a", "documents"))
+                .isInstanceOf(NullPointerException.class);
     }
 
     @Test void perDriveReadThroughCachePoolsSharedHandlesAndIsolatesCacheNamespaceByS3Backend() {
@@ -425,7 +493,7 @@ class DriveBackingPoolTest {
                     .hasMessageContaining("must not contain credentials")
                     .hasMessageNotContaining("secret");
             assertThatThrownBy(() -> pool.resolve(s3WithCache("http://s3:9000", "us-east-1", true,
-                    baseCache.toBuilder().setKeyPrefix(DriveBackingPool.temporaryKeyPrefix("p", 60)).build())))
+                    baseCache.toBuilder().setKeyPrefix(DriveNamespaces.temporaryKeyPrefix("p", 60)).build())))
                     .hasMessageContaining("reserved temporary-drive prefix");
             assertThatThrownBy(() -> pool.resolve(s3WithCache("http://s3:9000", "us-east-1", true,
                     baseCache.toBuilder().setCredentialsRef("env:MISSING_CACHE").build())))

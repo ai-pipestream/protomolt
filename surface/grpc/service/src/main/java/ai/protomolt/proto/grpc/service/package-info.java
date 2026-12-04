@@ -20,8 +20,6 @@
  * check server-wide when one is configured.
  *
  * <p>{@code ai.protomolt.proto.serve} mounts this service alongside the REST, OpenAPI, and MCP
- * surfaces in one process. See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/grpc-service.md">gRPC
- * service guide</a>.
+ * surfaces in one process. See the gRPC service guide ({@code docs/surface/grpc-service.md}).
  */
 package ai.protomolt.proto.grpc.service;

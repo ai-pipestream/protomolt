@@ -15,8 +15,7 @@
  * generated document is a plain map or JSON string, so a host can emit it at build time or
  * serve it from {@code /openapi.json} at startup.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST
- * gateway guide</a>.
+ * <p>See the REST gateway guide ({@code docs/surface/rest-gateway.md}).
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.http.openapi;

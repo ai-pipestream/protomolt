@@ -18,10 +18,9 @@
  * the convention implemented by {@link ai.protomolt.proto.actions.SchemaResolver}: a registered
  * type name, inline {@code .proto} sources compiled per call, or a serialized descriptor set.</p>
  *
- * <p>JSON is confined to this layer. Every action wraps a descriptor-native library from a
- * sibling module, and machine-to-machine callers should prefer the binary endpoints.
- * See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/actions.md">Actions
- * guide</a> for the catalog of verbs and their envelopes.</p>
+ * <p>JSON is confined to this layer. Every action wraps a descriptor-native library from a sibling
+ * module, and machine-to-machine callers should prefer the binary endpoints. See the Actions guide
+ * ({@code docs/surface/actions.md}) for the catalog of verbs and their envelopes.</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.actions;

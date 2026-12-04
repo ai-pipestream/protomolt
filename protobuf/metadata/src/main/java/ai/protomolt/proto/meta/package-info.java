@@ -22,8 +22,8 @@
  * from message contents with CEL selectors is a separate concern and lives in the
  * {@code protomolt-mapper-metadata} module.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/metadata.md">Schema
- * metadata guide</a> for the annotation form and the masking surfaces.</p>
+ * <p>See the Schema metadata guide ({@code docs/schema/metadata.md}) for the annotation form and
+ * the masking surfaces.</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.meta;
