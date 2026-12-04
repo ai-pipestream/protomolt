@@ -33,8 +33,40 @@ GRADLE_USER_HOME="$(mktemp -d)" ./gradlew -p examples/protobuf-toolkit run
 ```
 
 This downloads Gradle and dependencies again, without reading your usual Gradle
-initialization scripts or dependency cache. The hosted consumer check likewise
-uses the example's declared public repositories.
+initialization scripts or dependency cache.
+
+### CI dependency cache
+
+Both hosted toolkit jobs start an anonymous Reposilite on runner loopback. It
+serves Maven Central and Gradle Plugin Portal releases, including plugin markers,
+transitive plugins and native protoc binaries. The root staging build and the
+standalone build both use `gradle/public-maven.init.gradle`. The published job
+keeps its pinned consumer and refreshes public snapshots at their source. The
+candidate job resolves `ai.pipestream` exclusively from its staging directory
+and rechecks changing versions there. Wrapper distributions come separately
+from the wrapper's checksum-pinned distribution URL on a cache miss.
+
+In Actions, check **Restore public releases** for the cache key and hit or miss.
+The key includes the job, platform, dependency declarations, wrappers and mirror
+configuration. An exact hit restores the public release files. A miss starts
+empty and Reposilite stores successful upstream fetches, including redirects.
+For example, the osdetector POM and JAR appear under
+`$RUNNER_TEMP/public-maven/repositories/releases/com/google/gradle/osdetector-gradle-plugin/1.7.3/`.
+Only successful main pushes save the release files, checksum-verified Reposilite
+JAR and wrapper distributions. The mirror has a 1 GB quota and Actions evicts
+unused entries under its cache policy. Gradle dependency and build caches,
+Maven local repositories and staged candidates are outside the archive.
+A missing artifact during an upstream outage fails resolution. Gradle has no
+direct Central or Portal fallback in these jobs.
+
+To check routing with an existing anonymous mirror, set
+`PROTOMOLT_PUBLIC_MAVEN_URL` to its full release repository URL and pass
+`-I "$PWD/gradle/public-maven.init.gradle" --info` from the repository root.
+Gradle logs the download URL on a cold user home. A second empty user home can
+verify mirror reuse independently of Gradle's own dependency cache. For Maven,
+`mvn -s .github/actions/public-maven-cache/maven-settings.xml` routes the
+`central` repository ID, including Maven plugins, through the same URL. Use
+`-Dmaven.repo.local=<scratch-directory>` to verify a cold Maven client.
 
 Expected application output:
 
@@ -115,7 +147,7 @@ standalone build against that repository:
   -PpublishVersion=0.1.0-consumer-candidate-SNAPSHOT stageToolkitConsumer
 ./gradlew -p examples/protobuf-toolkit \
   -PtoolkitRepository="$PWD/build/toolkit-maven" \
-  -PprotomoltVersion=0.1.0-consumer-candidate-SNAPSHOT run --refresh-dependencies
+  -PprotomoltVersion=0.1.0-consumer-candidate-SNAPSHOT run
 ```
 
 The repository override exclusively resolves `ai.pipestream` artifacts from the
