@@ -1,12 +1,16 @@
 package ai.protomolt.proto.repo.admission;
 
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.failurePath;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.nestedPayloads;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.rootOccurrence;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.rootPath;
+
 import ai.protomolt.proto.descriptors.MessageWireBudget;
 import ai.protomolt.proto.repo.v1.DocumentPart;
 import ai.protomolt.proto.repo.v1.DocumentPublicationSlot;
 import ai.protomolt.proto.repo.v1.DocumentSchemaRootLocator;
 import ai.protomolt.proto.repo.v1.RepositorySchemaOccurrenceStep;
 import ai.protomolt.proto.validate.ProtoValidator;
-import com.google.protobuf.Any;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -30,9 +34,22 @@ final class DocumentCandidateRootAssessment {
         AttestedKey { steps = List.copyOf(steps); }
     }
 
+    record CandidateContext(DocumentCandidateAdmission.Request request, DocumentSchemaAssetBinding container,
+            DocumentSchemaDefinitions definitions, DocumentSchemaAdmission.Resolver strict,
+            DocumentSchemaAdmission.Limits limits) {}
+
+    record EvaluationContext(ProtoValidator validator, Instant evaluatedAt, Runnable active) {}
+
+    private record DiscoveredRoot(DocumentCandidateAdmission.Fragment fragment,
+            DocumentAnyRootInventory.Root root, DocumentSchemaRootLocator locator) {}
+
+    private record DecodedRoot(String typeUrl, DynamicMessage decoded, String rootPath,
+            List<DocumentSchemaOccurrences.Step> rootOccurrence, DocumentLinks.Unpacker nestedPayloads) {}
+
     static final class CheckState {
         final String docId;
         final Descriptor type;
+        final DocumentSchemaAssetBinding container;
         final DocumentSchemaDefinitions definitions;
         final DocumentSchemaAdmission.Resolver strict;
         final DocumentSchemaAdmission.Limits limits;
@@ -49,40 +66,24 @@ final class DocumentCandidateRootAssessment {
         final List<DocumentCandidateAdmission.PartConcept> partConcepts = new ArrayList<>();
         long decodedRemaining;
 
-        CheckState(
-                String docId,
-                Descriptor type,
-                DocumentSchemaDefinitions definitions,
-                DocumentSchemaAdmission.Resolver strict,
-                DocumentSchemaAdmission.Limits limits,
-                ProtoValidator validator,
-                Instant evaluatedAt,
-                Runnable active,
-                DocumentLinks.SchemaChecks linkSchemas,
-                DocumentConcepts.SchemaChecks conceptSchemas,
-                java.util.Set<DocumentCandidateAdmission.AttestedOpaque> opaque) {
-            this.docId = docId;
-            this.type = type;
-            this.definitions = definitions;
-            this.strict = strict;
-            this.limits = limits;
-            this.validator = validator;
-            this.evaluatedAt = evaluatedAt;
-            this.active = active;
-            this.linkSchemas = linkSchemas;
-            this.conceptSchemas = conceptSchemas;
-            this.attested = attestedMap(opaque);
-            this.decodedRemaining = limits.maxDecodedBytes();
+        CheckState(CandidateContext candidate, EvaluationContext evaluation) {
+            this.docId = candidate.request().docId();
+            this.container = candidate.container();
+            this.type = candidate.container().schema().type();
+            this.definitions = candidate.definitions();
+            this.strict = candidate.strict();
+            this.limits = candidate.limits();
+            this.validator = evaluation.validator();
+            this.evaluatedAt = evaluation.evaluatedAt();
+            this.active = evaluation.active();
+            this.linkSchemas = new DocumentLinks.SchemaChecks(evaluation.active());
+            this.conceptSchemas = new DocumentConcepts.SchemaChecks(evaluation.active());
+            this.attested = new HashMap<>();
+            for (var attestation : candidate.request().opaque()) {
+                this.attested.put(new AttestedKey(attestation.part(), attestation.steps()), attestation);
+            }
+            this.decodedRemaining = candidate.limits().maxDecodedBytes();
         }
-    }
-
-    private static Map<AttestedKey, DocumentCandidateAdmission.AttestedOpaque> attestedMap(
-            java.util.Set<DocumentCandidateAdmission.AttestedOpaque> opaque) {
-        var attested = new HashMap<AttestedKey, DocumentCandidateAdmission.AttestedOpaque>();
-        for (var attestation : opaque) {
-            attested.put(new AttestedKey(attestation.part(), attestation.steps()), attestation);
-        }
-        return attested;
     }
 
     static void assessPartRoots(
@@ -91,7 +92,6 @@ final class DocumentCandidateRootAssessment {
             List<DocumentCandidateAdmission.Violation> violations) throws InvalidProtocolBufferException {
         for (var fragment : fragments) {
             state.active.run();
-            // Only CORE and PARSED may hold Any roots; other parts have already been confined.
             if (fragment.part() != DocumentPart.DOCUMENT_PART_CORE
                     && fragment.part() != DocumentPart.DOCUMENT_PART_PARSED) {
                 continue;
@@ -100,7 +100,7 @@ final class DocumentCandidateRootAssessment {
             final DocumentAnyRootInventory.Result inventory;
             try {
                 inventory = DocumentAnyRootInventory.inspect(
-                        state.definitions.schemas.get(containerSchemaKey(state)), slot, fragment.bytes(), state.docId,
+                        state.container.schema(), slot, fragment.bytes(), state.docId,
                         new DocumentAnyRootInventory.Limits(Integer.MAX_VALUE, state.limits.maxWireValues(),
                                 state.limits.maxWireDepth(), state.limits.maxRoots(), state.limits.maxParserEntries()),
                         state.active);
@@ -112,32 +112,23 @@ final class DocumentCandidateRootAssessment {
                         fragment.part() + " roots: " + refused.getMessage(), refused);
             }
             for (var root : inventory.roots()) {
-                assessSingleRoot(fragment, inventory, root, state, violations);
+                var locator = DocumentSchemaRootProjection.project(inventory, root, state.active);
+                assessSingleRoot(new DiscoveredRoot(fragment, root, locator), state, violations);
             }
         }
-    }
-
-    private static DocumentPayloadCheck.SchemaKey containerSchemaKey(CheckState state) {
-        for (var entry : state.definitions.schemas.entrySet()) {
-            if (entry.getValue().type().equals(state.type)) {
-                return entry.getKey();
-            }
-        }
-        throw new IllegalStateException("container schema missing from definitions");
     }
 
     private static void assessSingleRoot(
-            DocumentCandidateAdmission.Fragment fragment,
-            DocumentAnyRootInventory.Result inventory,
-            DocumentAnyRootInventory.Root root,
+            DiscoveredRoot discovered,
             CheckState state,
             List<DocumentCandidateAdmission.Violation> violations) throws InvalidProtocolBufferException {
         state.active.run();
         if (state.decodedRemaining < 1) {
             throw new DocumentCandidateAdmission.BudgetExhausted("candidate decoded payload budget exhausted", null);
         }
-        var locator = DocumentSchemaRootProjection.project(inventory, root, state.active);
-        var envelope = root.envelope();
+        var fragment = discovered.fragment();
+        var locator = discovered.locator();
+        var envelope = discovered.root().envelope();
         var rootAttested = state.attested.get(new AttestedKey(fragment.part(), locator.getAccessList()));
         if (rootAttested != null) {
             if (!rootAttested.typeUrl().equals(envelope.getTypeUrl())) {
@@ -152,10 +143,10 @@ final class DocumentCandidateRootAssessment {
         var selected = select(state.definitions, state.strict, new DocumentSchemaAdmission.Selection(
                 0, locator, envelope.getTypeUrl(), List.of(),
                 DocumentSchemaOccurrences.sha256(envelope.getValue(), state.active), envelope.getValue().size()));
-        var assessment = assessRootPayload(selected, envelope, locator, fragment.part(), state);
+        var assessment = assessRootPayload(selected, discovered, state);
         List<DocumentSchemaOccurrences.Occurrence> found;
         if (assessment instanceof DocumentPayloadAssessment.Accepted accepted) {
-            found = recordAcceptedRoot(fragment, root, locator, envelope, accepted, state);
+            found = recordAcceptedRoot(discovered, accepted, state);
         } else {
             var invalid = (DocumentPayloadAssessment.Invalid) assessment;
             found = invalid.occurrences();
@@ -163,7 +154,7 @@ final class DocumentCandidateRootAssessment {
             var failure = invalid.failure();
             violations.add(new DocumentCandidateAdmission.Violation(
                     fragment.part(),
-                    DocumentCandidateSupport.failurePath(state.type, root.access(), failure, state.definitions.schemas),
+                    failurePath(state.type, discovered.root().access(), failure, state.definitions.schemas),
                     failure.ruleId(),
                     "payload rule failed at " + failure.rulePath()));
         }
@@ -172,10 +163,11 @@ final class DocumentCandidateRootAssessment {
 
     private static DocumentPayloadAssessment assessRootPayload(
             DocumentSchemaAssetBinding selected,
-            Any envelope,
-            DocumentSchemaRootLocator locator,
-            DocumentPart part,
+            DiscoveredRoot discovered,
             CheckState state) {
+        var envelope = discovered.root().envelope();
+        var locator = discovered.locator();
+        var part = discovered.fragment().part();
         try {
             return DocumentPayloadCheck.assessContextualAssets(
                     selected, envelope, envelope.getTypeUrl(), state.validator,
@@ -216,24 +208,26 @@ final class DocumentCandidateRootAssessment {
     }
 
     private static List<DocumentSchemaOccurrences.Occurrence> recordAcceptedRoot(
-            DocumentCandidateAdmission.Fragment fragment,
-            DocumentAnyRootInventory.Root root,
-            DocumentSchemaRootLocator locator,
-            Any envelope,
+            DiscoveredRoot discovered,
             DocumentPayloadAssessment.Accepted accepted,
             CheckState state) throws InvalidProtocolBufferException {
+        var fragment = discovered.fragment();
+        var envelope = discovered.root().envelope();
         var payload = accepted.checked().payload();
         var found = payload.occurrences();
         var decoded = payload.decoded();
-        DocumentCandidateSupport.requireLinks(state.linkSchemas, decoded.getDescriptorForType(), envelope.getTypeUrl());
-        var nestedPayloads = DocumentCandidateSupport.nestedPayloads(payload, state.definitions, state.active);
-        String rootPath = DocumentCandidateSupport.rootPath(state.type, root.access());
-        var rootOccurrence = DocumentCandidateSupport.rootOccurrence(found);
-        extractRootLinks(fragment.part(), envelope.getTypeUrl(), decoded, rootPath, rootOccurrence, nestedPayloads, state);
-        extractRootTags(fragment, envelope.getTypeUrl(), decoded, rootPath, rootOccurrence, nestedPayloads, state);
+        DocumentCandidateAdmission.requireLinks(state.linkSchemas, decoded.getDescriptorForType(), envelope.getTypeUrl());
+        var root = new DecodedRoot(
+                envelope.getTypeUrl(),
+                decoded,
+                rootPath(state.type, discovered.root().access()),
+                rootOccurrence(found),
+                nestedPayloads(payload, state.definitions, state.active));
+        extractRootLinks(fragment.part(), root, state);
+        extractRootTags(fragment, root, state);
         state.decodedRemaining -= payload.decodedBytes();
         for (var terminal : payload.opaqueTerminals()) {
-            var steps = new ArrayList<>(locator.getAccessList());
+            var steps = new ArrayList<>(discovered.locator().getAccessList());
             steps.addAll(DocumentSchemaOccurrenceProjection.projectSteps(
                     terminal.prefix(), state.definitions.schemas, state.active));
             state.opaqueFound.add(new DocumentCandidateAdmission.OpaqueFound(
@@ -245,41 +239,34 @@ final class DocumentCandidateRootAssessment {
 
     private static void extractRootLinks(
             DocumentPart part,
-            String typeUrl,
-            DynamicMessage decoded,
-            String rootPath,
-            List<DocumentSchemaOccurrences.Step> rootOccurrence,
-            DocumentLinks.Unpacker nestedPayloads,
+            DecodedRoot root,
             CheckState state) throws InvalidProtocolBufferException {
         final List<DocumentLinks.Link> rootLinks;
         try {
-            rootLinks = DocumentLinks.extract(decoded, rootPath, rootOccurrence, nestedPayloads, state.linkSchemas);
+            rootLinks = DocumentLinks.extract(
+                    root.decoded(), root.rootPath(), root.rootOccurrence(), root.nestedPayloads(), state.linkSchemas);
         } catch (DocumentLinks.SchemaRefused refused) {
             throw new DocumentCandidateAdmission.ContentRefused(
-                    "link schema of " + typeUrl + ": " + refused.getMessage(), refused);
+                    "link schema of " + root.typeUrl() + ": " + refused.getMessage(), refused);
         }
         if (!rootLinks.isEmpty() && part != DocumentPart.DOCUMENT_PART_CORE) {
-            throw new DocumentCandidateAdmission.ContentRefused(part + " payload " + typeUrl + " holds link "
-                    + rootLinks.getFirst().fieldPath() + "; links belong in CORE", null);
+            throw new DocumentCandidateAdmission.ContentRefused(part + " payload " + root.typeUrl()
+                    + " holds link " + rootLinks.getFirst().fieldPath() + "; links belong in CORE", null);
         }
         state.links.addAll(rootLinks);
     }
 
     private static void extractRootTags(
             DocumentCandidateAdmission.Fragment fragment,
-            String typeUrl,
-            DynamicMessage decoded,
-            String rootPath,
-            List<DocumentSchemaOccurrences.Step> rootOccurrence,
-            DocumentLinks.Unpacker nestedPayloads,
+            DecodedRoot root,
             CheckState state) {
         final List<DocumentConcepts.Tag> rootTags;
         try {
             rootTags = DocumentConcepts.extract(
-                    decoded, rootPath, rootOccurrence, nestedPayloads, state.conceptSchemas);
+                    root.decoded(), root.rootPath(), root.rootOccurrence(), root.nestedPayloads(), state.conceptSchemas);
         } catch (DocumentConcepts.TagRefused refused) {
             throw new DocumentCandidateAdmission.ContentRefused(
-                    "concept tags of " + typeUrl + ": " + refused.getMessage(), refused);
+                    "concept tags of " + root.typeUrl() + ": " + refused.getMessage(), refused);
         }
         if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) {
             state.concepts.addAll(rootTags);

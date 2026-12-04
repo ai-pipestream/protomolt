@@ -56,11 +56,12 @@ validation status (`VALIDATION_STATUS_TYPED_VALID` or
 the manifest, in any input order, as one complete frame (offset zero,
 `last=true`). Validation bindings or occurrences targeting a non-present CORE or
 PARSED part are refused rather than silently dropped. `DocumentRetainedConcepts`
-validates non-blank document identity, unknown fields, validation status, stored
-byte length and SHA-256, retained descriptor/metadata/source artifacts, and the
-exact typed and opaque occurrence paths, types, lengths and payload hashes. It
-reuses `DocumentRetainedDefinitions` and `DocumentCandidateAdmission` with
-`ADMITTED_VALIDATOR`; it never queries a live schema registry or current concept
+validates non-blank document identity, unknown fields, validation status, and stored
+byte length and SHA-256, then delegates retained descriptor/metadata/source loading
+and exact typed/opaque occurrence verification to the shared
+`DocumentRetainedDefinitions.replayFragment` engine (also used by `DocumentReads`
+for retained part verification and catalog rebuilds). It runs `DocumentCandidateAdmission`
+with `ADMITTED_VALIDATOR`; it never queries a live schema registry or current concept
 mounts. Membership was established when the revision was admitted. Missing,
 corrupt, or inconsistent artifacts and payloads fail with `DataLoss` even when
 fragment digests match; store outages, budget exhaustion, reservation failures,

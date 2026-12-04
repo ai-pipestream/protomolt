@@ -2,19 +2,36 @@ package ai.protomolt.proto.repo.admission;
 
 import ai.protomolt.proto.descriptors.ClosedDescriptorSet;
 import ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference;
+import ai.protomolt.proto.repo.v2.DocumentPart;
+import ai.protomolt.proto.repo.v2.OccurrenceLocator;
+import ai.protomolt.proto.repo.v2.OpaqueOccurrence;
+import ai.protomolt.proto.repo.v2.PartSchemaBinding;
+import ai.protomolt.proto.repo.v2.PartSelector;
+import ai.protomolt.proto.repo.v2.ResolvedOccurrence;
+import ai.protomolt.proto.repo.v2.RevisionValidation;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 
 /**
- * Rebuilds a definition from the artifacts a revision retained for it (requirements
- * §9, §15.14). There is no registry, latest-version lookup or compiler fallback:
- * the reference's canonical metadata, descriptor closure and optional source are
- * read from the retained store and checked against their recorded digests.
+ * Rebuilds schema definitions and replays stored document fragments from the
+ * artifacts a revision retained (requirements §9, §15.14). There is no registry,
+ * latest-version lookup or compiler fallback: each reference's canonical metadata,
+ * descriptor closure and optional source are read from the retained store and
+ * checked against their recorded digests, and every resolved or opaque Any
+ * occurrence in a replayed fragment must match the revision's validation record.
  */
 public final class DocumentRetainedDefinitions {
     private static final int MIB = 1024 * 1024;
+    private static final int MAX_RETAINED_ARTIFACTS = 64;
 
     /** The largest retained descriptor set a revision can reference: the closure byte limit admission applies. */
     public static final int MAX_DESCRIPTOR_BYTES = 16 * MIB;
@@ -22,11 +39,58 @@ public final class DocumentRetainedDefinitions {
     private DocumentRetainedDefinitions() {}
 
     /** The retained artifact store. Empty is authoritative absence; failures to reach it propagate. */
-    @FunctionalInterface public interface Reader {
+    @FunctionalInterface
+    public interface Reader {
         Optional<ByteString> read(String sha256);
     }
 
     /**
+     * Exact-revision inputs for replaying one stored document fragment under its retained schemas.
+     *
+     * @param docId expected non-blank document identifier
+     * @param selector part selector identifying the stored fragment
+     * @param bytes complete stored fragment bytes
+     * @param validation exact-revision validation record supplying part schema bindings and occurrences
+     * @param evaluatedAt timestamp used when evaluating time-dependent validation rules
+     */
+    public record FragmentReplay(
+            String docId,
+            PartSelector selector,
+            ByteString bytes,
+            RevisionValidation validation,
+            Instant evaluatedAt) {
+        public FragmentReplay {
+            if (docId == null || docId.isBlank()) {
+                throw new IllegalArgumentException("Document identity required");
+            }
+            Objects.requireNonNull(selector, "selector");
+            Objects.requireNonNull(bytes, "bytes");
+            Objects.requireNonNull(validation, "validation");
+            Objects.requireNonNull(evaluatedAt, "evaluatedAt");
+        }
+    }
+
+    /**
+     * Validated links and concept tags extracted from a replayed retained fragment.
+     *
+     * @param links links held by the fragment (CORE only; empty for other parts)
+     * @param concepts CORE concept tags for catalog projection (empty outside CORE)
+     * @param partConcepts all validated concept tags held by the fragment with part and selector key
+     */
+    public record DecodedFragment(
+            List<DocumentLinks.Link> links,
+            List<DocumentConcepts.Tag> concepts,
+            List<DocumentCandidateAdmission.PartConcept> partConcepts) {
+        public DecodedFragment {
+            links = List.copyOf(links);
+            concepts = List.copyOf(concepts);
+            partConcepts = List.copyOf(partConcepts);
+        }
+    }
+
+    /**
+     * Reconstructs a schema definition from the artifacts a revision retained for it.
+     *
      * @param reference the retained association recorded on a revision
      * @param reader the retained artifact store
      * @return the definition, with bytes that match every recorded digest
@@ -52,4 +116,278 @@ public final class DocumentRetainedDefinitions {
         var source = reference.hasSourceSha256() ? Optional.of(read.get(reference.getSourceSha256())) : Optional.<ByteString>empty();
         return new DocumentSchemaAdmission.Definition(bound.metadata(), read.get(reference.getDescriptorSha256()), source);
     }
+
+    /**
+     * Replays one stored fragment under the schemas and occurrence records retained on its revision,
+     * running {@link DocumentCandidateAdmission#check} with {@link DocumentSchemaAdmission#ADMITTED_VALIDATOR}
+     * so stored concept membership is not re-evaluated against live mounts.
+     *
+     * @param replay exact-revision fragment replay inputs
+     * @param artifacts retained artifact reader
+     * @param limits host admission and retained-schema bounds
+     * @param reservations memory reservation tracker for cached artifacts and candidate admission
+     * @param control cooperative cancellation / deadline callback
+     * @return the decoded fragment's links and concept tags
+     * @throws CancellationException when interrupted or cancelled via {@code control}
+     * @throws DocumentCandidateAdmission.BudgetExhausted when fragment, retained artifact, binding, wire, or decoded limits are exceeded
+     * @throws DocumentSchemaAdmission.DataLoss when bindings, artifacts, rules, or typed/opaque occurrences are missing, corrupt, or inconsistent
+     */
+    public static DecodedFragment replayFragment(
+            FragmentReplay replay,
+            Reader artifacts,
+            DocumentSchemaAdmission.Limits limits,
+            DocumentAdmissionReservations reservations,
+            Runnable control) {
+        Objects.requireNonNull(replay, "replay");
+        Objects.requireNonNull(artifacts, "artifacts");
+        Objects.requireNonNull(limits, "limits");
+        Objects.requireNonNull(reservations, "reservations");
+        Objects.requireNonNull(control, "control");
+        Runnable active = () -> {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new CancellationException("retained fragment replay interrupted");
+            }
+            control.run();
+        };
+        active.run();
+        if (replay.bytes().size() > limits.maxFragmentBytes()) {
+            throw new DocumentCandidateAdmission.BudgetExhausted("Retained fragment exceeds byte limit", null);
+        }
+        var records = extractPartRecords(replay.selector(), replay.validation());
+        var leases = new ArrayList<DocumentAdmissionReservations.Lease>();
+        var once = createTrackedReader(artifacts, limits, reservations, active, leases);
+        Throwable primaryFailure = null;
+        try {
+            var schemas = loadSchemas(records, once, limits, active);
+            var fragment = toFragment(replay.selector(), replay.bytes());
+            var attested = attestedOpaque(fragment.part(), records.opaque());
+            var request = new DocumentCandidateAdmission.Request(
+                    replay.docId(), List.of(fragment), schemas.container(), attested);
+            try (var result = DocumentCandidateAdmission.check(
+                    request,
+                    selection -> schemas.byType().get(selection.typeUrl()),
+                    limits,
+                    reservations,
+                    replay.evaluatedAt(),
+                    active,
+                    DocumentSchemaAdmission.ADMITTED_VALIDATOR)) {
+                return verifyResult(result, replay.selector(), fragment.part(), records);
+            }
+        } catch (DocumentRetainedSchemaAssets.LimitExceeded
+                 | ClosedDescriptorSet.LimitExceededException budget) {
+            var wrapped = new DocumentCandidateAdmission.BudgetExhausted(
+                    "Retained schema limit exceeded: " + budget.getMessage(), budget);
+            primaryFailure = wrapped;
+            throw wrapped;
+        } catch (InvalidProtocolBufferException
+                 | DocumentCandidateAdmission.SchemaMissing
+                 | DocumentCandidateAdmission.InvalidPayload
+                 | DocumentCandidateAdmission.ContentRefused
+                 | DocumentCandidateAdmission.OpaqueMismatch
+                 | DocumentCandidateAdmission.HostFailure failure) {
+            var wrapped = new DocumentSchemaAdmission.DataLoss(
+                    "Stored fragment cannot be read with retained schemas: " + failure.getMessage(), failure);
+            primaryFailure = wrapped;
+            throw wrapped;
+        } catch (RuntimeException | Error failure) {
+            primaryFailure = failure;
+            throw failure;
+        } finally {
+            closeLeases(leases, primaryFailure);
+        }
+    }
+
+    private static PartRecords extractPartRecords(PartSelector selector, RevisionValidation validation) {
+        var bindings = validation.getPartSchemasList().stream()
+                .filter(binding -> binding.getPart().equals(selector))
+                .toList();
+        if (bindings.size() != 1) {
+            throw new DocumentSchemaAdmission.DataLoss("Part needs exactly one retained schema binding");
+        }
+        var recorded = validation.getResolvedOccurrencesList().stream()
+                .filter(occurrence -> occurrence.getOccurrence().getPart().equals(selector))
+                .toList();
+        var opaque = validation.getOpaqueOccurrencesList().stream()
+                .filter(occurrence -> occurrence.getOccurrence().getPart().equals(selector))
+                .toList();
+        var locations = new HashSet<OccurrenceLocator>();
+        for (var occurrence : recorded) {
+            if (!locations.add(occurrence.getOccurrence())) {
+                throw new DocumentSchemaAdmission.DataLoss("Duplicate retained occurrence");
+            }
+        }
+        for (var occurrence : opaque) {
+            if (!locations.add(occurrence.getOccurrence())) {
+                throw new DocumentSchemaAdmission.DataLoss(
+                        "Duplicate or both typed and opaque retained occurrence");
+            }
+        }
+        return new PartRecords(bindings.getFirst(), recorded, opaque);
+    }
+
+    private static Reader createTrackedReader(
+            Reader artifacts,
+            DocumentSchemaAdmission.Limits limits,
+            DocumentAdmissionReservations reservations,
+            Runnable active,
+            List<DocumentAdmissionReservations.Lease> leases) {
+        var cached = new HashMap<String, Optional<ByteString>>();
+        long[] retainedBytes = {0};
+        return hash -> {
+            active.run();
+            return cached.computeIfAbsent(hash, key -> {
+                var bytes = Objects.requireNonNull(artifacts.read(key), "retained artifact reader result");
+                bytes.ifPresent(value -> {
+                    if (cached.size() >= MAX_RETAINED_ARTIFACTS
+                            || value.size() > limits.maxRetainedBytes() - retainedBytes[0]) {
+                        throw new DocumentCandidateAdmission.BudgetExhausted(
+                                "Retained artifact union exceeds limit", null);
+                    }
+                    if (!value.isEmpty()) {
+                        leases.add(Objects.requireNonNull(reservations.reserve(value.size()), "reservation lease"));
+                        retainedBytes[0] += value.size();
+                    }
+                });
+                return bytes;
+            });
+        };
+    }
+
+    private static LoadedSchemas loadSchemas(
+            PartRecords records,
+            Reader once,
+            DocumentSchemaAdmission.Limits limits,
+            Runnable active) {
+        var container = definition(records.binding().getFragmentSchema(), once);
+        var byReference = new HashMap<RepositorySchemaAssetReference, DocumentSchemaAdmission.Definition>();
+        var byType = new HashMap<String, DocumentSchemaAdmission.Definition>();
+        for (var occurrence : records.recorded()) {
+            active.run();
+            if (!byReference.containsKey(occurrence.getSchema())
+                    && byReference.size() + 1 >= limits.maxBindings()) {
+                throw new DocumentCandidateAdmission.BudgetExhausted(
+                        "Retained schema binding count exceeds limit", null);
+            }
+            var resolved = byReference.computeIfAbsent(
+                    occurrence.getSchema(), ref -> definition(ref, once));
+            var previous = byType.putIfAbsent(occurrence.getSchema().getTypeUrl(), resolved);
+            if (previous != null && !previous.equals(resolved)) {
+                throw new DocumentSchemaAdmission.DataLoss(
+                        "Revision retains conflicting schemas for " + occurrence.getSchema().getTypeUrl());
+            }
+        }
+        return new LoadedSchemas(container, byType);
+    }
+
+    private static DocumentCandidateAdmission.Fragment toFragment(PartSelector selector, ByteString bytes) {
+        try {
+            return switch (selector.getSelectorCase()) {
+                case PART -> new DocumentCandidateAdmission.Fragment(toV1Part(selector.getPart()), bytes);
+                case SEGMENTATION_ID -> new DocumentCandidateAdmission.Fragment(
+                        ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_CHUNKS,
+                        List.of(selector.getSegmentationId()),
+                        bytes);
+                case EMBEDDING_SET -> new DocumentCandidateAdmission.Fragment(
+                        ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_EMBEDDINGS,
+                        List.of(selector.getEmbeddingSet().getSegmentationId(),
+                                selector.getEmbeddingSet().getEmbeddingSetId()),
+                        bytes);
+                case SELECTOR_NOT_SET -> throw new DocumentSchemaAdmission.DataLoss("Stored part has no selector");
+            };
+        } catch (IllegalArgumentException invalidKey) {
+            throw new DocumentSchemaAdmission.DataLoss(
+                    "Stored part selector is invalid: " + invalidKey.getMessage(), invalidKey);
+        }
+    }
+
+    private static ai.protomolt.proto.repo.v1.DocumentPart toV1Part(DocumentPart part) {
+        return switch (part) {
+            case DOCUMENT_PART_CORE -> ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_CORE;
+            case DOCUMENT_PART_BLOBS -> ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_BLOBS;
+            case DOCUMENT_PART_PARSED -> ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_PARSED;
+            default -> throw new DocumentSchemaAdmission.DataLoss("Stored part " + part + " is not supported");
+        };
+    }
+
+    private static HashSet<DocumentCandidateAdmission.AttestedOpaque> attestedOpaque(
+            ai.protomolt.proto.repo.v1.DocumentPart part,
+            List<OpaqueOccurrence> opaque) {
+        var attested = new HashSet<DocumentCandidateAdmission.AttestedOpaque>();
+        for (var occurrence : opaque) {
+            attested.add(new DocumentCandidateAdmission.AttestedOpaque(
+                    part, occurrence.getOccurrence().getStepsList(), occurrence.getTypeUrl()));
+        }
+        return attested;
+    }
+
+    private static DecodedFragment verifyResult(
+            DocumentCandidateAdmission.Result result,
+            PartSelector selector,
+            ai.protomolt.proto.repo.v1.DocumentPart part,
+            PartRecords records) {
+        if (result instanceof DocumentCandidateAdmission.Rejected rejected) {
+            throw new DocumentSchemaAdmission.DataLoss(
+                    "Stored fragment fails retained rules: " + rejected.violations().getFirst().message());
+        }
+        var accepted = (DocumentCandidateAdmission.Accepted) result;
+        var found = new HashSet<ResolvedOccurrence>();
+        for (var occurrence : accepted.occurrences()) {
+            found.add(ResolvedOccurrence.newBuilder()
+                    .setOccurrence(OccurrenceLocator.newBuilder().setPart(selector).addAllSteps(occurrence.steps()))
+                    .setSchema(occurrence.schema())
+                    .setPayloadSha256(occurrence.payloadSha256())
+                    .setPayloadLength(occurrence.payloadLength())
+                    .build());
+        }
+        if (!found.equals(new HashSet<>(records.recorded()))) {
+            throw new DocumentSchemaAdmission.DataLoss("Typed occurrences differ from retained record");
+        }
+        var expectedOpaque = new HashSet<DocumentCandidateAdmission.OpaqueFound>();
+        for (var occurrence : records.opaque()) {
+            expectedOpaque.add(new DocumentCandidateAdmission.OpaqueFound(
+                    part,
+                    occurrence.getOccurrence().getStepsList(),
+                    occurrence.getTypeUrl(),
+                    occurrence.getSha256(),
+                    occurrence.getLength()));
+        }
+        if (!expectedOpaque.equals(new HashSet<>(accepted.opaque()))) {
+            throw new DocumentSchemaAdmission.DataLoss("Opaque occurrences differ from retained record");
+        }
+        return new DecodedFragment(accepted.links(), accepted.concepts(), accepted.partConcepts());
+    }
+
+    private static void closeLeases(
+            List<DocumentAdmissionReservations.Lease> leases,
+            Throwable primaryFailure) {
+        Throwable closeFailure = null;
+        for (var lease : leases) {
+            try {
+                lease.close();
+            } catch (RuntimeException | Error failure) {
+                if (primaryFailure != null) {
+                    primaryFailure.addSuppressed(failure);
+                } else if (closeFailure == null) {
+                    closeFailure = failure;
+                } else {
+                    closeFailure.addSuppressed(failure);
+                }
+            }
+        }
+        if (closeFailure instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (closeFailure instanceof Error error) {
+            throw error;
+        }
+    }
+
+    private record PartRecords(
+            PartSchemaBinding binding,
+            List<ResolvedOccurrence> recorded,
+            List<OpaqueOccurrence> opaque) {}
+
+    private record LoadedSchemas(
+            DocumentSchemaAdmission.Definition container,
+            Map<String, DocumentSchemaAdmission.Definition> byType) {}
 }

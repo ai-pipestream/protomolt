@@ -2,6 +2,7 @@ package ai.protomolt.proto.graph;
 
 import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.formats.Rfc3986;
+import ai.protomolt.proto.repo.admission.DocumentConcepts;
 import ai.protomolt.proto.repo.admission.DocumentRetainedConcepts;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.DocumentManifest;
@@ -51,6 +52,7 @@ public final class SnapshotProjector {
     public static final String NS = "urn:protomolt:graph:v1:";
     /** Internal revision guards survive document graph deletion. */
     public static final String CONTROL_GRAPH = NS + "control";
+    private static final String DCTERMS_SUBJECT = "http://purl.org/dc/terms/subject";
     private static final Property REVISION = property("revision");
     private static final Property DELETED = property("deleted");
     private static final Property VERSION = property("mappingVersion");
@@ -79,12 +81,13 @@ public final class SnapshotProjector {
     }
 
     /**
-     * Retained CORE binding and resolved Any occurrences from the same revision.
-     * For a concept PartData authorization call, {@code core} is the selected
-     * CORE or PARSED part binding; its legacy accessor name remains compatible.
-     * These are recorded as existing protobuf messages, not reconstructed from type URLs.
-     * Links keep their own (field_path, ordinal) identities; an Any locator is not
-     * fabricated for a link. A scheme must supply its genuine resolved occurrence.
+     * Retained part schema binding and resolved Any occurrences from the same revision.
+     * For link and scheme projections, {@code core} is the retained CORE binding. For a
+     * concept {@link PartData} authorization call, {@code core} holds the selected CORE
+     * or PARSED part binding. These are recorded as existing protobuf messages, not
+     * reconstructed from type URLs. Links keep their own {@code (field_path, ordinal)}
+     * identities; an Any locator is not fabricated for a link. A scheme must supply its
+     * genuine resolved occurrence.
      */
     public record Evidence(PartSchemaBinding core, List<ResolvedOccurrence> occurrences) {
         /** Copy the evidence list to prevent mutation after authorization. */
@@ -134,44 +137,44 @@ public final class SnapshotProjector {
         requireEvidence(evidence);
         try (ModelScope model = new ModelScope(base(source, evidence, "links"))) {
             var root = model.value.createResource(sourceIri(source));
-            var seen = new HashSet<String>();
-            var stableLinks = links.toBuilder().clearLinks();
+            var context = new LinkProjection(model.value, root, source, links.toBuilder().clearLinks(), new HashSet<>());
             for (var link : links.getLinksList()) {
-                projectLink(model.value, root, source, link, stableLinks, seen);
+                projectLink(context, link);
             }
-            root.addLiteral(property("snapshotSha256"), MessageFingerprints.fingerprint(stableLinks.build()));
+            root.addLiteral(property("snapshotSha256"), MessageFingerprints.fingerprint(context.stableLinks().build()));
             return replace(source, model.value, false);
         }
     }
 
-    private void projectLink(
+    private record LinkProjection(
             Model model,
             Resource root,
             SourceRevision source,
-            ResolvedLink link,
             ListLinksResponse.Builder stableLinks,
-            Set<String> seen) {
-        String occurrenceIri = sourceIri(source) + ":link:"
+            Set<String> seen) {}
+
+    private void projectLink(LinkProjection context, ResolvedLink link) {
+        String occurrenceIri = sourceIri(context.source()) + ":link:"
                 + encode(link.getFieldPath()) + ":" + link.getOrdinal();
-        if (!seen.add(occurrenceIri)) throw new IllegalArgumentException("Duplicate link occurrence");
+        if (!context.seen().add(occurrenceIri)) throw new IllegalArgumentException("Duplicate link occurrence");
         requireText(link.getFieldPath(), "field path");
-        var occurrence = model.createResource(occurrenceIri);
-        root.addProperty(property("occurrence"), occurrence);
+        var occurrence = context.model().createResource(occurrenceIri);
+        context.root().addProperty(property("occurrence"), occurrence);
         occurrence.addLiteral(property("fieldPath"), link.getFieldPath())
                 .addLiteral(property("ordinal"), link.getOrdinal())
                 .addLiteral(property("relation"), link.getRelation());
         if (link.hasLabel()) occurrence.addLiteral(property("label"), link.getLabel());
         if (!link.hasStaticTarget()) {
-            stableLinks.addLinks(link);
+            context.stableLinks().addLinks(link);
             binary(occurrence, "selectorProto", link.getDynamicTarget());
             return;
         }
         var target = link.getStaticTarget();
         // Deliberately exclude reader-relative availability/tombstone flags from replay identity.
-        stableLinks.addLinks(link.toBuilder().setStaticTarget(target.toBuilder()
+        context.stableLinks().addLinks(link.toBuilder().setStaticTarget(target.toBuilder()
                 .clearTargetTombstoned().clearTargetUnavailable()));
         requireAddress(target.getAddress());
-        if (!target.getAddress().getAccountId().equals(source.getAddress().getAccountId()))
+        if (!target.getAddress().getAccountId().equals(context.source().getAddress().getAccountId()))
             throw new IllegalArgumentException("Cross-account link refused");
         String predicate = relations.get(link.getRelation());
         if (predicate == null) throw new IllegalArgumentException("Unmapped static relation: " + link.getRelation());
@@ -179,10 +182,10 @@ public final class SnapshotProjector {
                 ? sourceIri(SourceRevision.newBuilder().setAddress(target.getAddress())
                         .setRevision(target.getPinnedRevision()).build())
                 : documentIri(target.getAddress());
-        var targetResource = model.createResource(targetIri);
-        root.addProperty(model.createProperty(predicate), targetResource);
+        var targetResource = context.model().createResource(targetIri);
+        context.root().addProperty(context.model().createProperty(predicate), targetResource);
         occurrence.addProperty(property("target"), targetResource)
-                .addProperty(property("predicate"), model.createResource(predicate));
+                .addProperty(property("predicate"), context.model().createResource(predicate));
         binary(targetResource, "addressProto", target.getAddress());
         if (target.hasPinnedRevision()) targetResource.addLiteral(REVISION, target.getPinnedRevision());
     }
@@ -263,13 +266,20 @@ public final class SnapshotProjector {
             manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
             binary(root, "manifestProto", stableManifest.build());
             binary(root, "validationProto", validation);
+            var context = new ConceptProjection(model.value, root, source, manifest, validation);
             for (var entry : entries.values()) {
-                projectConceptPart(
-                        model.value, root, source, manifest, validation, entry, supplied.get(entry.getSelector()), reader);
+                projectConceptPart(context, entry, supplied.get(entry.getSelector()), reader);
             }
             return replace(source, model.value, false);
         }
     }
+
+    private record ConceptProjection(
+            Model model,
+            Resource root,
+            SourceRevision source,
+            DocumentManifest manifest,
+            RevisionValidation validation) {}
 
     private static Map<PartSelector, PartManifestEntry> collectConceptEntries(DocumentManifest manifest) {
         var entries = new LinkedHashMap<PartSelector, PartManifestEntry>();
@@ -295,6 +305,8 @@ public final class SnapshotProjector {
             if (!boundParts.add(part))
                 throw new IllegalArgumentException("Part needs one retained binding");
         }
+        if (!boundParts.equals(entries.keySet()))
+            throw new IllegalArgumentException("Part needs one retained binding");
         for (var occurrence : validation.getResolvedOccurrencesList()) {
             var part = occurrence.getOccurrence().getPart();
             if (conceptPart(part) && !entries.containsKey(part))
@@ -320,52 +332,53 @@ public final class SnapshotProjector {
     }
 
     private void projectConceptPart(
-            Model model,
-            Resource root,
-            SourceRevision source,
-            DocumentManifest manifest,
-            RevisionValidation validation,
+            ConceptProjection context,
             PartManifestEntry entry,
             PartData part,
             DocumentRetainedConcepts reader) {
-        var bindings = validation.getPartSchemasList().stream()
-                .filter(binding -> binding.getPart().equals(entry.getSelector())).toList();
-        if (bindings.size() != 1) throw new IllegalArgumentException("Part needs one retained binding");
-        var evidence = new Evidence(bindings.getFirst(), validation.getResolvedOccurrencesList().stream()
+        var binding = context.validation().getPartSchemasList().stream()
+                .filter(candidate -> candidate.getPart().equals(entry.getSelector()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Part needs one retained binding"));
+        var evidence = new Evidence(binding, context.validation().getResolvedOccurrencesList().stream()
                 .filter(o -> o.getOccurrence().getPart().equals(entry.getSelector())).toList());
-        authorize(source, part, evidence, null);
-        var tags = reader.read(source.getAddress().getDocId(), part, entry, validation,
-                Instant.ofEpochSecond(manifest.getCommittedAt().getSeconds(), manifest.getCommittedAt().getNanos()));
-        var partNode = model.createResource(sourceIri(source) + ":part:" + entry.getSelector().getPartValue());
-        root.addProperty(property("part"), partNode);
-        binary(partNode, "partSchemaProto", bindings.getFirst());
+        authorize(context.source(), part, evidence, null);
+        var committedAt = context.manifest().getCommittedAt();
+        var tags = reader.read(
+                context.source().getAddress().getDocId(),
+                part,
+                entry,
+                context.validation(),
+                Instant.ofEpochSecond(committedAt.getSeconds(), committedAt.getNanos()));
+        var partNode = context.model().createResource(
+                sourceIri(context.source()) + ":part:" + entry.getSelector().getPartValue());
+        context.root().addProperty(property("part"), partNode);
+        binary(partNode, "partSchemaProto", binding);
         partNode.addLiteral(property("partSha256"), entry.getSha256());
         var seenOccurrences = new HashSet<String>();
         for (var tag : tags) {
-            addConceptTag(model, root, partNode, source, tag, seenOccurrences);
+            addConceptTag(context, partNode, tag, seenOccurrences);
         }
     }
 
     private static void addConceptTag(
-            Model model,
-            Resource root,
+            ConceptProjection context,
             Resource partNode,
-            SourceRevision source,
-            ai.protomolt.proto.repo.admission.DocumentConcepts.Tag tag,
+            DocumentConcepts.Tag tag,
             Set<String> seenOccurrences) {
         requireText(tag.fieldPath(), "tag field path");
         requireText(tag.schemeId(), "tag scheme id");
         requireText(tag.conceptId(), "tag concept id");
-        var concept = model.createResource(NS + "concept:"
-                + encode(source.getAddress().getAccountId()) + ":"
+        var concept = context.model().createResource(NS + "concept:"
+                + encode(context.source().getAddress().getAccountId()) + ":"
                 + encode(tag.schemeId()) + ":" + encode(tag.conceptId()));
         concept.addLiteral(property("schemeId"), tag.schemeId())
                 .addLiteral(property("conceptId"), tag.conceptId());
-        root.addProperty(model.createProperty("http://purl.org/dc/terms/subject"), concept);
+        context.root().addProperty(context.model().createProperty(DCTERMS_SUBJECT), concept);
         var occurrenceIri = partNode.getURI() + ":tag:" + encode(tag.fieldPath()) + ":" + tag.ordinal();
         if (!seenOccurrences.add(occurrenceIri))
             throw new IllegalArgumentException("Duplicate concept tag occurrence");
-        var occurrence = model.createResource(occurrenceIri);
+        var occurrence = context.model().createResource(occurrenceIri);
         partNode.addProperty(property("occurrence"), occurrence);
         occurrence.addProperty(property("concept"), concept);
         occurrence.addLiteral(property("fieldPath"), tag.fieldPath())

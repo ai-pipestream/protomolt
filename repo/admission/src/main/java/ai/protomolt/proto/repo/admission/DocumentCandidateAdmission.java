@@ -1,18 +1,26 @@
 package ai.protomolt.proto.repo.admission;
 
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.failurePath;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.nestedPayloads;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.rootOccurrence;
+import static ai.protomolt.proto.repo.admission.DocumentCandidatePaths.rootPath;
+
 import ai.protomolt.proto.descriptors.MessageWireBudget;
 import ai.protomolt.proto.repo.codec.DocumentFragmentConfinement;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentPart;
+import ai.protomolt.proto.repo.v1.DocumentPublicationSlot;
 import ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference;
 import ai.protomolt.proto.repo.v1.RepositorySchemaOccurrenceStep;
 import ai.protomolt.proto.validate.ProtoValidator;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,7 +55,7 @@ public final class DocumentCandidateAdmission {
         public Fragment {
             Objects.requireNonNull(part); Objects.requireNonNull(bytes);
             key = List.copyOf(key);
-            DocumentCandidateSupport.validatePartKey(part, key, false);
+            validatePartKey(part, key, false);
         }
 
         /** A fragment of a part without a key. */
@@ -107,7 +115,7 @@ public final class DocumentCandidateAdmission {
             Objects.requireNonNull(part, "part");
             key = List.copyOf(key);
             Objects.requireNonNull(tag, "tag");
-            DocumentCandidateSupport.validatePartKey(part, key, true);
+            validatePartKey(part, key, true);
         }
     }
 
@@ -133,13 +141,13 @@ public final class DocumentCandidateAdmission {
         private final List<DocumentConcepts.Tag> concepts;
         private final List<PartConcept> partConcepts;
 
-        private Accepted(RepositorySchemaAssetReference container, List<Occurrence> occurrences,
-                Map<String, ByteString> artifacts, DocumentAdmissionResources resources, List<OpaqueFound> opaque,
-                List<DocumentLinks.Link> links, List<DocumentConcepts.Tag> concepts, List<PartConcept> partConcepts) {
-            this.container = container; this.occurrences = List.copyOf(occurrences);
-            this.artifacts = Map.copyOf(artifacts); this.resources = resources; this.opaque = List.copyOf(opaque);
-            this.links = List.copyOf(links); this.concepts = List.copyOf(concepts);
-            this.partConcepts = List.copyOf(partConcepts);
+        private Accepted(RepositorySchemaAssetReference container,
+                DocumentCandidateRootAssessment.CheckState state,
+                DocumentAdmissionResources resources) {
+            this.container = container; this.occurrences = List.copyOf(state.occurrences);
+            this.artifacts = Map.copyOf(state.definitions.artifacts); this.resources = resources;
+            this.opaque = List.copyOf(state.opaqueFound); this.links = List.copyOf(state.links);
+            this.concepts = List.copyOf(state.concepts); this.partConcepts = List.copyOf(state.partConcepts);
         }
         public RepositorySchemaAssetReference container() { return container; }
         public List<Occurrence> occurrences() { return occurrences; }
@@ -177,6 +185,7 @@ public final class DocumentCandidateAdmission {
      * container version does not know (decision 35). Distinct from an outage.
      */
     public static final class SchemaMissing extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public SchemaMissing(String typeUrl) { super("No registered schema for " + typeUrl); }
         private SchemaMissing(String message, boolean fields) { super(message); }
         /** A field unknown to the latest registered Document version, at a field path. */
@@ -188,16 +197,19 @@ public final class DocumentCandidateAdmission {
 
     /** An attestation names a locator whose actual Any envelope has a different type URL. */
     public static final class OpaqueMismatch extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public OpaqueMismatch(String message) { super(message); }
     }
 
     /** Any value bytes do not decode as their declared type. */
     public static final class InvalidPayload extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public InvalidPayload(String message, Throwable cause) { super(message, cause); }
     }
 
     /** Resolver hosts throw this when the registry cannot be reached; it is never a verdict. */
     public static final class SchemaUnavailable extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public SchemaUnavailable(String message, Throwable cause) { super(message, cause); }
     }
 
@@ -209,6 +221,7 @@ public final class DocumentCandidateAdmission {
      * after authorization follow the recorded-outcome policy.
      */
     public static final class ContentRefused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public ContentRefused(String message, Throwable cause) { super(message, cause); }
     }
 
@@ -218,6 +231,7 @@ public final class DocumentCandidateAdmission {
      * against the operation ID, and distinct from a corrupt resolver answer.
      */
     public static final class BudgetExhausted extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public BudgetExhausted(String message, Throwable cause) { super(message, cause); }
     }
 
@@ -228,6 +242,7 @@ public final class DocumentCandidateAdmission {
      * operation ID.
      */
     public static final class HostFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         public HostFailure(String message, Throwable cause) { super(message, cause); }
     }
 
@@ -274,13 +289,10 @@ public final class DocumentCandidateAdmission {
             var container = bindContainer(definitions, request.container());
             // Fragments decode with the container version, not the compiled Document: a field
             // that version does not know is SCHEMA_MISSING, never dropped (decision 35).
-            var type = container.schema().type();
-            var linkSchemas = new DocumentLinks.SchemaChecks(active);
-            var conceptSchemas = new DocumentConcepts.SchemaChecks(active);
-            DocumentCandidateSupport.requireLinks(linkSchemas, type, "container");
             var state = new DocumentCandidateRootAssessment.CheckState(
-                    request.docId(), type, definitions, strict, limits, validator, evaluatedAt, active,
-                    linkSchemas, conceptSchemas, request.opaque());
+                    new DocumentCandidateRootAssessment.CandidateContext(request, container, definitions, strict, limits),
+                    new DocumentCandidateRootAssessment.EvaluationContext(validator, evaluatedAt, active));
+            requireLinks(state.linkSchemas, state.type, "container");
             var view = decodeFragments(request.fragments(), state);
             var violations = validateWrittenView(view, state);
             DocumentCandidateRootAssessment.assessPartRoots(request.fragments(), state, violations);
@@ -288,8 +300,7 @@ public final class DocumentCandidateAdmission {
             if (!violations.isEmpty()) return new Rejected(violations);
             var containerKey = new DocumentPayloadCheck.SchemaKey(request.container().metadata().getTypeUrl(),
                     request.container().metadata().getArtifactSha256());
-            var accepted = new Accepted(definitions.references.get(containerKey).toProto(), state.occurrences,
-                    definitions.artifacts, resources, state.opaqueFound, state.links, state.concepts, state.partConcepts);
+            var accepted = new Accepted(definitions.references.get(containerKey).toProto(), state, resources);
             transferred = true;
             return accepted;
         } catch (DocumentAdmissionResources.ReservationFailure failed) {
@@ -299,8 +310,8 @@ public final class DocumentCandidateAdmission {
         }
     }
 
-    private static DocumentSchemaAssetBinding bindContainer(
-            DocumentSchemaDefinitions definitions, DocumentSchemaAdmission.Definition containerDef) {
+    private static DocumentSchemaAssetBinding bindContainer(DocumentSchemaDefinitions definitions,
+            DocumentSchemaAdmission.Definition containerDef) {
         try {
             return definitions.add(containerDef);
         } catch (DocumentRetainedSchemaAssets.LimitExceeded | ai.protomolt.proto.descriptors.ClosedDescriptorSet.LimitExceededException budget) {
@@ -310,23 +321,20 @@ public final class DocumentCandidateAdmission {
         }
     }
 
-    private static DynamicMessage decodeFragments(
-            List<Fragment> fragments, DocumentCandidateRootAssessment.CheckState state) {
+    private static DynamicMessage decodeFragments(List<Fragment> fragments,
+            DocumentCandidateRootAssessment.CheckState state) {
         var written = DynamicMessage.newBuilder(state.type);
         long total = 0;
         var seen = new java.util.HashSet<List<Object>>();
         for (var fragment : fragments) {
             state.active.run();
             if (fragment.part() == DocumentPart.DOCUMENT_PART_UNSPECIFIED
-                    || fragment.part() == DocumentPart.UNRECOGNIZED) {
+                    || fragment.part() == DocumentPart.UNRECOGNIZED)
                 throw new IllegalArgumentException("candidate admission needs a defined part");
-            }
-            if (!seen.add(List.of(fragment.part(), fragment.key()))) {
+            if (!seen.add(List.of(fragment.part(), fragment.key())))
                 throw new IllegalArgumentException("duplicate candidate fragment");
-            }
-            if (fragment.bytes().size() > state.limits.maxFragmentBytes() - total) {
+            if (fragment.bytes().size() > state.limits.maxFragmentBytes() - total)
                 throw new BudgetExhausted("candidate fragments exceed byte limit", null);
-            }
             total += fragment.bytes().size();
             written.mergeFrom(decodeOneFragment(fragment, state));
         }
@@ -339,8 +347,8 @@ public final class DocumentCandidateAdmission {
         return view;
     }
 
-    private static DynamicMessage decodeOneFragment(
-            Fragment fragment, DocumentCandidateRootAssessment.CheckState state) {
+    private static DynamicMessage decodeOneFragment(Fragment fragment,
+            DocumentCandidateRootAssessment.CheckState state) {
         try {
             new MessageWireBudget(state.limits.maxWireValues(), state.limits.maxWireDepth(), state.active)
                     .check(fragment.bytes(), state.type);
@@ -348,24 +356,26 @@ public final class DocumentCandidateAdmission {
             input.setRecursionLimit(state.limits.maxWireDepth());
             var parsed = DynamicMessage.getDefaultInstance(state.type).getParserForType().parseFrom(input);
             input.checkLastTagWas(0);
-            if (input.getTotalBytesRead() != fragment.bytes().size()) {
+            if (input.getTotalBytesRead() != fragment.bytes().size())
                 throw new InvalidProtocolBufferException("Fragment was not completely consumed");
-            }
-            DocumentCandidateSupport.requireNoUnknownFields(parsed, fragment.part(), "", 0, state.active);
+            requireNoUnknownFields(parsed, fragment.part(), "", 0, state.active);
             // Links are CORE content (requirements §17); a link value in any other part is refused.
             var found = DocumentLinks.extract(parsed, "", state.linkSchemas);
-            if (!found.isEmpty() && fragment.part() != DocumentPart.DOCUMENT_PART_CORE) {
+            if (!found.isEmpty() && fragment.part() != DocumentPart.DOCUMENT_PART_CORE)
                 throw new ContentRefused(fragment.part() + " fragment holds link " + found.getFirst().fieldPath()
                         + "; links belong in CORE", null);
-            }
             state.links.addAll(found);
             // Non-CORE container tags are validated and kept on partConcepts without entering the CORE catalog.
             var tags = DocumentConcepts.extract(parsed, "", state.conceptSchemas);
             tags.forEach(tag -> state.partConcepts.add(new PartConcept(fragment.part(), fragment.key(), tag)));
-            if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) {
-                state.concepts.addAll(tags);
+            if (fragment.part() == DocumentPart.DOCUMENT_PART_CORE) state.concepts.addAll(tags);
+            switch (fragment.part()) {
+                case DOCUMENT_PART_CHUNKS -> DocumentFragmentConfinement.requireConfinedSegmentation(parsed,
+                        fragment.key().get(0), state.docId);
+                case DOCUMENT_PART_EMBEDDINGS -> DocumentFragmentConfinement.requireConfinedEmbeddingSet(parsed,
+                        fragment.key().get(0), fragment.key().get(1), state.docId);
+                default -> DocumentFragmentConfinement.requireConfined(parsed, fragment.part(), state.docId);
             }
-            confineFragment(parsed, fragment, state.docId);
             return parsed;
         } catch (MessageWireBudget.LimitExceededException budget) {
             throw new BudgetExhausted(fragment.part() + " fragment: " + budget.getMessage(), budget);
@@ -374,25 +384,35 @@ public final class DocumentCandidateAdmission {
         }
     }
 
-    private static void confineFragment(DynamicMessage parsed, Fragment fragment, String docId) {
-        switch (fragment.part()) {
-            case DOCUMENT_PART_CHUNKS -> DocumentFragmentConfinement.requireConfinedSegmentation(
-                    parsed, fragment.key().get(0), docId);
-            case DOCUMENT_PART_EMBEDDINGS -> DocumentFragmentConfinement.requireConfinedEmbeddingSet(
-                    parsed, fragment.key().get(0), fragment.key().get(1), docId);
-            default -> DocumentFragmentConfinement.requireConfined(parsed, fragment.part(), docId);
-        }
+    private static List<Violation> validateWrittenView(DynamicMessage view,
+            DocumentCandidateRootAssessment.CheckState state) {
+        var violations = new ArrayList<Violation>();
+        for (var violation : state.validator.validate(view, state.evaluatedAt).violations())
+            violations.add(new Violation(partOf(violation.path()), violation.path(), violation.ruleId(), violation.message()));
+        return violations;
     }
 
-    private static List<Violation> validateWrittenView(
-            DynamicMessage view, DocumentCandidateRootAssessment.CheckState state) {
-        var violations = new ArrayList<Violation>();
-        var result = state.validator.validate(view, state.evaluatedAt);
-        for (var violation : result.violations()) {
-            violations.add(new Violation(
-                    partOf(violation.path()), violation.path(), violation.ruleId(), violation.message()));
+    private static void validatePartKey(DocumentPart part, List<String> key, boolean requireDefined) {
+        if (requireDefined && (part == DocumentPart.DOCUMENT_PART_UNSPECIFIED || part == DocumentPart.UNRECOGNIZED))
+            throw new IllegalArgumentException("candidate part must be defined, got " + part);
+        int expected = switch (part) {
+            case DOCUMENT_PART_CHUNKS -> 1;
+            case DOCUMENT_PART_EMBEDDINGS -> 2;
+            default -> 0;
+        };
+        if (key.size() != expected)
+            throw new IllegalArgumentException(part + " fragment takes " + expected + " key values, got " + key.size());
+        if (key.stream().anyMatch(value -> value == null || value.isBlank()))
+            throw new IllegalArgumentException(part + " fragment key is blank");
+    }
+
+    /** Checks the link declarations reachable from a type; a broken one refuses the content. */
+    static void requireLinks(DocumentLinks.SchemaChecks checks, Descriptor type, String where) {
+        try {
+            checks.declares(type);
+        } catch (DocumentLinks.SchemaRefused refused) {
+            throw new ContentRefused("link schema of " + where + ": " + refused.getMessage(), refused);
         }
-        return violations;
     }
 
     /**
@@ -439,6 +459,27 @@ public final class DocumentCandidateAdmission {
                     .schema().type();
         } catch (IllegalArgumentException host) {
             throw new HostFailure("container definition: " + host.getMessage(), host);
+        }
+    }
+
+    /** Walks a decoded fragment; any unknown field is a field no registered container version names here. */
+    private static void requireNoUnknownFields(com.google.protobuf.Message message, DocumentPart part, String path,
+            int depth, Runnable active) {
+        active.run();
+        if (depth > 64) throw new IllegalArgumentException("fragment exceeds structural depth");
+        if (!message.getUnknownFields().asMap().isEmpty()) throw SchemaMissing.unknownField(part, path);
+        // Any values are their payload schema's concern, checked separately.
+        if (message.getDescriptorForType().getFullName().equals("google.protobuf.Any")) return;
+        for (var entry : message.getAllFields().entrySet()) {
+            var field = entry.getKey();
+            if (field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) continue;
+            String child = path.isEmpty() ? field.getName() : path + "." + field.getName();
+            if (field.isRepeated()) {
+                for (var element : (List<?>) entry.getValue())
+                    requireNoUnknownFields((com.google.protobuf.Message) element, part, child, depth + 1, active);
+            } else {
+                requireNoUnknownFields((com.google.protobuf.Message) entry.getValue(), part, child, depth + 1, active);
+            }
         }
     }
 
