@@ -241,6 +241,61 @@ class RetainedConceptProjectionTest {
                 changed, Instant.EPOCH)).isInstanceOf(DocumentSchemaAdmission.DataLoss.class).hasMessageContaining("Opaque occurrences differ");
     }
 
+    @Test void graphKeepsContentEvidenceAndNeverWriteAuthority() throws Exception {
+        var fixture = fixture();
+        var schema = fixture.validation.getPartSchemas(0).getFragmentSchema();
+        var granted = fixture.validation.toBuilder().setWriterGrant(grant("grant-a", 1, schema)).build();
+        var regranted = fixture.validation.toBuilder().setWriterGrant(grant("grant-b", 7, schema)).build();
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (s, m, e, o) -> {});
+            assertThat(projector.replaceConcepts(source(2), fixture.manifest, granted, fixture.parts, fixture.reader()))
+                    .isEqualTo(SnapshotProjector.Result.REPLACED);
+            var graph = read(scope.dataset);
+            try {
+                assertThat(graph.listStatements(null, ResourceFactory.createProperty(NS + "validationProto"), (String) null)
+                        .toList()).isEmpty();
+                assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "validationStatus")).toList())
+                        .extracting(node -> node.asLiteral().getString()).containsExactly("VALIDATION_STATUS_TYPED_VALID");
+                assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "resolvedOccurrenceProto")).toList())
+                        .hasSize(granted.getResolvedOccurrencesCount());
+                // The same content under a different grant is the same graph.
+                assertThat(projector.replaceConcepts(source(2), fixture.manifest, regranted, fixture.parts, fixture.reader()))
+                        .isEqualTo(SnapshotProjector.Result.REPLAYED);
+                assertGraphEquals(scope.dataset, graph);
+            } finally { graph.close(); }
+        }
+    }
+
+    @Test void opaqueEvidenceIsLocatorTypeDigestAndLengthOnly() {
+        var locator = OccurrenceLocator.newBuilder().setPart(CORE)
+                .addSteps(RepositorySchemaOccurrenceStep.newBuilder().setFieldNumber(Document.STRUCTURED_DATA_FIELD_NUMBER)).build();
+        var opaque = OpaqueOccurrence.newBuilder().setOccurrence(locator).setTypeUrl("type.example/example.Tagged")
+                .setSha256("d".repeat(64)).setLength(12).setWriterGrant(grant("grant-a", 1));
+        var validation = RevisionValidation.newBuilder().setStatus(ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED)
+                .addOpaqueOccurrences(opaque).setWriterGrant(grant("grant-a", 1)).build();
+        var regranted = validation.toBuilder().setOpaqueOccurrences(0, opaque.setWriterGrant(grant("grant-b", 7)))
+                .setWriterGrant(grant("grant-b", 7)).build();
+        var first = ModelFactory.createDefaultModel();
+        var second = ModelFactory.createDefaultModel();
+        try {
+            var iri = SnapshotProjector.sourceIri(source(2));
+            SnapshotProjector.validationEvidence(first, first.createResource(iri), validation);
+            SnapshotProjector.validationEvidence(second, second.createResource(iri), regranted);
+            assertThat(first.isIsomorphicWith(second)).isTrue();
+            assertThat(first.listStatements().toList()).extracting(s -> s.getPredicate().getLocalName())
+                    .containsExactlyInAnyOrder("validationStatus", "opaqueOccurrence", "occurrenceLocatorProto",
+                            "typeUrl", "payloadSha256", "payloadLength");
+            assertThat(first.listObjectsOfProperty(ResourceFactory.createProperty(NS + "payloadSha256")).toList())
+                    .extracting(node -> node.asLiteral().getString()).containsExactly("d".repeat(64));
+            var duplicate = validation.toBuilder().addOpaqueOccurrences(opaque).build();
+            var third = ModelFactory.createDefaultModel();
+            try {
+                assertThatThrownBy(() -> SnapshotProjector.validationEvidence(third, third.createResource(iri), duplicate))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate opaque occurrence");
+            } finally { third.close(); }
+        } finally { first.close(); second.close(); }
+    }
+
     @Test void hostReservationAndRetainedBudgetFailuresLeaveTheGraphUnchanged() throws Exception {
         var fixture = fixture();
         try (var scope = new Scope()) {
@@ -506,6 +561,17 @@ class RetainedConceptProjectionTest {
         return new DocumentSchemaAdmission.Definition(metadata, bytes, Optional.empty());
     }
 
+    private static WriterGrantEvidence grant(String id, long generation) {
+        return grant(id, generation, ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.getDefaultInstance());
+    }
+    private static WriterGrantEvidence grant(
+            String id, long generation, ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference schema) {
+        var snapshot = ByteString.copyFromUtf8("snapshot of " + id);
+        return WriterGrantEvidence.newBuilder().setWriterGrantId(id)
+                .setWriterGrantSha256(MessageFingerprints.sha256Hex(snapshot.toByteArray())).setGrantSnapshot(snapshot)
+                .setSnapshotSchema(schema)
+                .setCredentialGeneration(generation).build();
+    }
     private static DocumentRetainedConcepts reader(DocumentRetainedDefinitions.Reader artifacts) {
         return new DocumentRetainedConcepts(artifacts, LIMITS, bytes -> () -> {}, () -> {});
     }

@@ -272,12 +272,39 @@ public final class SnapshotProjector {
             var stableManifest = manifest.toBuilder().clearParts();
             manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
             binary(root, "manifestProto", stableManifest.build());
-            binary(root, "validationProto", validation);
+            validationEvidence(model.value, root, validation);
             var context = new ConceptProjection(model.value, root, source, manifest, validation);
             for (var entry : entries.values()) {
                 projectConceptPart(context, entry, supplied.get(entry.getSelector()), bindings.get(entry.getSelector()), reader);
             }
             return replace(source, model.value, false);
+        }
+    }
+
+    /**
+     * Record the content evidence of a revision's validation: its status, every resolved
+     * occurrence, and for each opaque occurrence only its locator, type URL, digest and
+     * length. Write authority, opaque writer grants, producing-step provenance and rule
+     * results stay in the repository's validation record and never enter the graph, so a
+     * reader of the graph learns nothing about who was allowed to write.
+     *
+     * @param model the candidate graph model
+     * @param root the source revision resource
+     * @param validation the authorized validation record of the exact revision
+     */
+    static void validationEvidence(Model model, Resource root, RevisionValidation validation) {
+        root.addLiteral(property("validationStatus"), validation.getStatus().name());
+        for (var occurrence : validation.getResolvedOccurrencesList()) binary(root, "resolvedOccurrenceProto", occurrence);
+        for (var opaque : validation.getOpaqueOccurrencesList()) {
+            var node = model.createResource(root.getURI() + ":opaque:"
+                    + MessageFingerprints.fingerprint(opaque.getOccurrence()));
+            if (model.contains(root, property("opaqueOccurrence"), node))
+                throw new IllegalArgumentException("Duplicate opaque occurrence");
+            root.addProperty(property("opaqueOccurrence"), node);
+            binary(node, "occurrenceLocatorProto", opaque.getOccurrence());
+            node.addLiteral(property("typeUrl"), opaque.getTypeUrl())
+                    .addLiteral(property("payloadSha256"), opaque.getSha256())
+                    .addLiteral(property("payloadLength"), opaque.getLength());
         }
     }
 
