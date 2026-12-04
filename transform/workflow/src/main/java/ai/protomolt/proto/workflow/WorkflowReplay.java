@@ -63,7 +63,29 @@ import static ai.protomolt.proto.workflow.ReplaySchema.outputType;
  */
 public final class WorkflowReplay {
 
-    private WorkflowReplay() {
+    private final Workflow workflow;
+    private final RunEvidence evidence;
+    private final List<FileDescriptor> schema;
+    private final ArtifactRepository artifacts;
+    private final DescriptorRegistry registry;
+    private final ScopedProtoMapper mapper;
+    private final Supplier<TypeRegistry> typeRegistry;
+    private final Map<String, Message> scope = new LinkedHashMap<>();
+    private final List<StepReplay> steps = new ArrayList<>();
+    private Message last;
+
+    private WorkflowReplay(Workflow workflow, RunEvidence evidence,
+                           List<FileDescriptor> schema, ArtifactRepository artifacts) {
+        this.workflow = workflow;
+        this.evidence = evidence;
+        this.schema = schema;
+        this.artifacts = artifacts;
+        this.registry = DescriptorRegistry.create();
+        for (FileDescriptor file : schema) {
+            this.registry.registerFile(file);
+        }
+        this.mapper = new ScopedProtoMapper(this.registry);
+        this.typeRegistry = ReplaySchema.lazyTypeRegistry(schema);
     }
 
     /** One step's replay verdict; {@code detail} names the mismatch when not ok. */
@@ -102,153 +124,173 @@ public final class WorkflowReplay {
         WorkflowValidation.validate(workflow);
         WorkflowValidation.validate(evidence);
 
-        List<StepReplay> steps = new ArrayList<>();
+        ReplayResult identityMismatch = verifyRunIdentity(workflow, evidence, schema);
+        if (identityMismatch != null) {
+            return identityMismatch;
+        }
+        return new WorkflowReplay(workflow, evidence, schema, artifacts).run();
+    }
+
+    private static ReplayResult verifyRunIdentity(Workflow workflow, RunEvidence evidence,
+                                                  List<FileDescriptor> schema) {
         if (!evidence.getWorkflowName().equals(workflow.getName())
-                || !evidence.getWorkflowFingerprint().equals(WorkflowValidation.fingerprint(workflow))) {
+                || !evidence.getWorkflowFingerprint()
+                        .equals(WorkflowValidation.fingerprint(workflow))) {
             return ReplayResult.failed(
-                    "evidence was recorded for different workflow content", steps);
+                    "evidence was recorded for different workflow content", List.of());
         }
         String schemaFingerprint = WorkflowCompiler.descriptorFingerprint(schema);
         for (var dependency : evidence.getDependenciesList()) {
             if (!dependency.getDescriptorFingerprint().equals(schemaFingerprint)) {
                 return ReplayResult.failed("dependency " + dependency.getAlias()
-                        + " names a different descriptor set than the replay schema", steps);
+                        + " names a different descriptor set than the replay schema", List.of());
             }
         }
+        return null;
+    }
 
-        DescriptorRegistry registry = DescriptorRegistry.create();
-        for (FileDescriptor file : schema) {
-            registry.registerFile(file);
-        }
-        ScopedProtoMapper mapper = new ScopedProtoMapper(registry);
-        Supplier<TypeRegistry> typeRegistry = ReplaySchema.lazyTypeRegistry(schema);
-
+    private ReplayResult run() throws IOException {
         Descriptor inputType = findMessage(schema, workflow.getInputType());
         if (inputType == null) {
             return ReplayResult.failed(
                     "input type " + workflow.getInputType() + " not in the replay schema", steps);
         }
-        Map<String, Message> scope = new LinkedHashMap<>();
-        scope.put("input", parse(artifacts, evidence.getInputArtifact(), inputType,
-                "run input"));
-        if (workflow.getValidateContract() && !valid(scope.get("input"))) {
+        Message input = parse(artifacts, evidence.getInputArtifact(), inputType, "run input");
+        scope.put("input", input);
+        if (workflow.getValidateContract() && !valid(input)) {
             return ReplayResult.failed("recorded input fails contract validation", steps);
         }
         // Mirrors the live runner: a gate-skipped step binds its name but never becomes
         // the result the workflow returns.
-        Message last = scope.get("input");
+        last = input;
 
         for (int i = 0; i < workflow.getStepsCount(); i++) {
-            var step = workflow.getSteps(i);
-            if (i >= evidence.getStepsCount()) {
-                return ReplayResult.failed("evidence ends before step " + step.getName(), steps);
+            ReplayResult stepFailure = replayStep(i);
+            if (stepFailure != null) {
+                return stepFailure;
             }
-            StepEvidence recorded = evidence.getSteps(i);
-            if (!recorded.getStepName().equals(step.getName())) {
-                return ReplayResult.failed("evidence step " + i + " is "
-                        + recorded.getStepName() + " but the workflow's is " + step.getName()
-                        + "; the workflow changed under the evidence", steps);
-            }
-            if (!recorded.getMethod().equals(step.getMethod())) {
-                return fail(steps, step.getName(), recorded.getStatus(),
-                        "recorded method " + recorded.getMethod()
-                                + " differs from the workflow's " + step.getMethod());
-            }
-            if (step.hasStructured() && !step.hasEdge()) {
-                ReplayResult structured = replayStructured(workflow, evidence, i, step,
-                        recorded, schema, artifacts, scope, steps);
-                if (structured != null) {
-                    return structured;
-                }
-                last = scope.get(step.getName());
-                continue;
-            }
-            MethodDescriptor method = step.hasStructured()
-                    ? null
-                    : CompiledWorkflow.resolveMethod(schema, step.getMethod());
-
-            if (recorded.getStatus() == StepStatus.STEP_STATUS_SKIPPED) {
-                String detail = verifySkip(step, scope, method);
-                if (detail != null) {
-                    return fail(steps, step.getName(), recorded.getStatus(), detail);
-                }
-                scope.put(step.getName(), DynamicMessage.getDefaultInstance(
-                        step.hasFanOut()
-                                ? collectType(schema, step)
-                                : method.getOutputType()));
-                steps.add(new StepReplay(step.getName(), recorded.getStatus(), true, ""));
-                continue;
-            }
-            if (step.hasEdge()) {
-                ReplayResult edge = replayEdge(workflow, evidence, i, step, recorded, schema,
-                        artifacts, scope, steps, mapper, registry, typeRegistry);
-                if (edge != null) {
-                    return edge;
-                }
-                last = scope.get(step.getName());
-                continue;
-            }
-            if (recorded.getStatus() != StepStatus.STEP_STATUS_SUCCEEDED) {
-                // A failed or cancelled step ends the run; nothing after it can be replayed.
-                steps.add(new StepReplay(step.getName(), recorded.getStatus(), true, ""));
-                return terminalTail(workflow, evidence, i, steps);
-            }
-            if (recorded.getGrpcStatusCode() != 0) {
-                return fail(steps, step.getName(), recorded.getStatus(),
-                        "succeeded step records gRPC status " + recorded.getGrpcStatusCode());
-            }
-
-            // The recorded request must be exactly what the mapping derives from the
-            // recorded scope; a drifted fixture or a changed rule both surface here.
-            Message expected;
-            try {
-                expected = buildMessage(mapper, scope, method.getInputType(),
-                        step.getRulesList(), step.getCelRulesList());
-            } catch (Exception e) {
-                return fail(steps, step.getName(), recorded.getStatus(),
-                        "request mapping could not be re-derived: " + e.getMessage());
-            }
-            if (workflow.getValidateContract()
-                    && step.getCompletion() == StepCompletion.STEP_COMPLETION_LIVE
-                    && !valid(expected)) {
-                return fail(steps, step.getName(), recorded.getStatus(), "mapped request fails contract validation");
-            }
-            if (recorded.hasRequestArtifact()) {
-                Message request = parse(artifacts, recorded.getRequestArtifact(),
-                        method.getInputType(), "request of step " + step.getName());
-                if (!request.equals(expected)) {
-                    return fail(steps, step.getName(), recorded.getStatus(),
-                            "recorded request differs from what the workflow's mapping "
-                                    + "derives from the recorded scope");
-                }
-            } else if (step.getCompletion()
-                    == StepCompletion.STEP_COMPLETION_LIVE) {
-                return fail(steps, step.getName(), recorded.getStatus(),
-                        "a live step records no request artifact");
-            }
-
-            if (!recorded.hasResponseArtifact()) {
-                return fail(steps, step.getName(), recorded.getStatus(),
-                        "succeeded step records no response artifact");
-            }
-            Message response = parse(artifacts, recorded.getResponseArtifact(),
-                    method.getOutputType(), "response of step " + step.getName());
-            if (step.getValidateResponse() || workflow.getValidateContract()) {
-                ValidationResult result = ProtoValidator
-                        .forMessageType(method.getOutputType()).validate(response);
-                if (!result.valid()) {
-                    return fail(steps, step.getName(), recorded.getStatus(),
-                            "recorded response fails validation: " + result.violations());
-                }
-            }
-            scope.put(step.getName(), response);
-            last = response;
-            steps.add(new StepReplay(step.getName(), recorded.getStatus(), true, ""));
         }
 
         if (evidence.getStepsCount() > workflow.getStepsCount()) {
             return ReplayResult.failed("evidence records more steps than the workflow", steps);
         }
+        return verifyRunOutput();
+    }
+
+    private ReplayResult replayStep(int index) throws IOException {
+        WorkflowStep step = workflow.getSteps(index);
+        if (index >= evidence.getStepsCount()) {
+            return ReplayResult.failed("evidence ends before step " + step.getName(), steps);
+        }
+        StepEvidence recorded = evidence.getSteps(index);
+        if (!recorded.getStepName().equals(step.getName())) {
+            return ReplayResult.failed("evidence step " + index + " is "
+                    + recorded.getStepName() + " but the workflow's is " + step.getName()
+                    + "; the workflow changed under the evidence", steps);
+        }
+        if (!recorded.getMethod().equals(step.getMethod())) {
+            return failStep(step.getName(), recorded.getStatus(),
+                    "recorded method " + recorded.getMethod()
+                            + " differs from the workflow's " + step.getMethod());
+        }
+        if (step.hasStructured() && !step.hasEdge()) {
+            return replayStructured(index, step, recorded);
+        }
+        MethodDescriptor method = step.hasStructured()
+                ? null
+                : CompiledWorkflow.resolveMethod(schema, step.getMethod());
+        if (recorded.getStatus() == StepStatus.STEP_STATUS_SKIPPED) {
+            return replaySkippedStep(step, recorded, method);
+        }
+        if (step.hasEdge()) {
+            return replayEdge(index, step, recorded);
+        }
+        return replayRpcStep(index, step, recorded, method);
+    }
+
+    private ReplayResult replaySkippedStep(WorkflowStep step, StepEvidence recorded,
+                                           MethodDescriptor method) {
+        String detail = verifySkip(step, scope, method);
+        if (detail != null) {
+            return failStep(step.getName(), recorded.getStatus(), detail);
+        }
+        Descriptor skippedType = step.hasFanOut()
+                ? collectType(schema, step)
+                : method.getOutputType();
+        scope.put(step.getName(), DynamicMessage.getDefaultInstance(skippedType));
+        addVerifiedStep(step.getName(), recorded.getStatus());
+        return null;
+    }
+
+    private ReplayResult replayRpcStep(int index, WorkflowStep step, StepEvidence recorded,
+                                       MethodDescriptor method) throws IOException {
+        if (recorded.getStatus() != StepStatus.STEP_STATUS_SUCCEEDED) {
+            // A failed or cancelled step ends the run; nothing after it can be replayed.
+            addVerifiedStep(step.getName(), recorded.getStatus());
+            return terminalTail(index);
+        }
+        if (recorded.getGrpcStatusCode() != 0) {
+            return failStep(step.getName(), recorded.getStatus(),
+                    "succeeded step records gRPC status " + recorded.getGrpcStatusCode());
+        }
+
+        // The recorded request must be exactly what the mapping derives from the
+        // recorded scope; a drifted fixture or a changed rule both surface here.
+        Message expected;
+        try {
+            expected = buildMessage(mapper, scope, method.getInputType(),
+                    step.getRulesList(), step.getCelRulesList());
+        } catch (Exception e) {
+            return failStep(step.getName(), recorded.getStatus(),
+                    "request mapping could not be re-derived: " + e.getMessage());
+        }
+        if (workflow.getValidateContract()
+                && step.getCompletion() == StepCompletion.STEP_COMPLETION_LIVE
+                && !valid(expected)) {
+            return failStep(step.getName(), recorded.getStatus(),
+                    "mapped request fails contract validation");
+        }
+        if (recorded.hasRequestArtifact()) {
+            Message request = parse(artifacts, recorded.getRequestArtifact(),
+                    method.getInputType(), "request of step " + step.getName());
+            if (!request.equals(expected)) {
+                return failStep(step.getName(), recorded.getStatus(),
+                        "recorded request differs from what the workflow's mapping "
+                                + "derives from the recorded scope");
+            }
+        } else if (step.getCompletion() == StepCompletion.STEP_COMPLETION_LIVE) {
+            return failStep(step.getName(), recorded.getStatus(),
+                    "a live step records no request artifact");
+        }
+
+        return bindRpcResponse(step, recorded, method);
+    }
+
+    private ReplayResult bindRpcResponse(WorkflowStep step, StepEvidence recorded,
+                                         MethodDescriptor resolvedMethod) throws IOException {
+        String name = step.getName();
+        if (!recorded.hasResponseArtifact()) {
+            return failStep(name, recorded.getStatus(),
+                    "succeeded step records no response artifact");
+        }
+        MethodDescriptor method = resolvedMethod != null
+                ? resolvedMethod
+                : CompiledWorkflow.resolveMethod(schema, step.getMethod());
+        Message response = parse(artifacts, recorded.getResponseArtifact(),
+                method.getOutputType(), "response of step " + name);
+        if (step.getValidateResponse() || workflow.getValidateContract()) {
+            ValidationResult result = ProtoValidator
+                    .forMessageType(method.getOutputType()).validate(response);
+            if (!result.valid()) {
+                return failStep(name, recorded.getStatus(),
+                        "recorded response fails validation: " + result.violations());
+            }
+        }
+        bindStepOutput(name, recorded.getStatus(), response);
+        return null;
+    }
+
+    private ReplayResult verifyRunOutput() throws IOException {
         if (evidence.hasOutputArtifact() || workflow.getValidateContract()) {
             Message expected;
             try {
@@ -295,65 +337,58 @@ public final class WorkflowReplay {
      *
      * @return null when the step verified; the terminal result otherwise
      */
-    private static ReplayResult replayStructured(Workflow workflow, RunEvidence evidence,
-                                                 int index,
-                                                 WorkflowStep step,
-                                                 StepEvidence recorded,
-                                                 List<FileDescriptor> schema,
-                                                 ArtifactRepository artifacts,
-                                                 Map<String, Message> scope,
-                                                 List<StepReplay> steps) throws IOException {
+    private ReplayResult replayStructured(int index, WorkflowStep step,
+                                          StepEvidence recorded) throws IOException {
         String name = step.getName();
         if (!recorded.hasStructured()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "structured step records no structured-generation evidence");
         }
         StructuredGenerationEvidence provenance = recorded.getStructured();
         StructuredGenerationSpec spec = step.getStructured();
         String identity = structuredIdentityMismatch(provenance, spec);
         if (identity != null) {
-            return fail(steps, name, recorded.getStatus(), identity);
+            return failStep(name, recorded.getStatus(), identity);
         }
         if (recorded.getStatus() == StepStatus.STEP_STATUS_SKIPPED) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "structured steps declare no gate; a skipped record is a forgery");
         }
         Descriptor target = findMessage(schema, spec.getTargetType());
         if (target == null) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "target type " + spec.getTargetType() + " not in the replay schema");
         }
         if (!StructuredProvenance.promptFingerprint(target, spec.getMode())
                 .equals(provenance.getPromptFingerprint())) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded prompt fingerprint does not match the replay schema's "
                             + "rendering of " + spec.getTargetType());
         }
         if (!StructuredProvenance.schemaFingerprint(target)
                 .equals(provenance.getSchemaFingerprint())) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded schema fingerprint does not match the replay schema's "
                             + "rendering of " + spec.getTargetType());
         }
         if (recorded.getStatus() != StepStatus.STEP_STATUS_SUCCEEDED) {
             // A failed structured step ends the run; nothing after it can be replayed.
-            steps.add(new StepReplay(name, recorded.getStatus(), true, ""));
-            return terminalTail(workflow, evidence, index, steps);
+            addVerifiedStep(name, recorded.getStatus());
+            return terminalTail(index);
         }
         if (!recorded.hasRequestArtifact()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "a live structured step records no request artifact");
         }
         Message expectedRequest = structuredRequest(spec);
         Message request = parse(artifacts, recorded.getRequestArtifact(),
                 GenerateStructuredRequest.getDescriptor(), "request of step " + name);
         if (!request.equals(expectedRequest)) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded request differs from what the step's structured "
                             + "specification produces");
         }
-        return bindStructuredResponse(name, recorded, provenance, target, artifacts, scope,
-                steps);
+        return bindStructuredResponse(name, recorded, provenance, target);
     }
 
     /**
@@ -363,27 +398,22 @@ public final class WorkflowReplay {
      *
      * @return null when the response verified and bound; the terminal result otherwise
      */
-    private static ReplayResult bindStructuredResponse(String name, StepEvidence recorded,
-                                                       StructuredGenerationEvidence provenance,
-                                                       Descriptor target,
-                                                       ArtifactRepository artifacts,
-                                                       Map<String, Message> scope,
-                                                       List<StepReplay> steps)
-            throws IOException {
+    private ReplayResult bindStructuredResponse(String name, StepEvidence recorded,
+                                                StructuredGenerationEvidence provenance,
+                                                Descriptor target) throws IOException {
         if (!recorded.hasResponseArtifact()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "succeeded structured step records no response artifact");
         }
         Message response = parse(artifacts, recorded.getResponseArtifact(), target,
                 "response of step " + name);
         boolean valid = ProtoValidator.forMessageType(target).validate(response).valid();
         if (valid != provenance.getValidationPassed()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded validation outcome " + provenance.getValidationPassed()
                             + " but the recorded response re-validates to " + valid);
         }
-        scope.put(name, response);
-        steps.add(new StepReplay(name, recorded.getStatus(), true, ""));
+        bindStepOutput(name, recorded.getStatus(), response);
         return null;
     }
 
@@ -398,32 +428,22 @@ public final class WorkflowReplay {
      *
      * @return null when the step verified; the terminal result otherwise
      */
-    private static ReplayResult replayEdge(Workflow workflow, RunEvidence evidence,
-                                           int index,
-                                           WorkflowStep step,
-                                           StepEvidence recorded,
-                                           List<FileDescriptor> schema,
-                                           ArtifactRepository artifacts,
-                                           Map<String, Message> scope,
-                                           List<StepReplay> steps,
-                                           ScopedProtoMapper mapper,
-                                           DescriptorRegistry registry,
-                                           Supplier<TypeRegistry> typeRegistry)
-            throws IOException {
+    private ReplayResult replayEdge(int index, WorkflowStep step,
+                                    StepEvidence recorded) throws IOException {
         String name = step.getName();
         if (!recorded.hasEdge()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "step carries an edge but records no edge evidence");
         }
         EdgeEvidence edgeEvidence = recorded.getEdge();
         if (!WorkflowValidation.edgeFingerprint(step)
                 .equals(edgeEvidence.getEdgeFingerprint())) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded edge fingerprint does not match the workflow's edge");
         }
         var edge = step.getEdge();
         if (edgeEvidence.getSourceCount() != edge.getSourcesCount()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded source count " + edgeEvidence.getSourceCount()
                             + " differs from the edge's declared "
                             + edge.getSourcesCount());
@@ -432,14 +452,14 @@ public final class WorkflowReplay {
         for (String source : edge.getSourcesList()) {
             Message value = scope.get(source);
             if (value == null) {
-                return fail(steps, name, recorded.getStatus(),
+                return failStep(name, recorded.getStatus(),
                         "edge source '" + source + "' is not in the recorded scope");
             }
             restricted.put(source, value);
         }
         Descriptor produceType = findMessage(schema, edge.getProduceType());
         if (produceType == null) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "produce type " + edge.getProduceType() + " not in the replay schema");
         }
         Message produced;
@@ -447,26 +467,32 @@ public final class WorkflowReplay {
             produced = buildMessage(mapper, restricted, produceType, edge.getRulesList(),
                     edge.getCelRulesList());
         } catch (Exception e) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "edge mapping could not be re-derived: " + e.getMessage());
         }
         if (!recorded.hasRequestArtifact()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "an edge step records no request artifact");
         }
         Message recordedProduced = parse(artifacts, recorded.getRequestArtifact(),
                 produceType, "produced value of step " + name);
         if (!recordedProduced.equals(mask(produced))) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded produced value differs from what the edge derives from "
                             + "the recorded scope");
         }
+        return replayPreparedEdge(index, step, recorded, produced);
+    }
 
+    private ReplayResult replayPreparedEdge(int index, WorkflowStep step, StepEvidence recorded,
+                                            Message produced) throws IOException {
+        String name = step.getName();
+        var edge = step.getEdge();
         MessageProjection projection = null;
         if (!edge.getProjectTo().isEmpty()) {
             Descriptor projectTo = findMessage(schema, edge.getProjectTo());
             if (projectTo == null) {
-                return fail(steps, name, recorded.getStatus(),
+                return failStep(name, recorded.getStatus(),
                         "projection target " + edge.getProjectTo()
                                 + " not in the replay schema");
             }
@@ -474,19 +500,18 @@ public final class WorkflowReplay {
                 projection = MessageProjection
                         .forTarget(projectTo, registry).orElse(null);
             } catch (ProjectionException e) {
-                return fail(steps, name, recorded.getStatus(),
+                return failStep(name, recorded.getStatus(),
                         "projection target is broken: " + e.getMessage());
             }
             if (projection == null) {
-                return fail(steps, name, recorded.getStatus(),
+                return failStep(name, recorded.getStatus(),
                         "projection target " + edge.getProjectTo()
                                 + " declares no projection sources");
             }
         }
 
         if (step.hasFanOut()) {
-            return WorkflowFanOutReplay.replayFanOut(workflow, evidence, index, step, recorded, schema,
-                    artifacts, scope, steps, produced, projection, edgeEvidence);
+            return WorkflowFanOutReplay.replayFanOut(this, index, produced, projection);
         }
 
         Message delivered = produced;
@@ -494,50 +519,35 @@ public final class WorkflowReplay {
             try {
                 delivered = projection.project(produced);
             } catch (ProjectionException e) {
-                return fail(steps, name, recorded.getStatus(),
+                return failStep(name, recorded.getStatus(),
                         "edge projection could not be re-run: " + e.getMessage());
             }
         }
+        EdgeEvidence edgeEvidence = recorded.getEdge();
         boolean valid = !(edge.getValidate() || workflow.getValidateContract())
                 || ProtoValidator.forMessageType(delivered.getDescriptorForType())
                         .validate(delivered).valid();
         if (valid != edgeEvidence.getValidationPassed()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded edge verdict " + edgeEvidence.getValidationPassed()
                             + " but the re-derived value validates to " + valid);
         }
         if (recorded.getStatus() != StepStatus.STEP_STATUS_SUCCEEDED) {
             // A failed edge step ends the run; nothing after it can be replayed.
-            steps.add(new StepReplay(name, recorded.getStatus(), true, ""));
-            return terminalTail(workflow, evidence, index, steps);
+            addVerifiedStep(name, recorded.getStatus());
+            return terminalTail(index);
         }
-        if (!valid) return fail(steps, name, recorded.getStatus(), "succeeded edge fails contract validation");
+        if (!valid) {
+            return failStep(name, recorded.getStatus(), "succeeded edge fails contract validation");
+        }
         if (recorded.getGrpcStatusCode() != 0) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "succeeded step records gRPC status " + recorded.getGrpcStatusCode());
         }
         if (step.hasStructured()) {
-            return replayEdgeStructured(step, recorded, schema, artifacts, scope, steps,
-                    delivered, typeRegistry);
+            return replayEdgeStructured(step, recorded, delivered);
         }
-        if (!recorded.hasResponseArtifact()) {
-            return fail(steps, name, recorded.getStatus(),
-                    "succeeded step records no response artifact");
-        }
-        MethodDescriptor method = CompiledWorkflow.resolveMethod(schema, step.getMethod());
-        Message response = parse(artifacts, recorded.getResponseArtifact(),
-                method.getOutputType(), "response of step " + name);
-        if (step.getValidateResponse() || workflow.getValidateContract()) {
-            ValidationResult result = ProtoValidator
-                    .forMessageType(method.getOutputType()).validate(response);
-            if (!result.valid()) {
-                return fail(steps, name, recorded.getStatus(),
-                        "recorded response fails validation: " + result.violations());
-            }
-        }
-        scope.put(name, response);
-        steps.add(new StepReplay(name, recorded.getStatus(), true, ""));
-        return null;
+        return bindRpcResponse(step, recorded, null);
     }
 
     /**
@@ -548,48 +558,68 @@ public final class WorkflowReplay {
      *
      * @return null when the step verified; the terminal result otherwise
      */
-    private static ReplayResult replayEdgeStructured(
-            WorkflowStep step, StepEvidence recorded,
-            List<FileDescriptor> schema, ArtifactRepository artifacts,
-            Map<String, Message> scope, List<StepReplay> steps, Message delivered,
-            Supplier<TypeRegistry> typeRegistry)
-            throws IOException {
+    private ReplayResult replayEdgeStructured(WorkflowStep step, StepEvidence recorded,
+                                              Message delivered) throws IOException {
         String name = step.getName();
         if (!recorded.hasStructured()) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "structured step records no structured-generation evidence");
         }
         StructuredGenerationEvidence provenance = recorded.getStructured();
         StructuredGenerationSpec spec = step.getStructured();
         String identity = structuredIdentityMismatch(provenance, spec);
         if (identity != null) {
-            return fail(steps, name, recorded.getStatus(), identity);
+            return failStep(name, recorded.getStatus(), identity);
         }
         Descriptor target = findMessage(schema, spec.getTargetType());
         if (target == null) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "target type " + spec.getTargetType() + " not in the replay schema");
         }
         String promptFingerprint = StructuredProvenance.promptFingerprint(target,
                 Any.pack(delivered), typeRegistry.get(), spec.getMode());
         if (!promptFingerprint.equals(provenance.getPromptFingerprint())) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded prompt fingerprint does not match the replay schema's "
                             + "grounded rendering of " + spec.getTargetType());
         }
         if (!StructuredProvenance.schemaFingerprint(target)
                 .equals(provenance.getSchemaFingerprint())) {
-            return fail(steps, name, recorded.getStatus(),
+            return failStep(name, recorded.getStatus(),
                     "recorded schema fingerprint does not match the replay schema's "
                             + "rendering of " + spec.getTargetType());
         }
-        return bindStructuredResponse(name, recorded, provenance, target, artifacts, scope,
-                steps);
+        return bindStructuredResponse(name, recorded, provenance, target);
+    }
+
+    Workflow workflow() {
+        return workflow;
+    }
+
+    RunEvidence evidence() {
+        return evidence;
+    }
+
+    List<FileDescriptor> schema() {
+        return schema;
+    }
+
+    ArtifactRepository artifacts() {
+        return artifacts;
+    }
+
+    void bindStepOutput(String name, StepStatus status, Message output) {
+        scope.put(name, output);
+        last = output;
+        addVerifiedStep(name, status);
+    }
+
+    void addVerifiedStep(String name, StepStatus status) {
+        steps.add(new StepReplay(name, status, true, ""));
     }
 
     /** Nothing may be recorded after a failed or cancelled step. */
-    static ReplayResult terminalTail(Workflow workflow, RunEvidence evidence,
-                                             int failedIndex, List<StepReplay> steps) {
+    ReplayResult terminalTail(int failedIndex) {
         if (evidence.getStepsCount() > failedIndex + 1) {
             return ReplayResult.failed(
                     "evidence records steps after a terminal step", steps);
@@ -597,8 +627,7 @@ public final class WorkflowReplay {
         return ReplayResult.ok(steps);
     }
 
-    static ReplayResult fail(List<StepReplay> steps, String name,
-                                     StepStatus status, String detail) {
+    ReplayResult failStep(String name, StepStatus status, String detail) {
         steps.add(new StepReplay(name, status, false, detail));
         return ReplayResult.failed("step " + name + ": " + detail, steps);
     }
