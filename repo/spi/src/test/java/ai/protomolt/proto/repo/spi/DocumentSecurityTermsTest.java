@@ -39,6 +39,14 @@ class DocumentSecurityTermsTest {
                     .addRules(rule("atlassian-account", "acc-x", Access.ACCESS_DENY)))
             .build();
 
+    private static final List<Principal> CALLER_IDENTITIES = List.of(
+            principal("atlassian-group", "g-staff"),
+            principal("atlassian-account", "acc-1"),
+            principal("atlassian-group", "g-hr"),
+            principal("atlassian-account", "acc-w"),
+            principal("atlassian-account", "acc-banned"),
+            principal("atlassian-account", "acc-x"));
+
     @Test
     void unicodeGrantsAndDenialsMatchRepositoryPolicy() {
         var identities = Set.of(principal("key", "ibrahim"));
@@ -69,14 +77,12 @@ class DocumentSecurityTermsTest {
     @Test
     void termsAnswerWhatThePolicyAnswersForRead() {
         var terms = DocumentSecurityTerms.of(SECURITY, List.of());
-        List<String> pool = List.of("atlassian-group:g-staff", "atlassian-account:acc-1", "atlassian-group:g-hr",
-                "atlassian-account:acc-w", "atlassian-account:acc-banned", "atlassian-account:acc-x");
-        for (int mask = 0; mask < 1 << pool.size(); mask++) {
+        for (int mask = 0; mask < 1 << CALLER_IDENTITIES.size(); mask++) {
             Set<Principal> identities = new LinkedHashSet<>();
-            for (int i = 0; i < pool.size(); i++) {
+            for (int i = 0; i < CALLER_IDENTITIES.size(); i++) {
                 if ((mask & 1 << i) != 0) {
-                    String[] parts = pool.get(i).split(":", 2);
-                    identities.add(principal(parts[0], parts[1].toUpperCase(Locale.ROOT)));
+                    Principal identity = CALLER_IDENTITIES.get(i);
+                    identities.add(identity.toBuilder().setIdentity(identity.getIdentity().toUpperCase(Locale.ROOT)).build());
                 }
             }
             var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);
@@ -217,6 +223,18 @@ class DocumentSecurityTermsTest {
     }
 
     @Test
+    void validatesInheritedEntriesOnlyWhenInheritanceIsEnabled() {
+        var security = DocumentSecurity.newBuilder()
+                .addPermissions(rule("public", "public", Access.ACCESS_READ)).build();
+        var inherited = List.of(AccessRule.getDefaultInstance());
+        assertThat(DocumentSecurityTerms.of(security, inherited).allow())
+                .containsExactly(DocumentSecurityTerms.PUBLIC);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(security.toBuilder().setInheritanceEnabled(true).build(),
+                inherited)).isInstanceOfSatisfying(RepositoryException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(RepositoryException.Code.FAILED_PRECONDITION));
+    }
+
+    @Test
     void publicRulesMatchEveryCallerAndInheritedRulesCountWhenInheritanceIsOn() {
         var security = DocumentSecurity.newBuilder().setInheritanceEnabled(true).build();
         var inherited = new ArrayList<>(List.of(rule("public", "public", Access.ACCESS_READ)));
@@ -242,20 +260,17 @@ class DocumentSecurityTermsTest {
         documents.put("exhaustive:gate-only", DocumentSecurity.newBuilder()
                 .addRequiredRuleSets(SECURITY.getRequiredRuleSets(0)).build());
         documents.put("exhaustive:no-rules", DocumentSecurity.getDefaultInstance());
-        List<String> pool = List.of("atlassian-group:g-staff", "atlassian-account:acc-1", "atlassian-group:g-hr",
-                "atlassian-account:acc-w", "atlassian-account:acc-banned", "atlassian-account:acc-x");
 
         Map<String, DocumentSecurityTerms> terms = new LinkedHashMap<>();
         for (var document : documents.entrySet()) {
             terms.put(document.getKey(), DocumentSecurityTerms.of(document.getValue(), List.of()));
         }
         Set<Boolean> seen = new LinkedHashSet<>();
-        for (int mask = 0; mask < 1 << pool.size(); mask++) {
+        for (int mask = 0; mask < 1 << CALLER_IDENTITIES.size(); mask++) {
             Set<Principal> identities = new LinkedHashSet<>();
-            for (int i = 0; i < pool.size(); i++) {
+            for (int i = 0; i < CALLER_IDENTITIES.size(); i++) {
                 if ((mask & 1 << i) != 0) {
-                    String[] parts = pool.get(i).split(":", 2);
-                    identities.add(principal(parts[0], parts[1]));
+                    identities.add(CALLER_IDENTITIES.get(i));
                 }
             }
             var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);

@@ -11,8 +11,8 @@
 # `user-principal-name` rule (or `email` when it has no user principal name),
 # a directory group with an object id an `entra-group` rule (`entra-group-owner`
 # for the owners claim of a Microsoft 365 group), any other security group
-# with a non-empty login name a `sharepoint-claim` rule, and a security group
-# with neither an object id nor a login name grants nothing. The hidden
+# with a nonblank login name a `sharepoint-claim` rule, and a security group
+# with neither a nonblank object id nor a nonblank login name grants nothing. The hidden
 # group of a sharing link (`member.sharing_link`) grants read only when the
 # link is for named people (scope `users`); the group of an organization or
 # anyone link, or of a kind the connector does not know, grants nothing. Every complete
@@ -27,6 +27,34 @@ sources: "acl"
 produce_type: "ai.protomolt.proto.repo.v1.DocumentSecurity"
 cel_rules {
   filter: "acl.completeness == ai.pipestream.sync.v1.AclCompleteness.ACL_COMPLETENESS_COMPLETE"
-  selector: "acl.assignments.filter(a, a.roles.exists(r, r.base_permissions_low % 2u == 1u && (r.base_permissions_low / 32u) % 2u == 1u) && (!has(a.member.sharing_link) || a.member.sharing_link.scope == 'users') && (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP || (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP && (a.member.directory_object_id != '' || a.member.login_name != '')) || (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER && (a.member.user_principal_name != '' || a.member.email != '')))).map(a, ai.protomolt.proto.repo.v1.AccessRule{identity_type: a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP ? 'sharepoint-group' : a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER ? (a.member.user_principal_name != '' ? 'user-principal-name' : 'email') : a.member.directory_object_id != '' ? (a.member.directory_group_owners ? 'entra-group-owner' : 'entra-group') : 'sharepoint-claim', identity: a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP ? (has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id) + '/' + string(a.member.id) : a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER ? (a.member.user_principal_name != '' ? a.member.user_principal_name : a.member.email) : a.member.directory_object_id != '' ? a.member.directory_object_id : a.member.login_name, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}) + [ai.protomolt.proto.repo.v1.AccessRule{identity_type: 'sharepoint-site-admin', identity: (has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id), access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
+  selector:
+    "acl.assignments.filter(a,"
+    "  a.roles.exists(r, r.base_permissions_low % 2u == 1u && (r.base_permissions_low / 32u) % 2u == 1u)"
+    "  && (!has(a.member.sharing_link) || a.member.sharing_link.scope == 'users')"
+    "  && (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
+    "      || a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP"
+    "      || (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER"
+    "          && (a.member.user_principal_name != '' || a.member.email != ''))))"
+    ".map(a, a.member)"
+    ".map(m, m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP"
+    "  ? [ai.protomolt.proto.repo.v1.AccessRule{"
+    "       identity_type: m.directory_group_owners ? 'entra-group-owner' : 'entra-group',"
+    "       identity: m.directory_object_id, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ},"
+    "     ai.protomolt.proto.repo.v1.AccessRule{"
+    "       identity_type: 'sharepoint-claim', identity: m.login_name, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
+    # A usable identity contains a character outside Java String.isBlank() whitespace.
+    # Java includes the four information separators and excludes three nonbreaking spaces.
+    "    .filter(rule, rule.identity.matches(r'[^\\pZ\\t-\\r\\x1c-\\x1f]|[\\x{a0}\\x{2007}\\x{202f}]'))"
+    "  : [ai.protomolt.proto.repo.v1.AccessRule{"
+    "       identity_type: m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
+    "         ? 'sharepoint-group' : m.user_principal_name != '' ? 'user-principal-name' : 'email',"
+    "       identity: m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
+    "         ? (has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id) + '/' + string(m.id)"
+    "         : m.user_principal_name != '' ? m.user_principal_name : m.email,"
+    "       access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}])"
+    ".filter(candidates, candidates.size() > 0).map(candidates, candidates[0])"
+    "+ [ai.protomolt.proto.repo.v1.AccessRule{identity_type: 'sharepoint-site-admin',"
+    "     identity: has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id,"
+    "     access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
   target: "permissions"
 }

@@ -119,14 +119,28 @@ class SharePointSecurityMappingTest {
                 assignments { member { id: 34 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
                     directory_object_id: "g-id-only" }
                   roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 35 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    directory_object_id: " \u2003" login_name: "claim-with-login" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 36 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    login_name: " \\t" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 37 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    directory_object_id: "\\034" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 38 principal_type: SITE_PRINCIPAL_TYPE_SECURITY_GROUP
+                    directory_object_id: "\u00a0" login_name: "other-claim" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
                 completeness: ACL_COMPLETENESS_COMPLETE
                 """));
 
+        var expected = List.of("entra-group:g-id-only", "sharepoint-claim:claim-with-login",
+                "entra-group:\u00a0", "sharepoint-site-admin:host,coll,web");
         assertThat(security.getPermissionsList()).extracting(r -> r.getIdentityType() + ":" + r.getIdentity())
-                .containsExactly("entra-group:g-id-only", "sharepoint-site-admin:host,coll,web");
-        assertThat(DocumentSecurityTerms.of(security, List.of()).allow())
-                .containsExactly("entra-group:g-id-only", "sharepoint-site-admin:host,coll,web");
+                .containsExactlyElementsOf(expected);
+        assertThat(DocumentSecurityTerms.of(security, List.of()).allow()).containsExactlyElementsOf(expected);
         assertThat(reads(security, "entra-group:g-id-only")).isTrue();
+        assertThat(reads(security, "sharepoint-claim:claim-with-login")).isTrue();
         assertThat(reads(security, "sharepoint-claim:any")).isFalse();
         assertThat(reads(security, "public:public")).isFalse();
     }

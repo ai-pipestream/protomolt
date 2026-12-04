@@ -69,8 +69,8 @@ public record DocumentSecurityTerms(List<String> allow, List<String> deny, List<
     }
 
     /**
-     * Projects one document's security into search terms after validating all explicit, inherited,
-     * and required-rule-set entries.
+     * Projects the explicit rules and every required rule set into search terms. Inherited rules
+     * are validated and included only when inheritance is enabled.
      *
      * @param security the document's security
      * @param inherited the inherited rules, or {@code null} when unresolved (refused if inheritance
