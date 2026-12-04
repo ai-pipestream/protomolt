@@ -181,8 +181,11 @@ public final class GrpcSourceTask extends SourceTask {
             throw new ConnectException("gRPC " + e.getStatus().getCode() + " from "
                     + config.target() + ": " + e.getStatus().getDescription(), e);
         }
-        Status terminal = stream.terminalStatus();
-        if (terminal != null && terminal.isOk()) {
+        // Resubscribe only once the stream has ended and been drained. A take that filled its
+        // batch can leave messages buffered behind a completed stream; dropping the stream
+        // then would discard records that already arrived. A failed stream stays until the
+        // next take throws its status into the reconnect handling above.
+        if (stream.isClosed() && stream.terminalStatus().isOk()) {
             LOG.info("stream completed; resubscribing{}",
                     lastToken == null ? "" : " from " + lastToken);
             dropStream();

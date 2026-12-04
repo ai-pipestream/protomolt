@@ -14,7 +14,6 @@
  * a launched child process. Protocol failures surface as
  * {@link ai.protomolt.proto.acp.AcpError}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/acp.md">ACP
- * guide</a>.</p>
+ * <p>See the ACP guide ({@code docs/surface/acp.md}).</p>
  */
 package ai.protomolt.proto.acp;

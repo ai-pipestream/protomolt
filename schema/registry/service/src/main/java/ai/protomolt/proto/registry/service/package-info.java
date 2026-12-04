@@ -14,7 +14,6 @@
  * {@link ai.protomolt.proto.registry}, and errors surface as Confluent-style
  * {@code {error_code, message}} JSON.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/registry.md">registry
- * guide</a> for usage.</p>
+ * <p>See the registry guide ({@code docs/schema/registry.md}) for usage.</p>
  */
 package ai.protomolt.proto.registry.service;

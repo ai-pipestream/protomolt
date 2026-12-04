@@ -11,8 +11,6 @@
  * size checks, header flattening, and status mapping come from
  * {@link ai.protomolt.proto.server.ProtoRestHttpSupport}, so responses match the standalone hosts.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}).
  */
 package ai.protomolt.proto.server.micronaut;

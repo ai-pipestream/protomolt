@@ -13,6 +13,7 @@ on:
       - '.forgejo/workflows/tei-integration.yml'
       - 'gradle/libs.versions.toml'
       - 'build.gradle'
+      - 'gradle/public-maven.init.gradle'
   # Forgejo is master and nothing mirrors into it (mirror: false, no push
   # mirrors), so commits arrive here by direct push. The manual trigger stays
   # because a lane this expensive is worth being able to start by hand.
@@ -33,6 +34,7 @@ jobs:
     # Repository variables select a Docker-capable runner and persistent cache path.
     runs-on: ${{ vars.PROTOMOLT_TEI_RUNNER || 'ubuntu-latest' }}
     env:
+      PROTOMOLT_PUBLIC_MAVEN_URL: ${{ vars.PROTOMOLT_PUBLIC_MAVEN_URL || 'https://maven.rokkon.com/releases' }}
       PROTOMOLT_TEI_CACHE: ${{ vars.PROTOMOLT_TEI_CACHE || '/work/tei-model-cache' }}
     steps:
       - uses: actions/checkout@v7
@@ -62,4 +64,4 @@ jobs:
           test -w "$PROTOMOLT_TEI_CACHE"
 
       - name: Run the TEI rerank lane (download missing models)
-        run: ./gradlew :protomolt-search-index-opensearch:teiIntegrationTest --no-daemon --console=plain
+        run: ./gradlew -I gradle/public-maven.init.gradle :protomolt-search-index-opensearch:teiIntegrationTest --no-daemon --console=plain

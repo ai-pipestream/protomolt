@@ -136,11 +136,12 @@ message ProcessingStateSource {
     (buf.validate.field).bytes.max_len = 67108864
   ];
   // Optional upstream processing input digests frozen alongside the selected output.
+  // The selected output supplies the primary digest, leaving 127 upstream slots in provenance.
   repeated SourcePartDigest input_digests = 9 [
     (ai.protomolt.proto.validate.v1.field) = {
-      repeated: {max_items: 128}
+      repeated: {max_items: 127}
     },
-    (buf.validate.field).repeated.max_items = 128
+    (buf.validate.field).repeated.max_items = 127
   ];
 }
 

@@ -1,5 +1,11 @@
 package ai.protomolt.proto.authz.grpc;
 
+import static ai.protomolt.proto.authz.grpc.GrpcReflection.decompressorRegistryOf;
+import static ai.protomolt.proto.authz.grpc.GrpcReflection.findField;
+import static ai.protomolt.proto.authz.grpc.GrpcReflection.findNoArgMethod;
+import static ai.protomolt.proto.authz.grpc.GrpcReflection.invokeTarget;
+import static ai.protomolt.proto.authz.grpc.GrpcReflection.rawDeframerOf;
+
 import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.ScopeBudgets;
 import ai.protomolt.proto.actions.Scopes;
@@ -20,9 +26,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Map;
 import java.util.Objects;
@@ -47,7 +51,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 public final class ScopeServerInterceptor implements ServerInterceptor {
 
-    private static final int MAX_CALL_UNWRAP_DEPTH = 16;
     private static final ThreadLocal<InboundFrameTracker> PENDING_COMPRESSED_TRACKER =
             new ThreadLocal<>();
     private static final DecompressorRegistry DECOMPRESSOR_REGISTRY =
@@ -290,179 +293,6 @@ public final class ScopeServerInterceptor implements ServerInterceptor {
             Caller.Budget budget, ScopeBudgets budgets) {
     }
 
-    static DecompressorRegistry decompressorRegistryOf(ServerBuilder<?> builder) {
-        try {
-            Object current = builder;
-            for (int depth = 0; current != null && depth < MAX_CALL_UNWRAP_DEPTH; depth++) {
-                Field registryField = findField(current.getClass(), "decompressorRegistry");
-                if (registryField != null
-                        && DecompressorRegistry.class.isAssignableFrom(registryField.getType())) {
-                    registryField.setAccessible(true);
-                    Object value = registryField.get(current);
-                    if (value instanceof DecompressorRegistry registry) {
-                        return registry;
-                    }
-                }
-                current = unwrapServerBuilder(current);
-            }
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(
-                    "Failed to inspect gRPC ServerBuilder decompressorRegistry", e);
-        }
-        // Installing the defaults here would drop the builder's own codecs without a word.
-        throw new IllegalStateException("Cannot read the decompressor registry of "
-                + builder.getClass().getName()
-                + "; pass it to configure(ServerBuilder, DecompressorRegistry)");
-    }
-
-    private static Object unwrapServerBuilder(Object current)
-            throws ReflectiveOperationException {
-        Method delegateMethod = findNoArgMethod(current.getClass(), "delegate");
-        if (delegateMethod != null) {
-            delegateMethod.setAccessible(true);
-            Object next = delegateMethod.invoke(current);
-            if (next instanceof ServerBuilder<?> && next != current) {
-                return next;
-            }
-        }
-        for (Class<?> cursor = current.getClass();
-                cursor != null && cursor != ServerBuilder.class && cursor != Object.class;
-                cursor = cursor.getSuperclass()) {
-            for (Field field : cursor.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers())) {
-                    continue;
-                }
-                field.setAccessible(true);
-                Object value = field.get(current);
-                if (value instanceof ServerBuilder<?> && value != current) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    static boolean hasDeframerListenerHook(ServerCall<?, ?> call) {
-        Object deframer = rawDeframerOf(call);
-        if (deframer == null) {
-            return false;
-        }
-        Field listenerField = findField(deframer.getClass(), "listener");
-        if (listenerField == null) {
-            return false;
-        }
-        try {
-            listenerField.setAccessible(true);
-            Object current = listenerField.get(deframer);
-            return current != null
-                    && Proxy.isProxyClass(current.getClass())
-                    && Proxy.getInvocationHandler(current) instanceof DeframerListenerHandler;
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to inspect gRPC MessageDeframer listener", e);
-        }
-    }
-
-    static Object rawDeframerOf(ServerCall<?, ?> call) {
-        try {
-            Object current = call;
-            int depth = 0;
-            while (current != null && !"io.grpc.internal.ServerCallImpl".equals(
-                    current.getClass().getName())) {
-                if (depth++ >= MAX_CALL_UNWRAP_DEPTH) {
-                    return null;
-                }
-                current = unwrapServerCall(current);
-            }
-            if (current == null) {
-                return null;
-            }
-            Field streamField = findField(current.getClass(), "stream");
-            if (streamField == null) {
-                return null;
-            }
-            streamField.setAccessible(true);
-            Object stream = streamField.get(current);
-            if (stream == null) {
-                return null;
-            }
-            Method transportStateMethod = findNoArgMethod(stream.getClass(), "transportState");
-            if (transportStateMethod == null) {
-                return null;
-            }
-            transportStateMethod.setAccessible(true);
-            Object transportState = transportStateMethod.invoke(stream);
-            if (transportState == null) {
-                return null;
-            }
-            Field rawDeframerField = findField(transportState.getClass(), "rawDeframer");
-            if (rawDeframerField == null) {
-                return null;
-            }
-            rawDeframerField.setAccessible(true);
-            return rawDeframerField.get(transportState);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to access gRPC MessageDeframer", e);
-        }
-    }
-
-    private static ServerCall<?, ?> unwrapServerCall(Object current)
-            throws ReflectiveOperationException {
-        Method delegateMethod = findNoArgMethod(current.getClass(), "delegate");
-        if (delegateMethod != null) {
-            delegateMethod.setAccessible(true);
-            Object next = delegateMethod.invoke(current);
-            if (next instanceof ServerCall<?, ?> nextCall && nextCall != current) {
-                return nextCall;
-            }
-        }
-        for (Class<?> cursor = current.getClass();
-                cursor != null && cursor != ServerCall.class && cursor != Object.class;
-                cursor = cursor.getSuperclass()) {
-            for (Field field : cursor.getDeclaredFields()) {
-                if (Modifier.isStatic(field.getModifiers())) {
-                    continue;
-                }
-                field.setAccessible(true);
-                Object value = field.get(current);
-                if (value instanceof ServerCall<?, ?> nextCall && nextCall != current) {
-                    return nextCall;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static Method findNoArgMethod(Class<?> type, String name) {
-        for (Class<?> cursor = type; cursor != null; cursor = cursor.getSuperclass()) {
-            for (Method method : cursor.getDeclaredMethods()) {
-                if (method.getName().equals(name) && method.getParameterCount() == 0) {
-                    return method;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static Field findField(Class<?> type, String name) {
-        for (Class<?> cursor = type; cursor != null; cursor = cursor.getSuperclass()) {
-            for (Field field : cursor.getDeclaredFields()) {
-                if (field.getName().equals(name)) {
-                    return field;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static Object invokeTarget(Method method, Object target, Object[] args)
-            throws Throwable {
-        try {
-            return method.invoke(target, args);
-        } catch (InvocationTargetException e) {
-            throw e.getTargetException();
-        }
-    }
-
     private static final class InboundFrameTracker extends ServerStreamTracer {
         private final Context.Key<InboundFrameTracker> key;
         private final Queue<FrameVerdict> verdicts = new ConcurrentLinkedQueue<>();
@@ -641,7 +471,7 @@ public final class ScopeServerInterceptor implements ServerInterceptor {
         return decompressed.read() == -1 ? message : null;
     }
 
-    private static final class DeframerListenerHandler implements InvocationHandler {
+    static final class DeframerListenerHandler implements InvocationHandler {
         private final Object delegate;
         private final InboundFrameTracker tracker;
 

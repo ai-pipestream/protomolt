@@ -33,12 +33,18 @@ public final class DynamicGrpcStream implements AutoCloseable {
 
     private static final long POLL_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
 
-    private final LinkedBlockingQueue<DynamicMessage> buffer = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<DynamicMessage> buffer;
     private final AtomicInteger outstanding = new AtomicInteger();
     private volatile ClientCallStreamObserver<DynamicMessage> call;
     private volatile Status terminal;
 
     DynamicGrpcStream() {
+        this(new LinkedBlockingQueue<>());
+    }
+
+    /** Test seam: a buffer whose operations can interleave observer callbacks with take. */
+    DynamicGrpcStream(LinkedBlockingQueue<DynamicMessage> buffer) {
+        this.buffer = buffer;
     }
 
     /** The gRPC-facing observer; wired by {@link DynamicGrpcCalls#openServerStream}. */
@@ -92,6 +98,10 @@ public final class DynamicGrpcStream implements AutoCloseable {
             }
             Status status = terminal;
             if (status != null) {
+                // onNext and then onCompleted/onError can both land between the poll above
+                // and this read. The status is written after the last message is buffered,
+                // so seeing it means every message is queued: drain once more before ending.
+                buffer.drainTo(out, max - out.size());
                 // Terminal and drained: report the failure unless messages soften the blow.
                 if (!status.isOk() && out.isEmpty()) {
                     throw status.asRuntimeException();

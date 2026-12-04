@@ -89,7 +89,8 @@ class ServiceWorkspaceMcpTest {
 
     private ProtoMoltServe start() {
         return ProtoMoltServe.start(new ProtoMoltServe.Options(
-                "127.0.0.1", 0, 0, null, 0, null, false, null, null, List.of(), workspace));
+                "127.0.0.1", 0, 0, null, 0, null, false, null, null, List.of(), workspace,
+                LoopbackOutbound.policy()));
     }
 
     private static JsonNode tool(HttpClient http, int port, String name, ObjectNode arguments)

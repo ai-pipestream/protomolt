@@ -49,6 +49,15 @@ public final class RepoServiceMain {
                 ? ConsoleSignIn.fromEnvironment(System.getenv())
                 : ConsoleSignIn.none();
         RepoCallerConfiguration callers = RepoCallerConfiguration.fromEnvironment(System.getenv());
+        // The standalone host has no service-profile repository to resolve binding
+        // endpoints against; external publication belongs to composed deployments.
+        if (ExternalPublicationHostConfig.fromEnvironment(System.getenv()).isPresent()) {
+            throw new IllegalStateException(
+                    "PROTOMOLT_EXTERNAL_* is set, but RepoServiceMain has no service-profile "
+                            + "or credential-resolver wiring: boot RepoServiceModule through "
+                            + "Composer alongside ServiceProfileRepository, "
+                            + "ProfileCredentialResolver, and registry contributions instead");
+        }
         RepoServices services = RepoServices.build(config)
                 .withAccountBindings(callers.bindings())
                 .withRenderers(RepoServices.defaultSaveAsRenderers());

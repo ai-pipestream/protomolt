@@ -17,7 +17,6 @@
  * not protobuf — and is usable on its own; ProtoMolt's validation engine calls
  * into it for the format rules.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md">Validation
- * guide</a>.</p>
+ * <p>See the Validation guide ({@code docs/transform/validation.md}).</p>
  */
 package ai.protomolt.proto.formats;

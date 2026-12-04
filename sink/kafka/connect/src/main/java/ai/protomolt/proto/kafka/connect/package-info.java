@@ -25,7 +25,7 @@
  * Iceberg sink ships separately in {@code ai.protomolt.proto.kafka.connect.iceberg}, and the
  * lower-level streaming SPI these connectors sit above is {@code ai.protomolt.proto.acquire.connector}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/kafka-connect.md">Kafka
- * Connect guide</a> for connector and transform configuration.</p>
+ * <p>See the Kafka Connect guide ({@code docs/sink/kafka-connect.md}) for connector and transform
+ * configuration.</p>
  */
 package ai.protomolt.proto.kafka.connect;

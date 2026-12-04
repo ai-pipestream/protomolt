@@ -21,6 +21,7 @@ dependencies {
     // so the declared rules reach every caller that reads the tool manifest.
     implementation project(':protomolt-http-jsonschema')
     implementation project(':protomolt-search-index-lucene')
+    implementation project(':protomolt-formats')
     implementation project(':protomolt-mapper')
     implementation project(':protomolt-descriptors')
     implementation project(':protomolt-search-chunk')

@@ -110,8 +110,13 @@ final class ProtoMoltServeOptionBuilders {
             throw new IllegalArgumentException("workflow preparation requires workflow authoring "
                     + "and a durable delegation repository");
         }
-        return outboundPolicy == null ? OutboundChannelPolicy.defaults() : outboundPolicy;
+        return outboundPolicy == null
+                ? OutboundChannelPolicy.builder().allowanceSetting(CIDR_SETTING).build()
+                : outboundPolicy;
     }
+
+    /** Where an operator allows special-use ranges, named in every address refusal. */
+    static final String CIDR_SETTING = "--grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS";
 
     static void validateDelegationOptions(String repoEndpoint, String drive, String objectKey,
                                           String keyReference) {
@@ -321,6 +326,12 @@ final class ProtoMoltServeOptionBuilders {
         }
         if (s.allowedPorts != null) {
             builder.allowedPorts(parsePorts(s.allowedPorts));
+        }
+        // No range is admitted unless the operator names it; local development passes
+        // 127.0.0.0/8,::1/128 explicitly in its launch configuration.
+        builder.allowanceSetting(CIDR_SETTING);
+        if (s.allowedCidrs != null) {
+            builder.allowedCidrs(parseCsv(s.allowedCidrs, "grpc allowed cidrs"));
         }
         return builder.build();
     }
