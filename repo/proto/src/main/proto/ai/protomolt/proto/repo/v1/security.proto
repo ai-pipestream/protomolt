@@ -45,6 +45,8 @@ message AccessRuleSet {
   string source = 1;
   // The rules of the set. May be empty; an empty set grants nobody, so it
   // acts as a deny gate for restrictions whose source named no one readable.
+  // Intake adds the pipeline step writers' read and write rules to every
+  // required set, an empty one included, so the gate still admits them.
   repeated AccessRule rules = 2;
 }
 
