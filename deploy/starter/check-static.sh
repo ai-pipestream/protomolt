@@ -11,6 +11,10 @@ PROTOMOLT_VERSION=1.2.3 \
         | all(.[]; .image | endswith(":1.2.3"))) and
       (.services.serve.ports | length == 2 and all(.[]; .host_ip == "127.0.0.1")) and
       (.services.serve.environment.PROTOMOLT_GRPC_MAX_DEADLINE_MS | tonumber >= 330000) and
+      (.services.serve.environment.PROTOMOLT_GRPC_ALLOWED_CIDRS
+        == "172.16.0.0/12,192.168.0.0/16") and
+      (.services.acp.environment.PROTOMOLT_GRPC_ALLOWED_CIDRS
+        == "172.16.0.0/12,192.168.0.0/16") and
       (.services.bootstrap.command | length == 1) and
       (.services.serve.command | length == 1) and
       (.services.correction.command | length == 1) and

@@ -15,7 +15,7 @@ Two Gradle modules:
   broker-native submission). Messages only — the verbs are descriptor-native
   ProtoMoltService actions, so there is no gRPC service here.
 - **`jobs/service`** (`protomolt-jobs-service`) — the store, the worker, the
-  outbox relay, and the four verbs. Framework-free: plain JDBC over
+  outbox relay, and the five verbs. Framework-free: plain JDBC over
   HikariCP + Flyway, plain kafka-clients, virtual threads.
 
 ## The contract
@@ -52,12 +52,16 @@ offset only after the row commits (at-least-once; the insert is idempotent
 on `job_id`). An unknown workflow name writes a FAILED row loudly — nothing is
 silently dropped.
 
-**The four verbs** (ProtoAction implementations; a server without
-`--jobs-jdbc`/`--jobs-kafka` answers all four `unavailable`):
+**The five verbs** (ProtoAction implementations; a server without
+`--jobs-jdbc`/`--jobs-kafka` answers all five `unavailable`):
 
 - `submit-workflow` — `{workflow | workflowName, input, jobId?}` → `{ok, jobId,
   status}`. Verifies the workflow before persisting; `jobId` is the idempotency
   key (a uuid is minted when absent; resubmitting returns the existing row).
+- `submit-pipeline` - `SubmitPipelineRequest {pipeline, descriptor_set,
+  root_files, input, job_id?}` → `{ok, jobId, status}`. The typed submission for
+  a compiled `Pipeline`, protobuf from end to end; see
+  [Durable pipeline runs](#durable-pipeline-runs).
 - `get-job` — `{jobId}` → the full row: input, checkpoints, result.
 - `list-jobs` — `{status?, workflowName?, limit?, offset?}` → summary rows
   (no input/checkpoints/result), newest first; limit defaults 50, caps 500.
@@ -110,6 +114,24 @@ mutating the committed outcome.
 `ai.protomolt.proto.pipeline.v1.Pipeline` definitions on the same `workflow_run`
 state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
 
+- Callers outside the process submit through the `submit-pipeline` verb
+  (`SubmitPipeline` on `ProtoMoltService`, scope `workflow-run`, like
+  `submit-workflow`). Its request carries the `Pipeline`, the
+  `FileDescriptorSet` it was compiled against, the names of the root files the
+  pipeline's `descriptor_fingerprint` covers, the input serialized as
+  `pipeline.input_type`, and an optional `job_id`. No JSON is parsed on this
+  path. Before anything is stored the verb links every file in the set and
+  refuses a set that names a file twice, leaves an import out, imports
+  deeper than 256 files or does not build; refuses a root file the set
+  lacks; checks the pipeline with `PipelineChecker` (the refusal names the
+  failing step); and decodes the input against the linked input type,
+  refusing bytes that do not decode.
+  The decoded input is stored in its deterministic encoding, so `job_id`
+  keys the pipeline, its root files and the input message: an identical
+  resubmission returns the stored row, the same message written with its
+  fields in another order is the same submission, and any other change is
+  refused as a conflict without touching the row.
+
 - A pipeline run is stored as protobuf. `pipeline_definition_pb` holds a
   `PipelineRunDefinition`: the `Pipeline`, its topological `FileDescriptorSet`
   closure, the input message bytes (`bytes`, `uint64`, `google.protobuf.Any`,
@@ -138,8 +160,8 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   `{"value": <its proto3 JSON>}` wherever these verbs need an object: a run's
   input and result in `get-job`, and a unary `complete-step` response. Stream
   items are carried as they print.
-- `JobsModule` contributes all four job verbs (`submit-workflow`, `get-job`,
-  `list-jobs`, and `complete-step`).
+- `JobsModule` contributes all five job verbs (`submit-workflow`,
+  `submit-pipeline`, `get-job`, `list-jobs`, and `complete-step`).
 
 ## Per-target concurrency
 
@@ -212,8 +234,9 @@ which is how a server without jobs configured mounts them anyway.
 - Unit (no Docker): `WorkflowRunWorkerTest` drives the complete / park-resume /
   retry-dead / verifier-rejection / gate-skip / checkpoint-hiccup cycles
   against in-process gRPC services and an in-memory store;
-  `WorkflowRunActionsTest` covers the four verbs' envelopes and the null-store
-  `unavailable` answer.
+  `WorkflowRunActionsTest` covers the workflow verbs' envelopes and the null-store
+  `unavailable` answer; `SubmitPipelineActionTest` sends typed `submit-pipeline`
+  requests through the catalog and pins storage, idempotency and each refusal.
 - Integration (`*IT`, the `integrationTest` task, Docker required):
   `JdbcWorkflowRunStoreIT` against PostgreSQL 17 (claim under concurrency,
   lease sweep, checkpoint transactions, outbox DLQ) and `WorkflowRunKafkaIT`
