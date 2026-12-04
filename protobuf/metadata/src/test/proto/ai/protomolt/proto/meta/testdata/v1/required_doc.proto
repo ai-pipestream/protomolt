@@ -8,10 +8,6 @@ option java_package = "ai.protomolt.proto.meta.testdata";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "google/protobuf/any.proto";
 
-// Fixtures for SensitivityMasker required-field behavior (#1018): proto2
-// required fields carrying a sensitivity class, in every position the walk
-// reaches (top level, nested message, packed Any payload).
-
 // A classed required scalar at the top level, plus an unclassed optional.
 message RequiredDoc {
   required string email = 1 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
