@@ -27,7 +27,7 @@ service ExternalPublicationService {
   // Reads one binding revision (the current revision when binding_revision is 0).
   rpc GetExternalBinding(GetExternalBindingRequest)
       returns (GetExternalBindingResponse);
-  // Lists an account's current bindings.
+  // Lists a page of an account's current bindings.
   rpc ListExternalBindings(ListExternalBindingsRequest)
       returns (ListExternalBindingsResponse);
   // Reads the publication ledger view for one (source, binding) pair.
@@ -36,7 +36,7 @@ service ExternalPublicationService {
   // Reads one recorded publication operation from a ledger.
   rpc GetExternalPublicationOperation(GetExternalPublicationOperationRequest)
       returns (GetExternalPublicationOperationResponse);
-  // Lists a binding's currently active external links across its sources.
+  // Lists a page of a binding's currently active external links across its sources.
   rpc ListActiveExternalLinks(ListActiveExternalLinksRequest)
       returns (ListActiveExternalLinksResponse);
 }
@@ -67,7 +67,7 @@ message SaveExternalBindingRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
-  // Stable binding identifier within the account.
+  // Stable path-safe binding identifier within the account.
   string binding_id = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -87,64 +87,97 @@ message SaveExternalBindingRequest {
       }
     }
   ];
-  // External provider kind, for example a managed search system.
+  // External provider family identifier (for example protomolt-search, opensearch).
   string provider = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
-  // Service profile carrying the endpoint and credential reference.
+  // Referenced ServiceProfile name carrying the endpoint and credential reference.
   string service_profile_id = 5 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
-  // Endpoint inside the service profile; empty selects its first endpoint.
+  // Referenced ServiceEndpoint name inside the selected service profile.
   string service_endpoint_id = 6 [
     (ai.protomolt.proto.validate.v1.field) = {
-      string: {max_len: 200}
-      ignore_if_zero: true
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
-    (buf.validate.field).string.max_len = 200
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
   ];
-  // Provider dataset publications land in.
+  // External dataset, collection, or index family targeted by this binding.
   string dataset = 7 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
     }
   ];
-  // Provider namespace inside the dataset; empty when the provider has none.
+  // External tenant, workspace, or logical namespace inside the dataset.
   string namespace = 8 [
     (ai.protomolt.proto.validate.v1.field) = {
-      string: {max_len: 200}
-      ignore_if_zero: true
+      required: true
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
     },
-    (buf.validate.field).string.max_len = 200
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
+    }
   ];
-  // Provider contract version this binding speaks.
+  // Supported external wire contract identifier and version (for example managed-search/v1).
   string contract_version = 9 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 64, pattern: ".*\\S.*"}
+      string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]*$"}
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 64, pattern: ".*\\S.*"}
+      string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]*$"}
     }
   ];
   // Retention policy for link history after source purge.
@@ -169,21 +202,17 @@ message SaveExternalBindingRequest {
       enum: {defined_only: true, not_in: [0]}
     }
   ];
-  // Operator labels carried on the binding revision.
+  // Non-secret operator labels carried on the binding revision.
   map<string, string> labels = 12 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      map: {
-        max_pairs: 32
-        keys: {
-          string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
-        }
-        values: {
-          string: {max_len: 512}
-        }
-      }
+    (ai.protomolt.proto.validate.v1.field).map = {
+      max_pairs: 64
+      keys: {string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"}}
+      values: {string: {max_len: 512}}
     },
-    (buf.validate.field) = {
-      repeated: {max_items: 32}
+    (buf.validate.field).map = {
+      max_pairs: 64
+      keys: {string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"}}
+      values: {string: {max_len: 512}}
     }
   ];
 }
@@ -216,11 +245,20 @@ message RetireExternalBindingRequest {
   string binding_id = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
   // Why the binding is being retired; recorded on the retired revision.
@@ -254,11 +292,20 @@ message GetExternalBindingRequest {
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
   // Exact revision to read; 0 reads the current revision.
@@ -286,10 +333,28 @@ message ListExternalBindingsRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
+  // Maximum number of bindings per page (1..200; 0 selects the default of 50).
+  int32 page_size = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int32: {gte: 0, lte: 200}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int32 = {gte: 0, lte: 200}
+  ];
+  // Continuation token from the previous page; empty for the first page.
+  string page_token = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 2048}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 2048
+  ];
 }
 
 message ListExternalBindingsResponse {
   repeated ExternalSystemBinding bindings = 1;
+  // Continuation token for the next page; empty on the last page.
+  string next_page_token = 2;
 }
 
 message GetExternalPublicationLedgerRequest {
@@ -301,11 +366,20 @@ message GetExternalPublicationLedgerRequest {
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
 }
@@ -340,11 +414,20 @@ message GetExternalPublicationOperationRequest {
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
   ];
   string operation_id = 3 [
@@ -377,15 +460,42 @@ message ListActiveExternalLinksRequest {
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     },
     (buf.validate.field) = {
       required: true
-      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
     }
+  ];
+  // Maximum number of active links per page (1..200; 0 selects the default of 50).
+  int32 page_size = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int32: {gte: 0, lte: 200}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int32 = {gte: 0, lte: 200}
+  ];
+  // Continuation token from the previous page; empty for the first page.
+  string page_token = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 2048}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 2048
   ];
 }
 
 message ListActiveExternalLinksResponse {
   repeated ExternalLink links = 1;
+  // Continuation token for the next page; empty on the last page.
+  string next_page_token = 2;
 }

@@ -16,12 +16,12 @@ import java.util.Set;
  * Environment keys (all required once any is present):
  *
  * <ul>
- *   <li>{@code PROTOMOLT_EXTERNAL_DRIVE} — repository drive holding binding and ledger documents</li>
- *   <li>{@code PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID} — intake datasource binding saves act as</li>
- *   <li>{@code PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID} — intake datasource ledger saves act as</li>
- *   <li>{@code PROTOMOLT_EXTERNAL_BINDING_WRITERS} — comma-separated {@code type:id} principals
+ *   <li>{@code PROTOMOLT_EXTERNAL_DRIVE}: repository drive holding binding and ledger documents</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID}: intake datasource binding saves act as</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID}: intake datasource ledger saves act as</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_BINDING_WRITERS}: comma-separated {@code type:id} principals
  *       granted WRITE on binding documents</li>
- *   <li>{@code PROTOMOLT_EXTERNAL_VERIFIER} — receipt verifier mode; only {@code unsigned}
+ *   <li>{@code PROTOMOLT_EXTERNAL_VERIFIER}: receipt verifier mode; only {@code unsigned}
  *       is supported until signed-receipt trust configuration exists</li>
  * </ul>
  *

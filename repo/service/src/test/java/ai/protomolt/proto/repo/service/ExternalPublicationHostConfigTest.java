@@ -63,4 +63,15 @@ class ExternalPublicationHostConfigTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("verifier mode");
     }
+
+    @Test
+    void repoServiceModuleDeclaresRegistryRequirementForWireOrdering() {
+        var ledger = new ai.protomolt.proto.repo.container.ledger.LedgerConfig(
+                "jdbc:postgresql://localhost:5432/documents", "documents", "documents");
+        var repoConfig = new RepoServiceConfig(
+                0, ledger, "http://127.0.0.1:9000", "us-east-1", "ak", "sk",
+                "bucket", 0, null, null, 0, 0L);
+        assertThat(new RepoServiceModule(repoConfig).requires())
+                .containsExactly("registry");
+    }
 }

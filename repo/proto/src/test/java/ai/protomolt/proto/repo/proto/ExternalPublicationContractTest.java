@@ -420,6 +420,127 @@ class ExternalPublicationContractTest {
     }
 
     @Test
+    void serviceRequestsAndResponsesValidateInBothDialects() throws Exception {
+        SaveExternalBindingRequest validSave = SaveExternalBindingRequest.newBuilder()
+                .setAccountId("tenant-alpha")
+                .setOperationId("op-bind-1")
+                .setBindingId("search-primary")
+                .setProvider("protomolt-search")
+                .setServiceProfileId("search-cluster-profile")
+                .setServiceEndpointId("grpc-primary")
+                .setDataset("claims-index")
+                .setNamespace("prod-us")
+                .setContractVersion("managed-search/v1")
+                .setRetentionPolicy(ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY)
+                .setRequiredIdentityProof(
+                        ExternalIdentityProof.EXTERNAL_IDENTITY_PROOF_MANAGED_SEARCH)
+                .putLabels("tier", "gold")
+                .build();
+        checkBothDialects(validSave, true);
+        checkBothDialects(validSave.toBuilder().setAccountId(" ").build(), false);
+        checkBothDialects(validSave.toBuilder().setOperationId("").build(), false);
+        checkBothDialects(validSave.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(validSave.toBuilder().setProvider("bad provider").build(), false);
+        checkBothDialects(validSave.toBuilder().setServiceProfileId("bad/profile").build(), false);
+        checkBothDialects(validSave.toBuilder().clearServiceEndpointId().build(), false);
+        checkBothDialects(validSave.toBuilder().setServiceEndpointId("bad/ep").build(), false);
+        checkBothDialects(validSave.toBuilder().setDataset(" ").build(), false);
+        checkBothDialects(validSave.toBuilder().clearNamespace().build(), false);
+        checkBothDialects(validSave.toBuilder().setNamespace("   ").build(), false);
+        checkBothDialects(validSave.toBuilder().setContractVersion("bad version").build(), false);
+        checkBothDialects(validSave.toBuilder().setRetentionPolicyValue(0).build(), false);
+        checkBothDialects(validSave.toBuilder().setRequiredIdentityProofValue(0).build(), false);
+        checkBothDialects(validSave.toBuilder().putLabels("../bad-key", "v").build(), false);
+        checkBothDialects(validSave.toBuilder().putLabels("tier", "x".repeat(513)).build(), false);
+        SaveExternalBindingRequest.Builder tooManyLabels = validSave.toBuilder().clearLabels();
+        for (int i = 0; i < 65; i++) {
+            tooManyLabels.putLabels("k" + i, "v");
+        }
+        checkBothDialects(tooManyLabels.build(), false);
+        checkBothDialects(SaveExternalBindingResponse.newBuilder()
+                .setBinding(activeBinding()).build(), true);
+
+        RetireExternalBindingRequest validRetire = RetireExternalBindingRequest.newBuilder()
+                .setAccountId("tenant-alpha")
+                .setOperationId("op-retire-1")
+                .setBindingId("search-primary")
+                .setReason("migrated to secondary")
+                .build();
+        checkBothDialects(validRetire, true);
+        checkBothDialects(validRetire.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(validRetire.toBuilder().setReason(" ").build(), false);
+        checkBothDialects(RetireExternalBindingResponse.newBuilder()
+                .setBinding(activeBinding()).build(), true);
+
+        GetExternalBindingRequest validGet = GetExternalBindingRequest.newBuilder()
+                .setAccountId("tenant-alpha")
+                .setBindingId("search-primary")
+                .setBindingRevision(0L)
+                .build();
+        checkBothDialects(validGet, true);
+        checkBothDialects(validGet.toBuilder().setBindingRevision(2L).build(), true);
+        checkBothDialects(validGet.toBuilder().setBindingRevision(-1L).build(), false);
+        checkBothDialects(validGet.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(GetExternalBindingResponse.newBuilder()
+                .setBinding(activeBinding()).build(), true);
+
+        ListExternalBindingsRequest validListBindings = ListExternalBindingsRequest.newBuilder()
+                .setAccountId("tenant-alpha")
+                .setPageSize(50)
+                .setPageToken("cursor-1")
+                .build();
+        checkBothDialects(validListBindings, true);
+        checkBothDialects(validListBindings.toBuilder().setPageSize(0).clearPageToken().build(), true);
+        checkBothDialects(validListBindings.toBuilder().setPageSize(-1).build(), false);
+        checkBothDialects(validListBindings.toBuilder().setPageSize(201).build(), false);
+        checkBothDialects(ListExternalBindingsResponse.newBuilder()
+                .addBindings(activeBinding())
+                .setNextPageToken("cursor-2")
+                .build(), true);
+
+        GetExternalPublicationLedgerRequest validLedgerReq =
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(sourceAddress())
+                        .setBindingId("search-primary")
+                        .build();
+        checkBothDialects(validLedgerReq, true);
+        checkBothDialects(validLedgerReq.toBuilder().clearSource().build(), false);
+        checkBothDialects(validLedgerReq.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(GetExternalPublicationLedgerResponse.newBuilder()
+                .setSourceAddress(sourceAddress())
+                .setBindingId("search-primary")
+                .setCurrentLink(confirmedLink())
+                .setHighestFencedSourceRevision(5L)
+                .build(), true);
+
+        GetExternalPublicationOperationRequest validOpReq =
+                GetExternalPublicationOperationRequest.newBuilder()
+                        .setSource(sourceAddress())
+                        .setBindingId("search-primary")
+                        .setOperationId("op-publish-5")
+                        .build();
+        checkBothDialects(validOpReq, true);
+        checkBothDialects(validOpReq.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(validOpReq.toBuilder().setOperationId(" ").build(), false);
+        checkBothDialects(GetExternalPublicationOperationResponse.getDefaultInstance(), true);
+
+        ListActiveExternalLinksRequest validLinksReq = ListActiveExternalLinksRequest.newBuilder()
+                .setAccountId("tenant-alpha")
+                .setBindingId("search-primary")
+                .setPageSize(25)
+                .setPageToken("cursor-1")
+                .build();
+        checkBothDialects(validLinksReq, true);
+        checkBothDialects(validLinksReq.toBuilder().setPageSize(0).clearPageToken().build(), true);
+        checkBothDialects(validLinksReq.toBuilder().setBindingId("../bad").build(), false);
+        checkBothDialects(validLinksReq.toBuilder().setPageSize(201).build(), false);
+        checkBothDialects(ListActiveExternalLinksResponse.newBuilder()
+                .addLinks(confirmedLink())
+                .setNextPageToken("cursor-2")
+                .build(), true);
+    }
+
+    @Test
     void jsonSchemaProjectionAndTypeIdentitiesRemainStable() {
         var schema = new ObjectMapper().valueToTree(
                 ProtoJsonSchemaGenerator.create().generateRooted(ExternalLink.getDescriptor()));

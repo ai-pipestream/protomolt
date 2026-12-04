@@ -53,10 +53,10 @@ public final class RepoServiceMain {
         // endpoints against; external publication belongs to composed deployments.
         if (ExternalPublicationHostConfig.fromEnvironment(System.getenv()).isPresent()) {
             throw new IllegalStateException(
-                    "PROTOMOLT_EXTERNAL_* is set, but the standalone repository host cannot "
-                            + "serve external publications: compose RepoServiceModule with a "
-                            + "ServiceProfileRepository and ProfileCredentialResolver "
-                            + "contribution (for example through ProtoMoltServe) instead");
+                    "PROTOMOLT_EXTERNAL_* is set, but RepoServiceMain has no service-profile "
+                            + "or credential-resolver wiring: boot RepoServiceModule through "
+                            + "Composer alongside ServiceProfileRepository, "
+                            + "ProfileCredentialResolver, and registry contributions instead");
         }
         RepoServices services = RepoServices.build(config)
                 .withAccountBindings(callers.bindings())
