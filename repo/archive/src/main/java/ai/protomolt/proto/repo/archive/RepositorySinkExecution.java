@@ -615,35 +615,13 @@ final class RepositorySinkExecution {
         }
 
         Timestamp committedAt = timestamp(clock);
-        RenditionProvenance finalProvenance;
-        long committedBytesRendered = bytesRendered;
-        if (uploadReceipt.getReplayed() && !uploadReceipt.getSha256().equals(outputSha256)) {
-            // An earlier attempt landed different bytes under this commit operation and the
-            // upload replayed its outcome: record the committed rendition's provenance, read
-            // back from the destination, never the provenance of bytes this attempt rendered
-            // but did not commit.
-            finalProvenance = settlement.readProvenanceFromCommittedEntry(
-                            dest.getAddress(), effectiveRendition, uploadReceipt.getVersion())
-                    .map(committed -> committed.toBuilder().setReplayed(true).build())
-                    .orElseThrow(() -> ArchiveErrors.dataLoss(
-                            "Replayed sink upload for " + jobKey.operationId()
-                                    + " landed bytes whose provenance cannot be read back from "
-                                    + "destination version " + uploadReceipt.getVersion(),
-                            null));
-            committedBytesRendered = finalProvenance.getBytesRendered();
-        } else {
-            finalProvenance = provisionalProvenance.toBuilder()
-                    .setDestinationVersion(uploadReceipt.getVersion())
-                    .setBytesCommitted(uploadReceipt.getSizeBytes())
-                    .setReplayed(uploadReceipt.getReplayed())
-                    .setCommittedAt(committedAt)
-                    .build();
-        }
+        RenditionProvenance finalProvenance = resolveCommittedProvenance(
+                jobKey, caller, provisionalProvenance, uploadReceipt, committedAt);
         DocumentArchive.requireValidView(finalProvenance);
 
         RepositorySinkJob succeeded = preCommitJob.toBuilder()
                 .setState(RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_SUCCEEDED)
-                .setBytesRendered(committedBytesRendered)
+                .setBytesRendered(finalProvenance.getBytesRendered())
                 .setBytesCommitted(uploadReceipt.getSizeBytes())
                 .setDestinationVersion(uploadReceipt.getVersion())
                 .setEntryUuid(entryUuid(dest.getAddress()))
@@ -660,5 +638,38 @@ final class RepositorySinkExecution {
             return settlement.latestJobOr(jobKey, succeeded);
         }
         return succeeded;
+    }
+
+    private RenditionProvenance resolveCommittedProvenance(
+            RepositorySinkLeaseCoordinator.JobKey jobKey,
+            RepositorySinkAuthorizer.CapturedCaller caller,
+            RenditionProvenance provisionalProvenance,
+            UploadRenditionResponse uploadReceipt,
+            Timestamp committedAt) {
+        if (uploadReceipt.getReplayed()
+                && !uploadReceipt.getSha256().equals(provisionalProvenance.getOutputSha256())) {
+            // An earlier attempt landed different bytes under this commit operation and the
+            // upload replayed its outcome: record the committed rendition's provenance read
+            // back from the destination, never the provenance of bytes this attempt rendered
+            // but did not commit.
+            return caller.callForRead(
+                            jobKey.accountId(),
+                            () -> settlement.readProvenanceFromCommittedEntry(
+                                    provisionalProvenance.getDestinationAddress(),
+                                    provisionalProvenance.getDestinationRendition(),
+                                    uploadReceipt.getVersion()))
+                    .map(committed -> committed.toBuilder().setReplayed(true).build())
+                    .orElseThrow(() -> ArchiveErrors.dataLoss(
+                            "Replayed sink upload for " + jobKey.operationId()
+                                    + " landed bytes whose provenance cannot be read back from "
+                                    + "destination version " + uploadReceipt.getVersion(),
+                            null));
+        }
+        return provisionalProvenance.toBuilder()
+                .setDestinationVersion(uploadReceipt.getVersion())
+                .setBytesCommitted(uploadReceipt.getSizeBytes())
+                .setReplayed(uploadReceipt.getReplayed())
+                .setCommittedAt(committedAt)
+                .build();
     }
 }
