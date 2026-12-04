@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.*;
 
 @Testcontainers
 class ReaderHostDiscoveryIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Test void exactReceiptPagesAllStatesWithoutCrossingHostOrLocalBindings() throws Exception {
         try (var c = context(POSTGRES); var child = new ReaderHostTerminationIT.ManagedChild()) {

@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -27,8 +28,10 @@ class DemoModeTest {
 
     @BeforeAll
     static void start() {
-        serve = ProtoMoltServe.start(
-                new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0, null, true));
+        // The demo workflow calls this server's own gRPC port, which needs the loopback
+        // allowance the local launch configurations pass.
+        serve = ProtoMoltServe.start(new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0,
+                null, true, null, null, List.of(), null, LoopbackOutbound.policy()));
         http = HttpClient.newHttpClient();
         base = "http://127.0.0.1:" + serve.httpPort();
     }

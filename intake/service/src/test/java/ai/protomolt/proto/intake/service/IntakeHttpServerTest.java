@@ -390,8 +390,8 @@ class IntakeHttpServerTest {
     @Test
     void aRouteContractWithoutMethodsIsRefused() {
         // A route with no methods could only answer 405 with an empty Allow header.
-        IntakeHttpServer.RouteContract declared = IntakeHttpServer.routeContracts().getFirst();
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new IntakeHttpServer.RouteContract(
+        ai.protomolt.proto.descriptors.HttpRouteContract declared = IntakeHttpServer.routeContracts().getFirst();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ai.protomolt.proto.descriptors.HttpRouteContract(
                         declared.routeId(), declared.pathTemplate(), java.util.List.of(),
                         declared.pathParameters(), declared.requiredQueryParameters(),
                         declared.requestMediaType(), declared.responseMediaType(),

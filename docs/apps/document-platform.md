@@ -260,6 +260,14 @@ exactly as [`repo/README.md`](../../repo/README.md) documents it. The
 platform's own variables are javadoc'd on `DocumentPlatformConfig`; the
 compose file is the worked example.
 
+The jobs worker opens workflow step targets through the
+[outbound channel policy](../operations/grpc-channel-policy.md). The built-in
+workflows call co-mounted roles in-process and never reach it. A stored
+workflow that names a gRPC target is refused when the target is, or resolves
+to, a loopback, private or other special-use address, unless
+`PROTOMOLT_GRPC_ALLOWED_CIDRS` lists a range that covers it. There is no
+built-in allowance.
+
 `DocumentPlatformSmokeIT` drives every external surface over real TCP:
 registry subjects, authenticated ingest, submit-workflow to completion, the
 parsed result read back, parse-and-index to a lexical search hit on the

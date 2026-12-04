@@ -79,7 +79,7 @@ class WorkflowAuthoringServeIntegrationTest {
 
     @Test
     void enabledProcessMountsAuthenticatedGrpcMcpAndRestThenOptOutRemovesIt() throws Exception {
-        var postgres = new GenericContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new GenericContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withEnv("POSTGRES_DB", "protomolt")
                 .withEnv("POSTGRES_USER", "protomolt")
                 .withEnv("POSTGRES_PASSWORD", "test-password")

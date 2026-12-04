@@ -23,6 +23,7 @@ final class ConsoleHandler implements HttpHandler {
         try (exchange) {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())
                     && !"HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD");
                 respond(exchange, 405, "text/plain", "method not allowed".getBytes(StandardCharsets.UTF_8));
                 return;
             }

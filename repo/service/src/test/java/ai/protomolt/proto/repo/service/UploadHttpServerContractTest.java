@@ -88,8 +88,8 @@ class UploadHttpServerContractTest {
             assertThat(route.httpMethods()).as(route.routeId()).isNotEmpty();
         });
         // A route with no methods could only answer 405 with an empty Allow header.
-        UploadHttpServer.RouteContract declared = UploadHttpServer.routeContracts().getFirst();
-        assertThatThrownBy(() -> new UploadHttpServer.RouteContract(
+        ai.protomolt.proto.descriptors.HttpRouteContract declared = UploadHttpServer.routeContracts().getFirst();
+        assertThatThrownBy(() -> new ai.protomolt.proto.descriptors.HttpRouteContract(
                 declared.routeId(), declared.pathTemplate(), java.util.List.of(),
                 declared.pathParameters(), declared.requiredQueryParameters(),
                 declared.requestMediaType(), declared.responseMediaType(),

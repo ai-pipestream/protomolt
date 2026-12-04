@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.*;
 /** An embedding application outside the service package using only public composition methods. */
 @Testcontainers
 class BoundedArchiveEmbeddingIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final GenericContainer<?> REDIS = RedisTestServers.container();
 
     @Test void publicFactorySupportsLocalAndAuthenticatedRemoteArchiveUse() throws Exception {

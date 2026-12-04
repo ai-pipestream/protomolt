@@ -8,8 +8,19 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RemoteCatalogLineRunnerTest {
+
+    @Test
+    void refusesAnUnlistedCoordinatorAndNamesMalformedSettings() {
+        String target = "127.0.0.1:9090";
+        assertThatThrownBy(() -> RemoteCatalogLineRunner.connect(target, false, "token", null))
+                .hasMessageContaining("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        assertThatThrownBy(() -> RemoteCatalogLineRunner.connect(target, false, "token", "invalid"))
+                .hasMessageStartingWith("PROTOMOLT_GRPC_ALLOWED_CIDRS:")
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test
     void forwardsACommandWithTheOperatorCredentialAndRejectsWrongCredentials() {
@@ -18,7 +29,7 @@ class RemoteCatalogLineRunnerTest {
                 ProtoMoltCatalog.full(ActionContext.create()), token)) {
             String target = "127.0.0.1:" + server.port();
             try (RemoteCatalogLineRunner authorized =
-                         RemoteCatalogLineRunner.connect(target, false, token)) {
+                         RemoteCatalogLineRunner.connect(target, false, token, "127.0.0.1/32")) {
                 RecordingContext result = new RecordingContext();
                 authorized.run("list-types {}", result);
                 assertThat(result.messages).hasSize(1);
@@ -26,7 +37,7 @@ class RemoteCatalogLineRunnerTest {
                 assertThat(result.messages.get(0)).doesNotContain(token);
             }
             try (RemoteCatalogLineRunner refused =
-                         RemoteCatalogLineRunner.connect(target, false, "wrong-token")) {
+                         RemoteCatalogLineRunner.connect(target, false, "wrong-token", "127.0.0.1/32")) {
                 RecordingContext result = new RecordingContext();
                 refused.run("list-types {}", result);
                 assertThat(result.messages).containsExactly(

@@ -211,6 +211,22 @@ class SearchConsoleServerTest {
     }
 
     @Test
+    void wrongMethodsAre405WithAllow() throws Exception {
+        // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+        HttpClient http = HttpClient.newHttpClient();
+        HttpResponse<String> session = http.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + console.port() + "/session"))
+                        .method("PUT", HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(session.statusCode()).isEqualTo(405);
+        assertThat(session.headers().allValues("Allow")).containsExactly("GET, POST, DELETE");
+
+        HttpResponse<String> search = get(console, "/search");
+        assertThat(search.statusCode()).isEqualTo(405);
+        assertThat(search.headers().allValues("Allow")).containsExactly("POST");
+    }
+
+    @Test
     void theFourTabsAreDeclaredAndOnlySearchStartsVisible() throws Exception {
         String page = get(console, "/").body();
         for (String tab : new String[] {"search", "metrics", "catalog", "operations"}) {

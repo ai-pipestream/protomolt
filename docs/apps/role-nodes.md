@@ -86,7 +86,9 @@ reader picks up newer snapshots by restarting over an empty directory.
 [`deploy/document-platform/compose-roles.yml`](../../deploy/document-platform/compose-roles.yml)
 boots the one image twice: a `repo-node` (`PROTOMOLT_ROLES=repo`) and an
 `app-node` with everything else and
-`PROTOMOLT_REPO_TARGET=repo-node:9090`. `PlatformRoleNodeIT` proves the
+`PROTOMOLT_REPO_TARGET=repo-node:9090`. The app node sets `PROTOMOLT_GRPC_ALLOWED_CIDRS`
+to cover the Compose network. Override it with the subnet of a custom network.
+`PlatformRoleNodeIT` proves the
 same split in-tree: a document ingested through the intake node is
 read back from the repo node's store, surfaces outside a node's role list
 refuse by role name, and configuration is only demanded for selected roles.
