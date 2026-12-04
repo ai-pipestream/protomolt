@@ -3,6 +3,7 @@ package ai.protomolt.proto.composer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -264,6 +265,25 @@ class ChannelsTest {
             }
         } finally {
             backing.shutdownNow();
+        }
+    }
+
+    @Test
+    void privateRemoteTargetRequiresAnAllowanceAndExplicitPolicyTakesPrecedence() {
+        String target = "10.2.3.4:9090";
+        var builder = Composer.emptyBuilder().module(new PublishingModule("registry"))
+                .environment(Map.of("PROTOMOLT_REPO_TARGET", target));
+        try (var node = builder.build().boot(List.of("registry"))) {
+            assertThatThrownBy(() -> node.context().channels().targetOf("repo"))
+                    .hasMessageContaining("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        }
+        builder.environment(Map.of("PROTOMOLT_REPO_TARGET", target,
+                "PROTOMOLT_GRPC_ALLOWED_CIDRS", "invalid"));
+        assertThatThrownBy(builder::build).hasMessageStartingWith("PROTOMOLT_GRPC_ALLOWED_CIDRS:")
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+        builder.policy(OutboundChannelPolicy.builder().allowCidr("10.2.3.4/32").build());
+        try (var node = builder.build().boot(List.of("registry"))) {
+            assertThat(node.context().channels().targetOf("repo")).isEqualTo(target);
         }
     }
 

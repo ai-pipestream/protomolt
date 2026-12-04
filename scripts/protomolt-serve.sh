@@ -22,6 +22,11 @@ LOG=/tmp/protomolt-serve.log
 HTTP_PORT="${PROTOMOLT_HTTP_PORT:-8082}"
 GRPC_PORT="${PROTOMOLT_GRPC_PORT:-9090}"
 HOST="${PROTOMOLT_HOST:-127.0.0.1}"
+# Outbound gRPC refuses loopback and other special-use addresses unless a CIDR
+# allows them. A local instance calls services on this machine, so this script
+# allows loopback explicitly. Set PROTOMOLT_GRPC_ALLOWED_CIDRS to replace the
+# list, or to an empty value to allow no special-use range.
+ALLOWED_CIDRS="${PROTOMOLT_GRPC_ALLOWED_CIDRS-127.0.0.0/8,::1/128}"
 
 # Match THIS clone's install directory, not the ProtoMoltServe class name:
 # the class name also appears in the command line of containerized instances
@@ -55,7 +60,7 @@ case "${1:-start}" in
     fi
     echo "Starting protomolt-serve (http $HOST:$HTTP_PORT, grpc $GRPC_PORT, log $LOG)..."
     setsid nohup "$BINARY" --host "$HOST" --http-port "$HTTP_PORT" --grpc-port "$GRPC_PORT" \
-      > "$LOG" 2>&1 < /dev/null &
+      --grpc-allowed-cidrs "$ALLOWED_CIDRS" > "$LOG" 2>&1 < /dev/null &
     for _ in $(seq 1 15); do
       sleep 1
       if mcp_check; then

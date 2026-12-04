@@ -21,6 +21,8 @@ import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
@@ -197,6 +199,25 @@ public final class PipelineJobCoordinator {
     public WorkflowRunSubmitter.Outcome submit(Pipeline pipeline, List<FileDescriptor> files,
                                                Message input, String jobIdOrNull) {
         return submitter.submitPipeline(pipeline, files, input, jobIdOrNull);
+    }
+
+    /**
+     * Submits a pipeline in its wire form: a descriptor set, the names of its root files and
+     * the input serialized as {@code pipeline.input_type}. The set is linked, the roots are
+     * selected and the input is decoded before the run is verified and stored; idempotency
+     * is as for {@link #submit(Pipeline, List, Message, String)}.
+     *
+     * @param pipeline the compiled pipeline contract
+     * @param descriptorSet every file the root files need, imports included
+     * @param rootFiles the names of the files {@code pipeline.descriptor_fingerprint} covers
+     * @param input the input serialized as {@code pipeline.input_type}
+     * @param jobIdOrNull the client-generated job UUID, or null/blank to mint
+     * @return the submit verdict
+     */
+    public WorkflowRunSubmitter.Outcome submit(Pipeline pipeline, FileDescriptorSet descriptorSet,
+                                               List<String> rootFiles, ByteString input,
+                                               String jobIdOrNull) {
+        return submitter.submitPipeline(pipeline, descriptorSet, rootFiles, input, jobIdOrNull);
     }
 
     /**

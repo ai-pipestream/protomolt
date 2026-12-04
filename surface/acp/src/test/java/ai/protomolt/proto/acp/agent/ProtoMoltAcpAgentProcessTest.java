@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -112,10 +114,12 @@ class ProtoMoltAcpAgentProcessTest {
         }
     }
 
-    private AcpClient launchAgent() throws Exception {
+    private AcpClient launchAgent(String... agentArgs) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        return AcpClient.launch(java, "-cp", System.getProperty("java.class.path"),
-                        ProtoMoltAcpAgent.class.getName())
+        List<String> command = new ArrayList<>(List.of(java, "-cp",
+                System.getProperty("java.class.path"), ProtoMoltAcpAgent.class.getName()));
+        command.addAll(List.of(agentArgs));
+        return AcpClient.launch(command.toArray(String[]::new))
                 // A real JVM plus a protoc-backed compile verb can be slow under a loaded
                 // parallel build; the bound only has to catch a genuine hang.
                 .withRequestTimeout(Duration.ofMinutes(3))
@@ -155,7 +159,9 @@ class ProtoMoltAcpAgentProcessTest {
 
     @Test
     void streamingSearchChunksEachHitThroughTheRealProcess() throws Exception {
-        try (AcpClient client = launchAgent()) {
+        // The search server listens on localhost, which the agent's outbound policy refuses
+        // unless its CIDR setting allows loopback.
+        try (AcpClient client = launchAgent("--grpc-allowed-cidrs", "127.0.0.0/8,::1/128")) {
             client.initialize();
             String sessionId = client.newSession("/workspace");
 

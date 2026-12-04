@@ -152,6 +152,9 @@ subprojects {
                     "apicurio/apicurio-registry:${libs.versions.apicurio.get()}"
             systemProperty 'protomolt.test.opensearch.image',
                     "opensearchproject/opensearch:${libs.versions.opensearch.image.get()}"
+            systemProperty 'protomolt.test.iggy.server.image', libs.versions.iggy.server.image.get()
+            systemProperty 'protomolt.test.iggy.kafka.gateway.image',
+                    libs.versions.iggy.kafka.gateway.image.get()
         }
 
         // -PtestJdk=NN runs every test JVM on that Java version, proving a runtime

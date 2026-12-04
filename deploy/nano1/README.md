@@ -93,6 +93,10 @@ and authentication before forwarding to this endpoint.
 With `NANO1_TEI_BIND` set to the host's Tailscale IPv4 address, tailnet members
 can reflect and invoke `nano1:8083` with grpcurl or register it directly in
 ProtoMolt. Tailscale encrypts that route and applies tailnet identity policy.
+Tailnet addresses are in `100.64.0.0/10`, which ProtoMolt's outbound gRPC
+refuses unless allowed: the coordinator that registers or invokes this
+endpoint needs that range, or Nano1's own address as a `/32`, in
+`PROTOMOLT_GRPC_ALLOWED_CIDRS`.
 Internet exposure still requires an authenticated proxy.
 
 The verified tailnet deployment uses `nano1:8083`. TEI used about 677 MiB of

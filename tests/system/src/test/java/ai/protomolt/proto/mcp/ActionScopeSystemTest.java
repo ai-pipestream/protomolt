@@ -42,7 +42,8 @@ class ActionScopeSystemTest {
             Scopes.WORKFLOW_RUN, List.of(
                     "check-workflow", "evaluate-work-record", "export-work-record",
                     "promote-workflow", "record-workflow-run", "replay-workflow",
-                    "run-workflow", "submit-workflow", "verify-work-record"),
+                    "run-workflow", "submit-pipeline", "submit-workflow",
+                    "verify-work-record"),
             Scopes.ARTIFACT_ACCESS, List.of("emit-okf"));
 
     @Test

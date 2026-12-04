@@ -97,7 +97,8 @@ class PlatformRoleNodeIT {
 
         intakeNode = DocumentPlatform.start(
                 config(List.of("intake"), null,
-                        Map.of("PROTOMOLT_REPO_TARGET",
+                        Map.of("PROTOMOLT_GRPC_ALLOWED_CIDRS", "127.0.0.1/32",
+                                "PROTOMOLT_REPO_TARGET",
                                 "127.0.0.1:" + repoNode.repoPort(),
                                 DocumentPlatformConfig.ENV_API_TOKEN, OPERATOR_TOKEN)),
                 new InMemoryApiKeyIdentityResolver()
