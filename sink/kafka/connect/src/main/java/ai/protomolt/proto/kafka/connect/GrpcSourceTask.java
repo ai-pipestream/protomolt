@@ -81,7 +81,7 @@ public final class GrpcSourceTask extends SourceTask {
     private Prepared prepared;
     private Map<String, String> sourcePartition;
     private Metadata headers;
-    private ManagedChannel channel;
+    private volatile ManagedChannel channel;
     // poll() opens and drops the stream on the task thread while stop() reads it from the
     // worker's lifecycle thread, so volatile publication ensures stop() sees active streams.
     private volatile DynamicGrpcStream stream;
@@ -151,8 +151,8 @@ public final class GrpcSourceTask extends SourceTask {
     }
 
     /**
-     * Validates configuration, initializes the partition and call metadata, loads any committed
-     * resume token from Connect's offset storage, and opens the gRPC channel.
+     * Validates configuration, initializes the partition and call metadata, and opens the gRPC
+     * channel. With a configured token expression, restores the committed token from Connect.
      *
      * @param props raw task configuration properties from Kafka Connect
      * @throws ConnectException if configuration is invalid, the committed offset map is
@@ -173,18 +173,19 @@ public final class GrpcSourceTask extends SourceTask {
         }
         lastToken = null;
         reopenNotBeforeNanos = 0L;
-        if (context != null) {
+        if (config.resumeTokenCel() != null && context != null) {
             lastToken = readCommittedToken(context.offsetStorageReader(), sourcePartition);
         }
         shutdownChannel();
+        stream = null;
         stopped = false;
         channel = channelFactory.apply(config);
         if (channel == null) {
             throw new ConnectException("channelFactory returned null channel for target '"
                     + config.target() + "'");
         }
-        LOG.info("gRPC source started: {} {} -> topic {}{}", config.target(), config.method(),
-                config.topic(), lastToken == null ? "" : " (resuming from " + lastToken + ")");
+        LOG.info("gRPC source started: {} {} -> topic {}", config.target(), config.method(),
+                config.topic());
     }
 
     /**
@@ -241,17 +242,18 @@ public final class GrpcSourceTask extends SourceTask {
      */
     @Override
     public List<SourceRecord> poll() throws InterruptedException {
+        ManagedChannel activeChannel = channel;
         if (stopped) {
             return List.of();
         }
-        if (config == null || prepared == null || channel == null) {
+        if (activeChannel == null) {
             throw new ConnectException("GrpcSourceTask has not been started");
         }
-        if (stream == null && !awaitReconnectWindow()) {
-            return List.of();
-        }
         if (stream == null) {
-            stream = DynamicGrpcCalls.openServerStream(channel, prepared.method(),
+            if (!awaitReconnectWindow() || stopped) {
+                return List.of();
+            }
+            stream = DynamicGrpcCalls.openServerStream(activeChannel, prepared.method(),
                     subscribeRequest(), CallOptions.DEFAULT, cloneHeaders());
             if (stopped) {
                 dropStream();
@@ -268,9 +270,8 @@ public final class GrpcSourceTask extends SourceTask {
                 return List.of();
             }
             if (RECONNECT.contains(e.getStatus().getCode())) {
-                LOG.warn("stream failed with {} ({}); resubscribing{}",
-                        e.getStatus().getCode(), e.getStatus().getDescription(),
-                        lastToken == null ? "" : " from " + lastToken);
+                LOG.warn("stream failed with {} ({}); resubscribing",
+                        e.getStatus().getCode(), e.getStatus().getDescription());
                 return List.of();
             }
             throw new ConnectException("gRPC " + e.getStatus().getCode() + " from "
@@ -296,8 +297,7 @@ public final class GrpcSourceTask extends SourceTask {
             throw e;
         }
         if (terminal != null && terminal.isOk()) {
-            LOG.info("stream completed; resubscribing{}",
-                    batchToken == null ? "" : " from " + batchToken);
+            LOG.debug("stream completed; resubscribing");
             dropStream();
         }
         lastToken = batchToken;

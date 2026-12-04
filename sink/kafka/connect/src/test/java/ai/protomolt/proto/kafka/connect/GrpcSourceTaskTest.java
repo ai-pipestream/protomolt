@@ -32,6 +32,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -270,6 +272,40 @@ class GrpcSourceTaskTest {
     }
 
     @Test
+    void restartingTheSameTaskDiscardsItsCancelledSubscription() throws Exception {
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.KEY_CEL, "string(input.seq)");
+        props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "2");
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
+        Map<String, Object> committed = new HashMap<>();
+        GrpcSourceTask source = startTask(props, committed);
+        List<SourceRecord> first = source.poll();
+        assertThat(seqsOf(first)).containsExactly(0L, 1L);
+        committed.putAll(first.getFirst().sourceOffset());
+        source.stop();
+
+        source.start(props);
+        List<SourceRecord> replay = source.poll();
+        assertThat(seqsOf(replay)).containsExactly(1L, 2L);
+        assertThat(replay.getFirst().key()).isEqualTo(first.getLast().key());
+        assertThat(subscribes).hasSize(2);
+    }
+
+    @Test
+    void disablingResumeTokensUsesTheRequestTemplateAndEmitsNoOffset() throws Exception {
+        Map<String, String> props = config();
+        props.remove(GrpcSourceConfig.RESUME_TOKEN_CEL);
+        props.put(GrpcSourceConfig.REQUEST_JSON, "{\"resumeToken\":\"c2\"}");
+        props.put(GrpcSourceConfig.POLL_MAX_RECORDS, "1");
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
+        GrpcSourceTask source = startTask(props, Map.of(GrpcSourceTask.OFFSET_TOKEN, "c9"));
+
+        List<SourceRecord> records = source.poll();
+        assertThat(seqsOf(records)).containsExactly(3L);
+        assertThat(records.getFirst().sourceOffset()).isNull();
+    }
+
+    @Test
     void transientFailureResubscribesFromTheLatestToken() throws Exception {
         endMode.set(EndMode.FAIL_UNAVAILABLE);
         emitCount.set(2);
@@ -293,6 +329,35 @@ class GrpcSourceTaskTest {
         assertThat(second.getField(
                 second.getDescriptorForType().findFieldByName("resume_token")))
                 .isEqualTo("c1");
+    }
+
+    @Test
+    void stopDuringReconnectBackoffEndsPollWithoutAnotherSubscription() throws Exception {
+        endMode.set(EndMode.COMPLETE);
+        emitCount.set(0);
+        Map<String, String> props = config();
+        props.put(GrpcSourceConfig.RECONNECT_BACKOFF_MS, "2000");
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "5000");
+        GrpcSourceTask source = startTask(props, null);
+        assertThat(source.poll()).isEmpty();
+
+        FutureTask<List<SourceRecord>> reconnect = new FutureTask<>(source::poll);
+        Thread poller = Thread.ofPlatform().start(reconnect);
+        try {
+            // Stop after poll has entered the reconnect wait, while the channel is idle.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (poller.getState() != Thread.State.TIMED_WAITING
+                    && !reconnect.isDone() && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertThat(poller.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            source.stop();
+            assertThat(reconnect.get(5, TimeUnit.SECONDS)).isEmpty();
+            assertThat(subscribes).hasSize(1);
+        } finally {
+            reconnect.cancel(true);
+            poller.join();
+        }
     }
 
     @Test
