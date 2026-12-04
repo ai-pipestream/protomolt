@@ -32,7 +32,7 @@ The tree splits into three tiers (140 Gradle modules):
    (Lucene, OpenSearch, Solr, Qdrant), sinks (Parquet, Iceberg, Kafka serde
    and Connect), schema-registry clients, and protoc-as-WebAssembly codegen.
 2. **Services (24 modules)** — each defines a gRPC or HTTP contract:
-   the 44-RPC `ProtoMoltService` verb surface, the Confluent-protocol schema
+   the 45-RPC `ProtoMoltService` verb surface, the Confluent-protocol schema
    registry, and the document platform lane (intake, repo/document store,
    parse coordinator, search, metrics, jobs, inference, accounts).
 3. **Servers and apps (18 modules)** — `apps/serve` (the one-process demo),
@@ -44,10 +44,10 @@ The tree splits into three tiers (140 Gradle modules):
 Two cross-cutting structures matter for explaining the product:
 
 - **One integration primitive.** `ProtoAction` is a JSON-in/JSON-out verb
-  with a JSON Schema and a required authorization scope. A catalog of 72
+  with a JSON Schema and a required authorization scope. A catalog of 73
   verbs is dispatched by eight protocol fronts: typed gRPC with server
   reflection, JSON/REST, OpenAPI 3 + Swagger UI, MCP (stdio and streamable
-  HTTP), ACP over stdio, and a CLI with an interactive console. 44 verbs are
+  HTTP), ACP over stdio, and a CLI with an interactive console. 45 verbs are
   typed RPCs and appear on every front; 28 are contributed at wire time and
   reach HTTP only via the registry's actions route.
 - **Nine annotation families.** `validate.v1`, `meta.v1`, `quality.v1`,
@@ -76,7 +76,7 @@ Status vocabulary: **shipped** (exercised by tests/CI), **working, pre-release**
 | In-memory proto compiler | Compiles `.proto` source sets with Square Wire on an in-memory filesystem — no protoc binary | Anyone compiling schemas at runtime | Shipped |
 | CEL mapping API | Text mapping rules (`target = source`, `+=`, `-target`) plus one shared CEL engine used by validation, quality, projection, metrics, shapes, and Connect transforms | Data/integration engineers | Shipped |
 | Validation engine | `validate.v1` dialect (37 string rule tags including `link_relation`, taxonomy/postal gates, the `concept_schemes` field rule) behind a neutral rule-source SPI | Schema owners | Shipped |
-| protovalidate compatibility | Schemas annotated with `(buf.validate.field)` / `(buf.validate.message)` options in `.proto` files — including predefined-rule extensions — validate end-to-end through the same `ProtoValidator`; the module vendors `buf/validate/validate.proto` (pinned v1.2.2) and re-parses descriptors built without the extension registry so the options are never silently dropped. **Passes buf's full protovalidate conformance suite, 2880 of 2880 cases at upstream `63347b8` in default comparison mode, no skip list, enforced in CI on pull requests and main pushes. See the [dated evidence and maintenance guide](transform/validation.md#conformance-harness).** The same options also feed JSON Schema generation through the neutral constraint model | Teams already on buf validate | Shipped |
+| protovalidate compatibility | Schemas annotated with `(buf.validate.field)` / `(buf.validate.message)` options in `.proto` files — including predefined-rule extensions — validate end-to-end through the same `ProtoValidator`; the module vendors `buf/validate/validate.proto` (pinned v1.2.2) and re-parses descriptors built without the extension registry so the options are never silently dropped. **Passes buf's full protovalidate conformance suite, 2880 of 2880 cases at upstream `804b60872171` in default, strict-message and strict-error modes, no skip list, enforced in CI on pull requests and main pushes. See the [dated evidence and maintenance guide](transform/validation.md#conformance-harness).** The same options also feed JSON Schema generation through the neutral constraint model | Teams already on buf validate | Shipped |
 | Breaking-change detection | Typed schema diff (33 stable rule ids) plus the seven Confluent compatibility policies | Registry operators, CI | Shipped |
 | Code generation, no protoc | protoc's own generators bundled as one WebAssembly module: java, kotlin, grpc-java, python, cpp, csharp, ruby, php, objc; works inside the native-image CLI | Polyglot consumers | Shipped |
 | JSON Schema / OpenAPI generation | JSON Schema 2020-12 and OpenAPI 3.0.3 translate supported validation constraints from descriptors; runtime-only constraints still require validation | API publishers | Source confirmed: `ProtoOpenApiGenerator` uses `ProtoJsonSchemaGenerator.fieldValidationSchema` and `OpenApiValidation`; not a claim of complete runtime-rule equivalence |
@@ -183,7 +183,7 @@ Verdicts: **confirmed**, **needs rewording**, **understated**, or **not in this 
 |---|---|---|
 | Started as protobuf library helpers (CEL mapping API, descriptor helpers) | **Confirmed** | `core/` + `transform/mapper*` are exactly this and remain the foundation. |
 | gRPC services exposable as MCP + OpenAPI | **Confirmed, understated** | It's eight fronts, not two: typed gRPC + reflection, JSON/REST, OpenAPI 3, Swagger UI, MCP (stdio + streamable HTTP), ACP, CLI. And the inverse also holds: ProtoMolt can *consume* any reflectable gRPC service dynamically. |
-| Validations compatible with buf validation (`buf.validate` annotations in `.proto` files) | **Confirmed** | The founder means the protobuf annotation syntax, and that is supported end-to-end: `.proto` files carrying `(buf.validate.field)` and `(buf.validate.message)` options — including predefined-rule extensions — compile and validate through `ProtoValidator` with the vendored `buf/validate/validate.proto` (pinned v1.2.2), and options on descriptors built without the extension registry are recovered by re-parse rather than dropped. Conformance-proven: **2880 of 2880 cases at upstream `63347b8` in default comparison mode of buf's own protovalidate conformance suite, no skip list, enforced in CI on pull requests and main pushes. See the [dated evidence and maintenance guide](transform/validation.md#conformance-harness).** Website wording: "supports buf's protovalidate annotations, proven by buf's full conformance suite." ProtoMolt additionally has its own `validate.v1` dialect, richer in places (taxonomy, postal, `ignore_if_zero`, `skip_when`). |
+| Validations compatible with buf validation (`buf.validate` annotations in `.proto` files) | **Confirmed** | The founder means the protobuf annotation syntax, and that is supported end-to-end: `.proto` files carrying `(buf.validate.field)` and `(buf.validate.message)` options — including predefined-rule extensions — compile and validate through `ProtoValidator` with the vendored `buf/validate/validate.proto` (pinned v1.2.2), and options on descriptors built without the extension registry are recovered by re-parse rather than dropped. Conformance-proven: **2880 of 2880 cases at upstream `804b60872171` in default, strict-message and strict-error modes of buf's own protovalidate conformance suite, no skip list, enforced in CI on pull requests and main pushes. See the [dated evidence and maintenance guide](transform/validation.md#conformance-harness).** Website wording: "supports buf's protovalidate annotations, proven by buf's full conformance suite." ProtoMolt additionally has its own `validate.v1` dialect, richer in places (taxonomy, postal, `ignore_if_zero`, `skip_when`). |
 | Proto enhancements for vectors; Lucene, Solr, OpenSearch | **Confirmed, incomplete** | `index.hints.v1` carries vector dims, similarity, and HNSW parameters as descriptor options. Four engine mappers, not three: **Qdrant** is also shipped. Caveat: Solr and Qdrant are write-shape only; only the built-in Lucene service and OpenSearch have a read side. |
 | Rust TurboQuant search engine coming | **Imminent, sibling repo** | turbovec (TurboQuant scalar quantization + SIMD exact scan, exact by construction) is a sibling ai-pipestream repository; the founder reports integration is about a week out. For website planning treat it as a present/near-term search engine option and feature it accordingly — but as of this commit there is no integration code in this tree, so keep the site honest that the engine ships from its own repo and lands as a protomolt search provider. distributed-search/knn-node (streamed cross-shard vector search on a forked Lucene) already consumes protomolt's mapping SPI. |
 | Kafka Connect compatibility | **Confirmed, understated** | Not just compatibility: a gRPC sink, a resumable gRPC source, four protobuf-aware transforms, plus Iceberg and OpenSearch sink connectors, and a Confluent-wire serde with schema enforcement. |
@@ -196,7 +196,7 @@ Verdicts: **confirmed**, **needs rewording**, **understated**, or **not in this 
 
 Things the founder's list omits that are website-worthy:
 
-- **The action catalog** — 72 verbs, one scope model, eight fronts. This is the
+- **The action catalog**: 73 verbs, one scope model, eight fronts. This is the
   cleanest way to explain the whole surface story.
 - **Code generation without protoc** — protoc's generators as a WebAssembly
   module, nine targets, works in the native CLI (e.g. "generate a Python
@@ -223,7 +223,7 @@ Plain-language, evidence-backed sections; each maps to shipped code.
    message with option annotations fanning out to validation, an OpenSearch
    mapping, a JSON Schema, an LLM prompt, and a metric query. This is the
    product's actual thesis and needs no embellishment.
-2. **"One catalog, eight fronts."** Visual: the 72-verb catalog in the center;
+2. **"One catalog, eight fronts."** Visual: the 73-verb catalog in the center;
    gRPC, REST, OpenAPI/Swagger, MCP, ACP, CLI radiating out. Copy can be a
    literal terminal capture: `claude mcp add --transport http protomolt …`
    then an agent invoking a gRPC service it has never seen.
@@ -252,7 +252,7 @@ Plain-language, evidence-backed sections; each maps to shipped code.
    The unedited QA rounds are publishable evidence of the method working and
    failing honestly.
 10. **Getting started.** The existing one-liner:
-    `docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo`.
+    `docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128`.
 
 Tone guidance: the codebase's own documentation style — stating limits by
 name ("write shape only, no read side", "the role mount is inert") — is
@@ -267,7 +267,7 @@ superlatives would.
   prefix `protomolt.*`, env prefix `PROTOMOLT_*`.
 - **Pre-1.0** — the project publishes `0.1.0-SNAPSHOT`. Do not imply GA.
 - **"Supports buf's protovalidate annotations (`buf.validate` options in
-  `.proto` files), proven by buf's full conformance suite — 2880/2880 cases at pinned upstream `63347b8` in default comparison mode,
+  `.proto` files), proven by buf's full conformance suite — 2880/2880 cases at pinned upstream `804b60872171` in default, strict-message and strict-error modes,
   no skip list, enforced in CI"** — use this shape. It is about the protobuf
   annotation syntax, not the buf CLI; don't imply buf-CLI feature parity.
 - **"Confluent subjects protocol"** — the registry *speaks the protocol*;
@@ -297,6 +297,6 @@ superlatives would.
   fine to state, keep it factual.
 - **"No authentication" caveats** — repo-service is unauthenticated by
   design; never market the document store as independently exposable.
-- **Numbers safe to cite** (pinned by tests/CI): 72 verbs, 44 typed RPCs,
+- **Numbers safe to cite** (pinned by tests/CI): 73 verbs, 45 typed RPCs,
   eight surface fronts, nine annotation families, twelve platform roles, nine
   codegen targets, 140 Gradle modules (98 libraries / 24 services / 18 apps).

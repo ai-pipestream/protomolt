@@ -32,7 +32,7 @@ jobs:
       verify_existing: ${{ steps.source.outputs.verify_existing }}
       asset_sha256: ${{ steps.source.outputs.asset_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -136,20 +136,22 @@ jobs:
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/setup-node@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          node-version: 22
+          cache-provider: basic
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/console/package-lock.json
       - name: Build console and installed launchers natively
@@ -161,7 +163,7 @@ jobs:
             :samples:installAuthoringPolicySeed \
             :samples:installAcceptedWorkflowKafkaBridge \
             :protomolt-repo-service:installDist --no-daemon
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -194,7 +196,7 @@ jobs:
           done
       - name: Publish native authoring image
         if: steps.existing.outputs.authoring != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: samples
           file: samples/Dockerfile.authoring
@@ -208,7 +210,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
       - name: Publish native repository image
         if: steps.existing.outputs.repo != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: repo/service
           platforms: linux/${{ matrix.arch }}
@@ -339,7 +341,7 @@ jobs:
             grep -Eq 'tests="1".*skipped="0".*failures="0".*errors="0"' "$REPORT"
           done
       - name: Publish exact native digest qualification receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: authoring-native-digests-${{ matrix.arch }}-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/native-${{ matrix.arch }}.json
@@ -347,7 +349,7 @@ jobs:
           retention-days: 14
       - name: Save native browser evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: authoring-native-${{ matrix.arch }}-${{ needs.prepare.outputs.version }}
           path: |
@@ -367,12 +369,12 @@ jobs:
       authoring_digest: ${{ steps.publish.outputs.authoring_digest }}
       repo_digest: ${{ steps.publish.outputs.repo_digest }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: authoring-native-digests-*-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/native-digests
           merge-multiple: true
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -445,14 +447,14 @@ jobs:
     outputs:
       asset_sha256: ${{ steps.assemble.outputs.asset_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Install pinned Chromium
         run: bash .github/scripts/install-agents-browser.sh
       - name: Assemble digest-pinned image-only bundle
@@ -564,7 +566,7 @@ jobs:
             browser-result.json >/dev/null
       - name: Save clean-bundle evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: authoring-clean-${{ needs.prepare.outputs.version }}
           path: |
@@ -607,15 +609,15 @@ jobs:
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Install pinned Chromium
         run: bash .github/scripts/install-agents-browser.sh
       - name: Anonymous release download and native package acceptance
@@ -675,7 +677,7 @@ jobs:
           echo "Anonymous downloaded authoring starter passed on $ARCH."
       - name: Save downloaded-package evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: authoring-public-${{ matrix.arch }}-${{ needs.prepare.outputs.version }}
           path: |

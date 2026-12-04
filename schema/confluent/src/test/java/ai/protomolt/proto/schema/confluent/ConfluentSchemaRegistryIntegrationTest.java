@@ -1,5 +1,6 @@
 package ai.protomolt.proto.schema.confluent;
 
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.redpanda.RedpandaContainer;
@@ -12,12 +13,10 @@ import org.testcontainers.utility.DockerImageName;
 @Testcontainers
 class ConfluentSchemaRegistryIntegrationTest extends AbstractConfluentCompatIntegrationTest {
 
-    // Protobuf schema references (which this suite registers) were only added to Redpanda's
-    // registry after the connector lane's v22.2.1 baseline; this is the tag
-    // docker-compose.integration.yml pins for its Redpanda.
     @Container
     static final RedpandaContainer REGISTRY = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v24.3.11"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"))
+            .waitingFor(Wait.forHttp("/subjects").forPort(8081).forStatusCode(200));
 
     @Override
     String registryBaseUrl() {

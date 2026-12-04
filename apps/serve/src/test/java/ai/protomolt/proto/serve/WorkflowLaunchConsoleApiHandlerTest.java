@@ -92,7 +92,10 @@ class WorkflowLaunchConsoleApiHandlerTest {
         });
         assertThat(post("/arbitrary", "{}", cookie, base, null).statusCode()).isEqualTo(404);
         assertThat(post("/accepted/more", "{}", cookie, base, null).statusCode()).isEqualTo(404);
-        assertThat(get("/accepted", cookie).statusCode()).isEqualTo(405);
+        var wrongMethod = get("/accepted", cookie);
+        assertThat(wrongMethod.statusCode()).isEqualTo(405);
+        // RFC 9110 section 15.5.6: a 405 names the methods the path does support.
+        assertThat(wrongMethod.headers().allValues("Allow")).containsExactly("POST");
         assertThat(calls).hasSize(5);
     }
 

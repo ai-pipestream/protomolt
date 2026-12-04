@@ -98,7 +98,7 @@ class AuthoringWorkerDiscoveryProcessIT {
 
     @Test
     void idleWorkerDiscoversThenRecoversExactProbeAndPreparationIntentsAfterProcessKills() throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:16-alpine"))
+        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt").withUsername("protomolt").withPassword("test-password");
         Process coordinator = null;
         Process worker = null;
@@ -443,6 +443,8 @@ class AuthoringWorkerDiscoveryProcessIT {
         command.add(launcher.toString());
         command.addAll(List.of("--host", "127.0.0.1", "--grpc-port", Integer.toString(grpcPort),
                 "--http-port", Integer.toString(httpPort), "--registry-port", "0",
+                // The fixture listens on loopback, which outbound gRPC admits only when allowed.
+                "--grpc-allowed-cidrs", "127.0.0.0/8",
                 "--registry-git", registry.toString(), "--workflow-workspace", workspace.toString(),
                 "--delegation-repo-endpoint", repositoryEndpoint,
                 "--delegation-state-key-ref", "env:PROTOMOLT_TRANSCRIPT_KEY",

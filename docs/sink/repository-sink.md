@@ -17,7 +17,7 @@ Durable repository publication happens only when a workflow step or an authentic
 
 1. `ListSaveAsCapabilities`: inspects an authorized `SinkSource` against the host's enabled `RendererRegistry` capabilities without mutating state or authorizing writes. Source payloads on repository revisions decode strictly from closed retained `FileDescriptorSet` bytes (`GetSchemaDescriptor`), never from a live schema registry.
 2. `PublishRepositorySink`: admits, authorizes caller read and writer grants, freezes `current` source revisions once at admission, binds `operation_id` to the canonical `(source + conversion + destination)` SHA-256 intent digest, executes optional bounded conversion via `RendererRegistry` outside any catalog transaction, and streams output through `RenditionUploads` into v2 `DocumentService.UploadDocument`.
-3. `GetRepositorySinkJob`: returns the durable `RepositorySinkJob` (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`, or `UNRESOLVED`). Active jobs carry a renewable `owner_id` / `lease_epoch` / `lease_expires_at` lease so peer host instances never clobber a running job; only expired or `UNRESOLVED` jobs are fenced (`lease_epoch + 1`) and reconciled against `DocumentService.GetOperationOutcome`.
+3. `GetRepositorySinkJob`: returns the durable `RepositorySinkJob` (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`, or `UNRESOLVED`). Active jobs carry a renewable `owner_id` / `lease_epoch` / `lease_expires_at` lease so peer host instances never clobber a running job; expired or `UNRESOLVED` jobs are fenced (`lease_epoch + 1`) and reconciled against `DocumentService.GetOperationOutcome`. Failed and cancelled snapshots also check for a late recorded commit without claiming a new execution lease.
 4. `CancelRepositorySinkJob`: records durable cooperative cancellation (`cancel_requested = true`) without falsifying `CANCELLED` while a peer owner still holds a live lease; the active owner observes `cancel_requested` on heartbeat and pre-commit lease fencing, aborts before repository commit, and transitions the job to `CANCELLED`.
 5. `ListRenditionProvenance`: inspects current or historical archive entry versions and returns persisted `RenditionProvenance` records enriched with `current_source_revision` and `source_stale` currency metadata.
 
@@ -27,6 +27,31 @@ Durable repository publication happens only when a workflow step or an authentic
 - **Retry binding**: repeating `PublishRepositorySink` with the same `operation_id` and identical canonical intent replays the committed outcome (`replayed = true`) without creating a duplicate version; reusing `operation_id` with altered source, conversion, or destination intent fails with `ALREADY_EXISTS`.
 - **Live pre-commit writer verification**: `RepoSinkAuthorization` captures the admitting caller and re-evaluates both `RepoCallerBindings` and live `Catalog` writer grants immediately before staging and committing bytes (`callForCommit`). Revoking writer authority while an asynchronous conversion is running fails the job with `PERMISSION_DENIED` (`bytes_committed = 0`).
 - **Explicit representation loss**: direct protobuf saves stamp `authoritative_protobuf = true`; converted renditions (Markdown, HTML, PDF, Parquet) always stamp `authoritative_protobuf = false` with the provider's `loss_description` and are refused if later selected as a protobuf `ArchiveRenditionSource`.
+
+### Late commits after lease expiry or cancellation
+
+Cancellation is best effort once an upload has passed its final lease check. An
+empty operation-outcome lookup does not prove that the upload cannot commit later.
+`GetRepositorySinkJob`, repeated cancellation, and publish replay reconcile failed
+or cancelled snapshots against the same downstream operation ID. A recorded success
+corrects the job to `SUCCEEDED`, recovering bytes and provenance from the committed
+revision without rendering again or creating a new revision.
+
+The correction compares the observed owner, lease epoch and terminal state atomically.
+It cannot overwrite a newer retry or an existing success, and ordinary stale-worker
+transitions remain fenced. An absent outcome leaves the snapshot unchanged; lookup
+or provenance-read failures propagate without inventing success. Publish retries of
+retryable failures still require writer authority before changing the job; read-only
+callers can reconcile through `GetRepositorySinkJob`.
+
+Every read of a failed or cancelled job performs this outcome lookup, including
+jobs whose latest failure occurred before upload. This deliberately couples their
+read availability to `DocumentService`: an unavailable lookup fails the read even
+when a durable terminal receipt exists, and repeated polling repeats the lookup.
+The latest failure reason alone does not prove that an earlier attempt cannot
+still commit. Retries reuse the downstream operation ID, and a retry can fail
+while rendering after an earlier attempt's empty outcome lookup. Skipping checks
+based only on that rendering failure would hide the earlier attempt's late commit.
 
 ## Parquet Rendition Provider (`protomolt-emit-parquet`)
 
@@ -38,6 +63,16 @@ The provider never guesses or flattens arbitrary nested repeated fields; every c
 
 1. **Single-document profile (`ai.protomolt.emit.parquet.single`, `source_profile = "protobuf.single_message"`)**: discovered via `ServiceLoader` and mounted by default in `RepoServices.defaultSaveAsRenderers()`. Renders one authorized protobuf message (an archive protobuf rendition, document main payload, named part, or unpacked `google.protobuf.Any` occurrence) into a 1-row Parquet artifact.
 2. **Declared projection profiles (`ParquetRendererProvider.projected(...)` and `ParquetRendererProvider.projectedRepeated(...)`)**: bind a custom `provider_id` and `source_profile` to an explicit `sourceDescriptor` and compiled `MessageProjection`. Single-row projection maps one message to one target row; repeated-row projection extracts elements strictly from an explicitly declared repeated message `FieldDescriptor` on `sourceDescriptor` and projects every element into the target row schema, failing closed if any element fails projection or validation.
+
+Single-row projected profiles compare the declared source fields against the supplied
+descriptor, including nested message fields. Repeated-row profiles check the selected
+container field and its element schema, not unrelated container siblings. Both also
+check the actual enum and child-message values encountered by the input value walk
+before projection, since an in-memory message can contain independently linked values.
+Enum full names, symbol-to-number mappings, and the canonical symbol for each number
+must agree, including aliases. Incompatible types are refused before output. Each
+schema compatibility walk checks a descriptor pair once and refuses more than 4096
+distinct field comparisons. Independently linked compatible schemas remain supported.
 
 ### Typed Options (`ParquetRendererOptions`)
 

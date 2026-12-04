@@ -112,6 +112,12 @@ final class RepositorySinkExecution {
                 return finishSyncPublish(awaited);
             }
 
+            // Preserve the retry admission gate before changing a failed publication's
+            // receipt, even when reconciliation discovers a late committed outcome.
+            if (cursor.job().getState() == RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED
+                    && cursor.job().getFailure().getRetryable()) {
+                requireRetryWriteAccess(cursor, accountId, caller);
+            }
             RepositorySinkJobStore.StoredJob reconciled =
                     settlement.reconcileIfNeeded(cursor, jobKey, caller, false);
             RepositorySinkJob reconciledJob = reconciled.job();
@@ -193,6 +199,16 @@ final class RepositorySinkExecution {
     /** What a retry runs with: the destination it may write and the source it froze. */
     private record RetryInputs(ArchiveBinding destinationBinding, ResolvedSource source) {}
 
+    private ArchiveBinding requireRetryWriteAccess(
+            RepositorySinkJobStore.StoredJob stored,
+            String accountId,
+            RepositorySinkAuthorizer.CapturedCaller caller) {
+        SinkDestination dest = stored.request().getDestination();
+        ArchiveBinding binding = caller.callForRead(accountId, () -> archive.binding(dest.getAddress()));
+        authorizer.checkWriteAccess(dest.getAddress(), binding.datasourceId(), dest.getWrittenBy());
+        return binding;
+    }
+
     /**
      * Checks that the caller may write the stored destination and resolves the stored source at
      * its frozen revision. Changes nothing, so it runs before a retry claims the job.
@@ -201,11 +217,7 @@ final class RepositorySinkExecution {
             RepositorySinkJobStore.StoredJob stored,
             String accountId,
             RepositorySinkAuthorizer.CapturedCaller caller) {
-        SinkDestination dest = stored.request().getDestination();
-        ArchiveBinding destBinding =
-                caller.callForRead(accountId, () -> archive.binding(dest.getAddress()));
-        authorizer.checkWriteAccess(
-                dest.getAddress(), destBinding.datasourceId(), dest.getWrittenBy());
+        ArchiveBinding destBinding = requireRetryWriteAccess(stored, accountId, caller);
         ResolvedSource source = caller.callForRead(
                 accountId,
                 () -> sources.resolveSource(
@@ -295,60 +307,78 @@ final class RepositorySinkExecution {
             RepositorySinkLeaseCoordinator.InFlightJob tracker) {
         tracker.runnerThread = Thread.currentThread();
         long leaseEpoch = stored.lease().leaseEpoch();
-        ScheduledFuture<?> heartbeat = leases.startHeartbeat(jobKey, leaseEpoch, tracker);
+        ScheduledFuture<?> heartbeat = null;
         try {
+            heartbeat = leases.startHeartbeat(jobKey, leaseEpoch, tracker);
             RepositorySinkJob settled =
                     executeJob(stored, source, destBinding, jobKey, caller, tracker, leaseEpoch);
             tracker.completion.complete(settled);
             return settled;
         } catch (RuntimeException | Error unexpected) {
             Thread.interrupted();
-            if (tracker.leaseLost.get()) {
-                RepositorySinkJob latest = settlement.latestJobOr(jobKey, stored.job());
-                tracker.completion.complete(latest);
-                if (unexpected instanceof Error err) {
-                    throw err;
-                }
-                return latest;
+            if (heartbeat == null) {
+                // The job never ran, so there is no outcome to recover or persist. Answer the
+                // waiter with the failure itself instead of leaving its future incomplete.
+                tracker.completion.completeExceptionally(unexpected);
+                throw unexpected;
             }
-            if (tracker.cancelled.get() && !tracker.enteringCommit.get()) {
-                RepositorySinkJob cancelledJob = settlement.markCancelled(stored, tracker.reasonOrDefault());
-                tracker.completion.complete(cancelledJob);
-                if (unexpected instanceof Error err) {
-                    throw err;
+            RepositorySinkJob recovered;
+            try {
+                recovered = recoverAfterFailure(stored, jobKey, tracker, unexpected);
+            } catch (RuntimeException | Error recoveryFailure) {
+                // Synchronous waiters hold tracker.completion: a recovery that itself fails
+                // (for example the job store refusing the failure transition) must still
+                // answer them, with that failure, never leave the future incomplete.
+                if (recoveryFailure != unexpected) {
+                    recoveryFailure.addSuppressed(unexpected);
                 }
-                return cancelledJob;
+                tracker.completion.completeExceptionally(recoveryFailure);
+                throw recoveryFailure;
             }
-            if (tracker.shuttingDown.get() && !tracker.enteringCommit.get()) {
-                RepositorySinkJob shutdownJob = settlement.persistShutdownInterruption(stored, 0L);
-                tracker.completion.complete(shutdownJob);
-                if (unexpected instanceof Error err) {
-                    throw err;
-                }
-                return shutdownJob;
-            }
-            Status status = Status.fromThrowable(unexpected);
-            RepositorySinkFailure failure = failureOf(
-                    status.getCode(),
-                    "EXECUTION_ERROR",
-                    sanitizeMessage(status.getDescription(), unexpected.getMessage()),
-                    isTransientStatus(status.getCode()),
-                    status.getCode() == Status.Code.ABORTED);
-            RepositorySinkJob failedJob = settlement.persistFailure(
-                    stored,
-                    RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED,
-                    failure,
-                    0L,
-                    null);
-            tracker.completion.complete(failedJob);
+            tracker.completion.complete(recovered);
             if (unexpected instanceof Error err) {
                 throw err;
             }
-            return failedJob;
+            return recovered;
         } finally {
             leases.unregisterInFlight(jobKey, tracker, heartbeat);
             Thread.interrupted();
         }
+    }
+
+    /**
+     * The terminal job to answer waiters with after {@code executeJob} threw: the latest durable
+     * snapshot when the lease was lost, a persisted cancellation or shutdown interruption when
+     * either was requested before commit, and otherwise the persisted execution failure. Any
+     * store failure here propagates to {@code runGuarded}, which completes the tracker with it.
+     */
+    private RepositorySinkJob recoverAfterFailure(
+            RepositorySinkJobStore.StoredJob stored,
+            RepositorySinkLeaseCoordinator.JobKey jobKey,
+            RepositorySinkLeaseCoordinator.InFlightJob tracker,
+            Throwable unexpected) {
+        if (tracker.leaseLost.get()) {
+            return settlement.latestJobOr(jobKey, stored.job());
+        }
+        if (tracker.cancelled.get() && !tracker.enteringCommit.get()) {
+            return settlement.markCancelled(stored, tracker.reasonOrDefault());
+        }
+        if (tracker.shuttingDown.get() && !tracker.enteringCommit.get()) {
+            return settlement.persistShutdownInterruption(stored, 0L);
+        }
+        Status status = Status.fromThrowable(unexpected);
+        RepositorySinkFailure failure = failureOf(
+                status.getCode(),
+                "EXECUTION_ERROR",
+                sanitizeMessage(status.getDescription(), unexpected.getMessage()),
+                isTransientStatus(status.getCode()),
+                status.getCode() == Status.Code.ABORTED);
+        return settlement.persistFailure(
+                stored,
+                RepositorySinkJobState.REPOSITORY_SINK_JOB_STATE_FAILED,
+                failure,
+                0L,
+                null);
     }
 
     RepositorySinkJob executeJob(

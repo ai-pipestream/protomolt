@@ -53,7 +53,7 @@ class KafkaConfigSourceIT {
 
     @Container
     static final RedpandaContainer BROKER = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     private static final String TOPIC = "protomolt-config";
     private static final String THROTTLE = """

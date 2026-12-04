@@ -1,6 +1,7 @@
 package ai.protomolt.proto.intake.service;
 
 import ai.protomolt.proto.descriptors.ApiStability;
+import ai.protomolt.proto.descriptors.HttpRouteContract;
 import ai.protomolt.proto.descriptors.StabilityTier;
 import ai.protomolt.proto.intake.service.identity.ApiKeyIdentityResolver;
 import ai.protomolt.proto.intake.service.identity.IntakeScope;
@@ -26,9 +27,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -74,7 +73,11 @@ import org.slf4j.LoggerFactory;
  * gRPC lanes' PERMISSION_DENIED; cap breaches are 413, checked against the
  * declared Content-Length BEFORE the body is buffered and again while
  * reading; a missing Content-Length is 411 (mirroring repo's route); non-POST
- * is 405. A failed repo save maps NOT_FOUND to 404, FAILED_PRECONDITION to
+ * is 405 with an {@code Allow: POST} header. The API key is checked before
+ * the path and the method, as on the repository upload routes: a request
+ * without a valid key is 401 (500 when the key store fails) whatever its path
+ * or method, so the 404 and 405 answers, and the {@code Allow} header, are
+ * only ever sent to an authenticated caller. A failed repo save maps NOT_FOUND to 404, FAILED_PRECONDITION to
  * 409, INVALID_ARGUMENT to 400, and anything else to 502. Every error body is
  * JSON: {@code {"error": "..."}}.
  *
@@ -95,60 +98,7 @@ public final class IntakeHttpServer implements AutoCloseable {
 
     private static final String RESPONSE_JSON_MEDIA_TYPE = "application/json";
 
-    /**
-     * Declarative HTTP route contract served by {@link IntakeHttpServer}, shared between
-     * live context registration/dispatch and release-baseline compatibility snapshots.
-     *
-     * @param routeId                 canonical route identifier
-     * @param pathTemplate            URI path template
-     * @param httpMethods             allowed uppercase HTTP methods
-     * @param pathParameters          ordered path parameter names
-     * @param requiredQueryParameters required query parameter names
-     * @param requestMediaType        expected request media type
-     * @param responseMediaType       default response media type
-     * @param requestType             logical request payload contract name
-     * @param responseType            logical response payload contract name
-     * @param successStatusCodes      documented HTTP status codes for the endpoint
-     * @param authRequired            whether authentication is required
-     * @param stability               declared stability tier
-     */
-    @ApiStability(StabilityTier.STABLE)
-    public record RouteContract(
-            String routeId,
-            String pathTemplate,
-            List<String> httpMethods,
-            List<String> pathParameters,
-            List<String> requiredQueryParameters,
-            String requestMediaType,
-            String responseMediaType,
-            String requestType,
-            String responseType,
-            List<Integer> successStatusCodes,
-            boolean authRequired,
-            StabilityTier stability) {
-
-        public RouteContract {
-            Objects.requireNonNull(routeId, "routeId");
-            Objects.requireNonNull(pathTemplate, "pathTemplate");
-            httpMethods = List.copyOf(Objects.requireNonNull(httpMethods, "httpMethods"));
-            pathParameters = List.copyOf(Objects.requireNonNull(pathParameters, "pathParameters"));
-            requiredQueryParameters = List.copyOf(
-                    Objects.requireNonNull(requiredQueryParameters, "requiredQueryParameters"));
-            requestMediaType = Objects.requireNonNull(requestMediaType, "requestMediaType");
-            responseMediaType = Objects.requireNonNull(responseMediaType, "responseMediaType");
-            requestType = Objects.requireNonNull(requestType, "requestType");
-            responseType = Objects.requireNonNull(responseType, "responseType");
-            successStatusCodes = List.copyOf(
-                    Objects.requireNonNull(successStatusCodes, "successStatusCodes"));
-            Objects.requireNonNull(stability, "stability");
-        }
-
-        boolean allowsMethod(String method) {
-            return method != null && httpMethods.contains(method.toUpperCase(Locale.ROOT));
-        }
-    }
-
-    private static final RouteContract INTAKE_UPLOAD_ROUTE = new RouteContract(
+    private static final HttpRouteContract INTAKE_UPLOAD_ROUTE = new HttpRouteContract(
             ROUTE_INTAKE_UPLOAD,
             UPLOAD_PATH,
             List.of("POST"),
@@ -162,15 +112,15 @@ public final class IntakeHttpServer implements AutoCloseable {
             true,
             StabilityTier.STABLE);
 
-    private static final List<RouteContract> ROUTE_CONTRACTS = List.of(INTAKE_UPLOAD_ROUTE);
+    private static final List<HttpRouteContract> ROUTE_CONTRACTS = List.of(INTAKE_UPLOAD_ROUTE);
 
     /**
-     * Returns the immutable list of HTTP {@link RouteContract}s served by
+     * Returns the immutable list of HTTP {@link HttpRouteContract}s served by
      * {@link IntakeHttpServer}.
      *
      * @return immutable ordered route contracts
      */
-    public static List<RouteContract> routeContracts() {
+    public static List<HttpRouteContract> routeContracts() {
         return ROUTE_CONTRACTS;
     }
 
@@ -279,14 +229,18 @@ public final class IntakeHttpServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         try {
+            // The API key comes first, as on the repository upload routes: a request without
+            // a valid key answers 401 (or 500 when the key store fails) whatever its path or
+            // method, so it learns neither whether the path is the route nor its method list.
+            IntakeScope scope = authenticate(exchange);
             // createContext prefix-matches; only the exact path is the route.
             if (!INTAKE_UPLOAD_ROUTE.pathTemplate().equals(exchange.getRequestURI().getPath())) {
                 throw new HttpError(404, "unknown route " + exchange.getRequestURI().getPath());
             }
             if (!INTAKE_UPLOAD_ROUTE.allowsMethod(exchange.getRequestMethod())) {
-                throw new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
+                throw methodNotAllowed(exchange, INTAKE_UPLOAD_ROUTE.allowHeader());
             }
-            writeJson(exchange, 200, upload(exchange));
+            writeJson(exchange, 200, upload(exchange, scope));
         } catch (HttpError e) {
             writeError(exchange, e.status, e.getMessage());
         } catch (StatusRuntimeException e) {
@@ -301,8 +255,7 @@ public final class IntakeHttpServer implements AutoCloseable {
         }
     }
 
-    private IngestDocumentResponse upload(HttpExchange exchange) throws IOException {
-        IntakeScope scope = authenticate(exchange);
+    private IngestDocumentResponse upload(HttpExchange exchange, IntakeScope scope) throws IOException {
         Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
         requireNoAccountParam(exchange, query);
         String datasourceId = identity(exchange, query, "datasource_id", "x-datasource-id");
@@ -403,6 +356,16 @@ public final class IntakeHttpServer implements AutoCloseable {
             super(message);
             this.status = status;
         }
+    }
+
+    /**
+     * Builds the 405 for a method the route does not declare. RFC 9110 section 15.5.6 requires
+     * the response to carry an {@code Allow} header listing the methods the route supports, so
+     * it is set on the exchange here, before the error is written.
+     */
+    private static HttpError methodNotAllowed(HttpExchange exchange, String allow) {
+        exchange.getResponseHeaders().set("Allow", allow);
+        return new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
     }
 
     /** The gRPC status vocabulary of the intake core, flattened onto HTTP. */

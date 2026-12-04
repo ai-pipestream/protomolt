@@ -60,6 +60,8 @@ public final class ParquetEmitter {
      * original message, before masking, and the write fails on the first offending message.
      * See {@link ParquetExportOptions}.
      *
+     * @throws RenderFailure with kind {@code UNSUPPORTED} when sensitivity masking cannot
+     *         inspect a packed payload in a selected column
      * @throws IOException when a message violates its descriptor's rules and
      *         {@code options.skipValidation()} is {@code false}
      */
@@ -98,7 +100,7 @@ public final class ParquetEmitter {
                         throw validationFailure(descriptor, index, result);
                     }
                 }
-                writer.write(masked(message, options));
+                writer.write(maskedFailClosed(message, options));
                 index++;
             }
         }
@@ -114,19 +116,6 @@ public final class ParquetEmitter {
                     .append(violation.ruleId()).append(": ").append(violation.message());
         }
         return new IOException(sb.toString());
-    }
-
-    private static Message masked(Message message, ParquetExportOptions options) {
-        if (!options.masks()) {
-            return message;
-        }
-        SensitivityMasker.Strategy strategy = options.maskStrategy();
-        boolean keyed = strategy == SensitivityMasker.Strategy.ENCRYPT
-                || strategy == SensitivityMasker.Strategy.DECRYPT;
-        return keyed
-                ? SensitivityMasker.mask(message, options.maskClasses(), strategy,
-                        options.maskKey()).message()
-                : SensitivityMasker.mask(message, options.maskClasses(), strategy).message();
     }
 
     /** The same file as a one-entry {@link Bundle}, ready for any sink. */
@@ -255,13 +244,9 @@ public final class ParquetEmitter {
         if (!options.masks()) {
             return message;
         }
-        SensitivityMasker.Strategy strategy = options.maskStrategy();
-        boolean keyed = strategy == SensitivityMasker.Strategy.ENCRYPT
-                || strategy == SensitivityMasker.Strategy.DECRYPT;
-        SensitivityMasker.MaskResult result = keyed
-                ? SensitivityMasker.mask(message, options.maskClasses(), strategy,
-                        options.maskKey())
-                : SensitivityMasker.mask(message, options.maskClasses(), strategy);
+        SensitivityMasker.MaskResult result = SensitivityMasker.maskSelectedFields(message,
+                options.maskClasses(), options.maskStrategy(), options.maskKey(),
+                SensitivityMasker.importedTypes(message), options.columns());
         if (!result.unresolvedPaths().isEmpty()) {
             throw new RenderFailure(RenderFailure.Kind.UNSUPPORTED,
                     "Sensitivity masking could not inspect opaque payload paths: "

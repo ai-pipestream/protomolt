@@ -94,6 +94,7 @@ public final class ParsePlaygroundServer implements AutoCloseable {
 
     private void servePage(HttpExchange exchange) throws IOException {
         if (!"GET".equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Allow", "GET");
             exchange.sendResponseHeaders(405, -1);
             return;
         }
@@ -107,6 +108,7 @@ public final class ParsePlaygroundServer implements AutoCloseable {
 
     private void serveParse(HttpExchange exchange) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Allow", "POST");
             exchange.sendResponseHeaders(405, -1);
             return;
         }
