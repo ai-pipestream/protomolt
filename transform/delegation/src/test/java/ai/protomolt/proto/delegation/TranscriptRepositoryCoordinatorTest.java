@@ -58,7 +58,8 @@ class TranscriptRepositoryCoordinatorTest {
             CountDownLatch start = new CountDownLatch(1);
             var results = List.of(first, second).stream().map(coordinator -> workers.submit(() -> {
                 ready.countDown();
-                if (!start.await(5, TimeUnit.SECONDS)) throw new AssertionError("writers did not start");
+                // The test thread always releases start, so this wait needs no time bound.
+                start.await();
                 try {
                     coordinator.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE,
                             coordinator == first ? "first writer" : "second writer", "", List.of());
@@ -69,8 +70,11 @@ class TranscriptRepositoryCoordinatorTest {
                     return false;
                 }
             })).toList();
-            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
+            try {
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
             boolean firstWon = results.get(0).get(5, TimeUnit.SECONDS);
             boolean secondWon = results.get(1).get(5, TimeUnit.SECONDS);
             assertThat(firstWon).isNotEqualTo(secondWon);

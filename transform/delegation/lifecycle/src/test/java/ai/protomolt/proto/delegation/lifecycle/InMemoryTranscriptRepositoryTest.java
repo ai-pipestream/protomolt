@@ -224,9 +224,8 @@ class InMemoryTranscriptRepositoryTest {
                 final int index = i;
                 futures.add(executor.submit(() -> {
                     ready.countDown();
-                    if (!start.await(5, TimeUnit.SECONDS)) {
-                        throw new AssertionError("writers did not start");
-                    }
+                    // The test thread always releases start, so this wait needs no time bound.
+                    start.await();
                     Transcript candidate = base.toBuilder()
                             .addEntries(offerEntry(WORKER, TASK_ID, 1, 1,
                                     "race-offer-" + index, "objective-" + index))
@@ -241,8 +240,11 @@ class InMemoryTranscriptRepositoryTest {
                     return null;
                 }));
             }
-            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
+            try {
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
             for (var future : futures) {
                 future.get(5, TimeUnit.SECONDS);
             }
