@@ -8,7 +8,8 @@
 # 0x20 of the low permission mask), so Limited Access, and a level that lists
 # items without opening them, grant nothing. A SharePoint group becomes a
 # `sharepoint-group` rule `<site id>/<group id>`, a user a
-# `user-principal-name` rule (or `email` when it has no user principal name),
+# `user-principal-name` rule (or `email` when it has no nonblank user principal
+# name, and nothing when it has neither),
 # a directory group with an object id an `entra-group` rule (`entra-group-owner`
 # for the owners claim of a Microsoft 365 group), any other security group
 # with a nonblank login name a `sharepoint-claim` rule, and a security group
@@ -33,25 +34,28 @@ cel_rules {
     "  && (!has(a.member.sharing_link) || a.member.sharing_link.scope == 'users')"
     "  && (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
     "      || a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP"
-    "      || (a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER"
-    "          && (a.member.user_principal_name != '' || a.member.email != ''))))"
+    "      || a.member.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_USER))"
     ".map(a, a.member)"
-    ".map(m, m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP"
+    ".map(m, m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
     "  ? [ai.protomolt.proto.repo.v1.AccessRule{"
-    "       identity_type: m.directory_group_owners ? 'entra-group-owner' : 'entra-group',"
-    "       identity: m.directory_object_id, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ},"
-    "     ai.protomolt.proto.repo.v1.AccessRule{"
-    "       identity_type: 'sharepoint-claim', identity: m.login_name, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
+    "       identity_type: 'sharepoint-group',"
+    "       identity: (has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id) + '/' + string(m.id),"
+    "       access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
+    "  : (m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SECURITY_GROUP"
+    "      ? [ai.protomolt.proto.repo.v1.AccessRule{"
+    "           identity_type: m.directory_group_owners ? 'entra-group-owner' : 'entra-group',"
+    "           identity: m.directory_object_id, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ},"
+    "         ai.protomolt.proto.repo.v1.AccessRule{"
+    "           identity_type: 'sharepoint-claim', identity: m.login_name, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}]"
+    "      : [ai.protomolt.proto.repo.v1.AccessRule{"
+    "           identity_type: 'user-principal-name', identity: m.user_principal_name,"
+    "           access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ},"
+    "         ai.protomolt.proto.repo.v1.AccessRule{"
+    "           identity_type: 'email', identity: m.email, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}])"
+    # Security groups and users keep their first usable identity, in the order listed.
     # A usable identity contains a character outside Java String.isBlank() whitespace.
     # Java includes the four information separators and excludes three nonbreaking spaces.
-    "    .filter(rule, rule.identity.matches(r'[^\\pZ\\t-\\r\\x1c-\\x1f]|[\\x{a0}\\x{2007}\\x{202f}]'))"
-    "  : [ai.protomolt.proto.repo.v1.AccessRule{"
-    "       identity_type: m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
-    "         ? 'sharepoint-group' : m.user_principal_name != '' ? 'user-principal-name' : 'email',"
-    "       identity: m.principal_type == ai.pipestream.microsoft.v1.SitePrincipalType.SITE_PRINCIPAL_TYPE_SHAREPOINT_GROUP"
-    "         ? (has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id) + '/' + string(m.id)"
-    "         : m.user_principal_name != '' ? m.user_principal_name : m.email,"
-    "       access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}])"
+    "    .filter(rule, rule.identity.matches(r'[^\\pZ\\t-\\r\\x1c-\\x1f]|[\\x{a0}\\x{2007}\\x{202f}]')))"
     ".filter(candidates, candidates.size() > 0).map(candidates, candidates[0])"
     "+ [ai.protomolt.proto.repo.v1.AccessRule{identity_type: 'sharepoint-site-admin',"
     "     identity: has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id,"

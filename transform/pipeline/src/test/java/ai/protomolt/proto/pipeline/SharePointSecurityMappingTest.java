@@ -107,7 +107,39 @@ class SharePointSecurityMappingTest {
         assertThat(reads(security, "sharepoint-site-admin:host,coll,web")).isTrue();
         assertThat(reads(security, "sharepoint-site-admin:other,coll,web")).isFalse();
         assertThat(DocumentSecurityTerms.of(security, List.of()).allow())
-                .doesNotContain("sharepoint-claim:", "entra-group:");
+                .as("no term carries a blank identity")
+                .noneMatch(term -> term.endsWith(":"));
+    }
+
+    @Test
+    void userIdentityGuardRequiresANonblankUserPrincipalNameOrEmail() throws Exception {
+        DocumentSecurity security = map(parseText(siteAcl, """
+                securable { list_item { site_id: "host,coll,web" list_id: "L" item_id: "10" } }
+                assignments { member { id: 40 principal_type: SITE_PRINCIPAL_TYPE_USER
+                    user_principal_name: " \t" email: "falls-back@example.org" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 41 principal_type: SITE_PRINCIPAL_TYPE_USER
+                    user_principal_name: "\u2003" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 42 principal_type: SITE_PRINCIPAL_TYPE_USER
+                    email: "  " }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 43 principal_type: SITE_PRINCIPAL_TYPE_USER
+                    user_principal_name: "\034" email: " \u2003" }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                assignments { member { id: 44 principal_type: SITE_PRINCIPAL_TYPE_USER
+                    user_principal_name: "kept@contoso.com" email: " " }
+                  roles { name: "Read" base_permissions_low: 138612833 } }
+                completeness: ACL_COMPLETENESS_COMPLETE
+                """));
+
+        var expected = List.of("email:falls-back@example.org", "user-principal-name:kept@contoso.com",
+                "sharepoint-site-admin:host,coll,web");
+        assertThat(security.getPermissionsList()).extracting(r -> r.getIdentityType() + ":" + r.getIdentity())
+                .containsExactlyElementsOf(expected);
+        assertThat(DocumentSecurityTerms.of(security, List.of()).allow()).containsExactlyElementsOf(expected);
+        assertThat(reads(security, "email:falls-back@example.org")).isTrue();
+        assertThat(reads(security, "user-principal-name:kept@contoso.com")).isTrue();
     }
 
     @Test
