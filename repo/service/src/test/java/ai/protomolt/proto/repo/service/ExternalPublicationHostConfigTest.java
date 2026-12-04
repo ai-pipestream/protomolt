@@ -27,6 +27,14 @@ class ExternalPublicationHostConfigTest {
     }
 
     @Test
+    void blankConfiguredValueIsRefusedEvenWhenEveryOtherKeyIsAbsent() {
+        Map<String, String> env = Map.of(ExternalPublicationHostConfig.ENV_DRIVE, " ");
+        assertThatThrownBy(() -> ExternalPublicationHostConfig.fromEnvironment(env))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ExternalPublicationHostConfig.ENV_DRIVE);
+    }
+
+    @Test
     void completeConfigParsesWriters() {
         ExternalPublicationHostConfig config =
                 ExternalPublicationHostConfig.fromEnvironment(complete()).orElseThrow();

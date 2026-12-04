@@ -493,6 +493,8 @@ class ExternalPublicationContractTest {
         checkBothDialects(validListBindings.toBuilder().setPageSize(0).clearPageToken().build(), true);
         checkBothDialects(validListBindings.toBuilder().setPageSize(-1).build(), false);
         checkBothDialects(validListBindings.toBuilder().setPageSize(201).build(), false);
+        checkBothDialects(validListBindings.toBuilder().setPageToken("a".repeat(8192)).build(), true);
+        checkBothDialects(validListBindings.toBuilder().setPageToken("a".repeat(8193)).build(), false);
         checkBothDialects(ListExternalBindingsResponse.newBuilder()
                 .addBindings(activeBinding())
                 .setNextPageToken("cursor-2")
@@ -534,6 +536,8 @@ class ExternalPublicationContractTest {
         checkBothDialects(validLinksReq.toBuilder().setPageSize(0).clearPageToken().build(), true);
         checkBothDialects(validLinksReq.toBuilder().setBindingId("../bad").build(), false);
         checkBothDialects(validLinksReq.toBuilder().setPageSize(201).build(), false);
+        checkBothDialects(validLinksReq.toBuilder().setPageToken("a".repeat(8192)).build(), true);
+        checkBothDialects(validLinksReq.toBuilder().setPageToken("a".repeat(8193)).build(), false);
         checkBothDialects(ListActiveExternalLinksResponse.newBuilder()
                 .addLinks(confirmedLink())
                 .setNextPageToken("cursor-2")

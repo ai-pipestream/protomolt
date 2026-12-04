@@ -344,10 +344,10 @@ message ListExternalBindingsRequest {
   // Continuation token from the previous page; empty for the first page.
   string page_token = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
-      string: {max_len: 2048}
+      string: {max_len: 8192}
       ignore_if_zero: true
     },
-    (buf.validate.field).string.max_len = 2048
+    (buf.validate.field).string.max_len = 8192
   ];
 }
 
@@ -487,10 +487,10 @@ message ListActiveExternalLinksRequest {
   // Continuation token from the previous page; empty for the first page.
   string page_token = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
-      string: {max_len: 2048}
+      string: {max_len: 8192}
       ignore_if_zero: true
     },
-    (buf.validate.field).string.max_len = 2048
+    (buf.validate.field).string.max_len = 8192
   ];
 }
 

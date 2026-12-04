@@ -90,23 +90,19 @@ public record ExternalPublicationHostConfig(
     public static Optional<ExternalPublicationHostConfig> fromEnvironment(
             Map<String, String> environment) {
         Objects.requireNonNull(environment, "environment");
-        List<String> present = new ArrayList<>();
+        if (KEYS.stream().noneMatch(environment::containsKey)) {
+            return Optional.empty();
+        }
         List<String> missing = new ArrayList<>();
         for (String key : KEYS) {
             String value = environment.get(key);
             if (value == null || value.isBlank()) {
                 missing.add(key);
-            } else {
-                present.add(key);
             }
-        }
-        if (present.isEmpty()) {
-            return Optional.empty();
         }
         if (!missing.isEmpty()) {
             throw new IllegalArgumentException(
-                    "incomplete external publication configuration: set "
-                            + String.join(", ", present) + " but missing "
+                    "incomplete external publication configuration: missing or blank "
                             + String.join(", ", missing)
                             + " (all are required once any is present)");
         }

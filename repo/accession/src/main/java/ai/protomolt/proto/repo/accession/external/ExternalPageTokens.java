@@ -30,7 +30,9 @@ final class ExternalPageTokens {
     static final int MAX_PAGE_SIZE = 200;
 
     private static final int CATALOG_TOKEN_VERSION = 2;
-    private static final int MAX_PAGE_TOKEN_LENGTH = 2048;
+    // The binary cursor repeats the UTF-8 account in the listing scope and address,
+    // and can carry a 1024-byte ledger doc ID before Base64 expansion.
+    private static final int MAX_PAGE_TOKEN_LENGTH = 8192;
     private static final int MIN_BATCH_SIZE = 16;
     private static final int MAX_BATCH_SIZE = 100;
 

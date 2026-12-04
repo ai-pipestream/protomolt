@@ -67,7 +67,7 @@ import org.testcontainers.utility.DockerImageName;
 class ExternalPublicationHostIT {
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =
@@ -340,6 +340,27 @@ class ExternalPublicationHostIT {
         assertThat(retired.getBinding().getLifecycle())
                 .isEqualTo(ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_RETIRED);
         assertThat(retired.getBinding().getBindingRevision()).isEqualTo(3L);
+    }
+
+    @Test
+    void bindingCursorRoundTripsForMultibyteAccount() {
+        String account = "界".repeat(128);
+        var drives = as(OPERATOR, DriveServiceGrpc.newBlockingStub(channel));
+        drives.createDrive(CreateDriveRequest.newBuilder()
+                .setName(DRIVE).setAccountId(account).setDriveType(DriveType.DRIVE_TYPE_CUSTOM).build());
+        var bindings = as(OPERATOR, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        bindings.saveExternalBinding(saveRequest(account, "alpha", "op-long-a", "ns"));
+        bindings.saveExternalBinding(saveRequest(account, "bravo", "op-long-b", "ns"));
+
+        var request = ListExternalBindingsRequest.newBuilder().setAccountId(account).setPageSize(1);
+        var first = bindings.listExternalBindings(request.build());
+        assertThat(first.getBindingsList()).extracting(ExternalSystemBinding::getBindingId)
+                .containsExactly("alpha");
+        assertThat(first.getNextPageToken()).isNotEmpty();
+        var second = bindings.listExternalBindings(request.setPageToken(first.getNextPageToken()).build());
+        assertThat(second.getBindingsList()).extracting(ExternalSystemBinding::getBindingId)
+                .containsExactly("bravo");
+        assertThat(second.getNextPageToken()).isEmpty();
     }
 
     @Test
