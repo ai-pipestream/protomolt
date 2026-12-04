@@ -11,7 +11,8 @@ agent delegation, screening and signed work records.
 | `:protomolt-mapper-metadata` | `transform/mapper/metadata` | Named metadata extraction from message contents with CEL selectors |
 | `:protomolt-shapes` | `transform/shapes` | Joins, unions and derived shapes; runtime message-type synthesis |
 | `:protomolt-projection` | `transform/projection` | Self-describing message-to-message projections via descriptor options |
-| `:protomolt-pipeline` | `transform/pipeline` | The compiled streaming-aware pipeline contract, checker and in-process executor |
+| `:protomolt-pipeline` | `transform/pipeline` | The pipeline checker and in-process executor over the compiled streaming-aware contract |
+| `:protomolt-pipeline-proto` | `transform/pipeline/proto` | The pipeline wire contract: `Pipeline` and the durable run state messages, without the checker or executor |
 | `:protomolt-workflow` | `transform/workflow` | Checked serial gRPC compositions with gates, run recording and replay |
 | `:protomolt-workflow-authoring` | `transform/workflow/authoring` | Validated authoring review and recoverable launch of accepted workflows |
 | `:protomolt-delegation` | `transform/delegation` | Delegation coordinator, worker runtime and catalog actions |

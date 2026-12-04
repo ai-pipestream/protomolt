@@ -2,6 +2,7 @@ package ai.protomolt.proto.jobs.service;
 
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
@@ -141,9 +142,15 @@ public final class TestWorkflows {
         return new WorkflowRunner(step -> InProcessChannelBuilder.forName(inProcessName).build());
     }
 
-    /** The production runner (channels from the step target), for the TCP IT. */
+    /**
+     * The production runner (channels from the step target), for the TCP IT. Its policy
+     * allows loopback explicitly, as {@code localhost} resolves there.
+     */
     public WorkflowRunner tcpRunner() {
-        return new WorkflowRunner();
+        return new WorkflowRunner(OutboundChannelPolicy.builder()
+                .allowCidr("127.0.0.0/8")
+                .allowCidr("::1/128")
+                .build());
     }
 
     /**

@@ -49,6 +49,11 @@ services:
           --workflow-workspace /data/serve/workflows
     environment:
       PROTOMOLT_CORRECTION_TARGET: correction:9090
+      # Outbound gRPC refuses private addresses unless a CIDR allows them, and the
+      # correction service answers on this Compose network, which Docker numbers from
+      # its default pools. Narrow this to the network's subnet, or widen it when the
+      # daemon uses custom default-address-pools.
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS:-172.16.0.0/12,192.168.0.0/16}
       PROTOMOLT_GATHER_CACHE: /data/serve/gather-cache
       PROTOMOLT_GRPC_MAX_DEADLINE_MS: "360000"
     ports:
@@ -87,6 +92,8 @@ services:
         condition: service_completed_successfully
       serve:
         condition: service_healthy
+    environment:
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS-172.16.0.0/12,192.168.0.0/16}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

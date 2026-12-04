@@ -136,6 +136,8 @@ project(':protomolt-projection').projectDir = file('transform/projection')
 
 include 'protomolt-pipeline'
 project(':protomolt-pipeline').projectDir = file('transform/pipeline')
+include 'protomolt-pipeline-proto'
+project(':protomolt-pipeline-proto').projectDir = file('transform/pipeline/proto')
 
 include 'protomolt-delegation'
 project(':protomolt-delegation').projectDir = file('transform/delegation')

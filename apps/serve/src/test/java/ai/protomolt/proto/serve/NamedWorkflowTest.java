@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,7 +39,8 @@ class NamedWorkflowTest {
     @BeforeAll
     static void start() throws Exception {
         serve = ProtoMoltServe.start(new ProtoMoltServe.Options(
-                "127.0.0.1", 0, 0, Files.createDirectories(registryDir.resolve("git")), 0));
+                "127.0.0.1", 0, 0, Files.createDirectories(registryDir.resolve("git")), 0,
+                null, false, null, null, List.of(), null, LoopbackOutbound.policy()));
         http = HttpClient.newHttpClient();
         base = "http://127.0.0.1:" + serve.httpPort();
         registryBase = "http://127.0.0.1:" + serve.registryPort();
