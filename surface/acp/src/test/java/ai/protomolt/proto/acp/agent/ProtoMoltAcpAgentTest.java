@@ -9,6 +9,8 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.JsonStreamEmitter;
 import ai.protomolt.proto.actions.StreamEmitter;
 import ai.protomolt.proto.actions.StreamingAction;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.service.ProtoMoltCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -20,6 +22,7 @@ import java.time.Duration;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Drives the catalog agent through the ACP protocol over in-memory pipes: initialize, open a
@@ -44,6 +47,33 @@ class ProtoMoltAcpAgentTest {
             client.close();
             agent.close();
         }
+    }
+
+    @Test
+    void theLocalAgentAllowsOnlyTheRangesItsCidrSettingNames() {
+        String[] none = new String[0];
+        OutboundChannelPolicy unset = ProtoMoltAcpAgent.localPolicy(none, null);
+        assertThat(unset.allowedCidrs()).isEmpty();
+        assertThatThrownBy(() -> unset.validateTarget("127.0.0.1:9777", false))
+                .isInstanceOf(OutboundChannelPolicyException.class)
+                .hasMessage("gRPC target 127.0.0.1:9777 is in the refused loopback address"
+                        + " class; no allowed outbound CIDR covers it; allow a range with"
+                        + " --grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS");
+
+        assertThat(ProtoMoltAcpAgent.localPolicy(none, "127.0.0.0/8,::1/128").allowedCidrs())
+                .containsExactly("127.0.0.0/8", "::1/128");
+        // The flag replaces the variable instead of adding to it.
+        assertThat(ProtoMoltAcpAgent.localPolicy(
+                new String[]{"--grpc-allowed-cidrs", "10.0.0.0/8"}, "127.0.0.0/8").allowedCidrs())
+                .containsExactly("10.0.0.0/8");
+
+        assertThatThrownBy(() -> ProtoMoltAcpAgent.localPolicy(none, "127.0.0.1/8"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("--grpc-allowed-cidrs or PROTOMOLT_GRPC_ALLOWED_CIDRS: ");
+        assertThatThrownBy(() -> ProtoMoltAcpAgent.localPolicy(
+                new String[]{"--grpc-allowed-cidrs"}, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("usage: ");
     }
 
     private Harness harness(ActionCatalog catalog) {

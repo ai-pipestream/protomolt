@@ -66,7 +66,7 @@ class PlatformSnapshotIT {
     static final String SNAPSHOT_BUCKET = "search-snapshots";
 
     @Container
-    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer REPO_DB = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =

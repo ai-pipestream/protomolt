@@ -121,7 +121,7 @@ services:
       - s3-secret:/run/s3:ro
 
   repo-postgres:
-    image: ${PROTOMOLT_POSTGRES_IMAGE:-postgres:18.7-alpine}
+    image: ${PROTOMOLT_POSTGRES_IMAGE:-postgres:19.0-alpine}
     environment:
       POSTGRES_USER: starter
       POSTGRES_DB: documents
@@ -262,6 +262,8 @@ services:
         condition: service_completed_successfully
       serve:
         condition: service_healthy
+    environment:
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS-172.16.0.0/12,192.168.0.0/16}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |

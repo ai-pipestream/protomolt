@@ -6,6 +6,14 @@ hosts and is not duplicated here.
 
 ## Deploying a release
 
+Before tagging a release that moves the stack from PostgreSQL 18 to 19,
+schedule the database migration in Portainer. Back up every database and the
+cluster roles, stop writers, and restore into a fresh PostgreSQL 19 volume or
+use PostgreSQL's supported `pg_upgrade` procedure. Verify both the repository
+and jobs databases before resuming writes. Retain the PostgreSQL 18 volume
+and backup through verification. The 19 image refuses to start on an
+unmigrated 18 volume. A release tag redeploys the stack.
+
 A release tag deploys this stack. `.forgejo/workflows/deploy-nas.yml` runs on
 `v*`, pins `PROTOMOLT_SERVE_IMAGE` and `PROTOMOLT_REPO_SERVICE_IMAGE` to the
 released semver, and redeploys stack 20 from the `compose.yml` the tag names.

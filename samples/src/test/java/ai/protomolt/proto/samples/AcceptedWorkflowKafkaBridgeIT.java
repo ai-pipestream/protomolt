@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class AcceptedWorkflowKafkaBridgeIT {
     @Container
     static final RedpandaContainer BROKER = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v22.2.1"));
+            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
 
     @Test
     void plaintextOptOutParsesRecognizedFormsOnly() {

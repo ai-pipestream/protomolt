@@ -15,14 +15,14 @@ name: protomolt-document-platform-roles
 
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: protomolt
       POSTGRES_PASSWORD: protomolt
       POSTGRES_DB: documents
     volumes:
       - ./init-jobs-db.sql:/docker-entrypoint-initdb.d/init-jobs-db.sql:ro
-      # PGDATA is /var/lib/postgresql/18/docker on the 18 images, so the
+      # PGDATA is /var/lib/postgresql/19/docker on the 19 images, so the
       # volume goes on the parent; see deploy/portainer/compose.yml.
       - roles-postgres:/var/lib/postgresql
     healthcheck:
@@ -88,6 +88,7 @@ services:
         condition: service_started
     environment:
       PROTOMOLT_ROLES: parse-text,registry,parse,jobs,intake,playground,search,metric,search-console
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_GRPC_ALLOWED_CIDRS-172.16.0.0/12,192.168.0.0/16}
       PROTOMOLT_REPO_TARGET: repo-node:9090
       DOCUMENT_PLATFORM_JOBS_JDBC_URL: jdbc:postgresql://postgres:5432/jobs
       DOCUMENT_PLATFORM_JOBS_USERNAME: protomolt

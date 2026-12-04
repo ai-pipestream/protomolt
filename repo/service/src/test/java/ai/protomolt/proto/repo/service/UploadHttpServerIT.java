@@ -90,7 +90,7 @@ class UploadHttpServerIT {
     private static final String OPERATOR_TOKEN = "synthetic-http-operator-key";
 
     @Container
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
 
     @Container
     static final LocalStackContainer LOCALSTACK =

@@ -1,5 +1,6 @@
 package ai.protomolt.proto.composer;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import io.grpc.ManagedChannel;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -52,7 +53,9 @@ public final class Composer {
         this.modules = Map.copyOf(builder.modules);
         this.environment = Map.copyOf(builder.environment);
         this.remoteOpener = builder.remoteOpener;
-        this.policy = builder.policy;
+        this.policy = builder.policy != null ? builder.policy : OutboundAllowedCidrs.policy(
+                environment.get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
     }
 
     /** Starts a builder over the modules found by {@link ServiceLoader}. */
@@ -233,7 +236,7 @@ public final class Composer {
         private final Map<String, ServiceModule> modules = new LinkedHashMap<>();
         private Map<String, String> environment = System.getenv();
         private Function<String, ManagedChannel> remoteOpener;
-        private OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
+        private OutboundChannelPolicy policy;
 
         private Builder() {
         }

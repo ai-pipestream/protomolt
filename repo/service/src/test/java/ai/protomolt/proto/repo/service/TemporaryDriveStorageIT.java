@@ -35,7 +35,7 @@ import static org.assertj.core.api.Assertions.*;
  */
 @Testcontainers
 class TemporaryDriveStorageIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final LocalStackContainer S3 = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
     @Container static final GenericContainer<?> VALKEY = new GenericContainer<>(RedisTestServers.image())

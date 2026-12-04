@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 @Testcontainers
 @org.junit.jupiter.api.parallel.Execution(org.junit.jupiter.api.parallel.ExecutionMode.SAME_THREAD)
 class ReaderHostCompositionIT {
-    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+    @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final org.testcontainers.containers.GenericContainer<?> REDIS =
             RedisTestServers.container();
 
