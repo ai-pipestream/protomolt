@@ -40,13 +40,18 @@ apicurio = "3.3.6"
 # build injects both into every Test task as system properties, so the
 # Testcontainers suites track this file instead of hardcoding tags.
 opensearch-image = "3.10.1"
+# Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
+# 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
+# with the external group consumer kind.
+iggy-server-image = "apache/iggy@sha256:d2bdf612e4a59d164d20c221190aaae933b53ae6d61a1708100f9fe6c9ae1f23"
+iggy-kafka-gateway-image = "apache/iggy-kafka-gateway@sha256:0bf59e0084424bb4aa169b35aed330f5f745ddd78726d7607e77fe33e0684d94"
 spring = "7.1.0"
 # Boot line matching Spring Framework 7
 spring-boot = "4.2.0"
 vertx = "5.2.3"
 netty = "4.2.21.Final"
 # Micronaut 5.x needs a JVM 25 runtime, which the JDK 25 baseline now supplies.
-micronaut = "5.2.26"
+micronaut = "5.2.27"
 protobuf-gradle = "0.10.1"
 wire = "7.2.2"
 jgit = "7.8.1.202611041320-r"
@@ -55,7 +60,7 @@ hadoop = "3.5.0"
 iceberg = "1.12.0"
 duckdb = "2.0.1.0"
 sqlite-jdbc = "3.54.1.0"
-awssdk = "2.59.14"
+awssdk = "2.59.16"
 maven-resolver = "1.9.27"
 # Pairs with the maven-resolver 1.9.x line above; 3.10.x pulls in maven-resolver 2.x,
 # which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.

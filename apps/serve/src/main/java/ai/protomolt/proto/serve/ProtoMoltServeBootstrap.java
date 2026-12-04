@@ -240,7 +240,8 @@ final class ProtoMoltServeBootstrap {
                     options.host(), serve.registryPort());
         }
         if (options.jobs() != null) {
-            log.info("  Jobs  {} (verbs: submit-workflow, get-job, list-jobs, complete-step{})",
+            log.info("  Jobs  {} (verbs: submit-workflow, submit-pipeline, get-job, list-jobs,"
+                            + " complete-step{})",
                     options.jobs().jdbcUrl(),
                     options.jobs().kafkaBootstrap() != null
                             ? "; Kafka " + options.jobs().kafkaBootstrap()
@@ -249,6 +250,10 @@ final class ProtoMoltServeBootstrap {
         if (options.apiToken() == null || options.taskConsole() != null) {
             log.info("  UI    http://{}:{}/console", options.host(), serve.httpPort());
         }
+        List<String> cidrs = options.outboundPolicy().allowedCidrs();
+        log.info("  Out   outbound gRPC admits loopback, private and other special-use"
+                        + " addresses only in {} (--grpc-allowed-cidrs)",
+                cidrs.isEmpty() ? "no range" : String.join(", ", cidrs));
         logAuthAndDemoBanner(log, options, serve);
     }
 
