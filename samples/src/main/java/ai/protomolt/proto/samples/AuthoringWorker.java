@@ -7,6 +7,7 @@ import ai.protomolt.proto.delegation.v1.SubmitCandidateRequest;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.invoke.ReflectionClient;
+import ai.protomolt.proto.samples.AuthoringWorkerProtocol.Methods;
 import ai.protomolt.proto.samples.authoring.v1.WriteRecordRequest;
 import ai.protomolt.proto.samples.authoring.v1.AuthoringWorkerPending;
 import ai.protomolt.proto.samples.authoring.v1.AuthoringWorkerState;
@@ -51,6 +52,12 @@ public final class AuthoringWorker {
 
     private AuthoringWorker() {}
 
+    /**
+     * Runs either persistent assignment discovery ({@code --discover}) or a single offered attempt.
+     *
+     * @param args five CLI arguments selecting coordinator, fixture, worker identity, and mode target
+     * @throws Exception if registration, fixture probing, candidate preparation, or submission fails
+     */
     public static void main(String[] args) throws Exception {
         if (args.length != 5) {
             throw new IllegalArgumentException("usage: AuthoringWorker <coordinator-host:port> "

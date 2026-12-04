@@ -28,6 +28,10 @@ final class AuthoringWorkerProtocol {
 
     private AuthoringWorkerProtocol() {}
 
+    /** Unary fixture RPC descriptors verified against the pinned author context. */
+    record Methods(Descriptors.MethodDescriptor normalize, Descriptors.MethodDescriptor write) {}
+
+    /** Verifies that reflected fixture descriptors match the pinned context and returns the unary RPCs. */
     static Methods methods(GetWorkflowAuthorContextResponse context, FileDescriptorSet reflected,
             String fixture)
             throws Exception {
@@ -61,6 +65,7 @@ final class AuthoringWorkerProtocol {
         return new Methods(normalize, write);
     }
 
+    /** Validates a coordinator-prepared candidate against task, offer, preparation, and source digests. */
     static void verifyPrepared(PrepareWorkflowCandidateResponse response,
             GetWorkflowAuthorContextResponse context, String preparationId, byte[] source) {
         validate(response);
@@ -121,6 +126,7 @@ final class AuthoringWorkerProtocol {
         return resolved;
     }
 
+    /** Rejects unknown fields and enforces schema validation rules on a protobuf response. */
     static void validate(Message message) {
         rejectUnknown(message);
         var result = ProtoValidator.forMessageType(message.getDescriptorForType()).validate(message);
@@ -146,6 +152,7 @@ final class AuthoringWorkerProtocol {
         }
     }
 
+    /** Computes the lowercase hexadecimal SHA-256 digest of {@code bytes}. */
     static String sha(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -154,6 +161,7 @@ final class AuthoringWorkerProtocol {
         }
     }
 
+    /** Computes the lowercase hexadecimal SHA-256 digest of deterministic protobuf bytes. */
     static String deterministicSha(Message message) {
         byte[] bytes = new byte[message.getSerializedSize()];
         CodedOutputStream output = CodedOutputStream.newInstance(bytes);
@@ -167,9 +175,8 @@ final class AuthoringWorkerProtocol {
         return sha(bytes);
     }
 
+    /** Throws {@link IllegalStateException} with {@code message} when {@code condition} is false. */
     static void require(boolean condition, String message) {
         if (!condition) throw new IllegalStateException(message);
     }
 }
-
-record Methods(Descriptors.MethodDescriptor normalize, Descriptors.MethodDescriptor write) {}
