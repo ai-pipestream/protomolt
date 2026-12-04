@@ -19,7 +19,9 @@ services:
     image: protomolt-serve:local
     # --demo seeds a throwaway git registry plus a sample schema and workflow, so every
     # surface has something to answer. Swap for --registry-git to keep schemas (below).
-    command: ["--demo"]
+    # The demo workflow calls this container's own gRPC port, so loopback is allowed
+    # explicitly; outbound gRPC refuses loopback and private addresses otherwise.
+    command: ["--demo", "--grpc-allowed-cidrs", "127.0.0.0/8,::1/128"]
     ports:
       # Host ports are overridable so the stack coexists with whatever else holds 8080;
       # container ports are fixed. e.g. PROTOMOLT_HTTP_PORT=38080 docker compose up
@@ -29,7 +31,8 @@ services:
     # The Dockerfile's HEALTHCHECK probes /health, which stays open in every auth mode.
     restart: unless-stopped
     # A persistent registry instead of the ephemeral demo one:
-    #   command: ["--registry-git", "/data/schemas.git"]
+    #   command: ["--registry-git", "/data/schemas.git",
+    #             "--grpc-allowed-cidrs", "127.0.0.0/8,::1/128"]
     #   volumes:
     #     - ./schemas.git:/data/schemas.git
     # A shared secret on every operational surface (health, OpenAPI, Swagger stay open):

@@ -12,6 +12,10 @@ dependencies {
     // compiled Workflow, and the definition is compiled from source, so this .proto and
     // the ones it imports must be readable from the classpath as text.
     api project(':protomolt-grpc-workflow')
+    // The submit-pipeline request carries a compiled Pipeline. The messages-only
+    // pipeline contract supplies pipeline.proto as text without the checker or
+    // the executor.
+    api project(':protomolt-pipeline-proto')
     api project(':protomolt-protobuf-prompt')
     // The trust snapshot the work-record verbs verify against.
     api project(':protomolt-receipt')

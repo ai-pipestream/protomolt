@@ -7,12 +7,16 @@ server and the platform containers read are listed in the
 [environment-variable reference](../operations/environment-variables.md).
 
 ```shell
-docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo
+docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 `--demo` seeds a throwaway git registry and a sample schema under `/tmp`
 (`HOME` and `java.io.tmpdir` in this image). Do not add `--read-only`
-unless you mount a writable volume or tmpfs on `/tmp`. That is the
+unless you mount a writable volume or tmpfs on `/tmp`.
+`--grpc-allowed-cidrs 127.0.0.0/8,::1/128` lets the demo workflow call the
+container's own gRPC port; outbound gRPC refuses loopback, private and other
+special-use addresses unless a CIDR allows them
+([outbound policy](../operations/grpc-channel-policy.md)). That is the
 opposite of diskless collectors such as grPOIc, which never write.
 
 From a clone, smoke the same Dockerfile before trusting Hub:
@@ -49,7 +53,9 @@ stdio agent with no port, so it is in a Compose profile and is driven on demand 
 [The ACP agent](#the-acp-agent-stdio) below).
 
 The server starts with `--demo`, which seeds a throwaway git registry, a sample schema, and a
-sample workflow, so every surface has something to answer:
+sample workflow, so every surface has something to answer. The Compose file also passes
+`--grpc-allowed-cidrs 127.0.0.0/8,::1/128`, because the sample workflow calls the container's
+own gRPC port over loopback:
 
 | Surface | URL | What it is |
 |---|---|---|
@@ -221,7 +227,7 @@ version tag when the workflow is dispatched with one. Secrets required:
 `pipestreamai/protomolt-serve` and pull `dhi.io/eclipse-temurin`).
 
 ```shell
-docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo
+docker run -p 8080:8080 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 `FROM` lines in `apps/serve/Dockerfile.dhi` pin the Debian 13 multi-arch
@@ -242,7 +248,7 @@ GHCR remains the NAS path, published by the existing Docker Publish
 workflow (release semver + `latest`, or `edge` on dispatch):
 
 ```shell
-docker run -p 8080:8080 -p 9090:9090 ghcr.io/ai-pipestream/protomolt-serve --demo
+docker run -p 8080:8080 -p 9090:9090 ghcr.io/ai-pipestream/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
 The document platform publishes as `protomolt-document-platform` (JRE 25 — the

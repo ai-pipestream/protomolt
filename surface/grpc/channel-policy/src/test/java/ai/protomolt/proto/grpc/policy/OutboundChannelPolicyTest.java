@@ -13,9 +13,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OutboundChannelPolicyTest {
 
+    /**
+     * Admits every address class, so target parsing can be exercised on loopback and
+     * unspecified literals; the address rule itself is covered by OutboundAddressPolicyTest.
+     */
+    private static final OutboundChannelPolicy EVERY_ADDRESS = OutboundChannelPolicy.builder()
+            .allowCidr("0.0.0.0/0").allowCidr("::/0").build();
+
     @Test
     void parsesPlainDnsAndExplicitIpTargetsWithoutResolvingThem() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
+        OutboundChannelPolicy policy = EVERY_ADDRESS;
 
         assertThat(policy.validateTarget("localhost:9090", false))
                 .extracting(OutboundChannelPolicy.ValidatedTarget::scheme,
@@ -34,14 +41,14 @@ class OutboundChannelPolicyTest {
     @Test
     void classifiesPlainIpLiteralsForSchemeAllowlists() {
         OutboundChannelPolicy ipv4Only = OutboundChannelPolicy.builder()
-                .allowedSchemes(Set.of("ipv4")).build();
+                .allowedSchemes(Set.of("ipv4")).allowCidr("127.0.0.0/8").build();
         assertThat(ipv4Only.validateTarget("127.0.0.1:50051", false).scheme())
                 .isEqualTo("ipv4");
         assertThatThrownBy(() -> ipv4Only.validateTarget("localhost:50051", false))
                 .isInstanceOf(OutboundChannelPolicyException.class);
 
         OutboundChannelPolicy ipv6Only = OutboundChannelPolicy.builder()
-                .allowedSchemes(Set.of("ipv6")).build();
+                .allowedSchemes(Set.of("ipv6")).allowCidr("::1/128").build();
         assertThat(ipv6Only.validateTarget("[::1]:50051", false).scheme())
                 .isEqualTo("ipv6");
         assertThatThrownBy(() -> ipv6Only.validateTarget("127.0.0.1:50051", false))
@@ -101,7 +108,8 @@ class OutboundChannelPolicyTest {
             seen.set(target);
             return InProcessChannelBuilder.forName("policy-test").build();
         });
-        assertThat(seen).hasValue("dns:///localhost:9090");
+        // The opener gets the validated host and port under the policy resolver's scheme.
+        assertThat(seen.get()).startsWith("protomolt-outbound://").endsWith("/localhost:9090");
         assertThatThrownBy(() -> policy.open("localhost:9090", false,
                 target -> InProcessChannelBuilder.forName("policy-test-2").build()))
                 .isInstanceOf(OutboundChannelPolicyException.class)
@@ -144,7 +152,7 @@ class OutboundChannelPolicyTest {
 
     @Test
     void validatesDnsLabelIpv4AndIpv6EdgeCases() {
-        OutboundChannelPolicy policy = OutboundChannelPolicy.defaults();
+        OutboundChannelPolicy policy = EVERY_ADDRESS;
 
         // Valid DNS label boundaries: 1-char, 63-char, and interior hyphens.
         assertThat(policy.validateTarget("a:443", true).host()).isEqualTo("a");

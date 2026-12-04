@@ -2,8 +2,61 @@
 
 `protomolt-grpc-channel-policy` provides the host-owned guardrail shared by outbound gRPC
 actions. `ChannelFactory.standard(policy)` validates a target before schema or network work,
-enforces plaintext/TLS and deadline limits, caps message sizes, and leases a bounded channel
-slot until shutdown. Validation is syntactic and does not perform DNS resolution.
+enforces plaintext/TLS and deadline limits, caps message sizes, checks every address it
+connects to, and leases a bounded channel slot until shutdown. Target validation is syntactic
+and does not perform DNS resolution; the address rule below runs again on every resolution.
+
+## Address rule
+
+The policy refuses loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, which holds
+the `169.254.169.254` cloud metadata address, and `fe80::/10`), private (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16` and the deprecated site-local `fec0::/10`), shared
+carrier-grade NAT (`100.64.0.0/10`, which some clouds use for metadata and which Tailscale
+numbers tailnets from), unique-local (`fc00::/7`), multicast, reserved (`240.0.0.0/4`, which
+holds the broadcast address) and unspecified (`0.0.0.0/8`, `::`) addresses unless an allowed
+CIDR covers them. Every other address is admitted.
+
+IPv4-mapped (`::ffff:127.0.0.1`) and IPv4-compatible IPv6 addresses are judged as the IPv4
+address they carry, so only an IPv4 CIDR admits them. A NAT64 (`64:ff9b::/96`) or 6to4
+(`2002::/16`) address is judged by the IPv4 address it translates to: `64:ff9b::7f00:1` is
+refused as loopback, while a DNS64 answer for a public host passes. Only an IPv6 CIDR that
+covers such an address as written admits it, so an IPv4 allowance never opens a translated
+path. The local-use NAT64 prefix `64:ff9b:1::/48` is refused as private.
+
+- An IP literal target (`10.0.0.5:443`, `ipv4:127.0.0.1:9090`, `[::1]:443`) is checked by
+  `validateTarget`, before any channel opens.
+- A host name is checked when it resolves. `open` hands the opener a `protomolt-outbound://`
+  target whose name resolver wraps DNS and filters the answer on every result, including the
+  re-resolution gRPC runs after a lost connection or an idle period, so a name whose answer
+  changes from a public address to `127.0.0.1` is refused on the next connect. Refused
+  addresses are dropped and the call uses the rest; when none survive, the call fails
+  `UNAVAILABLE` with an error naming the target and the refused address classes, never the
+  addresses or credentials, and nothing falls back to another resolver.
+- An address the policy does not see resolved cannot be checked and is refused whatever
+  CIDRs are allowed. This covers every host name when the JVM routes gRPC through an HTTP
+  CONNECT proxy (`-Dhttps.proxyHost`), because the proxy resolves the name: give the target
+  a direct route with `-Dhttp.nonProxyHosts`, or the call fails `UNAVAILABLE` with the
+  refused class `proxied`.
+- gRPC's DNS resolver caches a successful answer for the JVM's `networkaddress.cache.ttl`
+  (30 seconds by default). A channel whose every address was refused stays `UNAVAILABLE` at
+  least that long, and a long-lived channel may not look again until it next leaves idle;
+  the per-call channels the actions open each start a new resolver.
+
+Openers must build their channel with `ManagedChannelBuilder.forTarget` or an equivalent that
+uses the default name resolver registry, and must not parse the target string.
+
+```java
+OutboundChannelPolicy local = OutboundChannelPolicy.builder()
+        .allowCidr("127.0.0.0/8")
+        .allowCidr("::1/128")
+        .allowanceSetting("--grpc-allowed-cidrs")   // named in refusals
+        .build();
+```
+
+A CIDR's host bits below the prefix must be zero (`10.0.0.1/8` is refused), and an IPv4-mapped
+IPv6 range is refused in favour of the IPv4 range it carries.
+
+## Configuration
 
 Every call on a policy channel carries the policy's message limits, 4 MiB in each direction by
 default (`maxInboundMessageBytes`, `maxOutboundMessageBytes`). A caller can lower them through
@@ -29,18 +82,34 @@ ChannelFactory channels = ChannelFactory.standard(policy);
 
 Pass that factory to `ServiceWorkspaceActions.register`, `GrpcInvokeAction`, and
 `ReflectAction`, or pass the policy to `WorkflowRunner` and the policy-aware
-`ProtoMoltCatalog.full` overload. Existing `standard()` callers receive the permissive host
-defaults: DNS/IP targets, either transport, a 60-second maximum deadline, 4 MiB messages, and
-64 active channels.
+`ProtoMoltCatalog.full` overload. `OutboundChannelPolicy.defaults()` and the `standard()`
+factories admit DNS/IP targets with any host and port, either transport, a 60-second maximum
+deadline, 4 MiB messages and 64 active channels, and apply the address rule with no CIDR
+allowance.
 
 `protomolt-serve` builds one policy per process and shares it with catalog actions and the workflow
 job worker. The policy can be configured with command-line options or matching environment
 variables (`PROTOMOLT_GRPC_ALLOWED_SCHEMES`, `PROTOMOLT_GRPC_ALLOWED_HOSTS`,
-`PROTOMOLT_GRPC_ALLOWED_PORTS`, `PROTOMOLT_GRPC_ALLOW_PLAINTEXT`,
+`PROTOMOLT_GRPC_ALLOWED_PORTS`, `PROTOMOLT_GRPC_ALLOWED_CIDRS`, `PROTOMOLT_GRPC_ALLOW_PLAINTEXT`,
 `PROTOMOLT_GRPC_ALLOW_TLS`, `PROTOMOLT_GRPC_MAX_DEADLINE_MS`,
 `PROTOMOLT_GRPC_MAX_ACTIVE_CHANNELS`, `PROTOMOLT_GRPC_MAX_INBOUND_MESSAGE_BYTES`, and
 `PROTOMOLT_GRPC_MAX_OUTBOUND_MESSAGE_BYTES`). Allowlist values are comma-separated; booleans must be
 `true` or `false`. Invalid values fail startup before any server is opened.
+
+`--grpc-allowed-cidrs` has no built-in value: unset or empty, serve admits no special-use
+range, and every address refusal names the flag and the variable. The startup banner prints
+the allowed ranges. A local server that calls services on the same machine passes
+`--grpc-allowed-cidrs 127.0.0.0/8,::1/128`, as `scripts/protomolt-serve.sh`, the root
+`docker-compose.yml` and the documented `--demo` commands do; the starter Compose files allow
+Docker's default address pools for their own services.
+
+`protomolt-mcp`, the local ACP agent, `protomolt-cli` and the document platform's jobs worker
+read the same `PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and the first two
+also take `--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
+
+The composer's remote role targets, `DOCUMENT_PLATFORM_REFLECTED_SCHEMA_TARGETS`, the ACP
+`--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` also use this variable. Set it in the dialing process to admit
+the private subnet or loopback address of the configured peer.
 
 Credential, trust, and client-certificate references are opaque to the policy. The service
 workspace resolves them through host resolvers

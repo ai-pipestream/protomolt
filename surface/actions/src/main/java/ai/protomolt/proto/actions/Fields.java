@@ -2,6 +2,7 @@ package ai.protomolt.proto.actions;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
@@ -51,6 +52,11 @@ public final class Fields {
     /** A bool field, false when unset. */
     public static boolean flag(Message message, String field) {
         return (Boolean) message.getField(field(message, field));
+    }
+
+    /** A bytes field, empty when unset. */
+    public static ByteString bytes(Message message, String field) {
+        return (ByteString) message.getField(field(message, field));
     }
 
     /** An enum field as its declared value name. */

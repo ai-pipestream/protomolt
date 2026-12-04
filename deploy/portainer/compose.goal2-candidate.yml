@@ -40,6 +40,12 @@ services:
       PROTOMOLT_JOBS_JDBC: jdbc:postgresql://repo-postgres:5432/jobs
       PROTOMOLT_JOBS_USER: candidate
       PROTOMOLT_JOBS_PASSWORD: ${PROTOMOLT_CANDIDATE_DB_PASSWORD:?set a NEW candidate database password}
+      # Outbound gRPC refuses loopback and private addresses unless a CIDR allows
+      # them. The --demo workflow calls this container's own gRPC port, and the
+      # candidate registers correction:9090, which answers on this stack's network.
+      # Docker numbers that network from its default pools; narrow the second and
+      # third ranges to its subnet once the stack exists.
+      PROTOMOLT_GRPC_ALLOWED_CIDRS: ${PROTOMOLT_CANDIDATE_GRPC_ALLOWED_CIDRS:-127.0.0.0/8,::1/128,172.16.0.0/12,192.168.0.0/16}
       JAVA_TOOL_OPTIONS: -Dprotomolt.typeUniformSchemas=true
     depends_on:
       serve-init:

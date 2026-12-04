@@ -2,6 +2,8 @@
 # Live self-hosting proof: through the ACP agent, reflect ProtoMolt's OWN running gRPC service
 # and invoke a method on it, over gRPC. The agent runs as a container joined to the server's
 # Compose network, so it reaches the server as `serve:9090` — container to container.
+# That address is private, which the agent's outbound policy refuses unless a CIDR allows
+# it, so the agent is started with the network's own subnet in PROTOMOLT_GRPC_ALLOWED_CIDRS.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -32,11 +34,13 @@ done
 [ "${status:-}" = "healthy" ] || fail "serve did not become healthy (last: ${status:-none})"
 
 NET="$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$(docker compose ps -q serve)")"
-say "serve is on Compose network ${NET}; the agent will reach it as serve:9090"
+SUBNETS="$(docker network inspect -f '{{range $i,$c := .IPAM.Config}}{{if $i}},{{end}}{{$c.Subnet}}{{end}}' "${NET}")"
+[ -n "${SUBNETS}" ] || fail "Compose network ${NET} reports no subnet"
+say "serve is on Compose network ${NET} (${SUBNETS}); the agent will reach it as serve:9090"
 
 say "ACP agent → reflect → grpc-invoke, against our own gRPC"
 ./gradlew :protomolt-acp-agent:acpGrpcLive --console=plain -q \
-  -Pagent="docker run -i --rm --network ${NET} protomolt-acp-agent:local" \
+  -Pagent="docker run -i --rm --network ${NET} -e PROTOMOLT_GRPC_ALLOWED_CIDRS=${SUBNETS} protomolt-acp-agent:local" \
   -Ptarget="serve:9090" \
   -Pmethod="ai.protomolt.proto.grpc.service.v1.ProtoMoltService/ListTypes" \
   || fail "the agent could not reflect or invoke our gRPC service"
