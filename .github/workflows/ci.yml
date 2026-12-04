@@ -336,9 +336,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+      - uses: ./.github/actions/public-maven-cache
 
       - name: Prepare the shared Iceberg warehouse volumes
         # The catalog container (uid 1000) and the test JVM (the runner user) share
@@ -357,7 +355,8 @@ jobs:
         env:
           PROTOMOLT_INTEGRATION_REGISTRIES: 'true'
         run: >
-          ./gradlew :protomolt-schema-apicurio:test :protomolt-schema-apicurio:integrationTest
+          ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/integration-m2"
+          :protomolt-schema-apicurio:test :protomolt-schema-apicurio:integrationTest
           :protomolt-schema-confluent:test :protomolt-schema-confluent:integrationTest
           :protomolt-search-index-solr:test :protomolt-search-index-solr:integrationTest
           :protomolt-search-index-opensearch:test :protomolt-search-index-opensearch:integrationTest
@@ -375,7 +374,8 @@ jobs:
           PROTOMOLT_REDIS_TEST_IMAGE: redis:7.2.12-alpine
           PROTOMOLT_REDIS_TEST_SERVER: redis-server
         run: >
-          ./gradlew :protomolt-repo-blob-redis:integrationTest --rerun
+          ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/integration-m2"
+          :protomolt-repo-blob-redis:integrationTest --rerun
           :protomolt-repo-service:integrationTest --tests '*RedisServiceCompositionIT*' --rerun
           --max-workers=2 --console=plain
 

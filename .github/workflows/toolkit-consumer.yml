@@ -28,22 +28,23 @@ jobs:
       # Update this pin after publishing incompatible API changes and verifying
       # the corresponding consumer. candidate-consumer always tests this PR.
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
+          path: published-toolkit
           ref: 95387ac1d7fd31d12ecdaa355af88a3d1867a8a3
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+      - uses: ./.github/actions/public-maven-cache
       - name: Run the standalone consumer against public Maven artifacts
-        run: ./gradlew -p examples/protobuf-toolkit run --refresh-dependencies --console=plain
+        working-directory: published-toolkit
+        run: ./gradlew -I "$GITHUB_WORKSPACE/gradle/public-maven.init.gradle" -p examples/protobuf-toolkit run --refresh-dependencies --console=plain
       - name: Save generated OpenAPI
         uses: actions/upload-artifact@v7
         with:
           name: toolkit-openapi
-          path: examples/protobuf-toolkit/build/contact-openapi.json
+          path: published-toolkit/examples/protobuf-toolkit/build/contact-openapi.json
           if-no-files-found: error
 
   candidate-consumer:
@@ -54,21 +55,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+      - uses: ./.github/actions/public-maven-cache
       - name: Stage candidate Maven artifacts
         run: >-
-          ./gradlew -I gradle/toolkit-consumer.init.gradle
+          ./gradlew -I gradle/public-maven.init.gradle -I gradle/toolkit-consumer.init.gradle
           -PtoolkitRepository="${{ runner.temp }}/toolkit-maven"
+          -Dmaven.repo.local="${{ runner.temp }}/toolkit-m2"
           -PpublishVersion=0.1.0-consumer-candidate-SNAPSHOT
           stageToolkitConsumer --console=plain
       - name: Run standalone consumer against candidate artifacts
         run: >-
-          ./gradlew -p examples/protobuf-toolkit
+          ./gradlew -I "$GITHUB_WORKSPACE/gradle/public-maven.init.gradle" -p examples/protobuf-toolkit
           -PtoolkitRepository="${{ runner.temp }}/toolkit-maven"
           -PprotomoltVersion=0.1.0-consumer-candidate-SNAPSHOT
-          run --refresh-dependencies --console=plain
+          run --console=plain
       - name: Save candidate OpenAPI
         uses: actions/upload-artifact@v7
         with:
