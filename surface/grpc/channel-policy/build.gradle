@@ -2,9 +2,12 @@ description = 'Validated, host-configurable outbound gRPC channel policy'
 
 dependencies {
     api libs.grpc.api
+    // CIDR allowances are checked with the shared zero-regex IP literal grammar.
+    implementation project(':protomolt-formats')
 
     testImplementation libs.grpc.inprocess
     testImplementation libs.grpc.stub
-    // A real transport, so message sizes are measured on serialized bytes.
-    testRuntimeOnly libs.grpc.netty.shaded
+    // A real transport, so message sizes are measured on serialized bytes and resolved
+    // addresses are checked on the channel's own connect path.
+    testImplementation libs.grpc.netty.shaded
 }
