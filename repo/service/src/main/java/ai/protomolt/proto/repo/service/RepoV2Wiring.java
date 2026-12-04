@@ -61,25 +61,44 @@ final class RepoV2Wiring {
             DocumentSchemaAdmission.Resolver resolver, DocumentSchemaAdmission.Limits limits) {
     }
 
+    record StorageSpine(
+            RepoServiceConfig config,
+            OwnedResources owned,
+            DriveLedger driveLedger,
+            DriveBackingPool pool,
+            String catalogSchema) {
+    }
+
+    record SchemaWiring(
+            Supplier<Map<String, DocumentSchemaAdmission.Definition>> admittedSchemas,
+            Function<String, DocumentSchemaAdmission.Definition> reflectedSchemas,
+            Supplier<ConceptSchemeMounts> conceptSchemes,
+            boolean admitExternalSchemas) {
+    }
+
+    record WireSpec(
+            StorageSpine storage,
+            SchemaWiring schemas,
+            Function<AuthenticatedCaller, RepositoryCaller> bindCaller,
+            ReadByteBudget readBudget) {
+    }
+
     /**
      * Wires the v2 document service.
      *
-     * @param catalogSchema the schema the catalog migrates into on the ledger database
-     * @param admittedSchemas the module-contributed schema definitions, read per admission
-     * @param reflectedSchemas the definition of a type URL nothing compiled in defines, as a
-     *        configured reflection source serves it at this admission; {@code null} when no
-     *        source knows the type or none is configured
-     * @param bindCaller the composition's v2 caller binding
-     * @param readBudget the host read byte budget verified reads reserve on
-     * @param conceptSchemes the host's mounted concept schemes, read per save and per
-     *        concept-filtered page; {@link ConceptSchemeMounts#empty()} when none are configured
+     * @param spec the v2 stack wiring specification
      */
-    static Wired wire(RepoServiceConfig config, OwnedResources owned, DriveLedger driveLedger,
-            DriveBackingPool pool, String catalogSchema,
-            Supplier<Map<String, DocumentSchemaAdmission.Definition>> admittedSchemas,
-            Function<String, DocumentSchemaAdmission.Definition> reflectedSchemas,
-            Function<AuthenticatedCaller, RepositoryCaller> bindCaller, ReadByteBudget readBudget,
-            Supplier<ConceptSchemeMounts> conceptSchemes) {
+    static Wired wire(WireSpec spec) {
+        RepoServiceConfig config = spec.storage().config();
+        OwnedResources owned = spec.storage().owned();
+        DriveLedger driveLedger = spec.storage().driveLedger();
+        DriveBackingPool pool = spec.storage().pool();
+        String catalogSchema = spec.storage().catalogSchema();
+        var admittedSchemas = spec.schemas().admittedSchemas();
+        var reflectedSchemas = spec.schemas().reflectedSchemas();
+        var bindCaller = spec.bindCaller();
+        ReadByteBudget readBudget = spec.readBudget();
+        var conceptSchemes = spec.schemas().conceptSchemes();
         // The parts-based v2 document service. The catalog shares the ledger's
         // database in its own schema; the ledger's Flyway history occupies the
         // default one.
@@ -101,6 +120,10 @@ final class RepoV2Wiring {
                     // over server reflection. Compiled-in definitions always win.
                     return reflectedSchemas.apply(selection.typeUrl());
                 };
+        DocumentSchemaAdmission.Resolver effectiveSchemas = spec.schemas().admitExternalSchemas()
+                ? ai.protomolt.proto.repo.accession.external.ExternalPublicationSchemas
+                        .compose(builtinSchemas)
+                : builtinSchemas;
         // Bound concept tags are decided against the mounts the host has at
         // the save (requirements §17); with none mounted they refuse
         // fail-closed. Listings, and ResolveLink through them, expand concept
@@ -113,7 +136,7 @@ final class RepoV2Wiring {
         // commits, and a streamed upload reserves per received chunk. An
         // over-budget save is RESOURCE_EXHAUSTED ("Save buffer budget exhausted")
         // before any stack write.
-        var v2Saves = new DocumentSaves(catalog, v2Drives, builtinSchemas,
+        var v2Saves = new DocumentSaves(catalog, v2Drives, effectiveSchemas,
                 limits, ReadByteBudget.forSaves(config.readBudgetBytes()), Clock.systemUTC(),
                 DocumentSchemas.compiled(), false, mountedConcepts);
         var v2Uploads = new DocumentUploads(v2Saves);
@@ -150,7 +173,7 @@ final class RepoV2Wiring {
                     config.kafkaTopic(), config.schemaRegistryUrl()));
             relay = new OutboxRelay(catalog, publisher);
         }
-        return new Wired(catalog, v2Uploads, relay, accession, v2Drives, builtinSchemas, limits);
+        return new Wired(catalog, v2Uploads, relay, accession, v2Drives, effectiveSchemas, limits);
     }
 
     /**

@@ -24,7 +24,6 @@ import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.repo.v2.Accession;
 import ai.protomolt.proto.repo.v2.DocumentPart;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
-import ai.protomolt.proto.repo.v2.DocumentSummary;
 import ai.protomolt.proto.repo.v2.DocumentTarget;
 import ai.protomolt.proto.repo.v2.ExpectedRevision;
 import ai.protomolt.proto.repo.v2.GetDocumentRequest;
@@ -32,8 +31,6 @@ import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
 import ai.protomolt.proto.repo.v2.GetOperationOutcomeResponse;
 import ai.protomolt.proto.repo.v2.IntakeOrigin;
-import ai.protomolt.proto.repo.v2.ListDocumentsRequest;
-import ai.protomolt.proto.repo.v2.ListDocumentsResponse;
 import ai.protomolt.proto.repo.v2.PartSelection;
 import ai.protomolt.proto.repo.v2.PartSelector;
 import ai.protomolt.proto.repo.v2.PartWrite;
@@ -521,6 +518,43 @@ public final class ExternalBindingStore {
     }
 
     /**
+     * One bounded page of current {@link ExternalSystemBinding} definitions.
+     *
+     * @param bindings current binding revisions on this page
+     * @param nextPageToken continuation token for the next page, or empty on the last page
+     */
+    public record BindingPage(List<ExternalSystemBinding> bindings, String nextPageToken) {
+
+        /** Copies and validates page fields. */
+        public BindingPage {
+            bindings = List.copyOf(Objects.requireNonNull(bindings, "bindings"));
+            nextPageToken = Objects.requireNonNull(nextPageToken, "nextPageToken");
+        }
+    }
+
+    /**
+     * Lists one bounded page of current external-system bindings in {@code accountId}.
+     *
+     * @param accountId owning account ID
+     * @param pageSize maximum bindings to return ({@code 0} selects default {@code 50}, max {@code 200})
+     * @param pageToken continuation token from the previous page, or empty for the first page
+     * @return the bounded {@link BindingPage}
+     */
+    public BindingPage listBindings(String accountId, int pageSize, String pageToken) {
+        ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
+        String graphId = ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId;
+        ExternalPageTokens.Page<ExternalSystemBinding> page = ExternalPageTokens.scanPage(
+                documents,
+                accountId,
+                graphId,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID,
+                pageSize,
+                pageToken,
+                address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
+        return new BindingPage(page.items(), page.nextPageToken());
+    }
+
+    /**
      * Lists the current revisions of all external-system bindings in {@code accountId}.
      *
      * @param accountId owning account ID
@@ -529,26 +563,12 @@ public final class ExternalBindingStore {
     public List<ExternalSystemBinding> listBindings(String accountId) {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
         String graphId = ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId;
-        List<ExternalSystemBinding> result = new ArrayList<>();
-        String pageToken = "";
-        do {
-            ListDocumentsResponse page = documents.listDocuments(
-                    ListDocumentsRequest.newBuilder()
-                            .setAccountId(accountId)
-                            .setGraphId(graphId)
-                            .setGraphAddressId(
-                                    ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID)
-                            .setPageSize(100)
-                            .setPageToken(pageToken)
-                            .build());
-            for (DocumentSummary summary : page.getDocumentsList()) {
-                loadOptionalCurrent(summary.getAddress())
-                        .map(LoadedBinding::binding)
-                        .ifPresent(result::add);
-            }
-            pageToken = page.getNextPageToken();
-        } while (!pageToken.isEmpty());
-        return List.copyOf(result);
+        return ExternalPageTokens.scanAll(
+                documents,
+                accountId,
+                graphId,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID,
+                address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
     }
 
     /**

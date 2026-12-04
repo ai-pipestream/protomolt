@@ -1,0 +1,524 @@
+package ai.protomolt.proto.repo.service;
+
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.saveRequest;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedConfirmedLedger;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedSourceDocument;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import ai.protomolt.proto.authz.AccessPolicy;
+import ai.protomolt.proto.authz.AccessPolicyCallers;
+import ai.protomolt.proto.authz.AccountBinding;
+import ai.protomolt.proto.authz.AccountBindingResolver;
+import ai.protomolt.proto.authz.AccountBindings;
+import ai.protomolt.proto.authz.AclIdentity;
+import ai.protomolt.proto.authz.IntakeWriterScope;
+import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationSchemas;
+import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
+import ai.protomolt.proto.repo.external.v1.ExternalBindingLifecycle;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
+import ai.protomolt.proto.repo.external.v1.GetExternalBindingRequest;
+import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerRequest;
+import ai.protomolt.proto.repo.external.v1.GetExternalPublicationOperationRequest;
+import ai.protomolt.proto.repo.external.v1.ListActiveExternalLinksRequest;
+import ai.protomolt.proto.repo.external.v1.ListExternalBindingsRequest;
+import ai.protomolt.proto.repo.external.v1.RetireExternalBindingRequest;
+import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
+import ai.protomolt.proto.repo.v1.Access;
+import ai.protomolt.proto.repo.v1.AccessRule;
+import ai.protomolt.proto.repo.v1.CreateDriveRequest;
+import ai.protomolt.proto.repo.v1.DocumentSecurity;
+import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
+import ai.protomolt.proto.repo.v1.DriveType;
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.repo.v1.Principal;
+import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
+import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.stub.AbstractStub;
+import io.grpc.stub.MetadataUtils;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.localstack.LocalStackContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * Booted-host integration tests for {@code ExternalPublicationService} over the Netty TCP
+ * listener with production authentication, scoped {@code AccountBindings}, {@code bindingWriters}
+ * enforcement, per-document {@code DocumentSecurity} READ ACLs, bounded pagination, and
+ * {@code ValidatingServerInterceptor}.
+ */
+@Testcontainers
+class ExternalPublicationHostIT {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
+
+    @Container
+    static final LocalStackContainer LOCALSTACK =
+            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
+                    .withServices("s3");
+
+    private static final String OPERATOR = "synthetic-operator-token";
+    private static final String ALICE_TOKEN = "synthetic-alice-token";
+    private static final String BOB_TOKEN = "synthetic-bob-token";
+    private static final String MALLORY_TOKEN = "synthetic-mallory-token";
+    private static final String CAROL_TOKEN = "synthetic-carol-token";
+
+    private static final String ACCOUNT_A = "acct-external-a";
+    private static final String ACCOUNT_LINKS = "acct-external-links";
+    private static final String ACCOUNT_B = "acct-external-b";
+    private static final String DRIVE = "ext-drive";
+    private static final String BINDINGS_DS = "ds-external-bindings";
+    private static final String PUBLICATIONS_DS = "ds-external-publications";
+    private static final String SOURCE_DS = "ds-sources";
+    private static final String ALICE_EMAIL = "alice@example.com";
+    private static final String BOB_EMAIL = "bob@example.com";
+
+    static final ExternalPublicationTestFixtures.CountingProfiles PROFILES =
+            new ExternalPublicationTestFixtures.CountingProfiles();
+    static final AtomicInteger CREDENTIAL_PROBES = new AtomicInteger();
+
+    static RepoServices services;
+    static ManagedChannel channel;
+
+    @BeforeAll
+    static void boot() {
+        RepoServiceConfig config = new RepoServiceConfig(
+                0,
+                new LedgerConfig(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                        POSTGRES.getPassword()),
+                LOCALSTACK.getEndpoint().toString(),
+                LOCALSTACK.getRegion(),
+                LOCALSTACK.getAccessKey(),
+                LOCALSTACK.getSecretKey(),
+                "it-external",
+                0,
+                null, null, 0, 0L);
+        var hostConfig = new ExternalPublicationHostConfig(
+                DRIVE,
+                BINDINGS_DS,
+                PUBLICATIONS_DS,
+                Set.of(Principal.newBuilder()
+                        .setIdentityType("user")
+                        .setIdentity(ALICE_EMAIL)
+                        .build()),
+                "unsigned");
+        ProfileCredentialResolver credentials = (profile, endpoint) -> {
+            CREDENTIAL_PROBES.incrementAndGet();
+            Metadata headers = new Metadata();
+            headers.put(
+                    Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
+                    "Bearer test-provider-credential");
+            return headers;
+        };
+        var policy = AccessPolicy.newBuilder()
+                .addPrincipals(policyPrincipal("alice", ALICE_TOKEN))
+                .addPrincipals(policyPrincipal("bob", BOB_TOKEN))
+                .addPrincipals(policyPrincipal("mallory", MALLORY_TOKEN))
+                .addPrincipals(policyPrincipal("carol", CAROL_TOKEN))
+                .build();
+        var bindings = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("alice")
+                        .addAccountIds(ACCOUNT_A)
+                        .addAccountIds(ACCOUNT_LINKS)
+                        .addAclIdentities(AclIdentity.newBuilder()
+                                .setIdentityType("user")
+                                .setIdentity(ALICE_EMAIL))
+                        .addIntakeWriters(IntakeWriterScope.newBuilder()
+                                .setAccountId(ACCOUNT_A)
+                                .setDatasourceId(BINDINGS_DS)
+                                .setAllowCreate(true))
+                        .addIntakeWriters(IntakeWriterScope.newBuilder()
+                                .setAccountId(ACCOUNT_LINKS)
+                                .setDatasourceId(BINDINGS_DS)
+                                .setAllowCreate(true)))
+                // bob is in ACCOUNT_A and ACCOUNT_LINKS and even holds an intake grant on
+                // BINDINGS_DS, but is NOT in hostConfig.bindingWriters().
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("bob")
+                        .addAccountIds(ACCOUNT_A)
+                        .addAccountIds(ACCOUNT_LINKS)
+                        .addAclIdentities(AclIdentity.newBuilder()
+                                .setIdentityType("user")
+                                .setIdentity(BOB_EMAIL))
+                        .addIntakeWriters(IntakeWriterScope.newBuilder()
+                                .setAccountId(ACCOUNT_A)
+                                .setDatasourceId(BINDINGS_DS)
+                                .setAllowCreate(true))
+                        .addIntakeWriters(IntakeWriterScope.newBuilder()
+                                .setAccountId(ACCOUNT_LINKS)
+                                .setDatasourceId(BINDINGS_DS)
+                                .setAllowCreate(true)))
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("mallory")
+                        .addAccountIds(ACCOUNT_B))
+                .build();
+        services = RepoServices.buildWithExternalPublications(
+                        config, hostConfig, PROFILES, credentials, null)
+                .withAccountBindings(AccountBindingResolver.of(bindings));
+        int port = services.startNetty(0, OPERATOR, new AccessPolicyCallers(policy)).getPort();
+        channel = NettyChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().build();
+
+        var operatorDrives = as(OPERATOR, DriveServiceGrpc.newBlockingStub(channel));
+        for (String account : List.of(ACCOUNT_A, ACCOUNT_LINKS, ACCOUNT_B)) {
+            operatorDrives.createDrive(CreateDriveRequest.newBuilder()
+                    .setName(DRIVE)
+                    .setAccountId(account)
+                    .setDriveType(DriveType.DRIVE_TYPE_CUSTOM)
+                    .build());
+        }
+    }
+
+    @AfterAll
+    static void tearDown() {
+        if (channel != null) {
+            channel.shutdownNow();
+        }
+        if (services != null) {
+            services.close();
+        }
+    }
+
+    @Test
+    void v2CompositionResolverIncludesExternalPublicationSchemas() {
+        var resolver = services.v2Composition().resolver();
+        var root = ai.protomolt.proto.repo.v1.DocumentSchemaRootLocator.getDefaultInstance();
+        assertThat(resolver.select(new DocumentSchemaAdmission.Selection(
+                0, root, ExternalPublicationSchemas.EXTERNAL_SYSTEM_BINDING_TYPE_URL,
+                List.of(), "0".repeat(64), 0L))).isNotNull();
+        assertThat(resolver.select(new DocumentSchemaAdmission.Selection(
+                1, root, ExternalPublicationSchemas.EXTERNAL_PUBLICATION_LEDGER_TYPE_URL,
+                List.of(), "0".repeat(64), 0L))).isNotNull();
+    }
+
+    @Test
+    void unauthenticatedUnboundAndCrossAccountCallersAreRefusedWithHouseMessages() {
+        var unauthenticated = ExternalPublicationServiceGrpc.newBlockingStub(channel);
+        assertCode(() -> unauthenticated.listExternalBindings(
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_A).build()),
+                Status.Code.UNAUTHENTICATED);
+        assertCode(() -> as("unknown-token", unauthenticated).listExternalBindings(
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_A).build()),
+                Status.Code.UNAUTHENTICATED);
+
+        var carol = as(CAROL_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        assertDenied(() -> carol.saveExternalBinding(saveRequest(ACCOUNT_A, "b-carol", "op-c", "ns")),
+                "The caller is bound to no account");
+        assertDenied(() -> carol.listExternalBindings(
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_A).build()),
+                "The caller is bound to no account");
+        assertDenied(() -> carol.getExternalPublicationLedger(
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(sourceAddress(ACCOUNT_A, "doc-1"))
+                        .setBindingId("rust-search")
+                        .build()),
+                "The caller is bound to no account");
+
+        var mallory = as(MALLORY_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        String wrongAccount = "The caller is not bound to account '" + ACCOUNT_A + "'";
+        assertDenied(() -> mallory.saveExternalBinding(saveRequest(ACCOUNT_A, "b-mal", "op-m", "ns")),
+                wrongAccount);
+        assertDenied(() -> mallory.getExternalBinding(GetExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setBindingId("rust-search").build()), wrongAccount);
+        assertDenied(() -> mallory.listExternalBindings(
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_A).build()), wrongAccount);
+        assertDenied(() -> mallory.getExternalPublicationLedger(
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(sourceAddress(ACCOUNT_A, "doc-1"))
+                        .setBindingId("rust-search")
+                        .build()), wrongAccount);
+        assertDenied(() -> mallory.getExternalPublicationOperation(
+                GetExternalPublicationOperationRequest.newBuilder()
+                        .setSource(sourceAddress(ACCOUNT_A, "doc-1"))
+                        .setBindingId("rust-search")
+                        .setOperationId("op-1")
+                        .build()), wrongAccount);
+        assertDenied(() -> mallory.listActiveExternalLinks(
+                ListActiveExternalLinksRequest.newBuilder()
+                        .setAccountId(ACCOUNT_A)
+                        .setBindingId("rust-search")
+                        .build()), wrongAccount);
+    }
+
+    @Test
+    void scopedBindingWriterSavesRotatesPaginatesAndRetiresWhileNonWriterCannotProbeOrWrite() {
+        var alice = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var bob = as(BOB_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+
+        PROFILES.lookups.set(0);
+        CREDENTIAL_PROBES.set(0);
+        assertDenied(() -> bob.saveExternalBinding(
+                saveRequest(ACCOUNT_A, "binding-alpha", "op-bob-rev1", "ns-bob")),
+                "The caller is not authorized to modify external bindings");
+        assertThat(PROFILES.lookups.get()).isZero();
+        assertThat(CREDENTIAL_PROBES.get()).isZero();
+        assertCode(() -> bob.getExternalBinding(GetExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setBindingId("binding-alpha").build()),
+                Status.Code.NOT_FOUND);
+
+        var saved = alice.saveExternalBinding(
+                saveRequest(ACCOUNT_A, "binding-alpha", "op-alice-1", "ns-alpha"));
+        assertThat(saved.getBinding().getBindingRevision()).isEqualTo(1L);
+        assertThat(saved.getBinding().getLifecycle())
+                .isEqualTo(ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_ACTIVE);
+        assertThat(saved.getBinding().getEndpointSummary().getHost()).isEqualTo("search.example.com");
+        assertThat(saved.getBinding().getEndpointSummary().getPort()).isEqualTo(443);
+        assertThat(PROFILES.lookups.get()).isPositive();
+        assertThat(CREDENTIAL_PROBES.get()).isPositive();
+
+        var rotated = alice.saveExternalBinding(
+                saveRequest(ACCOUNT_A, "binding-alpha", "op-alice-2", "ns-beta"));
+        assertThat(rotated.getBinding().getBindingRevision()).isEqualTo(2L);
+        assertThat(rotated.getBinding().getNamespace()).isEqualTo("ns-beta");
+
+        alice.saveExternalBinding(saveRequest(ACCOUNT_A, "binding-bravo", "op-alice-b", "ns-b"));
+        alice.saveExternalBinding(saveRequest(ACCOUNT_A, "binding-charlie", "op-alice-c", "ns-c"));
+
+        assertThat(bob.getExternalBinding(GetExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setBindingId("binding-alpha").build())
+                .getBinding().getBindingRevision()).isEqualTo(2L);
+        assertThat(bob.getExternalBinding(GetExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setBindingId("binding-alpha").setBindingRevision(1L).build())
+                .getBinding().getNamespace()).isEqualTo("ns-alpha");
+
+        var firstPage = bob.listExternalBindings(ListExternalBindingsRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setPageSize(2).build());
+        assertThat(firstPage.getBindingsList()).hasSize(2);
+        assertThat(firstPage.getNextPageToken()).isNotEmpty();
+        var secondPage = bob.listExternalBindings(ListExternalBindingsRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setPageSize(2)
+                .setPageToken(firstPage.getNextPageToken()).build());
+        assertThat(secondPage.getBindingsList()).hasSize(1);
+        assertThat(secondPage.getNextPageToken()).isEmpty();
+        List<String> allBindingIds = new ArrayList<>();
+        firstPage.getBindingsList().forEach(b -> allBindingIds.add(b.getBindingId()));
+        secondPage.getBindingsList().forEach(b -> allBindingIds.add(b.getBindingId()));
+        assertThat(allBindingIds).containsExactly("binding-alpha", "binding-bravo", "binding-charlie");
+
+        assertCode(() -> bob.listExternalBindings(ListExternalBindingsRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setPageToken("not-a-valid-token").build()),
+                Status.Code.INVALID_ARGUMENT);
+
+        PROFILES.lookups.set(0);
+        CREDENTIAL_PROBES.set(0);
+        assertDenied(() -> bob.saveExternalBinding(
+                saveRequest(ACCOUNT_A, "binding-alpha", "op-bob-rot", "ns-bob")),
+                "The caller is not authorized to modify external bindings");
+        assertDenied(() -> bob.retireExternalBinding(RetireExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A)
+                .setOperationId("op-bob-retire")
+                .setBindingId("binding-alpha")
+                .setReason("unauthorized")
+                .build()),
+                "The caller is not authorized to modify external bindings");
+        assertThat(PROFILES.lookups.get()).isZero();
+        assertThat(CREDENTIAL_PROBES.get()).isZero();
+
+        var retired = alice.retireExternalBinding(RetireExternalBindingRequest.newBuilder()
+                .setAccountId(ACCOUNT_A)
+                .setOperationId("op-alice-retire")
+                .setBindingId("binding-alpha")
+                .setReason("provider decommissioned")
+                .build());
+        assertThat(retired.getBinding().getLifecycle())
+                .isEqualTo(ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_RETIRED);
+        assertThat(retired.getBinding().getBindingRevision()).isEqualTo(3L);
+    }
+
+    @Test
+    void bindingCursorRoundTripsForMultibyteAccount() {
+        String account = "界".repeat(128);
+        var drives = as(OPERATOR, DriveServiceGrpc.newBlockingStub(channel));
+        drives.createDrive(CreateDriveRequest.newBuilder()
+                .setName(DRIVE).setAccountId(account).setDriveType(DriveType.DRIVE_TYPE_CUSTOM).build());
+        var bindings = as(OPERATOR, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        bindings.saveExternalBinding(saveRequest(account, "alpha", "op-long-a", "ns"));
+        bindings.saveExternalBinding(saveRequest(account, "bravo", "op-long-b", "ns"));
+
+        var request = ListExternalBindingsRequest.newBuilder().setAccountId(account).setPageSize(1);
+        var first = bindings.listExternalBindings(request.build());
+        assertThat(first.getBindingsList()).extracting(ExternalSystemBinding::getBindingId)
+                .containsExactly("alpha");
+        assertThat(first.getNextPageToken()).isNotEmpty();
+        var second = bindings.listExternalBindings(request.setPageToken(first.getNextPageToken()).build());
+        assertThat(second.getBindingsList()).extracting(ExternalSystemBinding::getBindingId)
+                .containsExactly("bravo");
+        assertThat(second.getNextPageToken()).isEmpty();
+    }
+
+    @Test
+    void ledgerOperationAndActiveLinkReadsEnforcePerDocumentReadAclAndBoundedCursorPagination() {
+        var alice = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var bob = as(BOB_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var operatorDocs = as(OPERATOR, DocumentServiceGrpc.newBlockingStub(channel));
+
+        ExternalSystemBinding snapshot = alice.saveExternalBinding(
+                saveRequest(ACCOUNT_LINKS, "links-binding", "op-links-bind", "ns-links"))
+                .getBinding();
+
+        NodeAddress sharedOne = sourceAddress(ACCOUNT_LINKS, "doc-1-shared");
+        NodeAddress alicePrivate = sourceAddress(ACCOUNT_LINKS, "doc-2-private");
+        NodeAddress sharedTwo = sourceAddress(ACCOUNT_LINKS, "doc-3-shared");
+
+        DocumentSecurity bothRead = DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
+                .build();
+        DocumentSecurity aliceOnly = DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .build();
+
+        seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedOne, bothRead);
+        seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, alicePrivate, aliceOnly);
+        seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedTwo, bothRead);
+
+        // Seed alicePrivate's ledger with bothRead on the ledger itself while the live source
+        // document restricts READ to Alice, proving live source ACL checks run as the caller.
+        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, sharedOne, snapshot, "op-pub-1", bothRead);
+        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, alicePrivate, snapshot, "op-pub-priv", bothRead);
+        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, sharedTwo, snapshot, "op-pub-3", bothRead);
+
+        var aliceLedger = alice.getExternalPublicationLedger(
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(alicePrivate)
+                        .setBindingId("links-binding")
+                        .build());
+        assertThat(aliceLedger.hasCurrentLink()).isTrue();
+        assertThat(aliceLedger.getCurrentLink().getSourceAddress()).isEqualTo(alicePrivate);
+        assertThat(alice.getExternalPublicationOperation(
+                GetExternalPublicationOperationRequest.newBuilder()
+                        .setSource(alicePrivate)
+                        .setBindingId("links-binding")
+                        .setOperationId("op-pub-priv")
+                        .build()).getOperation().getOperationId()).isEqualTo("op-pub-priv");
+
+        assertCode(() -> bob.getExternalPublicationLedger(
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(alicePrivate)
+                        .setBindingId("links-binding")
+                        .build()),
+                Status.Code.PERMISSION_DENIED);
+        assertCode(() -> bob.getExternalPublicationOperation(
+                GetExternalPublicationOperationRequest.newBuilder()
+                        .setSource(alicePrivate)
+                        .setBindingId("links-binding")
+                        .setOperationId("op-pub-priv")
+                        .build()),
+                Status.Code.PERMISSION_DENIED);
+
+        assertThat(collectPaginatedLinks(alice, ACCOUNT_LINKS, "links-binding", 1))
+                .containsExactlyInAnyOrder(sharedOne, alicePrivate, sharedTwo);
+        assertThat(collectPaginatedLinks(bob, ACCOUNT_LINKS, "links-binding", 1))
+                .containsExactlyInAnyOrder(sharedOne, sharedTwo);
+
+        var firstBobPage = bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                .setAccountId(ACCOUNT_LINKS).setBindingId("links-binding").setPageSize(1).build());
+        assertCode(() -> bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                .setAccountId(ACCOUNT_LINKS)
+                .setBindingId("other-binding")
+                .setPageSize(1)
+                .setPageToken(firstBobPage.getNextPageToken())
+                .build()), Status.Code.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void validatingServerInterceptorRejectsInvalidRequestsBeforeServiceExecution() {
+        var alice = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        SaveExternalBindingRequest valid = saveRequest(ACCOUNT_A, "valid-id", "op-v", "ns-v");
+        assertCode(() -> alice.saveExternalBinding(
+                valid.toBuilder().putLabels("../invalid-key", "v").build()),
+                Status.Code.INVALID_ARGUMENT);
+        assertCode(() -> alice.saveExternalBinding(
+                valid.toBuilder().setNamespace("   ").build()),
+                Status.Code.INVALID_ARGUMENT);
+        assertCode(() -> alice.saveExternalBinding(
+                valid.toBuilder().clearServiceEndpointId().build()),
+                Status.Code.INVALID_ARGUMENT);
+        assertCode(() -> alice.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                .setAccountId(ACCOUNT_A).setBindingId("links-binding").setPageSize(201).build()),
+                Status.Code.INVALID_ARGUMENT);
+    }
+
+    private static List<NodeAddress> collectPaginatedLinks(
+            ExternalPublicationServiceGrpc.ExternalPublicationServiceBlockingStub stub,
+            String accountId,
+            String bindingId,
+            int pageSize) {
+        List<NodeAddress> collected = new ArrayList<>();
+        String token = "";
+        do {
+            var page = stub.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(accountId)
+                    .setBindingId(bindingId)
+                    .setPageSize(pageSize)
+                    .setPageToken(token)
+                    .build());
+            assertThat(page.getLinksCount()).isLessThanOrEqualTo(pageSize);
+            page.getLinksList().forEach(link -> collected.add(link.getSourceAddress()));
+            token = page.getNextPageToken();
+        } while (!token.isEmpty());
+        return collected;
+    }
+
+    private static NodeAddress sourceAddress(String accountId, String docId) {
+        return NodeAddress.newBuilder()
+                .setAccountId(accountId)
+                .setGraphId("documents")
+                .setGraphAddressId("entries")
+                .setDocId(docId)
+                .build();
+    }
+
+    private static AccessRule userRule(String email, Access access) {
+        return AccessRule.newBuilder()
+                .setIdentityType("user")
+                .setIdentity(email)
+                .setAccess(access)
+                .build();
+    }
+
+    private static ai.protomolt.proto.authz.Principal policyPrincipal(String name, String token) {
+        return ai.protomolt.proto.authz.Principal.newBuilder()
+                .setName(name)
+                .addCredentialSha256(AccessPolicyCallers.sha256Hex(token))
+                .addScopes("search-query")
+                .build();
+    }
+
+    private static <S extends AbstractStub<S>> S as(String credential, S stub) {
+        Metadata headers = new Metadata();
+        headers.put(Metadata.Key.of("api_token", Metadata.ASCII_STRING_MARSHALLER), credential);
+        return stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
+    }
+
+    private static void assertCode(ThrowingCallable call, Status.Code expected) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(StatusRuntimeException.class,
+                failure -> assertThat(failure.getStatus().getCode()).isEqualTo(expected));
+    }
+
+    private static void assertDenied(ThrowingCallable call, String expectedDescription) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+            assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+            assertThat(failure.getStatus().getDescription()).isEqualTo(expectedDescription);
+        });
+    }
+}
