@@ -31,6 +31,16 @@ sealed interface ParquetRowMode permits SingleDocumentRows, ProjectedRows, Repea
     Descriptor rowDescriptor(Descriptor inputDescriptor);
 
     /**
+     * Returns the cumulative uncompressed row-payload ceiling in bytes for a render with
+     * {@code effectiveMaxOutputBytes} and capability {@code maxInputBytes}.
+     *
+     * @param effectiveMaxOutputBytes effective compressed Parquet output byte ceiling
+     * @param maxInputBytes provider maximum serialized input byte ceiling
+     * @return maximum cumulative uncompressed serialized row bytes permitted across all rows
+     */
+    long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes);
+
+    /**
      * Builds and checks the rows, one at a time as an iterator over the returned iterable is pulled,
      * so a caller enforcing a write budget never projects rows it will not write. The input has
      * already passed its unknown-field and rule checks. Pulling a row whose projection, enum or
@@ -49,6 +59,7 @@ sealed interface ParquetRowMode permits SingleDocumentRows, ProjectedRows, Repea
 
     /** Carries a row's {@link RenderFailure} out of an iterator pull. */
     final class UncheckedRenderFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
 
         UncheckedRenderFailure(RenderFailure failure) {
             super(failure.getMessage(), failure);

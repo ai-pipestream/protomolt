@@ -237,6 +237,79 @@ class RendererRegistryTest {
         assertThat(CountingRuleSource.COMPILATIONS.get(constrainedOptions).get()).isEqualTo(1);
     }
 
+    @Test void singlePassProviderRunsOnceOnRenderWhileLegacyProviderStillRunsCheckBeforeRender() throws Exception {
+        var checkCalls = new AtomicInteger();
+        var renderCalls = new AtomicInteger();
+        var cancelDuringCheck = new AtomicBoolean();
+        RendererProvider singlePass = new Echo() {
+            @Override public void check(Message input, Message options) {
+                checkCalls.incrementAndGet();
+            }
+            @Override public void check(Message input, Message options, Cancellation cancellation) throws RenderFailure {
+                checkCalls.incrementAndGet();
+                if (cancelDuringCheck.get()) {
+                    cancellation.check();
+                }
+            }
+            @Override public void render(Message input, Message options, OutputStream output, Cancellation cancel) throws IOException {
+                renderCalls.incrementAndGet();
+                input.writeTo(output);
+            }
+            @Override public void checkAndRender(Message input, Message options, OutputStream output, Cancellation cancel) throws IOException {
+                render(input, options, output, cancel);
+            }
+        };
+        RendererRegistry singlePassRegistry = registry(singlePass);
+        var payload = StringValue.of("once");
+        assertThat(singlePassRegistry.render("test.echo", payload, Empty.getDefaultInstance(), ALLOW, ACTIVE))
+                .isEqualTo(payload.toByteString());
+        assertThat(checkCalls.get()).isZero();
+        assertThat(renderCalls.get()).isEqualTo(1);
+
+        var cancelledInsideProviderCheck = new AtomicBoolean();
+        RendererProvider cancellingCheckProvider = new Echo() {
+            @Override public void check(Message input, Message options, Cancellation cancellation) throws RenderFailure {
+                checkCalls.incrementAndGet();
+                cancelledInsideProviderCheck.set(true);
+                cancellation.check();
+            }
+        };
+        assertThatThrownBy(() -> registry(cancellingCheckProvider).check(
+                "test.echo", payload, Empty.getDefaultInstance(), ALLOW, cancelledInsideProviderCheck::get))
+                .isInstanceOfSatisfying(RenderFailure.class, failure ->
+                        assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.CANCELLED));
+        assertThat(checkCalls.get()).isEqualTo(1);
+
+        var legacyChecks = new AtomicInteger();
+        var legacyRenders = new AtomicInteger();
+        RendererProvider legacyFourMethod = new RendererProvider() {
+            @Override public RendererCapability capability() { return new Echo().capability(); }
+            @Override public Descriptor optionsDescriptor() { return Empty.getDescriptor(); }
+            @Override public void check(Message input, Message options) throws RenderFailure {
+                legacyChecks.incrementAndGet();
+                if (!StringValue.getDescriptor().getFullName().equals(input.getDescriptorForType().getFullName())) {
+                    throw new RenderFailure(RenderFailure.Kind.UNSUPPORTED, "Requires StringValue");
+                }
+            }
+            @Override public void render(Message input, Message options, OutputStream output, Cancellation cancel) throws IOException {
+                legacyRenders.incrementAndGet();
+                input.writeTo(output);
+            }
+        };
+        RendererRegistry legacyRegistry = registry(legacyFourMethod);
+        assertThat(legacyRegistry.render("test.echo", payload, Empty.getDefaultInstance(), ALLOW, ACTIVE))
+                .isEqualTo(payload.toByteString());
+        assertThat(legacyChecks.get()).isEqualTo(1);
+        assertThat(legacyRenders.get()).isEqualTo(1);
+
+        assertThatThrownBy(() -> legacyRegistry.render(
+                "test.echo", Int32Value.of(7), Empty.getDefaultInstance(), ALLOW, ACTIVE))
+                .isInstanceOfSatisfying(RenderFailure.class, failure ->
+                        assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.UNSUPPORTED));
+        assertThat(legacyChecks.get()).isEqualTo(2);
+        assertThat(legacyRenders.get()).isEqualTo(1);
+    }
+
     private static RendererProvider validatedOptionsProvider(String id, Descriptor optionsType, String optionsFingerprint) {
         return new RendererProvider() {
             @Override public RendererCapability capability() {

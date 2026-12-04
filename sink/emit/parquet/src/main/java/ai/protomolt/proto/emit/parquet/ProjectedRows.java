@@ -42,6 +42,11 @@ final class ProjectedRows implements ParquetRowMode {
     }
 
     @Override
+    public long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes) {
+        return effectiveMaxOutputBytes * 8L;
+    }
+
+    @Override
     public Iterable<Message> rows(
             Message input, Set<String> selectedColumns, Cancellation cancellation)
             throws RenderFailure {

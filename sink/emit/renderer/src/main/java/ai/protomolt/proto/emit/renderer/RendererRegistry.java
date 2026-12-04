@@ -81,34 +81,23 @@ public final class RendererRegistry {
     /** Check actual input/options compatibility and current policy without rendering or saving. */
     public RendererCapability check(String id, Message input, Message options, Authorization authorization,
                                     RendererProvider.Cancellation cancellation) throws RenderFailure {
-        Objects.requireNonNull(input); Objects.requireNonNull(options);
-        Objects.requireNonNull(authorization); Objects.requireNonNull(cancellation).check();
-        Entry entry = enabled.get(id);
-        if (entry == null) throw new RenderFailure(RenderFailure.Kind.UNAVAILABLE, "Renderer is not enabled: " + id);
-        var c = entry.capability();
-        authorization.check(c, input, options);
-        if ((long) input.getSerializedSize() + options.getSerializedSize() > c.getMaxInputBytes())
-            throw new RenderFailure(RenderFailure.Kind.LIMIT, "Renderer input limit exceeded");
-        Descriptor candidateOptions = options.getDescriptorForType();
-        if (candidateOptions != entry.optionsDescriptor()
-                && (!candidateOptions.getFullName().equals(c.getOptionsType())
-                        || !DescriptorFingerprints.fingerprintOf(candidateOptions).equals(c.getOptionsFingerprint())))
-            throw new RenderFailure(RenderFailure.Kind.INVALID, "Renderer options descriptor differs from capability");
-        requireKnownOptions(options);
-        if (!entry.optionsValidator().validate(options).valid())
-            throw new RenderFailure(RenderFailure.Kind.INVALID, "Invalid renderer options");
-        try { entry.provider().check(input, options); }
-        catch (RenderFailure e) { throw e; }
-        catch (RuntimeException e) { throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer capability check failed", e); }
+        Entry entry = qualify(id, input, options, authorization, cancellation);
+        try {
+            entry.provider().check(input, options, cancellation);
+        } catch (RenderFailure e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer capability check failed", e);
+        }
         cancellation.check();
-        return c;
+        return entry.capability();
     }
 
     /** No bytes escape on failed rendering. Returning an artifact is not repository success. */
     public ByteString render(String id, Message input, Message options, Authorization authorization,
                              RendererProvider.Cancellation cancellation) throws IOException {
-        var c = check(id, input, options, authorization, cancellation);
-        Entry entry = enabled.get(id);
+        Entry entry = qualify(id, input, options, authorization, cancellation);
+        RendererCapability c = entry.capability();
         ByteString.Output bytes = ByteString.newOutput();
         OutputStream bounded = new OutputStream() {
             private int size;
@@ -125,13 +114,34 @@ public final class RendererRegistry {
             }
         };
         try {
-            entry.provider().render(input, options, bounded, cancellation);
+            entry.provider().checkAndRender(input, options, bounded, cancellation);
             cancellation.check();
             return bytes.toByteString();
         } catch (RenderFailure e) { throw e; }
         catch (IOException | RuntimeException e) {
             throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer failed: " + id, e);
         }
+    }
+
+    private Entry qualify(String id, Message input, Message options, Authorization authorization,
+                          RendererProvider.Cancellation cancellation) throws RenderFailure {
+        Objects.requireNonNull(input); Objects.requireNonNull(options);
+        Objects.requireNonNull(authorization); Objects.requireNonNull(cancellation).check();
+        Entry entry = enabled.get(id);
+        if (entry == null) throw new RenderFailure(RenderFailure.Kind.UNAVAILABLE, "Renderer is not enabled: " + id);
+        var c = entry.capability();
+        authorization.check(c, input, options);
+        if ((long) input.getSerializedSize() + options.getSerializedSize() > c.getMaxInputBytes())
+            throw new RenderFailure(RenderFailure.Kind.LIMIT, "Renderer input limit exceeded");
+        Descriptor candidateOptions = options.getDescriptorForType();
+        if (candidateOptions != entry.optionsDescriptor()
+                && (!candidateOptions.getFullName().equals(c.getOptionsType())
+                        || !DescriptorFingerprints.fingerprintOf(candidateOptions).equals(c.getOptionsFingerprint())))
+            throw new RenderFailure(RenderFailure.Kind.INVALID, "Renderer options descriptor differs from capability");
+        requireKnownOptions(options);
+        if (!entry.optionsValidator().validate(options).valid())
+            throw new RenderFailure(RenderFailure.Kind.INVALID, "Invalid renderer options");
+        return entry;
     }
 
     private static void requireKnownOptions(Message root) throws RenderFailure {

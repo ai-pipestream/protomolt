@@ -27,6 +27,11 @@ final class SingleDocumentRows implements ParquetRowMode {
     }
 
     @Override
+    public long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes) {
+        return Math.max(effectiveMaxOutputBytes * 8L, (long) maxInputBytes * 4L);
+    }
+
+    @Override
     public List<Message> rows(
             Message input, Set<String> selectedColumns, Cancellation cancellation)
             throws RenderFailure {

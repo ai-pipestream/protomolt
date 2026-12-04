@@ -6,6 +6,7 @@ import ai.protomolt.proto.emit.renderer.RendererProvider;
 import ai.protomolt.proto.meta.SensitivityMasker;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
 import org.apache.hadoop.conf.Configuration;
@@ -132,27 +133,33 @@ public final class ParquetEmitter {
         return Bundle.builder().add(path, toBytes(descriptor, messages, ids, options)).build();
     }
 
+    /** Parameters governing one bounded rendition write in {@link #writeBounded}. */
+    record BoundedWriteSpec(
+            Descriptor descriptor,
+            Iterable<? extends Message> messages,
+            ParquetExportOptions options,
+            long maxOutputBytes,
+            long maxUncompressedRowBytes) {}
+
     /**
-     * Bounded rendition write path shared by {@link ParquetRendererProvider}: validates every
-     * row (unless {@code options.skipValidation()} is set, which rendition rendering never
-     * enables), applies sensitivity masking failing closed on any unresolved packed payload,
-     * checks {@code cancellation} before each row and on every output write, and enforces
-     * {@code maxOutputBytes} before writing bytes to {@code target}.
+     * Bounded rendition write path shared by {@link ParquetRendererProvider}: streams rows from
+     * {@code spec.messages()} under {@code maxUncompressedRowBytes}, applies sensitivity masking
+     * failing closed on any unresolved packed payload, stages Parquet output in memory up to
+     * {@code maxOutputBytes}, and writes to {@code target} only after the Parquet footer closes
+     * cleanly so any refusal or budget breach emits zero bytes.
      */
-    static void writeBounded(Descriptor descriptor,
-                             Iterable<? extends Message> messages,
-                             ProtoParquetSchemas.FieldIdResolver ids,
-                             ParquetExportOptions options,
-                             OutputStream target,
-                             long maxOutputBytes,
-                             long maxUncompressedRowBytes,
-                             RendererProvider.Cancellation cancellation) throws IOException {
-        Objects.requireNonNull(descriptor, "descriptor");
-        Objects.requireNonNull(messages, "messages");
-        Objects.requireNonNull(ids, "ids");
-        Objects.requireNonNull(options, "options");
+    static void writeBounded(
+            BoundedWriteSpec spec,
+            OutputStream target,
+            RendererProvider.Cancellation cancellation) throws IOException {
+        Objects.requireNonNull(spec, "spec");
+        Descriptor descriptor = Objects.requireNonNull(spec.descriptor(), "descriptor");
+        Iterable<? extends Message> messages = Objects.requireNonNull(spec.messages(), "messages");
+        ParquetExportOptions options = Objects.requireNonNull(spec.options(), "options");
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(cancellation, "cancellation");
+        long maxOutputBytes = spec.maxOutputBytes();
+        long maxUncompressedRowBytes = spec.maxUncompressedRowBytes();
         if (maxOutputBytes <= 0) {
             throw new RenderFailure(RenderFailure.Kind.INVALID,
                     "maxOutputBytes must be positive, got " + maxOutputBytes);
@@ -163,7 +170,8 @@ public final class ParquetEmitter {
         BoundedStreamOutputFile output =
                 new BoundedStreamOutputFile(target, maxOutputBytes, cancellation);
         ParquetWriter<Message> writer = new Builder(output,
-                new ProtoParquetWriteSupport(descriptor, ids, options.columns()))
+                new ProtoParquetWriteSupport(
+                        descriptor, ProtoParquetSchemas.FieldIdResolver.NONE, options.columns()))
                 .withCompressionCodec(CompressionCodecName.SNAPPY)
                 .withCodecFactory(new HadoopFreeCodecs())
                 .withConf(new org.apache.parquet.conf.PlainParquetConfiguration())
@@ -204,39 +212,49 @@ public final class ParquetEmitter {
                 index++;
             }
         } catch (ParquetRowMode.UncheckedRenderFailure unchecked) {
-            // A row pulled from a streaming row mode refused; surface its RenderFailure.
             primaryFailure = unchecked.failure();
             output.abort();
             throw unchecked.failure();
         } catch (Throwable failure) {
-            primaryFailure = failure;
             output.abort();
+            if (output.failure() != null && !(failure instanceof RenderFailure)) {
+                primaryFailure = output.failure();
+                throw output.failure();
+            }
+            primaryFailure = failure;
             throw failure;
         } finally {
-            try {
-                writer.close();
-            } catch (Throwable closeFailure) {
-                if (primaryFailure == null) {
-                    if (output.failure() != null) {
-                        throw output.failure();
-                    }
-                    if (closeFailure instanceof IOException io) {
-                        throw io;
-                    }
-                    if (closeFailure instanceof RuntimeException re) {
-                        throw re;
-                    }
-                    if (closeFailure instanceof Error err) {
-                        throw err;
-                    }
-                    throw new IOException(closeFailure);
-                }
-            }
+            closeBoundedWriter(writer, output, primaryFailure);
         }
         if (output.failure() != null) {
             throw output.failure();
         }
-        cancellation.check();
+        output.commitToTarget();
+    }
+
+    private static void closeBoundedWriter(
+            ParquetWriter<Message> writer,
+            BoundedStreamOutputFile output,
+            Throwable primaryFailure) throws IOException {
+        try {
+            writer.close();
+        } catch (Throwable closeFailure) {
+            if (primaryFailure == null) {
+                if (output.failure() != null) {
+                    throw output.failure();
+                }
+                if (closeFailure instanceof IOException io) {
+                    throw io;
+                }
+                if (closeFailure instanceof RuntimeException re) {
+                    throw re;
+                }
+                if (closeFailure instanceof Error err) {
+                    throw err;
+                }
+                throw new IOException(closeFailure);
+            }
+        }
     }
 
     private static Message maskedFailClosed(Message message, ParquetExportOptions options)
@@ -269,6 +287,7 @@ public final class ParquetEmitter {
         }
 
         @Override
+        @Deprecated
         protected WriteSupport<Message> getWriteSupport(Configuration conf) {
             return writeSupport;
         }
@@ -330,13 +349,15 @@ public final class ParquetEmitter {
     }
 
     /**
-     * Bounded {@link OutputFile} streaming directly to a caller {@link OutputStream} while
-     * enforcing cooperative cancellation and {@code maxOutputBytes} before writing bytes.
+     * Bounded {@link OutputFile} staging Parquet bytes in memory up to {@code maxOutputBytes} while
+     * enforcing cooperative cancellation, committing to {@code target} only after the Parquet
+     * footer completes cleanly.
      */
     private static final class BoundedStreamOutputFile implements OutputFile {
         private final OutputStream target;
         private final long maxOutputBytes;
         private final RendererProvider.Cancellation cancellation;
+        private ByteString.Output staged;
         private boolean streamOpened;
         private boolean aborted;
         private RenderFailure failure;
@@ -351,10 +372,39 @@ public final class ParquetEmitter {
 
         void abort() {
             this.aborted = true;
+            this.staged = null;
+        }
+
+        private void abortWith(RenderFailure cause) {
+            this.aborted = true;
+            this.staged = null;
+            this.failure = cause;
         }
 
         RenderFailure failure() {
             return failure;
+        }
+
+        void commitToTarget() throws IOException {
+            if (aborted || staged == null) {
+                return;
+            }
+            ByteString completed = staged.toByteString();
+            staged = null;
+            completed.writeTo(new OutputStream() {
+                @Override
+                public void write(int b) throws IOException {
+                    cancellation.check();
+                    target.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    cancellation.check();
+                    target.write(b, off, len);
+                }
+            });
+            cancellation.check();
         }
 
         @Override
@@ -363,6 +413,7 @@ public final class ParquetEmitter {
                 throw new IOException("Bounded Parquet output stream can only be opened once");
             }
             streamOpened = true;
+            staged = ByteString.newOutput();
             return new PositionOutputStream() {
                 private long position;
 
@@ -377,7 +428,7 @@ public final class ParquetEmitter {
                         return;
                     }
                     reserve(1);
-                    target.write(b);
+                    staged.write(b);
                     position++;
                 }
 
@@ -388,7 +439,7 @@ public final class ParquetEmitter {
                         return;
                     }
                     reserve(length);
-                    target.write(bytes, offset, length);
+                    staged.write(bytes, offset, length);
                     position += length;
                 }
 
@@ -396,7 +447,6 @@ public final class ParquetEmitter {
                 public void flush() throws IOException {
                     if (!aborted) {
                         cancellation.check();
-                        target.flush();
                     }
                 }
 
@@ -404,17 +454,16 @@ public final class ParquetEmitter {
                     try {
                         cancellation.check();
                     } catch (RenderFailure cancelled) {
-                        aborted = true;
-                        failure = cancelled;
+                        abortWith(cancelled);
                         throw cancelled;
                     }
                     if (length > maxOutputBytes - position) {
-                        aborted = true;
-                        failure = new RenderFailure(
+                        RenderFailure limit = new RenderFailure(
                                 RenderFailure.Kind.LIMIT,
                                 "Rendered Parquet artifact exceeded max_output_bytes ("
                                         + maxOutputBytes + " bytes)");
-                        throw failure;
+                        abortWith(limit);
+                        throw limit;
                     }
                 }
             };
