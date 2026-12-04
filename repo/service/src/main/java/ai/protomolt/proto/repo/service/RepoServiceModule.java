@@ -92,7 +92,7 @@ public final class RepoServiceModule implements ServiceModule {
         // Types a producing service defines, read from it over server reflection at admission.
         ReflectedSchemas.fromEnvironment(context.environment()).ifPresent(services::withReflectedSchemas);
         if (config.conceptSchemePaths().isEmpty()) {
-            var envConceptPaths = RepoServiceConfig.parseConceptSchemePaths(context.environment());
+            var envConceptPaths = RepoServiceConfigSupport.parseConceptSchemePaths(context.environment());
             if (!envConceptPaths.isEmpty()) {
                 services.withConceptSchemes(RepoServices.loadConceptSchemes(envConceptPaths));
             }
