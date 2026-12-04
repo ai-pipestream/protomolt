@@ -145,6 +145,17 @@ their deduplication key. Without `resume.token.cel` the source has no
 offsets and every restart subscribes exactly as `grpc.request.json`
 configures.
 
+Expression failures fail the task. When `resume.token.cel` or
+`record.key.cel` cannot be evaluated over a message, or yields null, a
+blank string, or a non-scalar value (a list, a map, a message), `poll()`
+throws a `DataException` and the task fails. Kafka Connect does not apply
+`errors.tolerance` to a source task's `poll()`, so the record is neither
+skipped nor sent to a dead-letter queue. Restarting the task resubscribes
+from the last committed token, and the server sends the same message
+again, so the task fails the same way until the cause is gone. To recover,
+fix the expression (or the upstream message it chokes on), then restart
+the task.
+
 The stream is one subscription, so the connector always runs a single task
 regardless of `tasks.max`: a second subscriber would duplicate every
 message. Transient statuses and graceful stream completions resubscribe
