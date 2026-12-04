@@ -13,8 +13,6 @@
  * the same routes, for mounting under a router the application already owns. Quarkus 3.x runs on
  * Vert.x 4 and is served instead by the {@code servers/quarkus} module.
  *
- * <p>See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/rest-gateway.md">REST gateway
- * and servers</a> guide.
+ * <p>See the REST gateway and servers guide ({@code docs/surface/rest-gateway.md}).
  */
 package ai.protomolt.proto.server.vertx;

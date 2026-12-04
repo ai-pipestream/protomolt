@@ -1,0 +1,13 @@
+{
+  "maven": {
+    "repositories": [{
+      "id": "releases",
+      "storageProvider": { "type": "fs", "quota": "1GB" },
+      "metadataMaxAge": 300,
+      "proxied": [
+        { "reference": "https://repo.maven.apache.org/maven2", "store": true, "allowedExtensions": [] },
+        { "reference": "https://plugins.gradle.org/m2", "store": true, "allowedExtensions": [] }
+      ]
+    }]
+  }
+}

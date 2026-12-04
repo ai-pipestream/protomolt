@@ -45,6 +45,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +91,9 @@ class RepositorySinkContractTest {
 
         var processing = processingSource();
         checkBoth(processing, true);
+        var atLimit = processing.toBuilder().addAllInputDigests(Collections.nCopies(127, digest));
+        checkBoth(atLimit.build(), true);
+        checkBoth(atLimit.addInputDigests(digest).build(), false);
         checkBoth(processing.toBuilder().setPayload(ByteString.EMPTY).build(), true);
         checkBoth(processing.toBuilder().setAccountId(" ").build(), false);
         checkBoth(processing.toBuilder().clearMessageType().build(), false);

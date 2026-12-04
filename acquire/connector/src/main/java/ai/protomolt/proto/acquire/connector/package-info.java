@@ -23,7 +23,7 @@
  * {@code ai.protomolt.proto.kafka.connect} is the production path when a deployment wants managed
  * offsets and rebalance-safe delivery.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/acquire/connector.md">Stream
- * connectors guide</a> for the SPI walkthrough.</p>
+ * <p>See the Stream connectors guide ({@code docs/acquire/connector.md}) for the SPI
+ * walkthrough.</p>
  */
 package ai.protomolt.proto.acquire.connector;

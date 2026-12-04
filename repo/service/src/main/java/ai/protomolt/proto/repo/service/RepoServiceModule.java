@@ -68,6 +68,13 @@ public final class RepoServiceModule implements ServiceModule {
     }
 
     @Override
+    public java.util.Set<String> requires() {
+        // Registry is optional at runtime, but must wire first when co-mounted so its
+        // schema-registry and config-store contributions exist during repo wiring.
+        return java.util.Set.of("registry");
+    }
+
+    @Override
     public ServiceMount wire(NodeContext context) {
         String credential = RepositoryNetworkAuthentication.requireOperatorToken(context.environment().get("PROTOMOLT_API_TOKEN"));
         // Read before any service is built so a misconfigured bundle fails the boot,
@@ -78,14 +85,14 @@ public final class RepoServiceModule implements ServiceModule {
         ConsoleSignIn signIn = config.httpPort() > 0
                 ? ConsoleSignIn.fromEnvironment(context.environment())
                 : ConsoleSignIn.none();
-        services = RepoServices.build(config)
+        services = RepoExternalPublications.buildForModule(config, context)
                 .withAccountBindings(accounts)
                 .withRenderers(RepoServices.defaultSaveAsRenderers());
         IdentityLinkFile.fromEnvironment(context.environment()).ifPresent(services::withIdentityExpansion);
         // Types a producing service defines, read from it over server reflection at admission.
         ReflectedSchemas.fromEnvironment(context.environment()).ifPresent(services::withReflectedSchemas);
         if (config.conceptSchemePaths().isEmpty()) {
-            var envConceptPaths = RepoServiceConfig.parseConceptSchemePaths(context.environment());
+            var envConceptPaths = RepoServiceConfigSupport.parseConceptSchemePaths(context.environment());
             if (!envConceptPaths.isEmpty()) {
                 services.withConceptSchemes(RepoServices.loadConceptSchemes(envConceptPaths));
             }

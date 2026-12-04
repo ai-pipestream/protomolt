@@ -13,7 +13,6 @@
  * {@link ai.protomolt.proto.iceberg.LocalFileIO} is the local-filesystem counterpart to
  * this package.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/iceberg.md">Apache
- * Iceberg guide</a> for the object-store lane.</p>
+ * <p>See the Apache Iceberg guide ({@code docs/sink/iceberg.md}) for the object-store lane.</p>
  */
 package ai.protomolt.proto.iceberg.s3;

@@ -25,6 +25,7 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
+import com.google.protobuf.TextFormat;
 import com.google.protobuf.UnknownFieldSet;
 import org.apache.parquet.example.data.Group;
 import org.apache.parquet.hadoop.ParquetFileReader;
@@ -195,6 +196,15 @@ class ParquetRendererProviderTest {
               required string omitted = 1;
               optional string kept = 2;
               optional string email = 3 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+            }
+
+            message Directory {
+              map<string, Proto2RequiredClassed> people = 1;
+            }
+
+            message Proto2RequiredClassed {
+              required string ssn = 1 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+              optional string name = 2;
             }
             """;
 
@@ -542,6 +552,50 @@ class ParquetRendererProviderTest {
             assertThat(row.getString("kept", 0)).isEqualTo("kept-value");
             assertThat(row.getString("email", 0)).isEqualTo("***");
         }
+    }
+
+    @Test
+    void removeOnASelectedClassedRequiredProto2ColumnIsRefusedNamingTheField() throws Exception {
+        Descriptor doc = proto2TestFile.findMessageTypeByName("Proto2RequiredClassed");
+        DynamicMessage msg = DynamicMessage.newBuilder(doc)
+                .setField(doc.findFieldByName("ssn"), "123-45-6789")
+                .setField(doc.findFieldByName("name"), "pat")
+                .build();
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("ssn")
+                .addColumns("name")
+                .addMaskedSensitivityClasses("pii")
+                .setMaskStrategy(ParquetMaskStrategy.PARQUET_MASK_STRATEGY_REMOVE)
+                .build();
+        RendererRegistry registry = RendererRegistry.load(ParquetRendererProvider.class.getClassLoader(),
+                Set.of(ParquetRendererProvider.PROVIDER_ID));
+        assertRenderFailure(RenderFailure.Kind.INVALID, "ssn", () -> registry.render(
+                ParquetRendererProvider.PROVIDER_ID, msg, options, (cap, input, config) -> {}, () -> false));
+    }
+
+    @Test
+    void requiredFieldRefusalNamesTheMapFieldWithoutIncludingTheRecordKey() throws Exception {
+        DynamicMessage.Builder directory = DynamicMessage.newBuilder(
+                proto2TestFile.findMessageTypeByName("Directory"));
+        TextFormat.merge("""
+                people { key: "private-key@example.test" value { ssn: "private-value" } }
+                """, directory);
+        ParquetRendererOptions options = ParquetRendererOptions.newBuilder()
+                .addColumns("people")
+                .addMaskedSensitivityClasses("pii")
+                .setMaskStrategy(ParquetMaskStrategy.PARQUET_MASK_STRATEGY_REMOVE)
+                .build();
+        RendererRegistry registry = RendererRegistry.load(ParquetRendererProvider.class.getClassLoader(),
+                Set.of(ParquetRendererProvider.PROVIDER_ID));
+        assertThatThrownBy(() -> registry.render(ParquetRendererProvider.PROVIDER_ID,
+                directory.build(), options, (cap, input, config) -> {}, () -> false))
+                .isInstanceOfSatisfying(RenderFailure.class, failure -> {
+                    assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.INVALID);
+                    assertThat(failure).hasMessageContaining("people.ssn")
+                            .hasMessageNotContaining("private-key").hasMessageNotContaining("private-value");
+                    assertThat(failure.getCause()).isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage(failure.getMessage());
+                });
     }
 
     @ParameterizedTest

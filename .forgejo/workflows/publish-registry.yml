@@ -23,6 +23,8 @@ permissions:
 jobs:
   publish-registry:
     runs-on: ubuntu-latest
+    env:
+      PROTOMOLT_PUBLIC_MAVEN_URL: ${{ vars.PROTOMOLT_PUBLIC_MAVEN_URL || 'https://maven.rokkon.com/releases' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,10 +49,10 @@ jobs:
         # default, the client gave up on uploads the server still stored,
         # and the retry of the same file got HTTP 409 Conflict (#857).
         run: >-
-          ./gradlew publishMavenPublicationToRegistryRepository
+          ./gradlew -I gradle/public-maven.init.gradle publishMavenPublicationToRegistryRepository
           --no-daemon --console=plain --no-parallel --max-workers=1
           -Dorg.gradle.internal.http.connectionTimeout=180000
           -Dorg.gradle.internal.http.socketTimeout=180000
 
       - name: Print resolved snapshot version
-        run: ./gradlew currentVersion --no-daemon --console=plain -q
+        run: ./gradlew -I gradle/public-maven.init.gradle currentVersion --no-daemon --console=plain -q

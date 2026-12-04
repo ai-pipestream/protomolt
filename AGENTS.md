@@ -135,6 +135,11 @@ production code. Reuse these mature modules and keep expanding their test suites
   and the guard accepts it. Both workflows read the `GH_FORWARD_TOKEN`
   repository secret (Forgejo does not allow the `GITHUB_` prefix), a fine-grained
   GitHub token with Contents and Pull requests write, Checks and Administration read.
+- **No forge URLs in source files.** Javadoc and comments name repository
+  docs by repository-relative path (for example `{@code docs/surface/acp.md}`),
+  never by `github.com` or `git.rokkon.com` URL: the repo lives on both
+  forges, so a hosting URL in source sends half its readers to the wrong
+  copy. License attribution for third-party code is the only exception.
 - This repo was GitHub-canonical until 2026-08-01 (the forgejo repo used to
   be a read-only pull mirror of GitHub). The mirror was deleted and the repo
   recreated as a normal repo; forgejo is now the source of truth. If a

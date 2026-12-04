@@ -23,8 +23,7 @@
  * verification and descriptor-set serving obtain compilable input. The HTTP surface over this
  * package lives in the {@code protomolt-registry-service} module.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/registry.md">registry
- * guide</a> for usage.</p>
+ * <p>See the registry guide ({@code docs/schema/registry.md}) for usage.</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.registry;

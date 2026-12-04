@@ -17,9 +17,7 @@
  * <p>All three types target Apicurio Registry's ccompat facade as well as Confluent itself.
  * Apicurio's native v3 API is handled instead by {@code protomolt-schema-apicurio}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/core/descriptor-sources.md">descriptor
- * sources guide</a> and the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/publishing.md">publishing
- * guide</a> for usage.</p>
+ * <p>See the descriptor sources guide ({@code docs/core/descriptor-sources.md}) and the publishing
+ * guide ({@code docs/schema/publishing.md}) for usage.</p>
  */
 package ai.protomolt.proto.schema.confluent;
