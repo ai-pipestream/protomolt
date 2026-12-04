@@ -42,7 +42,8 @@ import java.util.Set;
  * <em>clear</em> a field — {@code REMOVE} on anything, or {@code REDACT}, {@code ENCRYPT}, or {@code DECRYPT} on a
  * type that cannot hold the replacement — therefore refuses a proto2 {@code required} field
  * with an {@link IllegalArgumentException} naming the field path, at any nesting depth
- * including inside a resolved {@code Any}. Callers who need a classed required value gone
+ * including inside a resolved {@code Any}. The refusal names schema fields and omits map keys.
+ * Callers who need a classed required value gone
  * from an output should exclude the field from that output (for example a column projection)
  * or use a replacing strategy the field's type supports.</p>
  *
@@ -116,6 +117,22 @@ public final class SensitivityMasker {
                         List<String> unresolved) {
     }
 
+    /** Mask reports identify map entries by key. Refusals can enter job history and use schema names. */
+    private record FieldPath(String schema, String location) {
+        static final FieldPath ROOT = new FieldPath("", "");
+
+        FieldPath child(String name) {
+            if (schema.isEmpty()) {
+                return new FieldPath(name, name);
+            }
+            return new FieldPath(schema + "." + name, location + "." + name);
+        }
+
+        FieldPath entry(Object key) {
+            return new FieldPath(schema, location + "[" + key + "]");
+        }
+    }
+
     private SensitivityMasker() {
     }
 
@@ -174,24 +191,24 @@ public final class SensitivityMasker {
         }
         Pass pass = new Pass(classes, strategy, secret, resolver,
                 new ArrayList<>(), new ArrayList<>());
-        Message result = maskNested(message, "", pass, fields);
+        Message result = maskNested(message, FieldPath.ROOT, pass, fields);
         return new MaskResult(result, List.copyOf(pass.masked()),
                 List.copyOf(pass.unresolved()));
     }
 
-    private static Message maskMessage(Message message, String prefix, Pass pass, Set<String> fields) {
+    private static Message maskMessage(Message message, FieldPath prefix, Pass pass, Set<String> fields) {
         Message.Builder builder = message.toBuilder();
         for (FieldDescriptor field : message.getDescriptorForType().getFields()) {
             if (!fields.isEmpty() && !fields.contains(field.getName())) {
                 continue;
             }
-            String path = prefix.isEmpty() ? field.getName() : prefix + "." + field.getName();
+            FieldPath path = prefix.child(field.getName());
             String sensitivity = DescriptorMetadata.field(field)
                     .map(meta -> meta.getSensitivity())
                     .orElse("");
             if (!sensitivity.isEmpty() && pass.classes().contains(sensitivity)) {
-                apply(builder, field, pass.strategy(), pass.key(), path);
-                pass.masked().add(path);
+                apply(builder, field, pass.strategy(), pass.key(), path.schema());
+                pass.masked().add(path.location());
                 continue;
             }
             if (field.isMapField()) {
@@ -219,11 +236,11 @@ public final class SensitivityMasker {
      * A nested message is either an {@code Any}, whose fields are packed out of sight, or an
      * ordinary message the walk can read straight through.
      */
-    private static Message maskNested(Message message, String path, Pass pass) {
+    private static Message maskNested(Message message, FieldPath path, Pass pass) {
         return maskNested(message, path, pass, Set.of());
     }
 
-    private static Message maskNested(Message message, String path, Pass pass, Set<String> fields) {
+    private static Message maskNested(Message message, FieldPath path, Pass pass, Set<String> fields) {
         if (ANY_TYPE.equals(message.getDescriptorForType().getFullName())) {
             return fields.isEmpty() || fields.contains("value") ? maskAny(message, path, pass) : message;
         }
@@ -236,7 +253,7 @@ public final class SensitivityMasker {
      * An unopenable payload is recorded rather than passed over in silence: its fields are
      * exactly the ones nobody can see.
      */
-    private static Message maskAny(Message any, String path, Pass pass) {
+    private static Message maskAny(Message any, FieldPath path, Pass pass) {
         FieldDescriptor urlField = any.getDescriptorForType().findFieldByName("type_url");
         FieldDescriptor valueField = any.getDescriptorForType().findFieldByName("value");
         if (urlField == null || valueField == null) {
@@ -252,7 +269,7 @@ public final class SensitivityMasker {
                 ? null
                 : pass.resolver().find(typeName);
         if (payloadType == null) {
-            pass.unresolved().add(path.isEmpty() ? "value" : path);
+            pass.unresolved().add(path.location().isEmpty() ? "value" : path.location());
             return any;
         }
         Message payload;
@@ -261,7 +278,7 @@ public final class SensitivityMasker {
         } catch (InvalidProtocolBufferException e) {
             // The type URL and the bytes disagree; masking it would corrupt a payload we
             // cannot even read.
-            pass.unresolved().add(path.isEmpty() ? "value" : path);
+            pass.unresolved().add(path.location().isEmpty() ? "value" : path.location());
             return any;
         }
         int before = pass.masked().size();
@@ -274,7 +291,7 @@ public final class SensitivityMasker {
 
     /** Message values inside an (unannotated) map can still hold sensitive fields. */
     private static void maskMapValues(Message message, Message.Builder builder,
-                                      FieldDescriptor field, String path, Pass pass) {
+                                      FieldDescriptor field, FieldPath path, Pass pass) {
         FieldDescriptor valueField = field.getMessageType().findFieldByName("value");
         if (valueField.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
             return;
@@ -283,7 +300,7 @@ public final class SensitivityMasker {
         int count = message.getRepeatedFieldCount(field);
         for (int i = 0; i < count; i++) {
             Message entry = (Message) message.getRepeatedField(field, i);
-            String entryPath = path + "[" + entry.getField(keyField) + "]";
+            FieldPath entryPath = path.entry(entry.getField(keyField));
             Message maskedValue =
                     maskNested((Message) entry.getField(valueField), entryPath, pass);
             builder.setRepeatedField(field, i,
