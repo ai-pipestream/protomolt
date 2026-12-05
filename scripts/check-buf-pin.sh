@@ -45,7 +45,21 @@ check apps/console/scripts/coordination-contract.sh "buf_version pin" "${version
 
 for workflow in .github/workflows/*.yml; do
   if grep -q 'bufbuild/buf-action' "$workflow"; then
-    mapfile -t versions < <(sed -n "s/^[[:space:]]*version: '\([0-9][0-9.]*\)'$/\1/p" "$workflow")
+    # A version belongs only to its action step. Report an omitted pin even
+    # when another Buf step in the same workflow has a valid version.
+    mapfile -t versions < <(awk '
+      /^[[:space:]]*- / {
+        if (buf && !pinned) print "missing"
+        buf = pinned = 0
+      }
+      /^[[:space:]]*(- )?uses: bufbuild\/buf-action@/ { buf = 1 }
+      buf && $1 == "version:" {
+        gsub(/[\047"]/, "", $2)
+        print $2
+        pinned = 1
+      }
+      END { if (buf && !pinned) print "missing" }
+    ' "$workflow")
     check "$workflow" "buf-action version" "${versions[@]}"
   fi
 done
@@ -53,7 +67,7 @@ done
 mapfile -t versions < <(sed -n 's/^ARG BUF_IMAGE=bufbuild\/buf:\([0-9][0-9.]*\)@sha256:[0-9a-f]\{64\}$/\1/p' apps/agent-host/Dockerfile.workers)
 check apps/agent-host/Dockerfile.workers "BUF_IMAGE tag" "${versions[@]}"
 
-mapfile -t versions < <(grep -oE '(buf|pins|pinned at) [0-9]+\.[0-9]+\.[0-9]+' docs/operations/building.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+mapfile -t versions < <(grep -oE '(buf|\[buf\]\([^)]+\)|pins|pinned at) [0-9]+\.[0-9]+\.[0-9]+' docs/operations/building.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
 check docs/operations/building.md "documented buf version" "${versions[@]}"
 mapfile -t versions < <(grep -oE 'buf [0-9]+\.[0-9]+\.[0-9]+' docs/apps/console.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
 check docs/apps/console.md "documented buf version" "${versions[@]}"

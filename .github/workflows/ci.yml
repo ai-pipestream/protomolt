@@ -136,10 +136,10 @@ jobs:
       - name: ACP protocol round trips
         run: ./gradlew :protomolt-acp-agent:acpProtocolTest --max-workers=2 --rerun-tasks --console=plain -PtestJdk=${{ matrix.test-jdk }}
 
-      - name: Buf lint
-        run: buf lint
       - name: Buf pins agree (scripts, workflows, worker image, docs) and match the installed CLI
         run: scripts/check-buf-pin.sh
+      - name: Buf lint
+        run: buf lint
       - name: Check browser coordination descriptor matches source
         run: apps/console/scripts/coordination-contract.sh --check
 

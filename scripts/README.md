@@ -17,6 +17,7 @@ part of the contributor workflow.
 | `worker-images-smoke.sh` | Builds both coding worker images and exercises their language-specific gRPC generators. CPU only, no inference service. |
 | `service-workspace-smoke.mjs` | Rehearses the service-workspace tutorial against the published authoring starter (Node 22+). |
 | `check-deployment-statics.sh` | Static checks for the deployment package: shell syntax, YAML, secret placeholders, Dockerfile layout, no em dashes. |
+| `check-buf-pin.sh` | Verify the Buf CLI pins and installed version. |
 | `check-proto-compatibility.sh` | `buf breaking` against a baseline git ref. |
 | `check-stale-build-output.sh` | Finds `build/` output and `.class` files orphaned by module or package renames. |
 
