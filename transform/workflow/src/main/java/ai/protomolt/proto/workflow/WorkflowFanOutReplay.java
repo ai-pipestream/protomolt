@@ -61,6 +61,11 @@ final class WorkflowFanOutReplay {
             return replay.failStep(name, recorded.getStatus(),
                     "fan-out items path rejected: " + e.getMessage());
         }
+        if (items.size() > fanOut.getMaxItems()) {
+            return replay.failStep(name, recorded.getStatus(),
+                    "fan-out produced " + items.size() + " items, over the max_items "
+                            + "cap of " + fanOut.getMaxItems());
+        }
         EdgeEvidence edgeEvidence = recorded.getEdge();
         if (edgeEvidence.getItemCount() != items.size()) {
             return replay.failStep(name, recorded.getStatus(),
