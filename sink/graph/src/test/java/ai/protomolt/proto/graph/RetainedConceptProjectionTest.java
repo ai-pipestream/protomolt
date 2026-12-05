@@ -454,18 +454,20 @@ class RetainedConceptProjectionTest {
             Thread.interrupted();
         }
 
-        // Lease close failure must not swallow a primary DataLoss exception.
-        var missingArtifact = new HashMap<>(fixture.artifacts);
-        var lastKey = fixture.artifacts.keySet().iterator().next();
-        missingArtifact.remove(lastKey);
+        // Lease close failure must not swallow a primary DataLoss exception. The first artifact
+        // asked for is served (and leased); every later one is missing, so exactly one lease is
+        // open when the DataLoss is raised, whatever order the reader asks in.
+        var served = new java.util.concurrent.atomic.AtomicReference<String>();
         var leaseCloseFailure = new IllegalStateException("lease close failed");
         var throwingLeaseReader = new DocumentRetainedConcepts(
-                hash -> Optional.ofNullable(missingArtifact.get(hash)), LIMITS,
-                bytes -> () -> { throw leaseCloseFailure; }, () -> {});
+                hash -> served.compareAndSet(null, hash) || hash.equals(served.get())
+                        ? Optional.ofNullable(fixture.artifacts.get(hash)) : Optional.empty(),
+                LIMITS, bytes -> () -> { throw leaseCloseFailure; }, () -> {});
         assertThatThrownBy(() -> throwingLeaseReader.read(ADDRESS.getDocId(), corePart, coreEntry,
                 fixture.validation, Instant.EPOCH))
                 .isInstanceOf(DocumentSchemaAdmission.DataLoss.class)
                 .satisfies(failure -> {
+                    assertThat(served.get()).isNotNull();
                     assertThat(failure.getSuppressed()).isNotEmpty();
                     assertThat(failure.getSuppressed()).allSatisfy(suppressed -> assertThat(suppressed).isSameAs(leaseCloseFailure));
                 });
@@ -653,11 +655,7 @@ class RetainedConceptProjectionTest {
         try { return ModelFactory.createDefaultModel().add(dataset.getNamedModel(SnapshotProjector.graphIri(ADDRESS, view))); }
         finally { dataset.end(); }
     }
-    private static Model read(Dataset dataset) {
-        dataset.begin(ReadWrite.READ);
-        try { return read(dataset, SnapshotProjector.View.CONCEPTS); }
-        finally { dataset.end(); }
-    }
+    private static Model read(Dataset dataset) { return read(dataset, SnapshotProjector.View.CONCEPTS); }
     private static void assertGraphEquals(Dataset dataset, Model expected) {
         var actual = read(dataset);
         try { assertThat(actual.isIsomorphicWith(expected)).isTrue(); }
