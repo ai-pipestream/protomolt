@@ -83,6 +83,18 @@ public final class DocumentRetainedDefinitions {
                 if (bySelector.put(entry.getSelector(), entry) != null)
                     throw new DocumentSchemaAdmission.DataLoss("Duplicate manifest selector");
             }
+            var bound = new HashSet<PartSelector>();
+            for (var binding : validation.getPartSchemasList()) {
+                control.run();
+                var entry = bySelector.get(binding.getPart());
+                if (entry == null || entry.getState() != PartState.PART_STATE_PRESENT
+                        || !binding.hasFragmentSchema() || !bound.add(binding.getPart()))
+                    throw new DocumentSchemaAdmission.DataLoss("Invalid manifest schema binding");
+            }
+            for (var entry : parts) {
+                if (entry.getState() == PartState.PART_STATE_PRESENT && !bound.contains(entry.getSelector()))
+                    throw new DocumentSchemaAdmission.DataLoss("Missing manifest schema binding");
+            }
             if (!candidateDigest(parts, control).equals(validation.getCandidateSha256()))
                 throw new DocumentSchemaAdmission.DataLoss("Manifest differs from admitted candidate digest");
             this.entries = Map.copyOf(bySelector);

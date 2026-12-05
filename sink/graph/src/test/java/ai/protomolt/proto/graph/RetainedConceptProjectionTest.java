@@ -607,6 +607,9 @@ class RetainedConceptProjectionTest {
             var projector = projector(scope.dataset, (s, m, e, o) -> {});
             assertThat(projector.replaceConcepts(source(2), later, f.validation, f.parts, f.reader()))
                     .isEqualTo(SnapshotProjector.Result.REPLACED);
+            var unbound = f.validation.toBuilder().removePartSchemas(1).build();
+            assertThatThrownBy(() -> f.reader().verdict(later.getPartsList(), unbound))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class).hasMessageContaining("schema binding");
             var changed = f.validation.toBuilder().setCandidateSha256("0".repeat(64)).build();
             assertThatThrownBy(() -> projector.replaceConcepts(source(2), later, changed, f.parts, f.reader()))
                     .isInstanceOf(DocumentSchemaAdmission.DataLoss.class).hasMessageContaining("candidate digest");
