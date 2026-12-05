@@ -20,7 +20,7 @@ Reuse: `SourceRevision`, full `NodeAddress`, `ListLinksResponse`,
 No generic mapper is needed for this small explicit RDF relation mapping.
 
 Verified read path: `AccessionGrpcService.listLinks` ->
-`DocumentLinkReads.listLinks` -> `DocumentReads.coreLinks/decodeCoreLinks` ->
+`DocumentLinkReads.listLinks` -> `DocumentReads.coreLinks → DocumentCoreLinkDecoder.decode` ->
 authorized retained CORE/schema reads -> `ListLinksResponse`. This response has
 neither source address nor schema evidence. The caller must supply those from
 that same authorized revision; this library cannot derive them from the response.
@@ -51,7 +51,7 @@ mutation. The gate must establish their association with the authorized source,
 including the retained opaque writer-grant checks performed by repository reads.
 Neither a matching digest nor a caller-supplied validation record grants access.
 
-The method requires a live (non-tombstone) manifest, a content-admitted
+The method requires a live (non-tombstone) manifest, an accepted
 validation status (`VALIDATION_STATUS_TYPED_VALID` or
 `VALIDATION_STATUS_OPAQUE_ACCEPTED`), and every PRESENT CORE/PARSED part named by
 the manifest, in any input order, as one complete frame (offset zero,
@@ -62,8 +62,10 @@ byte length and SHA-256, then delegates retained descriptor/metadata/source load
 and exact typed/opaque occurrence verification to the shared
 `DocumentRetainedDefinitions.replayFragment` engine (also used by `DocumentReads`
 for retained part verification and catalog rebuilds). It runs `DocumentCandidateAdmission`
-with `ADMITTED_VALIDATOR`; it never queries a live schema registry or current concept
-mounts. Membership was established when the revision was admitted. Missing,
+with `ADMITTED_VALIDATOR`; it never queries a live schema registry or the current concept
+scheme catalog. Replay trusts the original membership check but reruns document
+and payload rules one fragment at a time. Rules that require another part or
+the original admission instant can reject valid content (#1093, #1094). Missing,
 corrupt, or inconsistent artifacts and payloads fail with `DataLoss` even when
 fragment digests match; store outages, budget exhaustion, reservation failures,
 and interruption/cancellation signals propagate without being masked by lease
@@ -195,21 +197,10 @@ Kafka worker, end-user query API or ACL enforcement is delivered here.
 
 ## Verification
 
-Verified on 2026-11-01 with Temurin JDK 25.0.4 and the catalog's Jena 6.2.0:
+Run the projector and converter checks and inspect the repository runtime dependencies.
 
 ```bash
 flock /work/.gradle-krick.lock ./gradlew :protomolt-graph:test :protomolt-graph:javadoc checkZeroRegex checkTestNaming :bom:checkBomCompleteness :bom:checkConsumerCatalog --max-workers=2
 flock /work/.gradle-krick.lock ./gradlew :protomolt-skos:test --rerun --max-workers=2
 flock /work/.gradle-krick.lock ./gradlew :protomolt-repo-service:dependencies --configuration runtimeClasspath --max-workers=2
 ```
-
-11 projector tests and 18 converter tests: zero failures, errors or skips.
-Zero-regex, test naming, Javadoc, BOM and consumer catalog checks passed.
-The repository runtime report contains no `org.apache.jena`, `protomolt-graph`
-or `protomolt-skos` dependency. Module/package naming follows `sink/graph` ->
-`protomolt-graph` -> `ai.protomolt.proto.graph`. `git diff --check` passed.
-Local logs: `/tmp/752-review-checks.log`, `/tmp/752-skos-tests.log`, and
-`/tmp/752-repo-dependencies.log`. Initial API compilation errors were corrected;
-these are the final passing runs. Gradle reports existing deprecation notices.
-No repository integration tests, full build, disk durability, live feed or
-end-user authorization qualification is claimed. GitHub companion CI is separate.

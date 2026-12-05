@@ -17,7 +17,7 @@ import java.util.concurrent.CancellationException;
  * Authorization and exact-revision manifest association belong to the caller. This reader
  * verifies fragment manifest identity and delegates retained schema and occurrence replay to
  * {@link DocumentRetainedDefinitions#replayFragment}, without querying a live schema registry
- * or re-evaluating concept scheme membership against live mounts.
+ * or re-evaluating concept scheme membership against the current concept scheme catalog.
  * <p>
  * The supplied {@link DocumentRetainedDefinitions.Reader} returns already-buffered bytes;
  * the host must bound artifact reads before allocation. Reservations passed here cover the
@@ -120,7 +120,7 @@ public final class DocumentRetainedConcepts {
         if (validation.getStatus() != ValidationStatus.VALIDATION_STATUS_TYPED_VALID
                 && validation.getStatus() != ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED) {
             throw new DocumentSchemaAdmission.DataLoss(
-                    "Retained validation status is not content-admitted: " + validation.getStatus());
+                    "Expected validated or accepted opaque content, got status: " + validation.getStatus());
         }
         boolean hasOpaque = validation.getOpaqueOccurrencesCount() != 0;
         if ((validation.getStatus() == ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED) != hasOpaque) {

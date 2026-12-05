@@ -23,7 +23,7 @@ import java.util.concurrent.CancellationException;
 
 /**
  * Rebuilds schema definitions and replays stored document fragments from the
- * artifacts a revision retained (requirements §9, §15.14). There is no registry,
+ * artifacts a revision retained. There is no registry,
  * latest-version lookup or compiler fallback: each reference's canonical metadata,
  * descriptor closure and optional source are read from the retained store and
  * checked against their recorded digests, and every resolved or opaque Any
@@ -120,7 +120,7 @@ public final class DocumentRetainedDefinitions {
     /**
      * Replays one stored fragment under the schemas and occurrence records retained on its revision,
      * running {@link DocumentCandidateAdmission#check} with {@link DocumentSchemaAdmission#ADMITTED_VALIDATOR}
-     * so stored concept membership is not re-evaluated against live mounts.
+     * so stored concept membership is not re-evaluated against the current concept scheme catalog.
      *
      * @param replay exact-revision fragment replay inputs
      * @param artifacts retained artifact reader

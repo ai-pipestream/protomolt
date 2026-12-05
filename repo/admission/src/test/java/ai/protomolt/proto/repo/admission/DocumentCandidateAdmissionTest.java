@@ -396,7 +396,7 @@ class DocumentCandidateAdmissionTest {
     }
 
     @Test
-    void replayFragmentVerifiesRetainedCoreParsedAndKeyedPartsAndRefusesInvalidSelectors() throws Exception {
+    void replayFragmentVerifiesRetainedParsedAndRefusesInvalidSelectors() throws Exception {
         var file = buildNestedLinkAndConceptFile();
         var innerType = file.findMessageTypeByName("Inner");
         String innerUrl = "type.test/" + innerType.getFullName();

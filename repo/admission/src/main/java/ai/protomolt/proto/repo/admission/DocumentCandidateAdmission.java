@@ -28,8 +28,8 @@ import java.util.concurrent.CancellationException;
 
 /**
  * Typed admission of the parts a v2 save writes. Carried parts keep their
- * references and are not read here: document.proto declares no rule that spans
- * parts, so the written fragments are the whole candidate the rules can see.
+ * references. Rules see only the written fragments. A retained container rule
+ * may also depend on a sibling part that single-fragment replay omits.
  * The semantic relationships between segmentations, their source text and
  * embedding sets are {@link DocumentSemanticAdmission}'s concern.
  * <p>
