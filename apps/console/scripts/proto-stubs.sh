@@ -5,7 +5,7 @@
 set -euo pipefail
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 cd "$repo_dir"
-buf_version=1.75.0
+buf_version=1.76.0
 if [[ "$(buf --version)" != "$buf_version" ]]; then
   echo "Console stub generation requires buf $buf_version (matching CI)." >&2
   exit 1
