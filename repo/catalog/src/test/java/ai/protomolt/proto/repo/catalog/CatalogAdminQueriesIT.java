@@ -108,6 +108,69 @@ class CatalogAdminQueriesIT {
         }
     }
 
+    @Test void deepOutcomePagesSeekAcrossTimestampTiesForEveryFilter() throws Exception {
+        var config = database();
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password())) {
+            commit(catalog, "acct", "doc", "original", TIME);
+            try (var seed = connection.prepareStatement("""
+                    INSERT INTO catalog_operation_outcomes(account_id, operation_id, intent_sha256, recorded_at,
+                        document_id, revision, outcome)
+                    SELECT 'acct', lpad(i::text, 6, '0'), o.intent_sha256,
+                        timestamptz '2000-01-01 00:00:00+00' + ((i - 1) / 50000) * interval '1 second',
+                        CASE WHEN i % 17 = 0 THEN o.document_id END,
+                        CASE WHEN i % 17 = 0 THEN o.revision END,
+                        CASE WHEN i % 17 = 0 THEN o.outcome ELSE ? END
+                    FROM generate_series(1, 150000) i CROSS JOIN catalog_operation_outcomes o
+                    WHERE o.account_id = 'acct' AND o.operation_id = 'original'""")) {
+                seed.setBytes(1, rejection(TIME).toByteArray());
+                seed.executeUpdate();
+            }
+            try (var analyze = connection.createStatement()) {
+                analyze.execute("ANALYZE catalog_operation_outcomes");
+            }
+            Instant time = Instant.parse("2000-01-01T00:00:01Z");
+            var cursor = new CatalogRecords.OutcomeCursor(time, "099993");
+            int limit = 8;
+            for (var filter : OutcomeFilter.values()) {
+                var page = catalog.listRecentOutcomes("acct", filter, Optional.of(cursor), limit);
+                List<String> expected = switch (filter) {
+                    case ALL -> List.of("099994", "099995", "099996", "099997", "099998", "099999", "100000", "000001");
+                    case REJECTED -> List.of("099995", "099996", "099997", "099998", "099999", "100000", "000001", "000002");
+                    case SUCCEEDED -> List.of("099994", "000017", "000034", "000051", "000068", "000085", "000102", "000119");
+                };
+                assertThat(page).extracting(row -> row.cursor().operationId()).containsExactlyElementsOf(expected);
+
+                // Both boundaries must be index conditions, even deep inside a 50,000-row tie.
+                var indexConditions = new ArrayList<String>();
+                try (var explain = connection.prepareStatement("EXPLAIN (ANALYZE, TIMING OFF) "
+                        + PostgresCatalogAdminQueries.outcomePageSql(filter, true))) {
+                    explain.setString(1, "acct");
+                    explain.setString(2, time.toString());
+                    explain.setString(3, cursor.operationId());
+                    explain.setInt(4, limit);
+                    explain.setString(5, time.toString());
+                    explain.setInt(6, limit);
+                    explain.setInt(7, limit);
+                    try (var rows = explain.executeQuery()) {
+                        while (rows.next()) {
+                            String line = rows.getString(1);
+                            if (line.contains("Index Cond:")) indexConditions.add(line);
+                            String removed = "Rows Removed by Filter: ";
+                            if (line.stripLeading().startsWith(removed)) {
+                                long discarded = Long.parseLong(line.strip().substring(removed.length()));
+                                assertThat(discarded).as("%s rows discarded by a filter", filter).isLessThanOrEqualTo(limit);
+                            }
+                        }
+                    }
+                }
+                assertThat(indexConditions).as("%s tie seek", filter)
+                        .anyMatch(line -> line.contains("recorded_at =") && line.contains("operation_id") && line.contains(">"));
+                assertThat(indexConditions).as("%s older seek", filter).anyMatch(line -> line.contains("recorded_at <"));
+            }
+        }
+    }
+
     @Test void returnedCursorsPageAcrossBothFinitePostgresTimestampLimits() throws Exception {
         var config = database();
         try (var catalog = new PostgresCatalog(config);
@@ -369,6 +432,66 @@ class CatalogAdminQueriesIT {
         }
     }
 
+    @Test void writesRefuseOutcomesThatDisagreeWithTheLedgerIdentity() throws Exception {
+        try (var catalog = new PostgresCatalog(database())) {
+            var target = address("acct", "target");
+            var wrongAccession = Accession.newBuilder().setAddress(address("acct", "other")).setRevision(1).build();
+            var request = newCommit(target, "op", TIME, wrongAccession);
+            assertThatThrownBy(() -> catalog.commit(request)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("address");
+            assertThatThrownBy(() -> catalog.recordRejection("acct", "op", INTENT, rejection(TIME), List.of(),
+                    Optional.empty(), address("other", "target"), true)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("account");
+            assertThat(catalog.outcome("acct", "op")).isEmpty();
+            assertThat(catalog.outboxSummary("acct").pendingCount()).isZero();
+        }
+    }
+
+    @Test void outcomeListingChecksStoredAddressAndRevisionForBothSuccessArms() throws Exception {
+        var config = database();
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password());
+                var insert = connection.prepareStatement("""
+                        INSERT INTO catalog_operation_outcomes(account_id, operation_id, intent_sha256, outcome,
+                            recorded_at, document_id, revision)
+                        SELECT account_id, 'mismatch', intent_sha256, ?, recorded_at, document_id, revision
+                        FROM catalog_operation_outcomes WHERE account_id = ? AND operation_id = 'original'""")) {
+            for (boolean unchanged : List.of(false, true)) {
+                for (boolean wrongDocument : List.of(false, true)) {
+                    String account = "acct-" + unchanged + "-" + wrongDocument;
+                    commit(catalog, account, "doc", "original", TIME);
+                    var accession = Accession.newBuilder().setAddress(address(account, wrongDocument ? "other" : "doc"))
+                            .setRevision(wrongDocument ? 1 : 2);
+                    var outcome = RecordedOutcome.newBuilder().setRecordedAt(TIME);
+                    if (unchanged) outcome.setUnchanged(accession);
+                    else outcome.setAccession(accession);
+                    insert.setBytes(1, outcome.build().toByteArray());
+                    insert.setString(2, account);
+                    assertThat(insert.executeUpdate()).isEqualTo(1);
+                    assertThatThrownBy(() -> catalog.listRecentOutcomes(account, OutcomeFilter.SUCCEEDED, Optional.empty(), 1))
+                            .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("identity");
+                }
+            }
+        }
+    }
+
+    @Test void rejectionListingChecksTheAccountOfRetainedAccessContext() throws Exception {
+        var config = database();
+        try (var catalog = new PostgresCatalog(config);
+                var connection = DriverManager.getConnection(config.jdbcUrl(), config.username(), config.password());
+                var insert = connection.prepareStatement("""
+                        INSERT INTO catalog_operation_outcomes(account_id, operation_id, intent_sha256, outcome,
+                            recorded_at, rejection_address, rejection_create)
+                        VALUES ('acct', 'mismatch', ?, ?, current_timestamp, ?, true)""")) {
+            insert.setString(1, INTENT);
+            insert.setBytes(2, rejection(TIME).toByteArray());
+            insert.setBytes(3, address("other", "doc").toByteArray());
+            insert.executeUpdate();
+            assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.REJECTED, Optional.empty(), 1))
+                    .isInstanceOf(CatalogDataLoss.class).hasMessageContaining("identity");
+        }
+    }
+
     @Test void grantListingVerifiesBothCredentialAuthorityColumns() throws Exception {
         var config = database();
         UUID authorityId = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -458,17 +581,22 @@ class CatalogAdminQueriesIT {
 
     private static String commit(Catalog catalog, String account, String document, String operation, Timestamp time) {
         var address = address(account, document);
+        var request = newCommit(address, operation, time, Accession.newBuilder().setAddress(address).setRevision(1).build());
+        assertThat(catalog.commit(request)).isInstanceOf(CatalogRecords.Committed.class);
+        return request.event().getEventId();
+    }
+
+    private static Commit newCommit(NodeAddress address, String operation, Timestamp time, Accession accession) {
         var manifest = StoredManifest.newBuilder().setAddress(address).setRevision(1).setOperationId(operation)
                 .setIntentSha256(INTENT).setCommittedAt(time)
                 .setOwnership(ai.protomolt.proto.repo.v1.OwnershipContext.newBuilder()
-                        .setAccountId(account).setDatasourceId("ds")).build();
-        var outcome = RecordedOutcome.newBuilder().setAccession(Accession.newBuilder().setAddress(address).setRevision(1))
+                        .setAccountId(address.getAccountId()).setDatasourceId("ds")).build();
+        var outcome = RecordedOutcome.newBuilder().setAccession(accession)
                 .setRecordedAt(time).build();
         var event = DocumentEvent.newBuilder().setEventId(UUID.randomUUID().toString()).setAddress(address).setRevision(1).build();
-        assertThat(catalog.commit(new Commit(address, operation, INTENT, ExpectedRevision.newBuilder().setNone(true).build(),
+        return new Commit(address, operation, INTENT, ExpectedRevision.newBuilder().setNone(true).build(),
                 manifest, outcome, event, List.of(), List.of(), Map.of(), List.of(), Optional.empty(),
-                Optional.of(DocumentLookup.getDefaultInstance())))).isInstanceOf(CatalogRecords.Committed.class);
-        return event.getEventId();
+                Optional.of(DocumentLookup.getDefaultInstance()));
     }
 
     private static CatalogConfig database() throws Exception {

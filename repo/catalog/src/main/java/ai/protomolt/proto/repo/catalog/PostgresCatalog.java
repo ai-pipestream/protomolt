@@ -752,6 +752,8 @@ public final class PostgresCatalog implements Catalog {
         if (commit.event().getRevision() != next || !commit.outcome().hasAccession()
                 || commit.outcome().getAccession().getRevision() != next)
             throw new IllegalArgumentException("Commit outcome and event must describe revision " + next);
+        if (!commit.outcome().getAccession().getAddress().equals(commit.address()))
+            throw new IllegalArgumentException("Commit outcome must name the committed address");
         var account = commit.address().getAccountId();
         boolean conflicted;
         try (var connection = dataSource.getConnection()) {
@@ -821,6 +823,8 @@ public final class PostgresCatalog implements Catalog {
             RecordedOutcome outcome, List<String> grantIds, Optional<CredentialCheck> credential,
             NodeAddress address, boolean creating) {
         if (!outcome.hasRejection()) throw new IllegalArgumentException("Only a rejection is recorded without an accession");
+        if (!accountId.equals(address.getAccountId()))
+            throw new IllegalArgumentException("Rejection address must belong to the operation account");
         return inTransaction("Rejection record", connection -> {
             var existing = selectOutcome(connection, accountId, operationId);
             if (existing.isPresent()) return new Recorded(existing.get());

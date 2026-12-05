@@ -8,7 +8,8 @@ import ai.protomolt.proto.repo.catalog.CatalogRecords.Outcome;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeCursor;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeFilter;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutboxSummary;
-import ai.protomolt.proto.repo.v2.RecordedOutcome;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -148,7 +149,7 @@ final class PostgresCatalogAdminQueries {
      * @throws IllegalArgumentException if {@code accountId} is blank/contains NUL, {@code limit} is out of bounds,
      *         or a present cursor timestamp exceeds the range or precision of PostgreSQL {@code timestamptz}
      * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
-     *         or disagrees with its accession {@code document_id} presence
+     *         has a nonfinite timestamp, or disagrees with its stored address or revision
      * @throws CatalogException on database failure
      */
     static List<ListedOutcome> listRecentOutcomes(PostgresCatalog catalog, String accountId,
@@ -158,36 +159,23 @@ final class PostgresCatalogAdminQueries {
         Objects.requireNonNull(filter, "filter");
         Objects.requireNonNull(after, "after");
         String cursorTime = after.isPresent() ? toCursorTimestamp(after.get().recordedAt()) : null;
-        String selection = switch (filter) {
-            case ALL -> "";
-            case REJECTED -> " AND document_id IS NULL";
-            case SUCCEEDED -> " AND document_id IS NOT NULL";
-        };
         return catalog.inTransaction("Administrative outcome listing", connection -> {
-            try (var select = connection.prepareStatement("""
-                    SELECT intent_sha256, outcome, rejection_address, rejection_create, rejection_issuer,
-                        rejection_credential_id, operation_id, recorded_at, document_id
-                    FROM catalog_operation_outcomes WHERE account_id = ?""" + selection
-                    + (after.isPresent()
-                            ? " AND (recorded_at < ?::timestamptz OR (recorded_at = ?::timestamptz AND operation_id COLLATE \"C\" > ?))"
-                            : "")
-                    + " ORDER BY recorded_at DESC, operation_id COLLATE \"C\" LIMIT ?")) {
+            try (var select = connection.prepareStatement(outcomePageSql(filter, after.isPresent()))) {
                 select.setString(1, accountId);
                 int index = 2;
                 if (after.isPresent()) {
                     select.setString(index++, cursorTime);
-                    select.setString(index++, cursorTime);
                     select.setString(index++, after.get().operationId());
+                    select.setInt(index++, limit);
+                    select.setString(index++, cursorTime);
+                    select.setInt(index++, limit);
                 }
                 select.setInt(index, limit);
                 var result = new ArrayList<ListedOutcome>();
                 try (var rows = select.executeQuery()) {
                     while (rows.next()) {
                         Outcome value = PostgresCatalogRows.readOutcome(rows);
-                        if (value.outcome().getResultCase() == RecordedOutcome.ResultCase.RESULT_NOT_SET
-                                || value.outcome().hasRejection() != (rows.getObject(9) == null)) {
-                            throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
-                        }
+                        verifyOutcomeIdentity(rows, value, accountId);
                         Instant recordedAt = rows.getObject(8, OffsetDateTime.class).toInstant();
                         if (recordedAt.isBefore(MIN_CURSOR_INSTANT) || recordedAt.isAfter(MAX_CURSOR_INSTANT)) {
                             throw new CatalogDataLoss("Recorded outcome timestamp must be finite");
@@ -198,6 +186,59 @@ final class PostgresCatalogAdminQueries {
                 return List.copyOf(result);
             }
         });
+    }
+
+    static String outcomePageSql(OutcomeFilter filter, boolean continuation) {
+        String selection = switch (filter) {
+            case ALL -> "";
+            case REJECTED -> " AND document_id IS NULL";
+            case SUCCEEDED -> " AND document_id IS NOT NULL";
+        };
+        // The cursor splits this mixed-direction order into two disjoint index ranges.
+        // Limit each range before combining them, including when many operations share a timestamp.
+        String page = continuation ? """
+                (SELECT * FROM scoped WHERE recorded_at = ?::timestamptz AND operation_id > ?
+                 ORDER BY recorded_at DESC, operation_id LIMIT ?)
+                UNION ALL
+                (SELECT * FROM scoped WHERE recorded_at < ?::timestamptz
+                 ORDER BY recorded_at DESC, operation_id LIMIT ?)
+                ORDER BY recorded_at DESC, operation_id LIMIT ?"""
+                : "SELECT * FROM scoped ORDER BY recorded_at DESC, operation_id LIMIT ?";
+        return """
+                WITH scoped AS NOT MATERIALIZED (
+                    SELECT intent_sha256, outcome, rejection_address, rejection_create, rejection_issuer,
+                        rejection_credential_id, operation_id COLLATE "C" AS operation_id, recorded_at, document_id, revision
+                    FROM catalog_operation_outcomes WHERE account_id = ?%s
+                ), page AS (%s)
+                SELECT p.intent_sha256, p.outcome, p.rejection_address, p.rejection_create, p.rejection_issuer,
+                    p.rejection_credential_id, p.operation_id, p.recorded_at, p.document_id, p.revision,
+                    d.account_id, d.graph_id, d.graph_address_id, d.doc_id
+                FROM page p LEFT JOIN catalog_documents d ON d.document_id = p.document_id
+                ORDER BY p.recorded_at DESC, p.operation_id""".formatted(selection, page);
+    }
+
+    private static void verifyOutcomeIdentity(ResultSet rows, Outcome value, String accountId) throws SQLException {
+        var outcome = value.outcome();
+        if (outcome.hasRejection()) {
+            var access = value.rejectionAccess();
+            if (rows.getObject("document_id") != null
+                    || (access.isPresent() && !access.get().address().getAccountId().equals(accountId))) {
+                throw new CatalogDataLoss("Recorded rejection disagrees with its catalog identity");
+            }
+            return;
+        }
+        if (!outcome.hasAccession() && !outcome.hasUnchanged()) {
+            throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
+        }
+        var accession = outcome.hasAccession() ? outcome.getAccession() : outcome.getUnchanged();
+        var address = accession.getAddress();
+        if (!accountId.equals(rows.getString("account_id")) || !accountId.equals(address.getAccountId())
+                || !address.getGraphId().equals(rows.getString("graph_id"))
+                || !address.getGraphAddressId().equals(rows.getString("graph_address_id"))
+                || !address.getDocId().equals(rows.getString("doc_id"))
+                || accession.getRevision() != rows.getLong("revision")) {
+            throw new CatalogDataLoss("Recorded outcome disagrees with its accession identity");
+        }
     }
 
     /**

@@ -64,11 +64,13 @@ appear on refresh, and revocation state can change between calls.
 The additive V5 migration adds listing indexes without rewriting authoritative
 records. Queries use SQL scope, filter, cursor and limit before loading protobuf
 bytes. Selected grant rows verify their SHA-256 digest, protobuf encoding, and row
-identity (grant ID, account, issuer and credential UUID); selected outcome rows verify protobuf decoding,
-non-empty result, and accession `document_id` consistency. Malformed or mismatched
-selected records fail with `CatalogDataLoss`; unavailable storage remains a
-`CatalogException` rather than an empty successful page. Outbox aggregation scans
-pending metadata rows for the selected account, without decoding payloads.
+identity (grant ID, account, issuer and credential UUID). Outcome rows verify the
+result type and compare each accession or unchanged address and revision with the
+referenced document and revision. A retained rejection address must belong to
+the listed account. Malformed or mismatched selected records fail with
+`CatalogDataLoss`. Unavailable storage raises `CatalogException`.
+Outbox aggregation scans pending metadata rows for the selected account without
+decoding payloads.
 
 ## Commands and authority
 
