@@ -297,7 +297,7 @@ public final class GrpcSourceTask extends SourceTask {
             }
         } catch (RuntimeException e) {
             // Messages were already drained from stream.buffer; drop the stream so any
-            // subsequent poll resubscribes from the last committed/returned batch token.
+            // subsequent poll resubscribes from the last returned batch token.
             dropStream();
             throw e;
         }
@@ -320,20 +320,12 @@ public final class GrpcSourceTask extends SourceTask {
     private BuiltRecord buildRecord(DynamicMessage message, String currentToken) {
         String nextToken = currentToken;
         if (config.resumeTokenCel() != null) {
-            if (prepared.evaluator() == null) {
-                throw new ConnectException("Cannot evaluate '" + GrpcSourceConfig.RESUME_TOKEN_CEL
-                        + "' without an initialized CEL evaluator");
-            }
             nextToken = evaluateNonBlank(
                     GrpcSourceConfig.RESUME_TOKEN_CEL, config.resumeTokenCel(), message);
         }
         Map<String, ?> offset = nextToken == null ? null : Map.of(OFFSET_TOKEN, nextToken);
         String key = null;
         if (config.keyCel() != null) {
-            if (prepared.evaluator() == null) {
-                throw new ConnectException("Cannot evaluate '" + GrpcSourceConfig.KEY_CEL
-                        + "' without an initialized CEL evaluator");
-            }
             key = evaluateNonBlank(GrpcSourceConfig.KEY_CEL, config.keyCel(), message);
         }
         Object value;
@@ -491,7 +483,7 @@ public final class GrpcSourceTask extends SourceTask {
     /**
      * Waits out the remainder of the reconnect backoff, bounded by {@code poll.timeout.ms}.
      * {@link #stop()} ends the wait at once. Returns whether the backoff window has fully
-     * elapsed; a stopped task reports that it has not.
+     * elapsed. The caller checks for stop again before subscribing.
      */
     private boolean awaitReconnectWindow() throws InterruptedException {
         long remainingNanos = reopenNotBeforeNanos - System.nanoTime();

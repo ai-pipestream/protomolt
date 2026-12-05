@@ -365,7 +365,8 @@ class GrpcSourceTaskTest {
             assertThat(subscribes).hasSize(1);
         } finally {
             reconnect.cancel(true);
-            poller.join();
+            poller.join(TimeUnit.SECONDS.toMillis(10));
+            assertThat(poller.isAlive()).isFalse();
         }
     }
 
@@ -376,19 +377,20 @@ class GrpcSourceTaskTest {
         FutureTask<List<SourceRecord>> reconnect = new FutureTask<>(source::poll);
         Thread poller = Thread.ofPlatform().start(reconnect);
         try {
-            // Wait until poll is parked in the reconnect wait. Nothing bounds this by time: the
-            // backoff is 60 s, so the poller stays parked until stop() releases it.
-            while (poller.getState() != Thread.State.TIMED_WAITING && !reconnect.isDone()) {
-                Thread.onSpinWait();
+            long started = System.nanoTime();
+            while (poller.getState() != Thread.State.TIMED_WAITING && !reconnect.isDone()
+                    && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+                Thread.sleep(1);
             }
-            assertThat(reconnect.isDone()).isFalse();
+            assertThat(poller.getState()).isEqualTo(Thread.State.TIMED_WAITING);
             source.stop();
             // poll can only return within this bound because stop() ended the backoff wait.
             assertThat(reconnect.get(30, TimeUnit.SECONDS)).isEmpty();
             assertThat(subscribes).hasSize(1);
         } finally {
             reconnect.cancel(true);
-            poller.join();
+            poller.join(TimeUnit.SECONDS.toMillis(10));
+            assertThat(poller.isAlive()).isFalse();
         }
     }
 

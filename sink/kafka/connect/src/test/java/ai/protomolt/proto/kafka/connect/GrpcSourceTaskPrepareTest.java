@@ -66,6 +66,19 @@ class GrpcSourceTaskPrepareTest {
     }
 
     @Test
+    void blankSettingsAndEmptyPathSegmentsFailBeforeSubscribing() {
+        for (String key : new String[] {GrpcSourceConfig.TARGET, GrpcSourceConfig.TOPIC,
+                GrpcSourceConfig.DESCRIPTOR_SET, GrpcSourceConfig.REQUEST_JSON}) {
+            assertThatThrownBy(() -> prepare(Map.of(key, " ")))
+                    .isInstanceOf(ConnectException.class).hasMessageContaining(key);
+        }
+        for (String path : new String[] {".position", "position..cursor"}) {
+            assertThatThrownBy(() -> prepare(Map.of(GrpcSourceConfig.RESUME_TOKEN_FIELD, path)))
+                    .isInstanceOf(ConnectException.class).hasMessageContaining("dotted field path");
+        }
+    }
+
+    @Test
     void aNestedTokenPathResolvesToItsFieldChain() {
         GrpcSourceTask.Prepared prepared = prepare(
                 Map.of(GrpcSourceConfig.RESUME_TOKEN_FIELD, "position.cursor"));
