@@ -78,9 +78,10 @@ class InMemoryTranscriptRepositoryTest {
         Transcript blankWorkerId = Transcript.newBuilder()
                 .addEntries(helloEntry("", 1, "blank-worker"))
                 .build();
+        var hello = helloEntry(WORKER, 1, "valid-seed");
         Transcript invalidFrameId = Transcript.newBuilder()
-                .addEntries(helloEntry(WORKER, 1, "valid-seed").toBuilder()
-                        .setWorkerFrame(helloEntry(WORKER, 1, "valid-seed").getWorkerFrame()
+                .addEntries(hello.toBuilder()
+                        .setWorkerFrame(hello.getWorkerFrame()
                                 .toBuilder().setFrameId("not-a-uuid")))
                 .build();
         Transcript blankTaskIdOnOffer = confirmed.toBuilder()
@@ -89,6 +90,7 @@ class InMemoryTranscriptRepositoryTest {
                         .setWorkerId(WORKER)
                         .setCoordinatorFrame(DelegateResponse.newBuilder()
                                 .setFrameId(uuid("offer-blank-task"))
+                                .setTaskId("")
                                 .setSeq(1)
                                 .setSentAt(NOW)
                                 .setOffer(taskOffer(1, "build"))))

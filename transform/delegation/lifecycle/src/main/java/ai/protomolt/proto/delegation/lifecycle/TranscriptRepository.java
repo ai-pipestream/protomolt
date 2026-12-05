@@ -15,7 +15,8 @@ import java.util.Optional;
  * <p>Every {@link #save(Transcript)} call must validate the candidate transcript, verify it
  * reduces cleanly under {@link DelegationReducer}, and reject divergent or truncated histories
  * before publication. Implementations that accept unknown protobuf fields must preserve them
- * in confirmed history. Saving identical content may advance the storage revision.</p>
+ * in confirmed history. The in-memory implementation accepts and preserves these fields.
+ * The repository-service adapter rejects them. Saving identical content may advance the storage revision.</p>
  */
 public interface TranscriptRepository {
 
