@@ -110,6 +110,7 @@ class RendererRegistryTest {
                 .isInstanceOfSatisfying(RenderFailure.class, e -> assertThat(e.kind()).isEqualTo(RenderFailure.Kind.LIMIT));
         assertThat(writes.get()).isEqualTo(16);
     }
+
     @Test void cancellationDuringProviderCheckPreventsRenderFromStarting() {
         var cancelled = new AtomicBoolean();
         var renderStarted = new AtomicBoolean();

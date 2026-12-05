@@ -64,17 +64,6 @@ final class RepeatedProjectedRows implements ParquetRowMode {
         return projection.targetType();
     }
 
-    /**
-     * The cumulative projected-row work budget: eight times the artifact ceiling or four times
-     * the input ceiling, whichever is larger (#1066). A projected row carries every target
-     * field, excluded columns included, so a budget derived from the artifact ceiling alone
-     * refused an exact-fit artifact whose rows were wide before column selection.
-     */
-    @Override
-    public long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes) {
-        return Math.max(effectiveMaxOutputBytes * 8L, (long) maxInputBytes * 4L);
-    }
-
     @Override
     public Iterable<Message> rows(
             Message input, Set<String> selectedColumns, Cancellation cancellation)

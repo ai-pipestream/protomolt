@@ -441,6 +441,7 @@ class ParquetProjectedRendererTest {
 
             @Override
             public Object getRepeatedField(FieldDescriptor field, int index) {
+                // Skip the unknown-field scan and input rule validation before counting row pulls.
                 if (rootAllFieldsWalks >= 2
                         && field.getNumber() == repeatedField.getNumber()
                         && field.getContainingType().getFullName()

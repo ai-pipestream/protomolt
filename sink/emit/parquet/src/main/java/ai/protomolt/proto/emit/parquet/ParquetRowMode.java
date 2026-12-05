@@ -32,17 +32,21 @@ sealed interface ParquetRowMode permits SingleDocumentRows, ProjectedRows, Repea
 
     /**
      * Returns the cumulative uncompressed row-payload ceiling in bytes for a render with
-     * {@code effectiveMaxOutputBytes} and capability {@code maxInputBytes}.
+     * {@code effectiveMaxOutputBytes} and capability {@code maxInputBytes}. The
+     * input allowance accounts for fields projected before column selection.
+     * A narrow artifact can fit exactly even when its intermediate rows are wide.
      *
      * @param effectiveMaxOutputBytes effective compressed Parquet output byte ceiling
      * @param maxInputBytes provider maximum serialized input byte ceiling
      * @return maximum cumulative uncompressed serialized row bytes permitted across all rows
      */
-    long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes);
+    default long maxUncompressedRowBytes(long effectiveMaxOutputBytes, int maxInputBytes) {
+        return Math.max(effectiveMaxOutputBytes * 8L, (long) maxInputBytes * 4L);
+    }
 
     /**
      * Builds and checks the rows, one at a time as an iterator over the returned iterable is pulled,
-     * so a caller enforcing a write budget never projects rows it will not write. The input has
+     * so a caller enforcing a write budget stops at the first row exceeding the budget. The input has
      * already passed its unknown-field and rule checks. Pulling a row whose projection, enum or
      * rule checks fail throws {@link UncheckedRenderFailure} wrapping the refusal, because
      * {@link java.util.Iterator} cannot throw it checked.

@@ -146,7 +146,8 @@ public final class ParquetEmitter {
      * {@code spec.messages()} under {@code maxUncompressedRowBytes}, applies sensitivity masking
      * failing closed on any unresolved packed payload, stages Parquet output in memory up to
      * {@code maxOutputBytes}, and writes to {@code target} only after the Parquet footer closes
-     * cleanly so any refusal or budget breach emits zero bytes.
+     * cleanly. Refusals during staging emit zero bytes. Cancellation or I/O failure
+     * during the final copy can leave a partial artifact on a direct target stream.
      */
     static void writeBounded(
             BoundedWriteSpec spec,
