@@ -123,6 +123,34 @@ class SnapshotProjectorTest {
         }
     }
 
+    @Test void singleGraphLayoutRequiresRebuildBeforeAnyMutation() {
+        try (var scope = new DatasetScope()) {
+            var dataset = scope.value;
+            var projector = projector(dataset);
+            projector.replaceLinks(source(1), links(1), EVIDENCE);
+            String identity = SnapshotProjector.graphIri(ADDRESS);
+            String view = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS);
+            var payload = read(dataset, view);
+            dataset.begin(ReadWrite.WRITE);
+            try {
+                dataset.addNamedModel(identity, payload);
+                dataset.removeNamedModel(view);
+                dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(identity)
+                        .removeAll(ResourceFactory.createProperty(NS + "view"));
+                dataset.commit();
+            } finally { dataset.end(); }
+            var control = read(dataset, SnapshotProjector.CONTROL_GRAPH);
+            var tombstone = DocumentManifest.newBuilder().setAddress(ADDRESS).setRevision(2).setTombstone(true)
+                    .setCommittedAt(Timestamp.newBuilder().setSeconds(1)).build();
+            assertThatThrownBy(() -> projector.replaceLinks(source(1), links(1), EVIDENCE)).hasMessageContaining("Rebuild");
+            assertThatThrownBy(() -> projector.replaceLinks(source(2), links(2), EVIDENCE)).hasMessageContaining("Rebuild");
+            assertThatThrownBy(() -> projector.delete(tombstone)).hasMessageContaining("Rebuild");
+            assertThat(read(dataset, identity).isIsomorphicWith(payload)).isTrue();
+            assertThat(read(dataset, SnapshotProjector.CONTROL_GRAPH).isIsomorphicWith(control)).isTrue();
+            assertThat(read(dataset, view).isEmpty()).isTrue();
+        }
+    }
+
     @Test void tombstoneDeletesOnlyItsGraphAndPreventsStaleResurrection() {
         try (var scope = new DatasetScope()) {
             var dataset = scope.value;

@@ -176,8 +176,13 @@ present. The rules:
 - `delete` removes every view and keeps the guard, so a stale snapshot of any view
   cannot resurrect the document.
 
-Nothing outside `sink/graph` projected before this shape landed, so no stored graph
-needs a rebuild. Changing the view graph IRIs or the guard layout later does.
+For a single-graph installation, rebuild authorized snapshots into a fresh
+dedicated dataset. Update payload queries to use the view-qualified IRIs.
+Switch readers after the new dataset is complete, including tombstones.
+An existing single payload graph or a live guard without view markers blocks
+replacement and deletion for that document. Keep the original dataset intact
+during the rebuild.
+
 Operators must rebuild into a fresh dedicated dataset for a mapping change;
 there is no in-place migration API, and same-revision changes are refused. Do not modify projector graphs/control state externally.
 The projector refuses an already active transaction rather than joining it.

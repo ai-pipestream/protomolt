@@ -570,7 +570,13 @@ public final class SnapshotProjector {
     }
 
     private Resource guard(NodeAddress address) {
-        return dataset.getNamedModel(CONTROL_GRAPH).createResource(graphIri(address));
+        String identity = graphIri(address);
+        var state = dataset.getNamedModel(CONTROL_GRAPH).createResource(identity);
+        boolean liveWithoutViews = state.hasProperty(REVISION)
+                && !state.getRequiredProperty(DELETED).getBoolean() && !state.hasProperty(PRESENT_VIEW);
+        if (liveWithoutViews || dataset.containsNamedModel(identity))
+            throw new IllegalStateException("Single-graph layout detected. Rebuild into a fresh dataset.");
+        return state;
     }
 
     private void removeViews(NodeAddress address) {
