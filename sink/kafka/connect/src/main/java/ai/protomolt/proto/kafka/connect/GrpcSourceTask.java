@@ -474,7 +474,11 @@ public final class GrpcSourceTask extends SourceTask {
             throw new ConnectException("'" + key + "' must not be blank");
         }
         try {
-            evaluator.precompile(expression);
+            var type = evaluator.resultType(expression);
+            switch (type.kind()) {
+                case STRING, BYTES, BOOL, INT, UINT, DOUBLE, DYN, ANY, TYPE_PARAM -> { }
+                default -> throw new ConnectException("'" + key + "' requires a scalar result, got " + type);
+            }
         } catch (CelEvaluationException e) {
             throw new ConnectException("'" + key + "' does not compile: " + e.getMessage(), e);
         }

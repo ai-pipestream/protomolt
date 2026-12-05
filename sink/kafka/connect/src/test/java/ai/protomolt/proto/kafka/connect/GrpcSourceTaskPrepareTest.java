@@ -79,6 +79,17 @@ class GrpcSourceTaskPrepareTest {
     }
 
     @Test
+    void staticallyUnsupportedResultsFailBeforeSubscribing() {
+        for (String setting : new String[] {GrpcSourceConfig.KEY_CEL, GrpcSourceConfig.RESUME_TOKEN_CEL}) {
+            for (String expression : new String[] {"[input.seq]", "{'seq': input.seq}", "input", "null"}) {
+                assertThatThrownBy(() -> prepare(Map.of(setting, expression)))
+                        .isInstanceOf(ConnectException.class)
+                        .hasMessageContaining(setting).hasMessageContaining("scalar result");
+            }
+        }
+    }
+
+    @Test
     void aNestedTokenPathResolvesToItsFieldChain() {
         GrpcSourceTask.Prepared prepared = prepare(
                 Map.of(GrpcSourceConfig.RESUME_TOKEN_FIELD, "position.cursor"));

@@ -166,7 +166,8 @@ regardless of `tasks.max`: a second subscriber would duplicate every
 message. Transient statuses and graceful stream completions resubscribe
 after `reconnect.backoff.ms`; any other status fails the task. Connector startup validates the method,
 request template and token path and compiles CEL against the output type.
-Scalar result and blank-value checks run on each message during polling.
+Startup rejects statically unsupported result types. Polling checks dynamic
+results and rejects blank values on each message.
 
 ## The transforms
 

@@ -559,7 +559,7 @@ class GrpcSourceTaskTest {
 
     @Test
     void blankOrNullOrCompositeKeyCelEvaluationFailsTheRecord() throws Exception {
-        for (String expr : List.of("'   '", "null", "[input.seq]")) {
+        for (String expr : List.of("'   '", "dyn(null)", "dyn([input.seq])")) {
             Map<String, String> props = config();
             props.put(GrpcSourceConfig.KEY_CEL, expr);
             GrpcSourceTask source = startTask(props, null);
@@ -573,7 +573,7 @@ class GrpcSourceTaskTest {
 
     @Test
     void blankOrNullOrFailingResumeTokenCelFailsTheRecord() throws Exception {
-        for (String expr : List.of("string(1 / input.seq)", "'   '", "null")) {
+        for (String expr : List.of("string(1 / input.seq)", "'   '", "dyn(null)")) {
             Map<String, String> props = config();
             props.put(GrpcSourceConfig.RESUME_TOKEN_CEL, expr);
             GrpcSourceTask source = startTask(props, null);
