@@ -164,6 +164,8 @@ final class PostgresCatalogAdminQueries {
                 select.setString(1, accountId);
                 int index = 2;
                 if (after.isPresent()) {
+                    // outcomePageSql binds the same-time ID range first, then the
+                    // earlier-time range. Each has its own limit before the final page limit.
                     select.setString(index++, cursorTime);
                     select.setString(index++, after.get().operationId());
                     select.setInt(index++, limit);

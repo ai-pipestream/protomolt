@@ -270,7 +270,8 @@ public interface Catalog extends AutoCloseable {
      *         {@code limit} is outside {@code 1..MAX_ADMIN_PAGE_SIZE}, or a present cursor timestamp
      *         exceeds the range or microsecond precision of PostgreSQL {@code timestamptz}
      * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
-     *         or disagrees with its accession identity
+     *         has a non-finite timestamp, disagrees with its accession identity,
+     *         or contains a rejection address outside the requested account
      * @throws CatalogException if the catalog backend is unavailable or a database query fails
      * @throws UnsupportedOperationException if this catalog implementation does not support administrative outcome listing
      */
