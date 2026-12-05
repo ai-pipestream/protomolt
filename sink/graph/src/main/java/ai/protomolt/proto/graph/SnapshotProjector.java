@@ -57,7 +57,7 @@ public final class SnapshotProjector {
     private static final Property REVISION = property("revision");
     private static final Property DELETED = property("deleted");
     private static final Property VERSION = property("mappingVersion");
-    private static final Property VIEW = property("view");
+    private static final Property PRESENT_VIEW = property("view");
     private static final ProtoValidator VALIDATOR = ProtoValidator.create(List.of(new ProtomoltRuleSource()));
     private final Dataset dataset;
     private final String mappingVersion;
@@ -455,11 +455,11 @@ public final class SnapshotProjector {
     }
 
     /** The document's revision guard in the control graph; it survives deletion of every view. */
-    public static String guardIri(NodeAddress address) { return documentIri(address) + ":graph"; }
+    public static String graphIri(NodeAddress address) { return documentIri(address) + ":graph"; }
 
     /** One mutable derived graph per full document address and view. Revision is recorded inside it. */
     public static String graphIri(NodeAddress address, View view) {
-        return guardIri(address) + ":" + Objects.requireNonNull(view, "view").kind();
+        return graphIri(address) + ":" + Objects.requireNonNull(view, "view").kind();
     }
 
     /** Exact source identity; does not resolve a mutable current revision. */
@@ -529,20 +529,20 @@ public final class SnapshotProjector {
                     if (state.getRequiredProperty(DELETED).getBoolean()
                             || !state.getRequiredProperty(VERSION).getString().equals(mappingVersion))
                         throw new IllegalStateException("Conflicting snapshot replay or mapping version");
-                    if (state.hasProperty(VIEW, view.kind())) {
+                    if (state.hasProperty(PRESENT_VIEW, view.kind())) {
                         if (!dataset.getNamedModel(graph).isIsomorphicWith(candidate))
                             throw new IllegalStateException("Conflicting snapshot replay or mapping version");
                         return Result.REPLAYED;
                     }
                     dataset.addNamedModel(graph, candidate);
-                    state.addProperty(VIEW, view.kind());
+                    state.addProperty(PRESENT_VIEW, view.kind());
                     return Result.REPLACED;
                 }
             }
             removeViews(source.getAddress());
             dataset.addNamedModel(graph, candidate);
             state.removeProperties().addLiteral(REVISION, source.getRevision()).addLiteral(DELETED, false)
-                    .addLiteral(VERSION, mappingVersion).addProperty(VIEW, view.kind());
+                    .addLiteral(VERSION, mappingVersion).addProperty(PRESENT_VIEW, view.kind());
             return Result.REPLACED;
         });
     }
@@ -570,7 +570,7 @@ public final class SnapshotProjector {
     }
 
     private Resource guard(NodeAddress address) {
-        return dataset.getNamedModel(CONTROL_GRAPH).createResource(guardIri(address));
+        return dataset.getNamedModel(CONTROL_GRAPH).createResource(graphIri(address));
     }
 
     private void removeViews(NodeAddress address) {

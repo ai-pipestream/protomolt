@@ -23,6 +23,12 @@ import ai.protomolt.proto.types.ConceptsProto;
 import ai.protomolt.proto.validate.FieldRules;
 import ai.protomolt.proto.validate.ValidateProto;
 import ai.protomolt.proto.validate.spi.ConceptSchemeCatalog;
+import ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference;
+import ai.protomolt.proto.skos.SkosConverter;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import ai.protomolt.proto.types.ConceptScheme;
+import java.util.concurrent.atomic.AtomicReference;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.*;
@@ -88,18 +94,18 @@ class RetainedConceptProjectionTest {
     @Test void conceptsCoexistWithLinksAndSchemeOfTheSameRevisionAndLeaveWithThem() throws Exception {
         // #1106: the three views of one exact revision are three named graphs under one revision guard.
         var fixture = fixture();
-        var schemaRef = ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.newBuilder()
+        var schemaRef = RepositorySchemaAssetReference.newBuilder()
                 .setTypeUrl("type.googleapis.com/example.Core").setDescriptorSha256("a".repeat(64))
                 .setMetadataCodec("repository-schema-asset").setMetadataVersion(1).setMetadataSha256("b".repeat(64)).build();
         var core = PartSchemaBinding.newBuilder().setPart(CORE).setFragmentSchema(schemaRef).build();
-        var converter = new ai.protomolt.proto.skos.SkosConverter("subjects", "https://example.org/scheme", Map.of());
-        var scheme = converter.read(new java.io.ByteArrayInputStream(("""
+        var converter = new SkosConverter("subjects", "https://example.org/scheme", Map.of());
+        var scheme = converter.read(new ByteArrayInputStream(("""
                 @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
                 <https://example.org/scheme> a skos:ConceptScheme; skos:prefLabel "Subjects"@en .
                 <https://example.org/a> a skos:Concept; skos:inScheme <https://example.org/scheme>; skos:prefLabel "Alpha"@en .
-                """).getBytes(java.nio.charset.StandardCharsets.UTF_8)), ai.protomolt.proto.skos.SkosConverter.Format.TURTLE);
+                """).getBytes(StandardCharsets.UTF_8)), SkosConverter.Format.TURTLE);
         var schemeOccurrence = ResolvedOccurrence.newBuilder()
-                .setSchema(schemaRef.toBuilder().setTypeUrl("type.googleapis.com/" + ai.protomolt.proto.types.ConceptScheme.getDescriptor().getFullName()))
+                .setSchema(schemaRef.toBuilder().setTypeUrl("type.googleapis.com/" + ConceptScheme.getDescriptor().getFullName()))
                 .setOccurrence(OccurrenceLocator.newBuilder().setPart(CORE).addSteps(RepositorySchemaOccurrenceStep.newBuilder().setFieldNumber(4)))
                 .setPayloadSha256(MessageFingerprints.fingerprint(scheme)).setPayloadLength(scheme.getSerializedSize()).build();
         var evidence = new SnapshotProjector.Evidence(core, List.of(schemeOccurrence));
@@ -124,6 +130,17 @@ class RetainedConceptProjectionTest {
                 }
                 assertThat(read(scope.dataset, SnapshotProjector.View.LINKS).contains(null, ResourceFactory.createProperty(NS + "fieldPath"))).isFalse();
                 assertThat(read(scope.dataset, SnapshotProjector.View.CONCEPTS).listSubjectsWithProperty(ResourceFactory.createProperty(NS + "ordinal")).toList()).hasSize(4);
+                var liveRevisionDelete = DocumentManifest.newBuilder().setAddress(ADDRESS)
+                        .setRevision(2).setTombstone(true)
+                        .setCommittedAt(Timestamp.newBuilder().setSeconds(1)).build();
+                assertThatThrownBy(() -> projector.delete(liveRevisionDelete))
+                        .hasMessageContaining("Conflicting");
+                assertThatThrownBy(() -> projector.delete(liveRevisionDelete.toBuilder().setRevision(1).build()))
+                        .hasMessageContaining("Stale");
+                assertGraphEquals(scope.dataset, concepts);
+                assertThat(projector.replaceLinks(source(2), links, evidence)).isEqualTo(SnapshotProjector.Result.REPLAYED);
+                assertThat(projector.replaceScheme(source(2), scheme, evidence, schemeOccurrence, converter))
+                        .isEqualTo(SnapshotProjector.Result.REPLAYED);
                 // Same-revision replay and conflict stay per view; the other views are not consulted.
                 assertThat(projector.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader()))
                         .isEqualTo(SnapshotProjector.Result.REPLAYED);
@@ -147,7 +164,7 @@ class RetainedConceptProjectionTest {
                     assertThat(read(scope.dataset, view).isEmpty()).as(view.name()).isTrue();
                 scope.dataset.begin(ReadWrite.READ);
                 try {
-                    assertThat(scope.dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+                    assertThat(scope.dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
                             .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(4);
                 } finally { scope.dataset.end(); }
             } finally { concepts.close(); }
@@ -457,7 +474,7 @@ class RetainedConceptProjectionTest {
         // Lease close failure must not swallow a primary DataLoss exception. The first artifact
         // asked for is served (and leased); every later one is missing, so exactly one lease is
         // open when the DataLoss is raised, whatever order the reader asks in.
-        var served = new java.util.concurrent.atomic.AtomicReference<String>();
+        var served = new AtomicReference<String>();
         var leaseCloseFailure = new IllegalStateException("lease close failed");
         var throwingLeaseReader = new DocumentRetainedConcepts(
                 hash -> served.compareAndSet(null, hash) || hash.equals(served.get())
@@ -633,10 +650,10 @@ class RetainedConceptProjectionTest {
     }
 
     private static WriterGrantEvidence grant(String id, long generation) {
-        return grant(id, generation, ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.getDefaultInstance());
+        return grant(id, generation, RepositorySchemaAssetReference.getDefaultInstance());
     }
     private static WriterGrantEvidence grant(
-            String id, long generation, ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference schema) {
+            String id, long generation, RepositorySchemaAssetReference schema) {
         var snapshot = ByteString.copyFromUtf8("snapshot of " + id);
         return WriterGrantEvidence.newBuilder().setWriterGrantId(id)
                 .setWriterGrantSha256(MessageFingerprints.sha256Hex(snapshot.toByteArray())).setGrantSnapshot(snapshot)

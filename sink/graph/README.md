@@ -88,7 +88,7 @@ existing transaction path.
 
 This is an optional trusted snapshot library, not a new document RPC. It replaces
 the document's concepts view; the links and scheme views of the same revision
-stay beside it (see Views above). The caller supplies
+stay beside it (see Views below). The caller supplies
 read/admission reservations and limits. Complete fragment buffers and the Jena
 candidate model remain in memory; this is not a large-document streaming claim.
 The artifact reader returns buffered bytes and must enforce its own read limits
@@ -135,8 +135,7 @@ snapshot fingerprint. This does not add a generic Any or tag reader. Original
 protobuf remains authoritative; RDF has the converter's documented profile limits.
 
 `delete(DocumentManifest)` requires an authorized positive-revision tombstone
-(and passes null evidence to the gate). It removes only that source document's
-named graph. Incoming links remain references; no target state is asserted. The
+(and passes null evidence to the gate). It removes all three view graphs for that source document. Incoming links remain references; no target state is asserted. The
 control graph keeps its last revision, deletion flag and mapping version, so a
 stale snapshot cannot resurrect it. This method does **not** accept revision-zero
 purge events. Purge-event fencing belongs to a later live-feed implementation.
@@ -158,7 +157,7 @@ revisions.
 A document's derived graph is three named graphs, one per view:
 `graphIri(address, View.LINKS)`, `graphIri(address, View.SCHEME)` and
 `graphIri(address, View.CONCEPTS)`, each `documentIri + ":graph:" + kind`. The
-document keeps one revision guard, `guardIri(address)` in the control graph, which
+single-argument graph IRI identifies the document revision guard, `graphIri(address)` in the control graph, which
 records the revision, the deletion flag, the mapping version and which views are
 present. The rules:
 

@@ -215,7 +215,7 @@ class SnapshotProjectorTest {
         var linksGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS);
         var schemeGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.SCHEME);
         var conceptsGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.CONCEPTS);
-        assertThat(List.of(linksGraph, schemeGraph, conceptsGraph, SnapshotProjector.guardIri(ADDRESS))).doesNotHaveDuplicates();
+        assertThat(List.of(linksGraph, schemeGraph, conceptsGraph, SnapshotProjector.graphIri(ADDRESS))).doesNotHaveDuplicates();
         try (var scope = new DatasetScope()) {
             var dataset = scope.value;
             var projector = projector(dataset);
@@ -248,7 +248,7 @@ class SnapshotProjectorTest {
             assertThat(projector.replaceScheme(source(2), scheme, evidence, occurrence, converter)).isEqualTo(SnapshotProjector.Result.REPLACED);
             assertThat(read(dataset, schemeGraph).isEmpty()).isFalse();
             // One guard per document: the control graph records revision 2 and both views.
-            var guard = read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS));
+            var guard = read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS));
             assertThat(guard.getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(2);
             assertThat(guard.listProperties(ResourceFactory.createProperty(NS + "view")).toList()).extracting(st -> st.getString())
                     .containsExactlyInAnyOrder("links", "scheme");
@@ -259,7 +259,7 @@ class SnapshotProjectorTest {
             for (var view : SnapshotProjector.View.values())
                 assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS, view)).isEmpty()).as(view.name()).isTrue();
             assertThatThrownBy(() -> projector.replaceScheme(source(3), scheme, evidence, occurrence, converter)).hasMessageContaining("Conflicting");
-            assertThat(read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+            assertThat(read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
                     .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(3);
         }
     }
@@ -339,7 +339,7 @@ class SnapshotProjectorTest {
                     var graph = real.getNamedModel(SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS));
                     assertThat(graph.contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "old")).isTrue();
                     assertThat(graph.contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "new")).isFalse();
-                    assertThat(real.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+                    assertThat(real.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
                             .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(1);
                     releaseCommit.countDown();
                     assertThat(result.get(10, TimeUnit.SECONDS)).isEqualTo(SnapshotProjector.Result.REPLACED);
@@ -348,7 +348,7 @@ class SnapshotProjectorTest {
                 } finally { real.end(); }
                 assertThat(read(real, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS))
                         .contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "new")).isTrue();
-                assertThat(read(real, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+                assertThat(read(real, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
                         .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(2);
             } finally { releaseCommit.countDown(); }
         }
