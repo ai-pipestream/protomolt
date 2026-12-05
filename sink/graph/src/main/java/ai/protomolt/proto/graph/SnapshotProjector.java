@@ -25,7 +25,7 @@ import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
 import com.google.protobuf.Message;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
+import ai.protomolt.proto.repo.admission.DocumentRetainedDefinitions;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -83,16 +83,23 @@ public final class SnapshotProjector {
     /**
      * Retained part schema binding and resolved Any occurrences from the same revision.
      * For link and scheme projections, {@code core} is the retained CORE binding. For a
-     * concept {@link PartData} authorization call, {@code core} holds the selected CORE
+     * concept {@link PartData} authorization call, {@code binding} holds the selected CORE
      * or PARSED part binding. These are recorded as existing protobuf messages, not
      * reconstructed from type URLs. Links keep their own {@code (field_path, ordinal)}
      * identities; an Any locator is not fabricated for a link. A scheme must supply its
      * genuine resolved occurrence.
      */
-    public record Evidence(PartSchemaBinding core, List<ResolvedOccurrence> occurrences) {
+    public record Evidence(PartSchemaBinding binding, List<ResolvedOccurrence> occurrences) {
+        /** Require the CORE binding for links and schemes. Concept gates use binding(). */
+        public PartSchemaBinding core() {
+            if (binding.getPart().getPart() != DocumentPart.DOCUMENT_PART_CORE)
+                throw new IllegalArgumentException("Expected CORE evidence");
+            return binding;
+        }
+
         /** Copy the evidence list to prevent mutation after authorization. */
         public Evidence {
-            Objects.requireNonNull(core, "retained part binding required");
+            Objects.requireNonNull(binding, "retained part binding required");
             occurrences = List.copyOf(occurrences);
         }
     }
@@ -273,7 +280,7 @@ public final class SnapshotProjector {
             manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
             binary(root, "manifestProto", stableManifest.build());
             validationEvidence(model.value, root, validation);
-            var context = new ConceptProjection(model.value, root, source, manifest, validation);
+            var context = new ConceptProjection(model.value, root, source, reader.verdict(manifest.getPartsList(), validation));
             for (var entry : entries.values()) {
                 projectConceptPart(context, entry, supplied.get(entry.getSelector()), bindings.get(entry.getSelector()), reader);
             }
@@ -312,8 +319,7 @@ public final class SnapshotProjector {
             Model model,
             Resource root,
             SourceRevision source,
-            DocumentManifest manifest,
-            RevisionValidation validation) {}
+            DocumentRetainedDefinitions.Verdict verdict) {}
 
     private static Map<PartSelector, PartManifestEntry> collectConceptEntries(DocumentManifest manifest) {
         var entries = new LinkedHashMap<PartSelector, PartManifestEntry>();
@@ -372,13 +378,7 @@ public final class SnapshotProjector {
             PartData part,
             PartSchemaBinding binding,
             DocumentRetainedConcepts reader) {
-        var committedAt = context.manifest().getCommittedAt();
-        var tags = reader.read(
-                context.source().getAddress().getDocId(),
-                part,
-                entry,
-                context.validation(),
-                Instant.ofEpochSecond(committedAt.getSeconds(), committedAt.getNanos()));
+        var tags = reader.read(context.source().getAddress().getDocId(), part, context.verdict());
         var partNode = context.model().createResource(
                 sourceIri(context.source()) + ":part:" + entry.getSelector().getPartValue());
         context.root().addProperty(property("part"), partNode);

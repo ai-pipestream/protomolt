@@ -59,12 +59,14 @@ PARSED part are refused rather than silently dropped. `DocumentRetainedConcepts`
 validates non-blank document identity, unknown fields, validation status, and stored
 byte length and SHA-256, then delegates retained descriptor/metadata/source loading
 and exact typed/opaque occurrence verification to the shared
-`DocumentRetainedDefinitions.replayFragment` engine (also used by `DocumentReads`
-for retained part verification and catalog rebuilds). It runs `DocumentCandidateAdmission`
-with `ADMITTED_VALIDATOR`; it never queries a live schema registry or the current concept
-scheme catalog. Replay trusts the original membership check but reruns document
-and payload rules one fragment at a time. Rules that require another part or
-the original admission instant can reject valid content (#1093, #1094). Missing,
+`DocumentRetainedDefinitions.Verdict` path shared with accession reads and
+catalog rebuilds. The ordered manifest must reproduce the admitted candidate
+digest under the recognized validator profile. Replay checks confinement,
+canonical links and tags, retained schemas and exact occurrence identities.
+It trusts the original schema-rule verdict because a single fragment lacks
+its siblings and the original evaluation instant (#1093, #1094). Standalone
+reads without the complete manifest still evaluate rules. Authorization gates
+inspect `Evidence.binding()` for CORE or PARSED. `core()` requires CORE. Missing,
 corrupt, or inconsistent artifacts and payloads fail with `DataLoss` even when
 fragment digests match; store outages, budget exhaustion, reservation failures,
 and interruption/cancellation signals propagate without being masked by lease

@@ -648,15 +648,23 @@ class DocumentLinkReadsTest {
                 ByteString coreBytes,
                 RevisionValidation validation) {
             var ref = stack.putBytes(coreBytes);
+            boolean opaque = validation.getOpaqueOccurrencesCount() > 0;
+            var entry = PartManifestEntry.newBuilder().setSelector(DocumentSaves.CORE_SELECTOR)
+                    .setState(PartState.PART_STATE_PRESENT).setWrittenInRevision(revision)
+                    .setSha256(ai.protomolt.proto.descriptors.MessageFingerprints.sha256Hex(coreBytes.toByteArray()))
+                    .setSizeBytes(coreBytes.size()).setOpaque(opaque).build();
+            validation = validation.toBuilder()
+                    .setStatus(opaque ? ai.protomolt.proto.repo.v2.ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED
+                            : ai.protomolt.proto.repo.v2.ValidationStatus.VALIDATION_STATUS_TYPED_VALID)
+                    .setValidatorProfile(ai.protomolt.proto.repo.admission.DocumentCandidateAdmission.PROFILE)
+                    .setCandidateSha256(ai.protomolt.proto.repo.admission.DocumentRetainedDefinitions
+                            .candidateDigest(List.of(entry), () -> {})).build();
             var stored = StoredManifest.newBuilder()
                     .setAddress(address)
                     .setRevision(revision)
                     .setOwnership(ownership())
                     .addParts(StoredPartEntry.newBuilder()
-                            .setEntry(PartManifestEntry.newBuilder()
-                                    .setSelector(DocumentSaves.CORE_SELECTOR)
-                                    .setState(PartState.PART_STATE_PRESENT)
-                                    .setWrittenInRevision(revision))
+                            .setEntry(entry)
                             .setRef(ref))
                     .setValidation(validation)
                     .build();

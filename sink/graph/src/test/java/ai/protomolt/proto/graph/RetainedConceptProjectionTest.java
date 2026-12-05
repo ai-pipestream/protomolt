@@ -20,6 +20,7 @@ import ai.protomolt.proto.repo.v1.SchemaToolIdentity;
 import ai.protomolt.proto.repo.v2.*;
 import ai.protomolt.proto.types.ConceptRef;
 import ai.protomolt.proto.types.ConceptsProto;
+import ai.protomolt.proto.validate.CelRule;
 import ai.protomolt.proto.validate.FieldRules;
 import ai.protomolt.proto.validate.ValidateProto;
 import ai.protomolt.proto.validate.spi.ConceptSchemeCatalog;
@@ -171,7 +172,13 @@ class RetainedConceptProjectionTest {
         });
         try (var scope = new Scope()) {
             var projector = projector(scope.dataset, (source, snapshot, evidence, selected) -> {
-                if (snapshot instanceof PartData part && part.getSelector().equals(PARSED)) throw denied;
+                if (snapshot instanceof PartData part) {
+                    assertThat(evidence.binding().getPart()).isEqualTo(part.getSelector());
+                    if (evidence.binding().getPart().equals(PARSED)) {
+                        assertThatThrownBy(evidence::core).isInstanceOf(IllegalArgumentException.class);
+                        throw denied;
+                    }
+                }
             });
             assertThatThrownBy(() -> projector.replaceConcepts(source(2), f.manifest, f.validation, f.parts, retained))
                     .isSameAs(denied);
@@ -494,7 +501,49 @@ class RetainedConceptProjectionTest {
         DocumentRetainedConcepts reader() { return RetainedConceptProjectionTest.reader(hash -> Optional.ofNullable(artifacts.get(hash))); }
     }
 
+    @Test void replayTrustsCrossPartAndTimeRulesOnlyForTheAdmittedCandidate() throws Exception {
+        var base = Document.getDescriptor().getFile();
+        var schema = base.toProto().toBuilder();
+        var document = schema.getMessageTypeBuilderList().stream()
+                .filter(type -> type.getName().equals("Document")).findFirst().orElseThrow();
+        var rules = document.getOptions().getExtension(ValidateProto.message).toBuilder()
+                .addCel(CelRule.newBuilder().setId("both.parts").setMessage("both parts required")
+                        .setExpression("has(this.structured_data) && size(this.parser_results) > 0"))
+                .addCel(CelRule.newBuilder().setId("early").setMessage("too late")
+                        .setExpression("now < timestamp('1970-01-01T00:00:10Z')"));
+        document.getOptionsBuilder().setExtension(ValidateProto.message, rules.build());
+        var type = Descriptors.FileDescriptor.buildFrom(schema.build(),
+                base.getDependencies().toArray(Descriptors.FileDescriptor[]::new))
+                .findMessageTypeByName("Document");
+        var f = fixture(BuiltinDocumentSchema.definition(type));
+        var later = f.manifest.toBuilder().setCommittedAt(Timestamp.newBuilder().setSeconds(20)).build();
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (s, m, e, o) -> {});
+            assertThat(projector.replaceConcepts(source(2), later, f.validation, f.parts, f.reader()))
+                    .isEqualTo(SnapshotProjector.Result.REPLACED);
+            var changed = f.validation.toBuilder().setCandidateSha256("0".repeat(64)).build();
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), later, changed, f.parts, f.reader()))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class).hasMessageContaining("candidate digest");
+            var tampered = f.parts.getFirst().toBuilder().setData(f.parts.getLast().getData()).build();
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), later, f.validation,
+                    List.of(tampered, f.parts.getLast()), f.reader()))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+            var unrecognized = f.validation.toBuilder().setValidatorProfile("other").build();
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), later, unrecognized, f.parts, f.reader()))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+            var missing = f.validation.toBuilder().clearResolvedOccurrences().build();
+            assertThatThrownBy(() -> projector.replaceConcepts(source(2), later, missing, f.parts, f.reader()))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+            assertThat(projector.replaceConcepts(source(2), later, f.validation, f.parts, f.reader()))
+                    .isEqualTo(SnapshotProjector.Result.REPLAYED);
+        }
+    }
+
     private static Fixture fixture() throws Exception {
+        return fixture(BuiltinDocumentSchema.definition());
+    }
+
+    private static Fixture fixture(DocumentSchemaAdmission.Definition container) throws Exception {
         var file = Descriptors.FileDescriptor.buildFrom(FileDescriptorProto.newBuilder().setName("tagged.proto")
                 .setPackage("example").setSyntax("proto3")
                 .addDependency(ConceptsProto.getDescriptor().getName()).addDependency(ValidateProto.getDescriptor().getName())
@@ -520,14 +569,21 @@ class RetainedConceptProjectionTest {
                 new DocumentCandidateAdmission.Fragment(ai.protomolt.proto.repo.v1.DocumentPart.DOCUMENT_PART_PARSED, parsed.toByteString()));
         var validator = DocumentSchemaAdmission.contentValidator(scheme -> Optional.of(
                 new ConceptSchemeCatalog.Mounted("subject", "retained-v1", Set.of("physics"))));
+        if (container != BuiltinDocumentSchema.definition()) {
+            try (var late = DocumentCandidateAdmission.check(new DocumentCandidateAdmission.Request(
+                    ADDRESS.getDocId(), fragments, container), selection -> definition, LIMITS,
+                    bytes -> () -> {}, Instant.ofEpochSecond(20), () -> {}, validator)) {
+                assertThat(late).isInstanceOf(DocumentCandidateAdmission.Rejected.class);
+            }
+        }
         try (var result = DocumentCandidateAdmission.check(new DocumentCandidateAdmission.Request(ADDRESS.getDocId(), fragments,
-                BuiltinDocumentSchema.definition()), selection -> definition, LIMITS, bytes -> () -> {}, Instant.EPOCH, () -> {}, validator)) {
+                container), selection -> definition, LIMITS, bytes -> () -> {}, Instant.EPOCH, () -> {}, validator)) {
             assertThat(result).isInstanceOf(DocumentCandidateAdmission.Accepted.class);
             var accepted = (DocumentCandidateAdmission.Accepted) result;
             assertThat(accepted.concepts()).hasSize(2);
             assertThat(accepted.partConcepts()).hasSize(4);
             var validation = RevisionValidation.newBuilder().setStatus(ValidationStatus.VALIDATION_STATUS_TYPED_VALID)
-                    .setCandidateSha256("b".repeat(64)).setValidatorProfile(DocumentCandidateAdmission.PROFILE);
+                    .setValidatorProfile(DocumentCandidateAdmission.PROFILE);
             var manifest = DocumentManifest.newBuilder().setAddress(ADDRESS).setRevision(2).setCommittedAt(Timestamp.getDefaultInstance());
             var frames = new ArrayList<PartData>();
             for (int i = 0; i < fragments.size(); i++) {
@@ -545,6 +601,7 @@ class RetainedConceptProjectionTest {
                                 .setPart(selector).addAllSteps(occurrence.steps())).setSchema(occurrence.schema())
                         .setPayloadSha256(occurrence.payloadSha256()).setPayloadLength(occurrence.payloadLength()));
             }
+            validation.setCandidateSha256(DocumentRetainedDefinitions.candidateDigest(manifest.getPartsList(), () -> {}));
             return new Fixture(manifest.build(), validation.build(), List.copyOf(frames), accepted.artifacts());
         }
     }

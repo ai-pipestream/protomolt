@@ -9,6 +9,12 @@ import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartSelector;
 import ai.protomolt.proto.repo.v2.ResolvedOccurrence;
 import ai.protomolt.proto.repo.v2.RevisionValidation;
+import ai.protomolt.proto.repo.v2.CandidateDigestInput;
+import ai.protomolt.proto.repo.v2.CandidatePart;
+import ai.protomolt.proto.repo.v2.PartManifestEntry;
+import ai.protomolt.proto.repo.v2.PartState;
+import ai.protomolt.proto.repo.v2.ValidationStatus;
+import ai.protomolt.proto.validate.ProtoValidator;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import java.time.Instant;
@@ -37,6 +43,71 @@ public final class DocumentRetainedDefinitions {
     public static final int MAX_DESCRIPTOR_BYTES = 16 * MIB;
 
     private DocumentRetainedDefinitions() {}
+
+    /** SHA-256 of the ordered part identities recorded at save, independent of read selection. */
+    public static String candidateDigest(List<PartManifestEntry> entries, Runnable control) {
+        var digest = CandidateDigestInput.newBuilder().setEncodingVersion(1);
+        for (var entry : entries) {
+            control.run();
+            digest.addParts(CandidatePart.newBuilder().setSelector(entry.getSelector()).setState(entry.getState())
+                    .setSha256(entry.getSha256()).setLength(entry.getSizeBytes()));
+        }
+        return DocumentSchemaOccurrences.sha256(digest.build().toByteString(), control);
+    }
+
+    /**
+     * Admission evidence for one authorized revision. The caller establishes the provenance
+     * of the manifest and validation record. A digest alone confers no authority.
+     */
+    public static final class Verdict {
+        private static final ProtoValidator STRUCTURE_ONLY = ProtoValidator.create(List.of());
+        private final Map<PartSelector, PartManifestEntry> entries;
+        private final RevisionValidation validation;
+
+        public Verdict(List<PartManifestEntry> parts, RevisionValidation validation,
+                DocumentSchemaAdmission.Limits limits, Runnable control) {
+            if (validation.getSerializedSize() > limits.maxEvidenceBytes())
+                throw new DocumentCandidateAdmission.BudgetExhausted("Retained evidence exceeds byte limit", null);
+            DocumentSchemaAssetBinding.rejectUnknownFields(validation, control, "Unknown retained validation fields");
+            boolean opaque = validation.getOpaqueOccurrencesCount() != 0;
+            var expected = opaque ? ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED
+                    : ValidationStatus.VALIDATION_STATUS_TYPED_VALID;
+            if (validation.getStatus() != expected || (!opaque && validation.getRuleResultsCount() != 0)
+                    || !DocumentCandidateAdmission.PROFILE.equals(validation.getValidatorProfile()))
+                throw new DocumentSchemaAdmission.DataLoss("Missing or inconsistent admission verdict");
+            if (parts.size() > limits.maxFragments())
+                throw new DocumentCandidateAdmission.BudgetExhausted("Manifest exceeds part count limit", null);
+            var bySelector = new HashMap<PartSelector, PartManifestEntry>();
+            for (var entry : parts) {
+                control.run();
+                if (bySelector.put(entry.getSelector(), entry) != null)
+                    throw new DocumentSchemaAdmission.DataLoss("Duplicate manifest selector");
+            }
+            if (!candidateDigest(parts, control).equals(validation.getCandidateSha256()))
+                throw new DocumentSchemaAdmission.DataLoss("Manifest differs from admitted candidate digest");
+            this.entries = Map.copyOf(bySelector);
+            this.validation = validation;
+        }
+
+        /** Verify exact part identity, confinement, schemas and occurrences before returning data. */
+        public DecodedFragment replay(String docId, PartSelector selector, ByteString bytes, Reader artifacts,
+                DocumentSchemaAdmission.Limits limits, DocumentAdmissionReservations reservations, Runnable control) {
+            if (bytes.size() > limits.maxFragmentBytes())
+                throw new DocumentCandidateAdmission.BudgetExhausted("Retained fragment exceeds byte limit", null);
+            var entry = entries.get(selector);
+            boolean opaque = validation.getOpaqueOccurrencesList().stream()
+                    .anyMatch(o -> o.getOccurrence().getPart().equals(selector));
+            if (entry == null || entry.getState() != PartState.PART_STATE_PRESENT
+                    || entry.getOpaque() != opaque || entry.getSizeBytes() != bytes.size()
+                    || !entry.getSha256().equals(DocumentSchemaOccurrences.sha256(bytes, control)))
+                throw new DocumentSchemaAdmission.DataLoss("Fragment differs from retained manifest identity");
+            DocumentSchemaAssetBinding.rejectUnknownFields(entry, control, "Unknown retained manifest fields");
+            // The original evaluation instant and sibling payloads need not exist on this read.
+            // No schema rule consumes this timestamp. Canonical links and tags still check shape.
+            return replayFragment(new FragmentReplay(docId, selector, bytes, validation, Instant.EPOCH),
+                    artifacts, limits, reservations, control, STRUCTURE_ONLY);
+        }
+    }
 
     /** The retained artifact store. Empty is authoritative absence; failures to reach it propagate. */
     @FunctionalInterface
@@ -138,6 +209,12 @@ public final class DocumentRetainedDefinitions {
             DocumentSchemaAdmission.Limits limits,
             DocumentAdmissionReservations reservations,
             Runnable control) {
+        return replayFragment(replay, artifacts, limits, reservations, control, DocumentSchemaAdmission.ADMITTED_VALIDATOR);
+    }
+
+    private static DecodedFragment replayFragment(FragmentReplay replay, Reader artifacts,
+            DocumentSchemaAdmission.Limits limits, DocumentAdmissionReservations reservations,
+            Runnable control, ProtoValidator validator) {
         Objects.requireNonNull(replay, "replay");
         Objects.requireNonNull(artifacts, "artifacts");
         Objects.requireNonNull(limits, "limits");
@@ -170,7 +247,7 @@ public final class DocumentRetainedDefinitions {
                     reservations,
                     replay.evaluatedAt(),
                     active,
-                    DocumentSchemaAdmission.ADMITTED_VALIDATOR)) {
+                    validator)) {
                 return verifyResult(result, replay.selector(), fragment.part(), records);
             }
         } catch (DocumentRetainedSchemaAssets.LimitExceeded
@@ -330,6 +407,8 @@ public final class DocumentRetainedDefinitions {
                     "Stored fragment fails retained rules: " + rejected.violations().getFirst().message());
         }
         var accepted = (DocumentCandidateAdmission.Accepted) result;
+        if (!accepted.container().equals(records.binding().getFragmentSchema()))
+            throw new DocumentSchemaAdmission.DataLoss("Container schema differs from retained binding");
         var found = new HashSet<ResolvedOccurrence>();
         for (var occurrence : accepted.occurrences()) {
             found.add(ResolvedOccurrence.newBuilder()

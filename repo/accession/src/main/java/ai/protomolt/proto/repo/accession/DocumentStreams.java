@@ -279,7 +279,7 @@ public final class DocumentStreams {
         private final DocumentReads reads;
         private final StreamObserver<ReadDocumentResponse> observer;
         private final ServerCallStreamObserver<ReadDocumentResponse> serverObserver;
-        private final StoredManifest stored;
+        private final DocumentReads.RetainedRead retained;
         private final DocumentManifest manifest;
         private final List<StoredPartEntry> selectedParts;
         private final Object stateLock = new Object();
@@ -320,7 +320,7 @@ public final class DocumentStreams {
             this.reads = reads;
             this.observer = observer;
             this.serverObserver = serverObserver;
-            this.stored = stored;
+            this.retained = reads.new RetainedRead(stored);
             this.manifest = manifest;
             this.selectedParts = selectedParts;
         }
@@ -526,7 +526,7 @@ public final class DocumentStreams {
                 throw new AccessionException(Status.Code.UNAVAILABLE, "Stack read failed", null, failure);
             }
             if (cancelled) return;
-            reads.decodeRetained(stored, entry.getSelector(), bytes);
+            retained.decode(entry.getSelector(), bytes);
             synchronized (stateLock) {
                 if (cancelled) return;
                 currentSelector = entry.getSelector();
