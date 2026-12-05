@@ -83,11 +83,38 @@ public final class DocumentRetainedConcepts {
         return decoded.partConcepts().stream().map(DocumentCandidateAdmission.PartConcept::tag).toList();
     }
 
+    /** Bind the complete ordered manifest to its authorized admission record. */
+    public DocumentRetainedDefinitions.Verdict verdict(List<PartManifestEntry> parts, RevisionValidation validation) {
+        active();
+        return new DocumentRetainedDefinitions.Verdict(parts, validation, limits, this::active);
+    }
+
+    /** Project a complete frame against evidence verified for the revision being read. */
+    public List<DocumentConcepts.Tag> read(String docId, PartData data, DocumentRetainedDefinitions.Verdict verdict) {
+        active();
+        requireFrame(data);
+        var decoded = verdict.replay(docId, data.getSelector(), data.getData(), artifacts, limits, reservations, this::active);
+        return decoded.partConcepts().stream().map(DocumentCandidateAdmission.PartConcept::tag).toList();
+    }
+
     private void active() {
         if (Thread.currentThread().isInterrupted()) {
             throw new CancellationException("retained concept read interrupted");
         }
         control.run();
+    }
+
+    private void requireFrame(PartData data) {
+        DocumentSchemaAssetBinding.rejectUnknownFields(data, this::active, "Unknown fields in retained frame");
+        var selector = data.getSelector();
+        if (data.getOffset() != 0 || !data.getLast() || !selector.hasPart()
+                || (selector.getPart() != DocumentPart.DOCUMENT_PART_CORE
+                && selector.getPart() != DocumentPart.DOCUMENT_PART_PARSED)) {
+            throw new IllegalArgumentException("A complete CORE or PARSED fragment is required");
+        }
+        if (data.getData().size() > limits.maxFragmentBytes()) {
+            throw new DocumentCandidateAdmission.BudgetExhausted("Retained fragment exceeds byte limit", null);
+        }
     }
 
     private void validateInputs(
@@ -104,19 +131,11 @@ public final class DocumentRetainedConcepts {
         Objects.requireNonNull(validation, "retained validation record");
         Objects.requireNonNull(evaluatedAt, "evaluation timestamp");
         requireEvidenceWithinLimit(validation);
-        DocumentSchemaAssetBinding.rejectUnknownFields(data, this::active, "Unknown fields in retained frame");
         DocumentSchemaAssetBinding.rejectUnknownFields(entry, this::active, "Unknown fields in retained entry");
         DocumentSchemaAssetBinding.rejectUnknownFields(validation, this::active, "Unknown fields in retained validation");
 
+        requireFrame(data);
         var selector = data.getSelector();
-        if (data.getOffset() != 0 || !data.getLast() || !selector.hasPart()
-                || (selector.getPart() != DocumentPart.DOCUMENT_PART_CORE
-                && selector.getPart() != DocumentPart.DOCUMENT_PART_PARSED)) {
-            throw new IllegalArgumentException("A complete CORE or PARSED fragment is required");
-        }
-        if (data.getData().size() > limits.maxFragmentBytes()) {
-            throw new DocumentCandidateAdmission.BudgetExhausted("Retained fragment exceeds byte limit", null);
-        }
         if (validation.getStatus() != ValidationStatus.VALIDATION_STATUS_TYPED_VALID
                 && validation.getStatus() != ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED) {
             throw new DocumentSchemaAdmission.DataLoss(

@@ -59,7 +59,6 @@ public final class DocumentReads {
     private final DocumentSaves.Drives drives;
     private final DocumentSchemaAdmission.Limits limits;
     private final DocumentAdmissionReservations reservations;
-    private final Clock clock;
 
     /**
      * Constructs the v2 document read coordinator.
@@ -68,7 +67,7 @@ public final class DocumentReads {
      * @param drives the configured stacks
      * @param limits the admission structural limits
      * @param reservations the admission memory reservation tracker
-     * @param clock the clock used when evaluating retained schema conditions
+     * @param clock host clock, unused during evidence-based replay
      */
     public DocumentReads(Catalog catalog, DocumentSaves.Drives drives, DocumentSchemaAdmission.Limits limits,
             DocumentAdmissionReservations reservations, Clock clock) {
@@ -76,7 +75,7 @@ public final class DocumentReads {
         this.drives = Objects.requireNonNull(drives);
         this.limits = Objects.requireNonNull(limits);
         this.reservations = Objects.requireNonNull(reservations);
-        this.clock = Objects.requireNonNull(clock);
+        Objects.requireNonNull(clock);
     }
 
     /**
@@ -98,6 +97,7 @@ public final class DocumentReads {
             valid(request);
             var stored = resolve(caller, request.getAddress(), request.getRevision());
             var selected = selected(request.getSelection());
+            var retained = new RetainedRead(stored);
             var document = Document.newBuilder();
             var leases = new ArrayList<DocumentAdmissionReservations.Lease>();
             try {
@@ -113,7 +113,7 @@ public final class DocumentReads {
                     var bytes = read(part.getRef());
                     // Opaque occurrences are verified undecoded against their record inside
                     // decodeRetained; typed siblings in the same part still decode (§9).
-                    decodeRetained(stored, entry.getSelector(), bytes);
+                    retained.decode(entry.getSelector(), bytes);
                     // Raw blobs live behind claim checks: the server fills storage_ref (decision 45).
                     if (entry.getSelector().getPart() == DocumentPart.DOCUMENT_PART_BLOBS)
                         bytes = RawBlobs.withClaimChecks(bytes, part.getBlobRefsList());
@@ -199,6 +199,7 @@ public final class DocumentReads {
             valid(request);
             var stored = resolve(caller, request.getAddress(), request.getRevision());
             var selected = selected(request.getSelection());
+            var retained = new RetainedRead(stored);
             var parts = new ArrayList<StoredPartEntry>();
             for (var part : stored.getPartsList()) {
                 var entry = part.getEntry();
@@ -215,7 +216,7 @@ public final class DocumentReads {
                 try (var _ = Objects.requireNonNull(
                         reservations.reserve(part.getRef().getLength()), "reservation lease")) {
                     var bytes = read(part.getRef());
-                    if (!entry.getOpaque()) decodeRetained(stored, entry.getSelector(), bytes);
+                    if (!entry.getOpaque()) retained.decode(entry.getSelector(), bytes);
                     if (entry.getSelector().getPart() == DocumentPart.DOCUMENT_PART_BLOBS)
                         bytes = RawBlobs.withClaimChecks(bytes, part.getBlobRefsList());
                     long offset = 0;
@@ -426,7 +427,7 @@ public final class DocumentReads {
     /**
      * Decodes one stored fragment with the schemas its revision retained: the part's
      * fragment schema and every recorded Any occurrence's schema, through the shared
-     * retained-fragment replay in {@link DocumentRetainedDefinitions#replayFragment}.
+     * retained-fragment replay in {@link DocumentRetainedDefinitions.Verdict}.
      * The occurrences found must be the ones recorded. Concept membership is not
      * decided again: it was decided against the mounts at admission, and a reader's
      * mounts must not turn stored content into data loss.
@@ -434,19 +435,34 @@ public final class DocumentReads {
      * @return the links and concept tags the fragment holds (requirements §17); empty outside CORE
      */
     Retained decodeRetained(StoredManifest stored, PartSelector part, ByteString bytes) {
-        try {
-            var decoded = DocumentRetainedDefinitions.replayFragment(
-                    new DocumentRetainedDefinitions.FragmentReplay(
-                            stored.getAddress().getDocId(), part, bytes, stored.getValidation(), clock.instant()),
-                    catalog::artifact, limits, reservations, () -> {});
-            return new Retained(decoded.links(), decoded.concepts());
-        } catch (DocumentSchemaAdmission.DataLoss failure) {
-            throw lost("Stored part does not decode with its retained schema: " + failure.getMessage(), failure);
-        } catch (java.util.concurrent.CancellationException cancelled) {
-            throw new AccessionException(Status.Code.CANCELLED, "Retained document read cancelled", null, cancelled);
-        } catch (DocumentCandidateAdmission.BudgetExhausted budget) {
-            throw new AccessionException(Status.Code.RESOURCE_EXHAUSTED, "Retained schema budget exhausted: "
-                    + budget.getMessage(), null, budget);
+        return new RetainedRead(stored).decode(part, bytes);
+    }
+
+    /** One manifest verification per read, even when many keyed parts are selected. */
+    final class RetainedRead {
+        private final StoredManifest stored;
+        private DocumentRetainedDefinitions.Verdict verdict;
+
+        RetainedRead(StoredManifest stored) {
+            this.stored = stored;
+        }
+
+        Retained decode(PartSelector part, ByteString bytes) {
+            try {
+                if (verdict == null) verdict = new DocumentRetainedDefinitions.Verdict(
+                        stored.getPartsList().stream().map(StoredPartEntry::getEntry).toList(),
+                        stored.getValidation(), limits, () -> {});
+                var decoded = verdict.replay(stored.getAddress().getDocId(), part, bytes,
+                        catalog::artifact, limits, reservations, () -> {});
+                return new Retained(decoded.links(), decoded.concepts());
+            } catch (DocumentSchemaAdmission.DataLoss | IllegalArgumentException failure) {
+                throw lost("Stored part does not decode with its retained schema: " + failure.getMessage(), failure);
+            } catch (java.util.concurrent.CancellationException cancelled) {
+                throw new AccessionException(Status.Code.CANCELLED, "Retained document read cancelled", null, cancelled);
+            } catch (DocumentCandidateAdmission.BudgetExhausted budget) {
+                throw new AccessionException(Status.Code.RESOURCE_EXHAUSTED, "Retained schema budget exhausted: "
+                        + budget.getMessage(), null, budget);
+            }
         }
     }
 
