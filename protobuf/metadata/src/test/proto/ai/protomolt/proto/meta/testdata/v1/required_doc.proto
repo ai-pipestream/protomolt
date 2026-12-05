@@ -10,22 +10,30 @@ import "google/protobuf/any.proto";
 
 // A classed required scalar at the top level, plus an unclassed optional.
 message RequiredDoc {
+  // Classed pii and required: REMOVE must refuse to clear it, REDACT masks it.
   required string email = 1 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+  // Unclassed, so masking leaves it alone.
   optional string name = 2;
 }
 
 // A classed required string (REDACT-transformable) and a classed required
 // int64 (not transformable, so REDACT would have to clear it).
 message RequiredNested {
+  // Classed pii, required, and a string REDACT can transform.
   required string secret = 1 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+  // Classed pii, required, and an int64 REDACT cannot transform.
   required int64 pin = 2 [(ai.protomolt.proto.meta.v1.field) = {sensitivity: "pii"}];
+  // Unclassed, so masking leaves it alone.
   optional string label = 3;
 }
 
 // Holds the nested message and an envelope without any classed required
 // field of its own, so nested and packed cases fail on their own field.
 message RequiredNestedHolder {
+  // Carries the classed required fields one level down.
   optional RequiredNested nested = 1;
+  // Carries a packed message whose classed required fields sit inside an Any.
   optional google.protobuf.Any envelope = 2;
+  // Unclassed, so masking leaves it alone.
   optional string name = 3;
 }
