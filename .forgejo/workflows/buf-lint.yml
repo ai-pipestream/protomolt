@@ -1,0 +1,42 @@
+# Runs the same `buf lint` that GitHub's build (25) job runs, on every Forgejo
+# pull request to main.
+#
+# GitHub's build is the build of record, but it first sees a commit when the
+# main forward opens its pull request, after the Forgejo merge. A lint finding
+# merged on Forgejo therefore blocks every later forward until a fix lands.
+# This job is lint only (no Gradle build): it refuses the finding before the
+# merge. The Buf version is read from the console's pin, the same version the
+# GitHub jobs install, so both forges lint with one CLI.
+name: Buf lint
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  buf-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the pinned Buf version
+        id: pin
+        run: |
+          version=$(sed -n 's/^buf_version=\([0-9][0-9.]*\)$/\1/p' apps/console/scripts/proto-stubs.sh)
+          if [[ -z "$version" ]]; then
+            echo "::error::apps/console/scripts/proto-stubs.sh has no buf_version= pin"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+          version: ${{ steps.pin.outputs.version }}
+
+      - name: Buf lint
+        run: buf lint

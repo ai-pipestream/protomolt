@@ -163,6 +163,13 @@ production code. Reuse these mature modules and keep expanding their test suites
   registry — consumers like `knn-node` resolve `ai.pipestream.*` from it)
   and `tei-integration.yml`. Do not add a forgejo ci.yml; the user decided
   GitHub covers build verification.
+- **Forgejo lints protos before the merge.** `.forgejo/workflows/buf-lint.yml`
+  runs the same `buf lint` as GitHub's `build (25)`, with the Buf version read
+  from `apps/console/scripts/proto-stubs.sh`, on every pull request to main.
+  GitHub first sees a commit in the main forward, after the Forgejo merge, so
+  a lint finding that merges blocks every later forward. The job is lint
+  only and adds no build. Run `buf lint` locally before opening a PR that
+  touches a `.proto` file or `buf.yaml`.
 - `publish-registry` uses the `REGISTRY_PUBLISH_TOKEN` repo secret: the
   ambient actions token cannot publish packages on this instance even with
   `permissions: packages: write` (that grant is in the workflow anyway as

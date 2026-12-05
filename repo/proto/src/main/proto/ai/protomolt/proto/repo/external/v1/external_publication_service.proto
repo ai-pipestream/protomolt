@@ -217,11 +217,16 @@ message SaveExternalBindingRequest {
   ];
 }
 
+// The binding revision the save persisted, or the revision a retried save replayed.
 message SaveExternalBindingResponse {
+  // The persisted binding revision.
   ExternalSystemBinding binding = 1;
 }
 
+// Retires a binding by writing a new RETIRED revision. Repeating a retirement
+// with the same reason succeeds unchanged; a different reason is refused.
 message RetireExternalBindingRequest {
+  // Tenant account owning the binding.
   string account_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -232,6 +237,7 @@ message RetireExternalBindingRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
+  // Repository save operation ID for the retired revision.
   string operation_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -242,6 +248,7 @@ message RetireExternalBindingRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
+  // Binding to retire.
   string binding_id = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -274,11 +281,15 @@ message RetireExternalBindingRequest {
   ];
 }
 
+// The retired binding revision.
 message RetireExternalBindingResponse {
+  // The RETIRED binding revision now current for the binding ID.
   ExternalSystemBinding binding = 1;
 }
 
+// Reads one binding revision of an account's binding.
 message GetExternalBindingRequest {
+  // Tenant account owning the binding.
   string account_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -289,6 +300,7 @@ message GetExternalBindingRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
+  // Binding to read.
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -318,11 +330,15 @@ message GetExternalBindingRequest {
   ];
 }
 
+// The requested binding revision.
 message GetExternalBindingResponse {
+  // The binding revision; NOT_FOUND is returned instead when it does not exist.
   ExternalSystemBinding binding = 1;
 }
 
+// Lists a page of an account's current binding revisions.
 message ListExternalBindingsRequest {
+  // Tenant account whose bindings are listed.
   string account_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -351,18 +367,23 @@ message ListExternalBindingsRequest {
   ];
 }
 
+// One page of an account's current bindings.
 message ListExternalBindingsResponse {
+  // The current revision of each binding on this page.
   repeated ExternalSystemBinding bindings = 1;
   // Continuation token for the next page; empty on the last page.
   string next_page_token = 2;
 }
 
+// Reads the publication ledger of one source document under one binding.
+// The source address's account is the account the caller must be bound to.
 message GetExternalPublicationLedgerRequest {
   // Canonical source document address whose ledger is read.
   ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true},
     (buf.validate.field).required = true
   ];
+  // Binding whose ledger for the source is read.
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -388,7 +409,9 @@ message GetExternalPublicationLedgerRequest {
 // links and operations as recorded, plus the source-revision fences. Storage
 // internals of the ledger document (its logical source key) are not exposed.
 message GetExternalPublicationLedgerResponse {
+  // Canonical source document address the ledger belongs to.
   ai.protomolt.proto.repo.v1.NodeAddress source_address = 1;
+  // Binding the ledger belongs to.
   string binding_id = 2;
   // Current ACTIVE or DELETION_PENDING link, when one is recorded.
   optional ExternalLink current_link = 3;
@@ -406,11 +429,15 @@ message GetExternalPublicationLedgerResponse {
   optional string last_purge_id = 9;
 }
 
+// Reads one recorded operation from the ledger of a (source, binding) pair.
+// The source address's account is the account the caller must be bound to.
 message GetExternalPublicationOperationRequest {
+  // Canonical source document address whose ledger holds the operation.
   ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true},
     (buf.validate.field).required = true
   ];
+  // Binding whose ledger holds the operation.
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -430,6 +457,7 @@ message GetExternalPublicationOperationRequest {
       }
     }
   ];
+  // Operation ID the publication or deletion was recorded under.
   string operation_id = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -442,11 +470,16 @@ message GetExternalPublicationOperationRequest {
   ];
 }
 
+// The recorded operation.
 message GetExternalPublicationOperationResponse {
+  // The operation record as the ledger holds it.
   ExternalPublicationOperationRecord operation = 1;
 }
 
+// Lists a page of the ACTIVE external links one binding holds across its
+// source documents.
 message ListActiveExternalLinksRequest {
+  // Tenant account owning the binding.
   string account_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -457,6 +490,7 @@ message ListActiveExternalLinksRequest {
       string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
     }
   ];
+  // Binding whose active links are listed.
   string binding_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
@@ -494,7 +528,9 @@ message ListActiveExternalLinksRequest {
   ];
 }
 
+// One page of a binding's active external links.
 message ListActiveExternalLinksResponse {
+  // The active links on this page.
   repeated ExternalLink links = 1;
   // Continuation token for the next page; empty on the last page.
   string next_page_token = 2;

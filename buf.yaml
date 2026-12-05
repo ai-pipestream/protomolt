@@ -139,6 +139,11 @@ lint:
     - parse/grparse/src/main/proto/ai/protomolt/proto/parse/grparse/v1/parse_stream.proto
     - parse/grparse/src/main/proto/ai/protomolt/proto/parse/grparse/v1/parse_types.proto
   ignore_only:
+    # SensitivityMasker must refuse to clear a proto2 required field. This
+    # fixture declares classed required fields so the tests can reach that
+    # refusal; making them optional would delete the case under test.
+    FIELD_NOT_REQUIRED:
+      - protobuf/metadata/src/test/proto/ai/protomolt/proto/meta/testdata/v1/required_doc.proto
     # Reuse the reviewed launch request/result identities; no wrapper messages.
     RPC_REQUEST_STANDARD_NAME:
       - transform/workflow/authoring/src/main/proto/ai/protomolt/proto/workflow/authoring/v1/workflow_authoring_service.proto
