@@ -266,6 +266,14 @@ public final class DocumentCandidateAdmission {
     public static Result check(Request request, DocumentSchemaAdmission.Resolver resolver,
             DocumentSchemaAdmission.Limits limits, DocumentAdmissionReservations reservations,
             Instant evaluatedAt, Runnable control, ProtoValidator validator) throws InvalidProtocolBufferException {
+        return check(request, resolver, limits, reservations, evaluatedAt, control, validator, Map.of());
+    }
+
+    // Internal replay owns the supplied immutable artifacts until it has closed the result.
+    static Result check(Request request, DocumentSchemaAdmission.Resolver resolver,
+            DocumentSchemaAdmission.Limits limits, DocumentAdmissionReservations reservations,
+            Instant evaluatedAt, Runnable control, ProtoValidator validator,
+            Map<String, ByteString> leasedArtifacts) throws InvalidProtocolBufferException {
         Objects.requireNonNull(validator);
         Objects.requireNonNull(request); Objects.requireNonNull(resolver); Objects.requireNonNull(limits);
         Objects.requireNonNull(reservations); Objects.requireNonNull(evaluatedAt); Objects.requireNonNull(control);
@@ -286,6 +294,7 @@ public final class DocumentCandidateAdmission {
         boolean transferred = false;
         try {
             var definitions = new DocumentSchemaDefinitions(limits, resources, active);
+            leasedArtifacts.forEach(definitions::borrow);
             var container = bindContainer(definitions, request.container());
             // Fragments decode with the container version, not the compiled Document: a field
             // that version does not know is SCHEMA_MISSING, never dropped (decision 35).

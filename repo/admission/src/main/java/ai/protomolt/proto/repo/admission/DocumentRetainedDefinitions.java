@@ -244,7 +244,8 @@ public final class DocumentRetainedDefinitions {
         }
         var records = extractPartRecords(replay.selector(), replay.validation());
         var leases = new ArrayList<DocumentAdmissionReservations.Lease>();
-        var once = createTrackedReader(artifacts, limits, reservations, active, leases);
+        var cached = new HashMap<String, ByteString>();
+        var once = createTrackedReader(artifacts, limits, reservations, active, leases, cached);
         Throwable primaryFailure = null;
         try {
             var schemas = loadSchemas(records, once, limits, active);
@@ -259,7 +260,7 @@ public final class DocumentRetainedDefinitions {
                     reservations,
                     replay.evaluatedAt(),
                     active,
-                    validator)) {
+                    validator, cached)) {
                 return verifyResult(result, replay.selector(), fragment.part(), records);
             }
         } catch (DocumentRetainedSchemaAssets.LimitExceeded
@@ -319,12 +320,12 @@ public final class DocumentRetainedDefinitions {
             DocumentSchemaAdmission.Limits limits,
             DocumentAdmissionReservations reservations,
             Runnable active,
-            List<DocumentAdmissionReservations.Lease> leases) {
-        var cached = new HashMap<String, Optional<ByteString>>();
+            List<DocumentAdmissionReservations.Lease> leases,
+            Map<String, ByteString> cached) {
         long[] retainedBytes = {0};
         return hash -> {
             active.run();
-            return cached.computeIfAbsent(hash, key -> {
+            return Optional.ofNullable(cached.computeIfAbsent(hash, key -> {
                 var bytes = Objects.requireNonNull(artifacts.read(key), "retained artifact reader result");
                 bytes.ifPresent(value -> {
                     if (cached.size() >= MAX_RETAINED_ARTIFACTS
@@ -337,8 +338,8 @@ public final class DocumentRetainedDefinitions {
                         retainedBytes[0] += value.size();
                     }
                 });
-                return bytes;
-            });
+                return bytes.orElse(null);
+            }));
         };
     }
 
