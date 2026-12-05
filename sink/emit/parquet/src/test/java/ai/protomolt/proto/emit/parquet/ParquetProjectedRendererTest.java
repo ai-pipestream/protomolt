@@ -44,6 +44,8 @@ import org.junit.jupiter.api.io.TempDir;
 class ParquetProjectedRendererTest {
 
     private static final String REPEATED_PROVIDER_ID = "ai.protomolt.emit.parquet.test.batch_items";
+    private static final String PADDED_PROVIDER_ID = "ai.protomolt.emit.parquet.test.padded_items";
+    private static final int PADDED_MAX_INPUT_BYTES = 512;
     private static final RendererRegistry.Authorization ALLOW = (cap, input, options) -> {};
 
     @BeforeAll
@@ -172,11 +174,8 @@ class ParquetProjectedRendererTest {
         Descriptor batchDesc = closedTestFile.findMessageTypeByName("BatchContainer");
         Descriptor itemDesc = closedTestFile.findMessageTypeByName("BatchItem");
         FieldDescriptor itemsField = batchDesc.findFieldByName("items");
-        Descriptor batchRowDesc = closedTestFile.findMessageTypeByName("ProjectedBatchRow");
-        MessageProjection itemProj =
-                MessageProjection.forTarget(batchRowDesc, descriptorRegistry).orElseThrow();
 
-        // Rows 0 and 1 each project to ~60 serialized bytes (~120 bytes combined); row 2 divides
+        // Each padded row projects to about 1.3 KiB (item_id repeated 64 times); row 2 divides
         // by zero in CEL and would fail with UNSUPPORTED if ever pulled.
         DynamicMessage poisonTailBatch = DynamicMessage.newBuilder(batchDesc)
                 .setField(batchDesc.findFieldByName("batch_id"), "batch-budget-poison")
@@ -190,18 +189,22 @@ class ParquetProjectedRendererTest {
                         itemsField,
                         batchItem(itemDesc, "item-div0", 0L, "charlie@example.com"))
                 .build();
+        assertThat(poisonTailBatch.getSerializedSize()).isLessThan(PADDED_MAX_INPUT_BYTES);
 
-        ParquetRendererProvider repeatedProvider = defaultRepeatedProvider();
+        // max_output_bytes = 10 and max_input_bytes = 512 -> maxUncompressedRowBytes =
+        // max(8 * 10, 4 * 512) = 2048: row 0 fits, row 1 trips LIMIT, row 2 is never projected.
+        ParquetRendererProvider paddedProvider =
+                paddedRepeatedProvider(PADDED_PROVIDER_ID, PADDED_MAX_INPUT_BYTES,
+                        ParquetRendererProvider.DEFAULT_MAX_OUTPUT_BYTES);
         RendererRegistry registry = new RendererRegistry(
-                List.of(repeatedProvider), Set.of(REPEATED_PROVIDER_ID));
-        // max_output_bytes = 10 -> maxUncompressedRowBytes = 80: row 0 fits, row 1 trips LIMIT.
+                List.of(paddedProvider), Set.of(PADDED_PROVIDER_ID));
         ParquetRendererOptions tightOptions =
                 ParquetRendererOptions.newBuilder().setMaxOutputBytes(10).build();
         List<Integer> checkProjectedRows = new ArrayList<>();
         assertRenderFailure(
                 RenderFailure.Kind.LIMIT,
                 "Cumulative uncompressed row payload exceeded bounded budget",
-                () -> repeatedProvider.check(
+                () -> paddedProvider.check(
                         trackRowPulls(poisonTailBatch, itemsField, checkProjectedRows),
                         tightOptions));
         assertThat(checkProjectedRows).containsExactly(0, 1);
@@ -211,7 +214,7 @@ class ParquetProjectedRendererTest {
         assertRenderFailure(
                 RenderFailure.Kind.LIMIT,
                 "Cumulative uncompressed row payload exceeded bounded budget",
-                () -> repeatedProvider.render(
+                () -> paddedProvider.render(
                         trackRowPulls(poisonTailBatch, itemsField, renderProjectedRows),
                         tightOptions,
                         directOut,
@@ -224,24 +227,18 @@ class ParquetProjectedRendererTest {
                 RenderFailure.Kind.LIMIT,
                 "Cumulative uncompressed row payload exceeded bounded budget",
                 () -> registry.render(
-                        REPEATED_PROVIDER_ID,
+                        PADDED_PROVIDER_ID,
                         trackRowPulls(poisonTailBatch, itemsField, registryProjectedRows),
                         tightOptions,
                         ALLOW,
                         () -> false));
         assertThat(registryProjectedRows).containsExactly(0, 1);
 
-        // Also verify provider-level maxOutputBytes ceiling with default options (used by
-        // ListSaveAsCapabilities via RendererRegistry.check).
-        String tightId = "ai.protomolt.emit.parquet.test.batch_items.tight";
-        ParquetRendererProvider tightProvider = ParquetRendererProvider.projectedRepeated(
-                tightId,
-                "pq.rendition.test.BatchContainer#items",
-                batchDesc,
-                itemsField,
-                itemProj,
-                4096,
-                10);
+        // Also verify the provider-level maxOutputBytes ceiling with default options (used by
+        // ListSaveAsCapabilities via RendererRegistry.check): the same 2048-byte budget.
+        String tightId = PADDED_PROVIDER_ID + ".tight";
+        ParquetRendererProvider tightProvider =
+                paddedRepeatedProvider(tightId, PADDED_MAX_INPUT_BYTES, 10);
         RendererRegistry tightRegistry =
                 new RendererRegistry(List.of(tightProvider), Set.of(tightId));
         List<Integer> capabilityCheckProjected = new ArrayList<>();
@@ -255,6 +252,44 @@ class ParquetProjectedRendererTest {
                         ALLOW,
                         () -> false));
         assertThat(capabilityCheckProjected).containsExactly(0, 1);
+    }
+
+    @Test
+    void exactFitArtifactWithAWideExcludedColumnRendersThroughTheRegistry() throws Exception {
+        // #1066: the work budget is max(8 * artifact ceiling, 4 * input ceiling). A projected row
+        // carries every target field, excluded columns included, so a budget sized from the
+        // artifact ceiling alone refused this render at exactly its own measured size.
+        Descriptor envDesc = closedTestFile.findMessageTypeByName("EnvelopeWithAny");
+        Descriptor projEnvRowDesc = closedTestFile.findMessageTypeByName("ProjectedEnvelopeRow");
+        MessageProjection singleProj =
+                MessageProjection.forTarget(projEnvRowDesc, descriptorRegistry).orElseThrow();
+        String providerId = "ai.protomolt.emit.parquet.test.envelope_row.exact_fit";
+        ParquetRendererProvider provider = ParquetRendererProvider.projected(
+                providerId, "pq.rendition.test.EnvelopeWithAny", envDesc, singleProj);
+        RendererRegistry registry = new RendererRegistry(List.of(provider), Set.of(providerId));
+
+        DynamicMessage wideEnvelope = DynamicMessage.newBuilder(envDesc)
+                .setField(envDesc.findFieldByName("doc_id"), "a".repeat(32_000))
+                .setField(envDesc.findFieldByName("version"), 1L)
+                .build();
+        ParquetRendererOptions versionOnly =
+                ParquetRendererOptions.newBuilder().addColumns("version").build();
+        ByteString measured = registry.render(
+                providerId, wideEnvelope, versionOnly, ALLOW, () -> false);
+        assertThat(measured.size()).isPositive().isLessThan(wideEnvelope.getSerializedSize());
+
+        ParquetRendererOptions exactFit =
+                versionOnly.toBuilder().setMaxOutputBytes(measured.size()).build();
+        ByteString refit = registry.render(providerId, wideEnvelope, exactFit, ALLOW, () -> false);
+        assertThat(refit).isEqualTo(measured);
+
+        // One byte under the measured size is still a refusal of the artifact, not of its rows.
+        ParquetRendererOptions oneUnder =
+                versionOnly.toBuilder().setMaxOutputBytes(measured.size() - 1).build();
+        assertRenderFailure(
+                RenderFailure.Kind.LIMIT,
+                "max_output_bytes",
+                () -> registry.render(providerId, wideEnvelope, oneUnder, ALLOW, () -> false));
     }
 
     @Test
@@ -357,6 +392,24 @@ class ParquetProjectedRendererTest {
                 batchDesc,
                 itemsField,
                 itemProj);
+    }
+
+    /** Repeated rows projected to {@code ProjectedPaddedBatchRow}, 64 times their element's width. */
+    private static ParquetRendererProvider paddedRepeatedProvider(
+            String providerId, int maxInputBytes, int maxOutputBytes) {
+        Descriptor batchDesc = closedTestFile.findMessageTypeByName("BatchContainer");
+        FieldDescriptor itemsField = batchDesc.findFieldByName("items");
+        Descriptor paddedRowDesc = closedTestFile.findMessageTypeByName("ProjectedPaddedBatchRow");
+        MessageProjection paddedProj =
+                MessageProjection.forTarget(paddedRowDesc, descriptorRegistry).orElseThrow();
+        return ParquetRendererProvider.projectedRepeated(
+                providerId,
+                "pq.rendition.test.BatchContainer#items",
+                batchDesc,
+                itemsField,
+                paddedProj,
+                maxInputBytes,
+                maxOutputBytes);
     }
 
     private static DynamicMessage batchItem(

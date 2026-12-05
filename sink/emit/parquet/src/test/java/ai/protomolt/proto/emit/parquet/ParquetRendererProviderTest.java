@@ -182,6 +182,24 @@ class ParquetRendererProviderTest {
                 (ai.protomolt.proto.projection.v1.from) = { paths: { path: "reviewer_email" } }
               ];
             }
+
+            // Projected rows 64 times wider than their source element, so a few rows exceed
+            // a work budget sized from a small input (row-budget tests).
+            message ProjectedPaddedBatchRow {
+              option (ai.protomolt.proto.projection.v1.sources) = {
+                source: "pq.rendition.test.BatchItem"
+              };
+              string item_id = 1 [
+                (ai.protomolt.proto.validate.v1.field).required = true,
+                (ai.protomolt.proto.projection.v1.from) = { paths: { path: "item_id" } }
+              ];
+              int64 unit_divisor = 2 [
+                (ai.protomolt.proto.projection.v1.from) = { cel: "100 / source.quantity" }
+              ];
+              string padding = 3 [
+                (ai.protomolt.proto.projection.v1.from) = { cel: "source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id + source.item_id" }
+              ];
+            }
             """;
 
     private static final String PROTO2_TEST_PROTO = """
