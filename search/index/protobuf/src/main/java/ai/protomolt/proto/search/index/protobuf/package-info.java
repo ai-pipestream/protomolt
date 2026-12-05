@@ -18,7 +18,7 @@
  * <p>NDJSON is engine-agnostic and does not interpret the mapping; the engine plugins that do —
  * Lucene, OpenSearch, Solr — read the same mapping model from sibling modules.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/search/indexing.md">Search
- * indexing guide</a> for the hint vocabulary and the engine split.</p>
+ * <p>See the Search indexing guide ({@code docs/search/indexing.md}) for the hint vocabulary and
+ * the engine split.</p>
  */
 package ai.protomolt.proto.search.index.protobuf;

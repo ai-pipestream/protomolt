@@ -23,7 +23,7 @@
  * (a configured message path or topic-partition-offset), so at-least-once redelivery
  * overwrites rather than duplicates.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/sink/kafka-connect-opensearch.md">
- * OpenSearch sink guide</a> for configuration and installation.
+ * <p>See the OpenSearch sink guide ({@code docs/sink/kafka-connect-opensearch.md}) for
+ * configuration and installation.
  */
 package ai.protomolt.proto.kafka.connect.opensearch;

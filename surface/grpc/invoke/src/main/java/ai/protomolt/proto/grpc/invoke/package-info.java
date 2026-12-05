@@ -19,10 +19,8 @@
  * TLS input.
  *
  * <p>{@link GrpcInvokeAction} and {@link ReflectAction} expose this machinery as the
- * {@code grpc-invoke} and {@code reflect} verbs of
- * {@link ai.protomolt.proto.actions.ActionCatalog}; the classes underneath are usable on their
- * own as a library. See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/actions.md">actions
- * guide</a>.
+ * {@code grpc-invoke} and {@code reflect} verbs of {@link
+ * ai.protomolt.proto.actions.ActionCatalog}; the classes underneath are usable on their own as a
+ * library. See the actions guide ({@code docs/surface/actions.md}).
  */
 package ai.protomolt.proto.grpc.invoke;

@@ -238,7 +238,7 @@ final class ArchiveCallerHandoff {
                         if (caller == null || caller.processAuthority()) {
                             return;
                         }
-                        String refusal = DocumentArchiveRepository.scopedAccountRefusal(caller, accountId);
+                        String refusal = ArchiveAccess.scopedAccountRefusal(caller, accountId);
                         if (refusal != null) {
                             cancel("permission denied", null);
                             throw Status.PERMISSION_DENIED.withDescription(refusal).asRuntimeException();

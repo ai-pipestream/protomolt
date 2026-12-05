@@ -26,7 +26,7 @@
  * The Lucene, OpenSearch, and Solr modules are such plugins; NDJSON output is not an engine
  * and ignores the mapping entirely.
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/search/indexing.md">Search
- * indexing guide</a> for the hint surface and end-to-end usage.
+ * <p>See the Search indexing guide ({@code docs/search/indexing.md}) for the hint surface and
+ * end-to-end usage.
  */
 package ai.protomolt.proto.search.index.spi;

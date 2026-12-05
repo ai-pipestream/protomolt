@@ -13,7 +13,7 @@
  * <p>The SPI and the local sources live in {@code ai.protomolt.proto.acquire.gather};
  * {@code ai.protomolt.proto.acquire.gather.git} is the git-backed sibling.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/acquire/gathering.md">gathering
- * guide</a> for how a gathered source set is compiled and registered.</p>
+ * <p>See the gathering guide ({@code docs/acquire/gathering.md}) for how a gathered source set is
+ * compiled and registered.</p>
  */
 package ai.protomolt.proto.acquire.gather.maven;

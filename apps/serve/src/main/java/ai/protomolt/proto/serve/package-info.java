@@ -18,8 +18,6 @@
  *
  * <p>This package composes existing modules rather than adding verbs: the catalog comes from
  * {@link ai.protomolt.proto.grpc.service.ProtoMoltCatalog}, and each surface reuses the module
- * that defines it. See the
- * <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/grpc-service.md">gRPC
- * service guide</a>.
+ * that defines it. See the gRPC service guide ({@code docs/surface/grpc-service.md}).
  */
 package ai.protomolt.proto.serve;

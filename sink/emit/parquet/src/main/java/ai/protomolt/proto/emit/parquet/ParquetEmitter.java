@@ -203,7 +203,12 @@ public final class ParquetEmitter {
                                 validationFailure(descriptor, index, result).getMessage());
                     }
                 }
-                Message rowToWrite = maskedFailClosed(message, options);
+                Message rowToWrite;
+                try {
+                    rowToWrite = maskedFailClosed(message, options);
+                } catch (IllegalArgumentException invalidMask) {
+                    throw new RenderFailure(RenderFailure.Kind.INVALID, invalidMask.getMessage(), invalidMask);
+                }
                 cancellation.check();
                 writer.write(rowToWrite);
                 if (output.failure() != null) {

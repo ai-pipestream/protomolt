@@ -144,7 +144,9 @@ class GrpcSourceTaskTokenTest {
         props.put(GrpcSourceConfig.DESCRIPTOR_SET, descriptorSetBase64());
         props.put(GrpcSourceConfig.TOPIC, "ticks");
         props.put(GrpcSourceConfig.RESUME_TOKEN_CEL, "input.cursor");
-        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "250");
+        // The fake stream sends one tick and completes, which ends a poll at once; the window
+        // only bounds a runner too slow to deliver that tick, so it is long.
+        props.put(GrpcSourceConfig.POLL_TIMEOUT_MS, "30000");
         props.put(GrpcSourceConfig.RECONNECT_BACKOFF_MS, "0");
         return props;
     }

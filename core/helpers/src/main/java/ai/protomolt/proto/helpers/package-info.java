@@ -21,8 +21,7 @@
  * identifiers inside binary descriptors before they reach a registry or
  * compiler. Both report failures as {@link ProtoSchemaValidationException}.</p>
  *
- * <p>See the <a href="https://github.com/ai-pipestream/protomolt/blob/main/docs/core/helpers.md">Core
- * utilities guide</a>.</p>
+ * <p>See the Core utilities guide ({@code docs/core/helpers.md}).</p>
  */
 @ApiStability(StabilityTier.STABLE)
 package ai.protomolt.proto.helpers;
