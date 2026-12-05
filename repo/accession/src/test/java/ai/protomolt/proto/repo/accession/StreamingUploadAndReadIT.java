@@ -866,6 +866,8 @@ class StreamingUploadAndReadIT {
             var none = client.send(HttpRequest.newBuilder(URI.create(uri)).header("Accept", "application/proto")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(), HttpResponse.BodyHandlers.ofByteArray());
             assertThat(none.statusCode()).isEqualTo(401);
+            assertThat(none.headers().allValues("WWW-Authenticate"))
+                    .containsExactly(UploadHttpHandler.WWW_AUTHENTICATE);
             assertThat(ItemError.parseFrom(none.body()).getCode()).isEqualTo(16);
 
             outage.set(true);
@@ -910,6 +912,10 @@ class StreamingUploadAndReadIT {
                             .build(),
                     HttpResponse.BodyHandlers.ofByteArray());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            // RFC 9110 section 15.5.2: a 401 carries a challenge, which never echoes the credential.
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly(UploadHttpHandler.WWW_AUTHENTICATE);
+            assertThat(UploadHttpHandler.WWW_AUTHENTICATE).doesNotContain("wrong-token");
             assertThat(unauth.headers().firstValue("grpc-status")).hasValue("16");
             assertThat(unauth.headers().firstValue("grpc-message")).hasValue("Unauthorized");
             assertThat(unauth.headers().firstValue("Content-Type")).hasValue("application/proto");
@@ -1002,6 +1008,8 @@ class StreamingUploadAndReadIT {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly(UploadHttpHandler.WWW_AUTHENTICATE);
 
             // 2. Wrong path -> 404 Not Found; wrong method -> 405 Method Not Allowed.
             var notFound = client.send(
@@ -1032,6 +1040,7 @@ class StreamingUploadAndReadIT {
                     HttpResponse.BodyHandlers.ofByteArray());
             assertThat(wrongMethodProto.statusCode()).isEqualTo(405);
             assertThat(wrongMethodProto.headers().allValues("Allow")).containsExactly("POST");
+            assertThat(wrongMethodProto.headers().firstValue("WWW-Authenticate")).isEmpty();
 
             // The credential is checked first: a wrong method without one is a bare 401.
             var wrongMethodUnauth = client.send(
@@ -1041,6 +1050,8 @@ class StreamingUploadAndReadIT {
                     HttpResponse.BodyHandlers.ofString());
             assertThat(wrongMethodUnauth.statusCode()).isEqualTo(401);
             assertThat(wrongMethodUnauth.headers().firstValue("Allow")).isEmpty();
+            assertThat(wrongMethodUnauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly(UploadHttpHandler.WWW_AUTHENTICATE);
 
             // 3. Chunked transfer (unknown Content-Length) -> 411 Length Required.
             var chunked = client.send(

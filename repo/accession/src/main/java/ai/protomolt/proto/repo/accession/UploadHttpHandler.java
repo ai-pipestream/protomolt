@@ -58,9 +58,15 @@ import java.util.function.Supplier;
 public final class UploadHttpHandler implements HttpHandler {
     /** Canonical HTTP path for raw streaming document uploads. */
     public static final String UPLOAD_PATH = "/v1/documents:upload";
+    /**
+     * The challenge every 401 from the documents route carries (RFC 9110 section 15.5.2). It
+     * names the server only: not the presented credential, not the route's methods.
+     */
+    public static final String WWW_AUTHENTICATE = "Bearer realm=\"protomolt-repository\"";
 
     private static final String METHOD_POST = "POST";
     private static final String HEADER_ALLOW = "Allow";
+    private static final String HEADER_WWW_AUTHENTICATE = "WWW-Authenticate";
     private static final String HEADER_API_TOKEN = "api_token";
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
@@ -547,6 +553,9 @@ public final class UploadHttpHandler implements HttpHandler {
             throws IOException {
         String safeMessage = message == null ? "" : message;
         exchange.getResponseHeaders().set("Connection", "close");
+        if (statusCode == HTTP_UNAUTHORIZED) {
+            exchange.getResponseHeaders().set(HEADER_WWW_AUTHENTICATE, WWW_AUTHENTICATE);
+        }
         if (proto) {
             sendProtoError(exchange, statusCode,
                     ItemError.newBuilder().setCode(grpcCode.value()).setMessage(safeMessage).build());

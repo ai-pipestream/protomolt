@@ -52,7 +52,9 @@ import org.slf4j.LoggerFactory;
  * standard {@code authorization} header with an optional case-insensitive
  * {@code Bearer} prefix. A missing or blank credential and an unknown key are
  * both 401; a failing key store is 500 ("API key store failure"), never a 401
- * that poses as a bad key.
+ * that poses as a bad key. Every 401 carries the {@code WWW-Authenticate}
+ * challenge {@link #WWW_AUTHENTICATE} (RFC 9110 section 15.5.2); it names the
+ * server, never the presented credential or the route's methods.
  *
  * <p><b>Targeting.</b> Every value is accepted as a query parameter or as a
  * header, the query parameter winning when both are present (repo's upload
@@ -92,6 +94,8 @@ public final class IntakeHttpServer implements AutoCloseable {
 
     /** The single route this server serves. */
     public static final String UPLOAD_PATH = "/v1/intake:upload";
+    /** The challenge every 401 from this server carries, as RFC 9110 section 15.5.2 requires. */
+    public static final String WWW_AUTHENTICATE = "Bearer realm=\"protomolt-intake\"";
 
     /** Canonical route ID for {@link #UPLOAD_PATH}. */
     public static final String ROUTE_INTAKE_UPLOAD = "intake-http:intake.upload";
@@ -485,6 +489,9 @@ public final class IntakeHttpServer implements AutoCloseable {
 
     private void writeError(HttpExchange exchange, int status, String message) throws IOException {
         String error = message == null || message.isBlank() ? "intake upload failed" : message;
+        if (status == 401) {
+            exchange.getResponseHeaders().set("WWW-Authenticate", WWW_AUTHENTICATE);
+        }
         writeJson(exchange, status,
                 Struct.newBuilder()
                         .putFields("error", Value.newBuilder().setStringValue(error).build()));

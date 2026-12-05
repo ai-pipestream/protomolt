@@ -199,6 +199,9 @@ class IntakeHttpServerTest {
                 post(IntakeHttpServer.UPLOAD_PATH + "?datasource_id=ds-http", "x".getBytes());
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).contains("x-api-key").contains("authorization");
+        // RFC 9110 section 15.5.2: a 401 carries at least one challenge.
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
     }
 
     @Test
@@ -210,6 +213,10 @@ class IntakeHttpServerTest {
                         "x-api-key", "no-such-key");
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).contains("unknown API key");
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow())
+                .doesNotContain("no-such-key");
     }
 
     @Test
@@ -319,6 +326,8 @@ class IntakeHttpServerTest {
         assertThat(response.statusCode()).isEqualTo(405);
         // RFC 9110 section 15.5.6: a 405 names the methods the route does support.
         assertThat(response.headers().allValues("Allow")).containsExactly("POST");
+        // The challenge belongs to 401 alone.
+        assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
     }
 
     @Test
@@ -334,6 +343,8 @@ class IntakeHttpServerTest {
                             HttpResponse.BodyHandlers.ofString());
             assertThat(missing.statusCode()).as(method).isEqualTo(401);
             assertThat(missing.headers().firstValue("Allow")).as(method).isEmpty();
+            assertThat(missing.headers().allValues("WWW-Authenticate")).as(method)
+                    .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
 
             HttpResponse<String> unknown =
                     client.send(
@@ -344,6 +355,8 @@ class IntakeHttpServerTest {
                             HttpResponse.BodyHandlers.ofString());
             assertThat(unknown.statusCode()).as(method).isEqualTo(401);
             assertThat(unknown.headers().firstValue("Allow")).as(method).isEmpty();
+            assertThat(unknown.headers().allValues("WWW-Authenticate")).as(method)
+                    .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
         }
         assertThat(repo.saves).isEmpty();
     }
@@ -361,6 +374,8 @@ class IntakeHttpServerTest {
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
         assertThat(unauthenticated.statusCode()).isEqualTo(401);
+        assertThat(unauthenticated.headers().allValues("WWW-Authenticate"))
+                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
 
         HttpResponse<String> authenticated =
                 client.send(

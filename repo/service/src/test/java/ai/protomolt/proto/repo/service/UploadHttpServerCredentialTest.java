@@ -64,6 +64,8 @@ class UploadHttpServerCredentialTest {
 
             assertThat(response.statusCode()).as(method).isEqualTo(405);
             assertThat(response.headers().allValues("Allow")).as(method).containsExactly("POST");
+            // The challenge belongs to 401 alone.
+            assertThat(response.headers().firstValue("WWW-Authenticate")).as(method).isEmpty();
         }
     }
 
@@ -79,6 +81,9 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.headers().firstValue("Allow")).isEmpty();
+        // RFC 9110 section 15.5.2: a 401 carries at least one challenge.
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly(UploadHttpServer.WWW_AUTHENTICATE);
     }
 
     @Test
@@ -87,6 +92,8 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).contains("api_token");
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly(UploadHttpServer.WWW_AUTHENTICATE);
     }
 
     @Test
@@ -96,6 +103,8 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).doesNotContain("not-the-token");
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow())
+                .isEqualTo(UploadHttpServer.WWW_AUTHENTICATE).doesNotContain("not-the-token");
     }
 
     @Test
@@ -107,6 +116,8 @@ class UploadHttpServerCredentialTest {
                 post(UploadHttpServer.ARCHIVE_UPLOAD_PATH + "/probe", null, null);
 
         assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly(UploadHttpServer.WWW_AUTHENTICATE);
     }
 
     @Test
@@ -117,6 +128,7 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("account_id is required");
+        assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
     }
 
     @Test
@@ -197,6 +209,8 @@ class UploadHttpServerCredentialTest {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly(UploadHttpServer.WWW_AUTHENTICATE);
 
             // Outage -> 503
             HttpResponse<String> outage = client.send(
