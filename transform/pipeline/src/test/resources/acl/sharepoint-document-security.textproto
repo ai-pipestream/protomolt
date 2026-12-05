@@ -54,7 +54,8 @@ cel_rules {
     "           identity_type: 'email', identity: m.email, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}])"
     # Security groups and users keep their first usable identity, in the order listed.
     # A usable identity contains a character outside Java String.isBlank() whitespace.
-    # Java includes the four information separators and excludes three nonbreaking spaces.
+    # Match String.isBlank, including its four information separators. The three
+    # nonbreaking spaces count as usable identity characters and prevent fallback.
     "    .filter(rule, rule.identity.matches(r'[^\\pZ\\t-\\r\\x1c-\\x1f]|[\\x{a0}\\x{2007}\\x{202f}]')))"
     ".filter(candidates, candidates.size() > 0).map(candidates, candidates[0])"
     "+ [ai.protomolt.proto.repo.v1.AccessRule{identity_type: 'sharepoint-site-admin',"
