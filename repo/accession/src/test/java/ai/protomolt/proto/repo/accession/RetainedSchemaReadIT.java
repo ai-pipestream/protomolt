@@ -17,6 +17,9 @@ import ai.protomolt.proto.repo.v1.SchemaCompilationProvenance;
 import ai.protomolt.proto.repo.v1.SchemaCompilerEvidence;
 import ai.protomolt.proto.repo.v1.SchemaToolIdentity;
 import ai.protomolt.proto.repo.v2.*;
+import ai.protomolt.proto.validate.CelRule;
+import ai.protomolt.proto.validate.MessageRules;
+import ai.protomolt.proto.validate.ValidateProto;
 import com.google.protobuf.Any;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
@@ -30,6 +33,9 @@ import java.lang.reflect.Proxy;
 import java.sql.DriverManager;
 import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -65,6 +71,32 @@ class RetainedSchemaReadIT {
     @AfterEach void close() { f.close(); }
 
     // ------------------------------------------------------------------ §15.14
+
+    @Test void payloadRuleCanExpireBetweenAdmissionAndCommit() {
+        var sent = noteV1("admitted");
+        var schema = NOTE_V1.toProto().toBuilder();
+        schema.getOptionsBuilder().setExtension(ValidateProto.message, MessageRules.newBuilder()
+                .addCel(CelRule.newBuilder().setId("before.deadline").setMessage("expired")
+                        .setExpression("now < timestamp('1970-01-01T00:00:10Z')")).build());
+        var timed = message(file("test/retained/note.proto", "test.retained", schema.build(),
+                ValidateProto.getDescriptor()), "Note");
+        payloads.set(Map.of(NOTE_URL, definition(timed)));
+        var clock = new Clock() {
+            private final AtomicReference<Instant> time = new AtomicReference<>(Instant.EPOCH);
+            @Override public Instant instant() { return time.getAndSet(Instant.ofEpochSecond(20)); }
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return Clock.fixed(time.get(), zone); }
+        };
+        saves = new DocumentSaves(f.catalog, f.drives,
+                registry.resolver(selection -> payloads.get().get(selection.typeUrl())),
+                limits(), bytes -> () -> {}, clock, registry.schemas());
+        var address = saved("doc-timed", sent);
+        stopRegistry();
+        var loaded = read(f, address, 1);
+        assertThat(loaded.getManifest().getCommittedAt().getSeconds()).isEqualTo(20);
+        assertThat(loaded.getDocument().getStructuredData()).isEqualTo(sent.getStructuredData());
+        assertThat(registry.lookups.get()).isEqualTo(lookups);
+    }
 
     @Test void aMissingRetainedArtifactInAReachableCatalogIsDataLoss() throws Exception {
         var address = saved("doc-missing-row", noteV1("first"));
