@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.apache.jena.query.Dataset;
 import org.apache.jena.query.ReadWrite;
 import org.apache.jena.rdf.model.Model;
@@ -56,6 +57,7 @@ public final class SnapshotProjector {
     private static final Property REVISION = property("revision");
     private static final Property DELETED = property("deleted");
     private static final Property VERSION = property("mappingVersion");
+    private static final Property VIEW = property("view");
     private static final ProtoValidator VALIDATOR = ProtoValidator.create(List.of(new ProtomoltRuleSource()));
     private final Dataset dataset;
     private final String mappingVersion;
@@ -101,6 +103,20 @@ public final class SnapshotProjector {
     public enum Result { REPLACED, REPLAYED }
 
     /**
+     * The snapshot views a document's derived graph is assembled from (#1106). Each view is a
+     * named graph of its own under the document, so links, scheme and concepts for one exact
+     * revision coexist; the document keeps a single revision guard, so a newer revision of
+     * any view drops every view of the older one and a graph never mixes revisions.
+     */
+    public enum View {
+        LINKS("links"), SCHEME("scheme"), CONCEPTS("concepts");
+        private final String kind;
+        View(String kind) { this.kind = kind; }
+        /** The {@code kind} literal written on the view's revision root and recorded in the guard. */
+        public String kind() { return kind; }
+    }
+
+    /**
      * @param dataset dedicated dataset supporting atomic abortable transactions
      * @param mappingVersion explicit immutable mapping release identifier
      * @param relations exhaustive static relation-to-absolute-URI table; no inference
@@ -135,14 +151,14 @@ public final class SnapshotProjector {
         authorize(source, links, evidence, null);
         if (links.getRevision() != source.getRevision()) throw new IllegalArgumentException("Snapshot revision mismatch");
         requireEvidence(evidence);
-        try (ModelScope model = new ModelScope(base(source, evidence, "links"))) {
+        try (ModelScope model = new ModelScope(base(source, evidence, View.LINKS))) {
             var root = model.value.createResource(sourceIri(source));
             var context = new LinkProjection(model.value, root, source, links.toBuilder().clearLinks(), new HashSet<>());
             for (var link : links.getLinksList()) {
                 projectLink(context, link);
             }
             root.addLiteral(property("snapshotSha256"), MessageFingerprints.fingerprint(context.stableLinks().build()));
-            return replace(source, model.value, false);
+            return replace(source, View.LINKS, model.value);
         }
     }
 
@@ -206,7 +222,7 @@ public final class SnapshotProjector {
         if (slash <= 0 || !typeUrl.substring(slash + 1).equals(ConceptScheme.getDescriptor().getFullName()))
             throw new IllegalArgumentException("Retained occurrence must name ConceptScheme");
         Objects.requireNonNull(converter, "converter");
-        try (ModelScope model = new ModelScope(base(source, evidence, "scheme"))) {
+        try (ModelScope model = new ModelScope(base(source, evidence, View.SCHEME))) {
             try (var rdf = new ModelScope(ModelFactory.createDefaultModel())) {
                 converter.write(scheme, StreamRDFLib.graph(rdf.value.getGraph()));
                 var triples = rdf.value.getGraph().find();
@@ -223,7 +239,7 @@ public final class SnapshotProjector {
             // Preserve typed input identity, including ordering not represented by RDF.
             model.value.createResource(sourceIri(source)).addLiteral(property("snapshotSha256"),
                     MessageFingerprints.fingerprint(scheme));
-            return replace(source, model.value, false);
+            return replace(source, View.SCHEME, model.value);
         }
     }
 
@@ -232,8 +248,8 @@ public final class SnapshotProjector {
      * PRESENT CORE/PARSED parts in its manifest must be supplied as complete frames.
      * The gate must establish that manifest and validation belong to this source;
      * the retained reader verifies fragment/artifact hashes and typed/opaque paths.
-     * This snapshot replaces the document graph, as the links/scheme views do; it
-     * is not an incremental merge with those alternative views.
+     * This snapshot replaces the document's concepts view only; the links and scheme
+     * views of the same revision stay beside it (#1106).
      *
      * @param source positive-revision source identity matching {@code manifest}
      * @param manifest live revision manifest (non-tombstone)
@@ -267,7 +283,7 @@ public final class SnapshotProjector {
                     .filter(o -> o.getOccurrence().getPart().equals(selector)).toList());
             authorize(source, supplied.get(selector), evidence, null);
         }
-        try (ModelScope model = new ModelScope(base(source, "concepts"))) {
+        try (ModelScope model = new ModelScope(base(source, View.CONCEPTS))) {
             var root = model.value.createResource(sourceIri(source));
             var stableManifest = manifest.toBuilder().clearParts();
             manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
@@ -277,7 +293,7 @@ public final class SnapshotProjector {
             for (var entry : entries.values()) {
                 projectConceptPart(context, entry, supplied.get(entry.getSelector()), bindings.get(entry.getSelector()), reader);
             }
-            return replace(source, model.value, false);
+            return replace(source, View.CONCEPTS, model.value);
         }
     }
 
@@ -422,16 +438,14 @@ public final class SnapshotProjector {
                 || selector.getPart() == DocumentPart.DOCUMENT_PART_PARSED);
     }
 
-    /** Remove the document graph using a genuine authorized tombstone; retain its revision guard. */
+    /** Remove every view of the document using a genuine authorized tombstone; retain its revision guard. */
     public Result delete(DocumentManifest tombstone) {
         Objects.requireNonNull(tombstone, "tombstone");
         var source = SourceRevision.newBuilder().setAddress(tombstone.getAddress())
                 .setRevision(tombstone.getRevision()).build();
         authorize(source, tombstone, null, null);
         if (!tombstone.getTombstone()) throw new IllegalArgumentException("An explicit tombstone is required");
-        try (ModelScope empty = new ModelScope(ModelFactory.createDefaultModel())) {
-            return replace(source, empty.value, true);
-        }
+        return deleteViews(source);
     }
 
     /** Stable full-address document identity, with unambiguous protobuf framing. */
@@ -440,8 +454,13 @@ public final class SnapshotProjector {
         return NS + "document:" + MessageFingerprints.fingerprint(address);
     }
 
-    /** One mutable derived graph per full document address. Revision is recorded inside it. */
-    public static String graphIri(NodeAddress address) { return documentIri(address) + ":graph"; }
+    /** The document's revision guard in the control graph; it survives deletion of every view. */
+    public static String guardIri(NodeAddress address) { return documentIri(address) + ":graph"; }
+
+    /** One mutable derived graph per full document address and view. Revision is recorded inside it. */
+    public static String graphIri(NodeAddress address, View view) {
+        return guardIri(address) + ":" + Objects.requireNonNull(view, "view").kind();
+    }
 
     /** Exact source identity; does not resolve a mutable current revision. */
     public static String sourceIri(SourceRevision source) {
@@ -471,20 +490,20 @@ public final class SnapshotProjector {
         }
     }
 
-    private Model base(SourceRevision source, Evidence evidence, String kind) {
-        var model = base(source, kind);
+    private Model base(SourceRevision source, Evidence evidence, View view) {
+        var model = base(source, view);
         var root = model.createResource(sourceIri(source));
         binary(root, "coreSchemaProto", evidence.core());
         for (var occurrence : evidence.occurrences()) binary(root, "resolvedOccurrenceProto", occurrence);
         return model;
     }
 
-    private Model base(SourceRevision source, String kind) {
+    private Model base(SourceRevision source, View view) {
         var model = ModelFactory.createDefaultModel();
         var root = model.createResource(sourceIri(source));
         root.addProperty(property("document"), model.createResource(documentIri(source.getAddress())))
                 .addLiteral(REVISION, source.getRevision()).addLiteral(VERSION, mappingVersion)
-                .addLiteral(property("kind"), kind);
+                .addLiteral(property("kind"), view.kind());
         binary(root, "sourceProto", source);
         relations.forEach((relation, iri) -> root.addProperty(property("relationMapping"),
                 model.createResource(NS + "relation:" + encode(relation)).addProperty(property("predicate"),
@@ -492,33 +511,81 @@ public final class SnapshotProjector {
         return model;
     }
 
-    private Result replace(SourceRevision source, Model candidate, boolean deleted) {
-        if (dataset.isInTransaction()) throw new IllegalStateException("Projector must own its transaction");
-        String graph = graphIri(source.getAddress());
-        dataset.begin(ReadWrite.WRITE);
-        Throwable primaryFailure = null;
-        try {
-            var control = dataset.getNamedModel(CONTROL_GRAPH);
-            var state = control.createResource(graph);
+    /**
+     * Replace one view of the document for an exact revision. The guard decides: an older
+     * revision is stale; the guard's revision adds the view beside the others, replays an
+     * isomorphic one and refuses a different one, a tombstoned revision or another mapping
+     * version; a newer revision drops every view of the older revision first.
+     */
+    private Result replace(SourceRevision source, View view, Model candidate) {
+        return write(() -> {
+            var state = guard(source.getAddress());
+            String graph = graphIri(source.getAddress(), view);
             var previous = state.getProperty(REVISION);
             if (previous != null) {
                 long revision = previous.getLong();
                 if (source.getRevision() < revision) throw new IllegalStateException("Stale snapshot revision");
                 if (source.getRevision() == revision) {
-                    if (state.getRequiredProperty(DELETED).getBoolean() != deleted
-                            || !state.getRequiredProperty(VERSION).getString().equals(mappingVersion)
-                            || !dataset.getNamedModel(graph).isIsomorphicWith(candidate))
+                    if (state.getRequiredProperty(DELETED).getBoolean()
+                            || !state.getRequiredProperty(VERSION).getString().equals(mappingVersion))
                         throw new IllegalStateException("Conflicting snapshot replay or mapping version");
-                    dataset.commit();
+                    if (state.hasProperty(VIEW, view.kind())) {
+                        if (!dataset.getNamedModel(graph).isIsomorphicWith(candidate))
+                            throw new IllegalStateException("Conflicting snapshot replay or mapping version");
+                        return Result.REPLAYED;
+                    }
+                    dataset.addNamedModel(graph, candidate);
+                    state.addProperty(VIEW, view.kind());
+                    return Result.REPLACED;
+                }
+            }
+            removeViews(source.getAddress());
+            dataset.addNamedModel(graph, candidate);
+            state.removeProperties().addLiteral(REVISION, source.getRevision()).addLiteral(DELETED, false)
+                    .addLiteral(VERSION, mappingVersion).addProperty(VIEW, view.kind());
+            return Result.REPLACED;
+        });
+    }
+
+    /** Remove every view at a newer tombstone revision; replay an equal tombstone; refuse a live one. */
+    private Result deleteViews(SourceRevision source) {
+        return write(() -> {
+            var state = guard(source.getAddress());
+            var previous = state.getProperty(REVISION);
+            if (previous != null) {
+                long revision = previous.getLong();
+                if (source.getRevision() < revision) throw new IllegalStateException("Stale snapshot revision");
+                if (source.getRevision() == revision) {
+                    if (!state.getRequiredProperty(DELETED).getBoolean()
+                            || !state.getRequiredProperty(VERSION).getString().equals(mappingVersion))
+                        throw new IllegalStateException("Conflicting snapshot replay or mapping version");
                     return Result.REPLAYED;
                 }
             }
-            dataset.removeNamedModel(graph);
-            if (!deleted) dataset.addNamedModel(graph, candidate);
-            state.removeProperties().addLiteral(REVISION, source.getRevision())
-                    .addLiteral(DELETED, deleted).addLiteral(VERSION, mappingVersion);
-            dataset.commit();
+            removeViews(source.getAddress());
+            state.removeProperties().addLiteral(REVISION, source.getRevision()).addLiteral(DELETED, true)
+                    .addLiteral(VERSION, mappingVersion);
             return Result.REPLACED;
+        });
+    }
+
+    private Resource guard(NodeAddress address) {
+        return dataset.getNamedModel(CONTROL_GRAPH).createResource(guardIri(address));
+    }
+
+    private void removeViews(NodeAddress address) {
+        for (var view : View.values()) dataset.removeNamedModel(graphIri(address, view));
+    }
+
+    /** One abortable WRITE transaction around the guard check and graph mutation; nothing survives a failure. */
+    private Result write(Supplier<Result> body) {
+        if (dataset.isInTransaction()) throw new IllegalStateException("Projector must own its transaction");
+        dataset.begin(ReadWrite.WRITE);
+        Throwable primaryFailure = null;
+        try {
+            Result result = body.get();
+            dataset.commit();
+            return result;
         } catch (RuntimeException | Error failure) {
             primaryFailure = failure;
             try { dataset.abort(); } catch (RuntimeException | Error abort) { failure.addSuppressed(abort); }

@@ -7,10 +7,11 @@ Issue #752; branch `feat/752-jena-snapshot-projector`; clean starting commit
 Owned scope: optional `sink/graph`, settings and BOM/catalog registration.
 
 Behavior: an explicitly trusted caller supplies an authorized exact revision,
-protobuf snapshot and genuine retained evidence. Replace one derived document
-named graph and its revision guard in one abortable Jena transaction. Refuse
-missing evidence, stale revisions and conflicting same-revision replays. Delete
-using an authorized tombstone; keep the guard to prevent stale resurrection.
+protobuf snapshot and genuine retained evidence. Replace one view (links, scheme
+or concepts) of the document's derived graph, a named graph per view under one
+revision guard, in one abortable Jena transaction. Refuse missing evidence, stale
+revisions and conflicting same-revision replays. Delete using an authorized
+tombstone; keep the guard to prevent stale resurrection.
 
 Reuse: `SourceRevision`, full `NodeAddress`, `ListLinksResponse`,
 `PartSchemaBinding`, `ResolvedOccurrence`, `DocumentManifest`, `ConceptScheme`,
@@ -84,8 +85,8 @@ identity. Graph/guard replacement, replay, stale refusal and rollback reuse the
 existing transaction path.
 
 This is an optional trusted snapshot library, not a new document RPC. It replaces
-the document's whole derived graph; links, schemes and concepts are alternative
-snapshot views, not incremental contributions to one graph. The caller supplies
+the document's concepts view; the links and scheme views of the same revision
+stay beside it (see Views above). The caller supplies
 read/admission reservations and limits. Complete fragment buffers and the Jena
 candidate model remain in memory; this is not a large-document streaming claim.
 The artifact reader returns buffered bytes and must enforce its own read limits
@@ -145,9 +146,35 @@ protobuf, exact int64 revision, mapping version, static relation table and retai
 evidence as protobuf literals. An unpinned static target names the logical document;
 a pinned target names its exact revision. Named graphs separate provenance, not ACLs.
 
-One transaction checks the guard, replaces the graph and updates the guard.
-Same-revision equivalent projection is a replay; different content, evidence or
-mapping is a conflict. Older revisions fail; later snapshots may jump revisions.
+One transaction checks the guard, replaces the view's graph and updates the guard.
+Same-revision equivalent projection of a view is a replay; different content,
+evidence or mapping is a conflict. Older revisions fail; later snapshots may jump
+revisions.
+
+### Views (#1106)
+
+A document's derived graph is three named graphs, one per view:
+`graphIri(address, View.LINKS)`, `graphIri(address, View.SCHEME)` and
+`graphIri(address, View.CONCEPTS)`, each `documentIri + ":graph:" + kind`. The
+document keeps one revision guard, `guardIri(address)` in the control graph, which
+records the revision, the deletion flag, the mapping version and which views are
+present. The rules:
+
+- A view at the guard's revision is added beside the views already there. The same
+  view again is a replay when isomorphic and a conflict when not; the other views
+  are not consulted. Links, scheme and concepts for one exact revision therefore
+  coexist and each reads back from its own graph.
+- A view at a newer revision first removes every view of the older revision, so a
+  document graph never mixes revisions; the other views of the new revision arrive
+  with their own calls. Readers joining views must expect a view to be absent until
+  its snapshot for that revision has been projected.
+- A view at an older revision is stale. A view at a tombstoned revision, a tombstone
+  at a live revision, and any other mapping version are conflicts.
+- `delete` removes every view and keeps the guard, so a stale snapshot of any view
+  cannot resurrect the document.
+
+Nothing outside `sink/graph` projected before this shape landed, so no stored graph
+needs a rebuild. Changing the view graph IRIs or the guard layout later does.
 Operators must rebuild into a fresh dedicated dataset for a mapping change;
 there is no in-place migration API, and same-revision changes are refused. Do not modify projector graphs/control state externally.
 The projector refuses an already active transaction rather than joining it.

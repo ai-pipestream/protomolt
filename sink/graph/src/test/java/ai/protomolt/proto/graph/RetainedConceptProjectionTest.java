@@ -85,6 +85,75 @@ class RetainedConceptProjectionTest {
         }
     }
 
+    @Test void conceptsCoexistWithLinksAndSchemeOfTheSameRevisionAndLeaveWithThem() throws Exception {
+        // #1106: the three views of one exact revision are three named graphs under one revision guard.
+        var fixture = fixture();
+        var schemaRef = ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.newBuilder()
+                .setTypeUrl("type.googleapis.com/example.Core").setDescriptorSha256("a".repeat(64))
+                .setMetadataCodec("repository-schema-asset").setMetadataVersion(1).setMetadataSha256("b".repeat(64)).build();
+        var core = PartSchemaBinding.newBuilder().setPart(CORE).setFragmentSchema(schemaRef).build();
+        var converter = new ai.protomolt.proto.skos.SkosConverter("subjects", "https://example.org/scheme", Map.of());
+        var scheme = converter.read(new java.io.ByteArrayInputStream(("""
+                @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+                <https://example.org/scheme> a skos:ConceptScheme; skos:prefLabel "Subjects"@en .
+                <https://example.org/a> a skos:Concept; skos:inScheme <https://example.org/scheme>; skos:prefLabel "Alpha"@en .
+                """).getBytes(java.nio.charset.StandardCharsets.UTF_8)), ai.protomolt.proto.skos.SkosConverter.Format.TURTLE);
+        var schemeOccurrence = ResolvedOccurrence.newBuilder()
+                .setSchema(schemaRef.toBuilder().setTypeUrl("type.googleapis.com/" + ai.protomolt.proto.types.ConceptScheme.getDescriptor().getFullName()))
+                .setOccurrence(OccurrenceLocator.newBuilder().setPart(CORE).addSteps(RepositorySchemaOccurrenceStep.newBuilder().setFieldNumber(4)))
+                .setPayloadSha256(MessageFingerprints.fingerprint(scheme)).setPayloadLength(scheme.getSerializedSize()).build();
+        var evidence = new SnapshotProjector.Evidence(core, List.of(schemeOccurrence));
+        var links = ListLinksResponse.newBuilder().setRevision(2).build();
+        try (var scope = new Scope()) {
+            var projector = projector(scope.dataset, (s, m, e, o) -> {});
+            assertThat(projector.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader()))
+                    .isEqualTo(SnapshotProjector.Result.REPLACED);
+            var concepts = read(scope.dataset);
+            try {
+                assertThat(projector.replaceLinks(source(2), links, evidence)).isEqualTo(SnapshotProjector.Result.REPLACED);
+                assertThat(projector.replaceScheme(source(2), scheme, evidence, schemeOccurrence, converter)).isEqualTo(SnapshotProjector.Result.REPLACED);
+                // All three read back for revision 2, the concepts view untouched by the other two.
+                assertGraphEquals(scope.dataset, concepts);
+                for (var view : SnapshotProjector.View.values()) {
+                    var graph = read(scope.dataset, view);
+                    try {
+                        assertThat(graph.getResource(SnapshotProjector.sourceIri(source(2)))
+                                .getRequiredProperty(ResourceFactory.createProperty(NS + "kind")).getString()).as(view.name())
+                                .isEqualTo(view.kind());
+                    } finally { graph.close(); }
+                }
+                assertThat(read(scope.dataset, SnapshotProjector.View.LINKS).contains(null, ResourceFactory.createProperty(NS + "fieldPath"))).isFalse();
+                assertThat(read(scope.dataset, SnapshotProjector.View.CONCEPTS).listSubjectsWithProperty(ResourceFactory.createProperty(NS + "ordinal")).toList()).hasSize(4);
+                // Same-revision replay and conflict stay per view; the other views are not consulted.
+                assertThat(projector.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader()))
+                        .isEqualTo(SnapshotProjector.Result.REPLAYED);
+                assertThatThrownBy(() -> projector.replaceLinks(source(2), links.toBuilder().addLinks(ResolvedLink.newBuilder()
+                        .setFieldPath("cites").setRelation("references").setDynamicTarget(DynamicLinkSelector.newBuilder()
+                                .setFilter(DocumentFilter.newBuilder().setTitle("x")))).build(), evidence))
+                        .hasMessageContaining("Conflicting");
+                assertGraphEquals(scope.dataset, concepts);
+                // Revision 3 of the links view retires the revision 2 concepts and scheme views with it.
+                assertThat(projector.replaceLinks(source(3), links.toBuilder().setRevision(3).build(), evidence))
+                        .isEqualTo(SnapshotProjector.Result.REPLACED);
+                assertThat(read(scope.dataset, SnapshotProjector.View.CONCEPTS).isEmpty()).isTrue();
+                assertThat(read(scope.dataset, SnapshotProjector.View.SCHEME).isEmpty()).isTrue();
+                assertThatThrownBy(() -> projector.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader()))
+                        .hasMessageContaining("Stale");
+                // A tombstone removes every view and keeps the guard at its revision.
+                var tombstone = DocumentManifest.newBuilder().setAddress(ADDRESS).setRevision(4).setTombstone(true)
+                        .setCommittedAt(Timestamp.newBuilder().setSeconds(1)).build();
+                assertThat(projector.delete(tombstone)).isEqualTo(SnapshotProjector.Result.REPLACED);
+                for (var view : SnapshotProjector.View.values())
+                    assertThat(read(scope.dataset, view).isEmpty()).as(view.name()).isTrue();
+                scope.dataset.begin(ReadWrite.READ);
+                try {
+                    assertThat(scope.dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+                            .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(4);
+                } finally { scope.dataset.end(); }
+            } finally { concepts.close(); }
+        }
+    }
+
     @Test void missingCorruptOrUnavailableRetainedArtifactCannotMutateTheGraph() throws Exception {
         var fixture = fixture();
         try (var scope = new Scope()) {
@@ -579,9 +648,14 @@ class RetainedConceptProjectionTest {
     private static SnapshotProjector projector(Dataset dataset, SnapshotProjector.Authorization authorization) {
         return new SnapshotProjector(dataset, "concept-v1", Map.of(), authorization);
     }
+    private static Model read(Dataset dataset, SnapshotProjector.View view) {
+        dataset.begin(ReadWrite.READ);
+        try { return ModelFactory.createDefaultModel().add(dataset.getNamedModel(SnapshotProjector.graphIri(ADDRESS, view))); }
+        finally { dataset.end(); }
+    }
     private static Model read(Dataset dataset) {
         dataset.begin(ReadWrite.READ);
-        try { return ModelFactory.createDefaultModel().add(dataset.getNamedModel(SnapshotProjector.graphIri(ADDRESS))); }
+        try { return read(dataset, SnapshotProjector.View.CONCEPTS); }
         finally { dataset.end(); }
     }
     private static void assertGraphEquals(Dataset dataset, Model expected) {

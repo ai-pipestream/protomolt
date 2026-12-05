@@ -71,7 +71,7 @@ class SnapshotProjectorTest {
             long revision = 9007199254740993L;
             var snapshot = links(revision, link("structured_data.cites", 0), link("sections[1].cites", 1));
             assertThat(projector.replaceLinks(source(revision), snapshot, EVIDENCE)).isEqualTo(SnapshotProjector.Result.REPLACED);
-            var graph = SnapshotProjector.graphIri(ADDRESS);
+            var graph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS);
             var original = read(dataset, graph);
             var root = original.getResource(SnapshotProjector.sourceIri(source(revision)));
             assertThat(root.getProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(revision);
@@ -98,7 +98,7 @@ class SnapshotProjectorTest {
             var unavailable = fixed.toBuilder().setStaticTarget(fixed.getStaticTarget().toBuilder().setTargetUnavailable(true)).build();
             projector.replaceLinks(source(1), links(1, fixed, dynamic), EVIDENCE);
             assertThat(projector.replaceLinks(source(1), links(1, unavailable, dynamic), EVIDENCE)).isEqualTo(SnapshotProjector.Result.REPLAYED);
-            var graph = read(dataset, SnapshotProjector.graphIri(ADDRESS));
+            var graph = read(dataset, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS));
             var literal = graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "selectorProto")).next().asLiteral().getString();
             assertThat(DynamicLinkSelector.parseFrom(Base64.getDecoder().decode(literal))).isEqualTo(selector);
             assertThat(graph.listStatements(null, ResourceFactory.createProperty(RELATIONS.get("references")), (org.apache.jena.rdf.model.RDFNode) null).toList()).hasSize(1);
@@ -110,7 +110,7 @@ class SnapshotProjectorTest {
         var variants = List.of(ADDRESS, ADDRESS.toBuilder().setAccountId("other").build(),
                 ADDRESS.toBuilder().setGraphId("other").build(), ADDRESS.toBuilder().setGraphAddressId("other").build(),
                 ADDRESS.toBuilder().setDocId("other").build());
-        assertThat(variants.stream().map(SnapshotProjector::graphIri).distinct().count()).isEqualTo(5);
+        assertThat(variants.stream().map(address -> SnapshotProjector.graphIri(address, SnapshotProjector.View.LINKS)).distinct().count()).isEqualTo(5);
         assertThat(SnapshotProjector.sourceIri(source(1))).isNotEqualTo(SnapshotProjector.sourceIri(source(2)));
         try (var scope = new DatasetScope()) {
             var dataset = scope.value;
@@ -118,7 +118,7 @@ class SnapshotProjectorTest {
             for (var address : variants) projector.replaceLinks(source(1).toBuilder().setAddress(address).build(), links(1), EVIDENCE);
             projector.replaceLinks(source(2), links(2), EVIDENCE);
             for (var address : variants.subList(1, variants.size()))
-                assertThat(read(dataset, SnapshotProjector.graphIri(address)).containsResource(ResourceFactory.createResource(
+                assertThat(read(dataset, SnapshotProjector.graphIri(address, SnapshotProjector.View.LINKS)).containsResource(ResourceFactory.createResource(
                         SnapshotProjector.sourceIri(source(1).toBuilder().setAddress(address).build())))).isTrue();
         }
     }
@@ -131,7 +131,8 @@ class SnapshotProjectorTest {
             var tombstone = DocumentManifest.newBuilder().setAddress(ADDRESS).setRevision(2).setTombstone(true)
                     .setCommittedAt(Timestamp.newBuilder().setSeconds(1)).build();
             assertThat(projector.delete(tombstone)).isEqualTo(SnapshotProjector.Result.REPLACED);
-            assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS)).isEmpty()).isTrue();
+            for (var view : SnapshotProjector.View.values())
+                assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS, view)).isEmpty()).as(view.name()).isTrue();
             assertThat(projector.delete(tombstone)).isEqualTo(SnapshotProjector.Result.REPLAYED);
             assertThatThrownBy(() -> projector.replaceLinks(source(1), links(1), EVIDENCE)).hasMessageContaining("Stale");
             assertThatThrownBy(() -> projector.replaceLinks(source(2), links(2), EVIDENCE)).hasMessageContaining("Conflicting");
@@ -153,12 +154,12 @@ class SnapshotProjectorTest {
                     });
             var projector = projector(failing);
             projector.replaceLinks(source(1), links(1, link("old", 0)), EVIDENCE);
-            var graph = read(real, SnapshotProjector.graphIri(ADDRESS));
+            var graph = read(real, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS));
             var control = read(real, SnapshotProjector.CONTROL_GRAPH);
             failCommit.set(true);
             assertThatThrownBy(() -> projector.replaceLinks(source(2), links(2, link("new", 0)), EVIDENCE))
                     .hasMessage("injected commit failure");
-            assertThat(read(real, SnapshotProjector.graphIri(ADDRESS)).isIsomorphicWith(graph)).isTrue();
+            assertThat(read(real, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS)).isIsomorphicWith(graph)).isTrue();
             assertThat(read(real, SnapshotProjector.CONTROL_GRAPH).isIsomorphicWith(control)).isTrue();
             failCommit.set(false);
             assertThat(projector.replaceLinks(source(2), links(2, link("new", 0)), EVIDENCE)).isEqualTo(SnapshotProjector.Result.REPLACED);
@@ -199,6 +200,70 @@ class SnapshotProjectorTest {
         }
     }
 
+    @Test void linksAndSchemeCoexistForOneRevisionAndMoveToTheNextTogether() {
+        // #1106: each view keeps its own named graph under one revision guard.
+        var converter = new SkosConverter("subjects", "https://example.org/scheme", Map.of());
+        var scheme = converter.read(new ByteArrayInputStream(("""
+                @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+                <https://example.org/scheme> a skos:ConceptScheme; skos:prefLabel "Subjects"@en .
+                <https://example.org/a> a skos:Concept; skos:inScheme <https://example.org/scheme>; skos:prefLabel "Alpha"@en .
+                """).getBytes(StandardCharsets.UTF_8)), SkosConverter.Format.TURTLE);
+        var occurrence = ResolvedOccurrence.newBuilder().setSchema(SCHEMA.toBuilder().setTypeUrl("type.googleapis.com/" + ConceptScheme.getDescriptor().getFullName()))
+                .setOccurrence(OccurrenceLocator.newBuilder().setPart(CORE).addSteps(RepositorySchemaOccurrenceStep.newBuilder().setFieldNumber(4)))
+                .setPayloadSha256(MessageFingerprints.fingerprint(scheme)).setPayloadLength(scheme.getSerializedSize()).build();
+        var evidence = new SnapshotProjector.Evidence(EVIDENCE.core(), List.of(occurrence));
+        var linksGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS);
+        var schemeGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.SCHEME);
+        var conceptsGraph = SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.CONCEPTS);
+        assertThat(List.of(linksGraph, schemeGraph, conceptsGraph, SnapshotProjector.guardIri(ADDRESS))).doesNotHaveDuplicates();
+        try (var scope = new DatasetScope()) {
+            var dataset = scope.value;
+            var projector = projector(dataset);
+            assertThat(projector.replaceLinks(source(1), links(1, link("cites", 0)), evidence)).isEqualTo(SnapshotProjector.Result.REPLACED);
+            var linksBefore = read(dataset, linksGraph);
+            // The second view of the same revision is added beside the first, which stays untouched.
+            assertThat(projector.replaceScheme(source(1), scheme, evidence, occurrence, converter)).isEqualTo(SnapshotProjector.Result.REPLACED);
+            assertThat(read(dataset, linksGraph).isIsomorphicWith(linksBefore)).isTrue();
+            var schemeBefore = read(dataset, schemeGraph);
+            assertThat(read(dataset, linksGraph).contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "cites")).isTrue();
+            assertThat(schemeBefore.contains(ResourceFactory.createResource("https://example.org/a"),
+                    ResourceFactory.createProperty("http://www.w3.org/2004/02/skos/core#prefLabel"), "Alpha", "en")).isTrue();
+            assertThat(read(dataset, linksGraph).getResource(SnapshotProjector.sourceIri(source(1)))
+                    .getRequiredProperty(ResourceFactory.createProperty(NS + "kind")).getString()).isEqualTo("links");
+            assertThat(schemeBefore.getResource(SnapshotProjector.sourceIri(source(1)))
+                    .getRequiredProperty(ResourceFactory.createProperty(NS + "kind")).getString()).isEqualTo("scheme");
+            assertThat(read(dataset, conceptsGraph).isEmpty()).isTrue();
+            // Replay and conflict are judged per view.
+            assertThat(projector.replaceLinks(source(1), links(1, link("cites", 0)), evidence)).isEqualTo(SnapshotProjector.Result.REPLAYED);
+            assertThat(projector.replaceScheme(source(1), scheme, evidence, occurrence, converter)).isEqualTo(SnapshotProjector.Result.REPLAYED);
+            assertThatThrownBy(() -> projector.replaceLinks(source(1), links(1, link("other", 0)), evidence))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("Conflicting");
+            assertThat(read(dataset, linksGraph).isIsomorphicWith(linksBefore)).isTrue();
+            assertThat(read(dataset, schemeGraph).isIsomorphicWith(schemeBefore)).isTrue();
+            // A newer revision of one view retires every view of the older revision: no mixed revisions.
+            assertThat(projector.replaceLinks(source(2), links(2, link("cites", 0)), evidence)).isEqualTo(SnapshotProjector.Result.REPLACED);
+            assertThat(read(dataset, schemeGraph).isEmpty()).isTrue();
+            assertThat(read(dataset, linksGraph).containsResource(ResourceFactory.createResource(SnapshotProjector.sourceIri(source(2))))).isTrue();
+            assertThatThrownBy(() -> projector.replaceScheme(source(1), scheme, evidence, occurrence, converter)).hasMessageContaining("Stale");
+            assertThat(projector.replaceScheme(source(2), scheme, evidence, occurrence, converter)).isEqualTo(SnapshotProjector.Result.REPLACED);
+            assertThat(read(dataset, schemeGraph).isEmpty()).isFalse();
+            // One guard per document: the control graph records revision 2 and both views.
+            var guard = read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS));
+            assertThat(guard.getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(2);
+            assertThat(guard.listProperties(ResourceFactory.createProperty(NS + "view")).toList()).extracting(st -> st.getString())
+                    .containsExactlyInAnyOrder("links", "scheme");
+            // A tombstone removes every view and keeps the guard; a live view at that revision is a conflict.
+            var tombstone = DocumentManifest.newBuilder().setAddress(ADDRESS).setRevision(3).setTombstone(true)
+                    .setCommittedAt(Timestamp.newBuilder().setSeconds(1)).build();
+            assertThat(projector.delete(tombstone)).isEqualTo(SnapshotProjector.Result.REPLACED);
+            for (var view : SnapshotProjector.View.values())
+                assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS, view)).isEmpty()).as(view.name()).isTrue();
+            assertThatThrownBy(() -> projector.replaceScheme(source(3), scheme, evidence, occurrence, converter)).hasMessageContaining("Conflicting");
+            assertThat(read(dataset, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
+                    .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(3);
+        }
+    }
+
     @Test void schemeUsesStrictConverterAndRetainsOccurrenceEvidence() {
         var converter = new SkosConverter("subjects", "https://example.org/scheme", Map.of());
         var scheme = converter.read(new ByteArrayInputStream(("""
@@ -214,7 +279,7 @@ class SnapshotProjectorTest {
             var dataset = scope.value;
             var projector = projector(dataset);
             projector.replaceScheme(source(1), scheme, evidence, occurrence, converter);
-            var graph = read(dataset, SnapshotProjector.graphIri(ADDRESS));
+            var graph = read(dataset, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.SCHEME));
             assertThat(graph.contains(ResourceFactory.createResource("https://example.org/a"),
                     ResourceFactory.createProperty("http://www.w3.org/2004/02/skos/core#prefLabel"), "Alpha", "en")).isTrue();
             String literal = graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "resolvedOccurrenceProto")).next().asLiteral().getString();
@@ -228,7 +293,7 @@ class SnapshotProjectorTest {
             var reserved = new SkosConverter("subjects", NS + "spoof", Map.of());
             assertThatThrownBy(() -> projector.replaceScheme(source(2), scheme, evidence, occurrence, reserved))
                     .hasMessageContaining("reserved projection namespace");
-            assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS)).isIsomorphicWith(graph)).isTrue();
+            assertThat(read(dataset, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.SCHEME)).isIsomorphicWith(graph)).isTrue();
         }
     }
     @Test void schemeLiteralsThatTurtleEscapesSurviveTheProjectionExactly() {
@@ -246,7 +311,7 @@ class SnapshotProjectorTest {
         var evidence = new SnapshotProjector.Evidence(EVIDENCE.core(), List.of(occurrence));
         try (var scope = new DatasetScope()) {
             projector(scope.value).replaceScheme(source(1), scheme, evidence, occurrence, converter);
-            var graph = read(scope.value, SnapshotProjector.graphIri(ADDRESS));
+            var graph = read(scope.value, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.SCHEME));
             assertThat(graph.contains(ResourceFactory.createResource("https://example.org/a"),
                     ResourceFactory.createProperty("http://www.w3.org/2004/02/skos/core#prefLabel"), label, "en")).isTrue();
         }
@@ -271,19 +336,19 @@ class SnapshotProjectorTest {
                 assertThat(reachedCommit.await(10, TimeUnit.SECONDS)).isTrue();
                 real.begin(ReadWrite.READ);
                 try {
-                    var graph = real.getNamedModel(SnapshotProjector.graphIri(ADDRESS));
+                    var graph = real.getNamedModel(SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS));
                     assertThat(graph.contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "old")).isTrue();
                     assertThat(graph.contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "new")).isFalse();
-                    assertThat(real.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
+                    assertThat(real.getNamedModel(SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
                             .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(1);
                     releaseCommit.countDown();
                     assertThat(result.get(10, TimeUnit.SECONDS)).isEqualTo(SnapshotProjector.Result.REPLACED);
                     // Existing read transaction retains its coherent snapshot even after commit.
                     assertThat(graph.contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "old")).isTrue();
                 } finally { real.end(); }
-                assertThat(read(real, SnapshotProjector.graphIri(ADDRESS))
+                assertThat(read(real, SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS))
                         .contains(null, ResourceFactory.createProperty(NS + "fieldPath"), "new")).isTrue();
-                assertThat(read(real, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.graphIri(ADDRESS))
+                assertThat(read(real, SnapshotProjector.CONTROL_GRAPH).getResource(SnapshotProjector.guardIri(ADDRESS))
                         .getRequiredProperty(ResourceFactory.createProperty(NS + "revision")).getLong()).isEqualTo(2);
             } finally { releaseCommit.countDown(); }
         }
