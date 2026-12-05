@@ -397,6 +397,11 @@ public final class ParquetEmitter {
             }
             ByteString completed = staged.toByteString();
             staged = null;
+            if (target instanceof RendererProvider.ArtifactTarget receiver) {
+                cancellation.check();
+                receiver.acceptArtifact(completed);
+                return;
+            }
             completed.writeTo(new OutputStream() {
                 @Override
                 public void write(int b) throws IOException {

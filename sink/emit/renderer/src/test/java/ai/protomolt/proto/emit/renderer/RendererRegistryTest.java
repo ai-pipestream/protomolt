@@ -111,6 +111,22 @@ class RendererRegistryTest {
         assertThat(writes.get()).isEqualTo(16);
     }
 
+    @Test void finishedArtifactsKeepIdentityAndRespectTheRegistryLimit() throws Exception {
+        var artifact = com.google.protobuf.ByteString.copyFromUtf8("0123456789abcdef");
+        var provider = new Echo() {
+            @Override public void render(Message i, Message o, OutputStream target, Cancellation c) throws IOException {
+                var receiver = (ArtifactTarget) target;
+                assertThatThrownBy(() -> receiver.acceptArtifact(artifact.concat(artifact)))
+                        .isInstanceOfSatisfying(RenderFailure.class,
+                                failure -> assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.LIMIT));
+                receiver.acceptArtifact(artifact);
+                assertThatThrownBy(() -> target.write(1)).isInstanceOf(IOException.class);
+            }
+        };
+        assertThat(registry(provider).render("test.echo", Empty.getDefaultInstance(),
+                Empty.getDefaultInstance(), ALLOW, ACTIVE)).isSameAs(artifact);
+    }
+
     @Test void cancellationDuringProviderCheckPreventsRenderFromStarting() {
         var cancelled = new AtomicBoolean();
         var renderStarted = new AtomicBoolean();

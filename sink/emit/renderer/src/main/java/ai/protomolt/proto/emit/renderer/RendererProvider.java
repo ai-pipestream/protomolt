@@ -3,6 +3,7 @@ package ai.protomolt.proto.emit.renderer;
 import ai.protomolt.proto.emit.v1.RendererCapability;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Objects;
@@ -43,6 +44,14 @@ public interface RendererProvider {
         check(input, options, cancellation);
         cancellation.check();
         render(input, options, output, cancellation);
+    }
+
+    /**
+     * Optional capability of an output stream that accepts a completed immutable artifact.
+     * Supply it once, instead of writing chunks. The target enforces its own output limit.
+     */
+    interface ArtifactTarget {
+        void acceptArtifact(ByteString artifact) throws IOException;
     }
 
     @FunctionalInterface

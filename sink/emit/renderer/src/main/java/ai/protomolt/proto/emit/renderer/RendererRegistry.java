@@ -98,10 +98,20 @@ public final class RendererRegistry {
                              RendererProvider.Cancellation cancellation) throws IOException {
         Entry entry = qualify(id, input, options, authorization, cancellation);
         RendererCapability c = entry.capability();
-        ByteString.Output bytes = ByteString.newOutput();
-        OutputStream bounded = new OutputStream() {
+        class Output extends OutputStream implements RendererProvider.ArtifactTarget {
+            private final ByteString.Output bytes = ByteString.newOutput();
+            private ByteString completed;
+
+            @Override
+            public void acceptArtifact(ByteString artifact) throws IOException {
+                if (size != 0) throw new IOException("Renderer already wrote output");
+                reserve(artifact.size());
+                completed = artifact;
+            }
+
             private int size;
-            private void reserve(int count) throws RenderFailure {
+            private void reserve(int count) throws IOException {
+                if (completed != null) throw new IOException("Renderer already supplied a complete artifact");
                 cancellation.check();
                 if (count > c.getMaxOutputBytes() - size)
                     throw new RenderFailure(RenderFailure.Kind.LIMIT, "Renderer output limit exceeded");
@@ -112,11 +122,12 @@ public final class RendererRegistry {
                 Objects.checkFromIndexSize(offset, length, b.length);
                 reserve(length); bytes.write(b, offset, length);
             }
-        };
+        }
+        var bounded = new Output();
         try {
             entry.provider().checkAndRender(input, options, bounded, cancellation);
             cancellation.check();
-            return bytes.toByteString();
+            return bounded.completed == null ? bounded.bytes.toByteString() : bounded.completed;
         } catch (RenderFailure e) { throw e; }
         catch (IOException | RuntimeException e) {
             throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer failed: " + id, e);

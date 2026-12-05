@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ai.protomolt.proto.emit.parquet.v1.ParquetRendererOptions;
 import ai.protomolt.proto.emit.renderer.RenderFailure;
 import ai.protomolt.proto.emit.renderer.RendererRegistry;
+import ai.protomolt.proto.emit.renderer.RendererProvider;
 import ai.protomolt.proto.projection.MessageProjection;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
@@ -318,6 +319,21 @@ class ParquetProjectedRendererTest {
                 ALLOW,
                 () -> false);
         assertThat(projectedRows).containsExactly(0, 1);
+        assertThat(parquetBytes.asReadOnlyByteBufferList().size()).isGreaterThan(1);
+
+        class Receiver extends OutputStream implements RendererProvider.ArtifactTarget {
+            ByteString artifact;
+            @Override public void acceptArtifact(ByteString value) {
+                assertThat(artifact).isNull();
+                artifact = value;
+            }
+            @Override public void write(int value) {
+                throw new AssertionError("Completed Parquet artifact copied to a chunk stream");
+            }
+        }
+        var receiver = new Receiver();
+        repeatedProvider.render(nominalBatch, maskPii, receiver, () -> false);
+        assertThat(receiver.artifact).isEqualTo(parquetBytes);
 
         Path output = dir.resolve("registry-single-pass.parquet");
         Files.write(output, parquetBytes.toByteArray());
