@@ -201,7 +201,7 @@ class IntakeHttpServerTest {
         assertThat(response.body()).contains("x-api-key").contains("authorization");
         // RFC 9110 section 15.5.2: a 401 carries at least one challenge.
         assertThat(response.headers().allValues("WWW-Authenticate"))
-                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+                .containsExactly("Bearer realm=\"protomolt-intake\"");
     }
 
     @Test
@@ -214,7 +214,7 @@ class IntakeHttpServerTest {
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).contains("unknown API key");
         assertThat(response.headers().allValues("WWW-Authenticate"))
-                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+                .containsExactly("Bearer realm=\"protomolt-intake\"");
         assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow())
                 .doesNotContain("no-such-key");
     }
@@ -344,7 +344,7 @@ class IntakeHttpServerTest {
             assertThat(missing.statusCode()).as(method).isEqualTo(401);
             assertThat(missing.headers().firstValue("Allow")).as(method).isEmpty();
             assertThat(missing.headers().allValues("WWW-Authenticate")).as(method)
-                    .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+                    .containsExactly("Bearer realm=\"protomolt-intake\"");
 
             HttpResponse<String> unknown =
                     client.send(
@@ -356,7 +356,7 @@ class IntakeHttpServerTest {
             assertThat(unknown.statusCode()).as(method).isEqualTo(401);
             assertThat(unknown.headers().firstValue("Allow")).as(method).isEmpty();
             assertThat(unknown.headers().allValues("WWW-Authenticate")).as(method)
-                    .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+                    .containsExactly("Bearer realm=\"protomolt-intake\"");
         }
         assertThat(repo.saves).isEmpty();
     }
@@ -375,7 +375,7 @@ class IntakeHttpServerTest {
                         HttpResponse.BodyHandlers.ofString());
         assertThat(unauthenticated.statusCode()).isEqualTo(401);
         assertThat(unauthenticated.headers().allValues("WWW-Authenticate"))
-                .containsExactly(IntakeHttpServer.WWW_AUTHENTICATE);
+                .containsExactly("Bearer realm=\"protomolt-intake\"");
 
         HttpResponse<String> authenticated =
                 client.send(

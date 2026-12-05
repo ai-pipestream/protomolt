@@ -553,15 +553,19 @@ public final class UploadHttpHandler implements HttpHandler {
             throws IOException {
         String safeMessage = message == null ? "" : message;
         exchange.getResponseHeaders().set("Connection", "close");
-        if (statusCode == HTTP_UNAUTHORIZED) {
-            exchange.getResponseHeaders().set(HEADER_WWW_AUTHENTICATE, WWW_AUTHENTICATE);
-        }
         if (proto) {
             sendProtoError(exchange, statusCode,
                     ItemError.newBuilder().setCode(grpcCode.value()).setMessage(safeMessage).build());
             return;
         }
         sendJson(exchange, statusCode, "{\"error\":\"" + escapeJson(safeMessage) + "\"}");
+    }
+
+    private static void sendHeaders(HttpExchange exchange, int statusCode, int length) throws IOException {
+        if (statusCode == HTTP_UNAUTHORIZED) {
+            exchange.getResponseHeaders().set(HEADER_WWW_AUTHENTICATE, WWW_AUTHENTICATE);
+        }
+        exchange.sendResponseHeaders(statusCode, length);
     }
 
     private static void sendProtoError(HttpExchange exchange, int statusCode, ItemError error) throws IOException {
@@ -571,7 +575,7 @@ public final class UploadHttpHandler implements HttpHandler {
         headers.set(HEADER_GRPC_STATUS, Integer.toString(error.getCode()));
         headers.set(HEADER_GRPC_MESSAGE, percentEncode(error.getMessage()));
         headers.set(HEADER_CONTENT_TYPE, PROTO_CONTENT_TYPE);
-        exchange.sendResponseHeaders(statusCode, payload.length);
+        sendHeaders(exchange, statusCode, payload.length);
         try (var out = exchange.getResponseBody()) {
             out.write(payload);
         }
@@ -629,7 +633,7 @@ public final class UploadHttpHandler implements HttpHandler {
     private static void sendJson(HttpExchange exchange, int statusCode, String json) throws IOException {
         byte[] payload = json.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set(HEADER_CONTENT_TYPE, JSON_CONTENT_TYPE);
-        exchange.sendResponseHeaders(statusCode, payload.length);
+        sendHeaders(exchange, statusCode, payload.length);
         try (var out = exchange.getResponseBody()) {
             out.write(payload);
         }

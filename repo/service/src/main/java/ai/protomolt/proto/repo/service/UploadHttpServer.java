@@ -75,7 +75,7 @@ public final class UploadHttpServer implements AutoCloseable {
      * The challenge every 401 from the archive route carries (RFC 9110 section 15.5.2). It
      * names the server only: not the presented credential, not the route's methods.
      */
-    public static final String WWW_AUTHENTICATE = "Bearer realm=\"protomolt-repository\"";
+    public static final String WWW_AUTHENTICATE = UploadHttpHandler.WWW_AUTHENTICATE;
 
     /** Canonical route ID for {@link #UPLOAD_PATH}. */
     public static final String ROUTE_DOCUMENTS_UPLOAD = "repo-http:documents.upload";
