@@ -48,7 +48,7 @@ jobs:
         with:
           setup_only: true
           # Match coordination-contract.sh: bundled well-known descriptors vary by CLI version.
-          version: '1.75.0'
+          version: '1.76.0'
 
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
@@ -138,6 +138,8 @@ jobs:
 
       - name: Buf lint
         run: buf lint
+      - name: Buf pins agree (scripts, workflows, worker image, docs) and match the installed CLI
+        run: scripts/check-buf-pin.sh
       - name: Check browser coordination descriptor matches source
         run: apps/console/scripts/coordination-contract.sh --check
 
@@ -185,7 +187,7 @@ jobs:
         with:
           setup_only: true
           # Match proto-stubs.sh: generated stubs depend on the CLI version.
-          version: '1.75.0'
+          version: '1.76.0'
 
       - name: Install, check generated stubs, test, typecheck, build
         run: |
