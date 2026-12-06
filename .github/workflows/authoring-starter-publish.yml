@@ -476,7 +476,11 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf '%s' "$digest"
           }
-          ALPINE_DIGEST=$(multiarch_digest alpine:3.21)
+          ALPINE_TAG=$(cd deploy/authoring && docker compose -f compose.yml config --no-interpolate --format json |
+            jq -er '.services | .bootstrap.image
+              | select(startswith("${PROTOMOLT_ALPINE_IMAGE:-alpine:") and endswith("}"))
+              | ltrimstr("${PROTOMOLT_ALPINE_IMAGE:-") | rtrimstr("}")')
+          ALPINE_DIGEST=$(multiarch_digest "$ALPINE_TAG")
           RUSTFS_DIGEST=$(multiarch_digest rustfs/rustfs:1.0.0-beta.11-preview.1)
           CURL_DIGEST=$(multiarch_digest curlimages/curl:8.22.0)
           POSTGRES_DIGEST=$(multiarch_digest postgres:18.6-alpine)
@@ -523,7 +527,8 @@ jobs:
               imageDigests:{authoring:$authoring, repoService:$repo,
                 alpine:$alpine, rustfs:$rustfs, curl:$curl,
                 postgres:$postgres, grpcurl:$grpcurl}}' > "$DIR/SOURCE.json"
-          (cd "$DIR" && docker compose config --quiet)
+          (cd "$DIR" && docker compose -f compose.yml config --format json |
+            jq -e --arg expected "alpine@$ALPINE_DIGEST" '.services | .bootstrap.image == $expected' >/dev/null)
           (cd "$RUNNER_TEMP" && zip -qr "protomolt-authoring-starter-$VERSION.zip" \
             "protomolt-authoring-starter-$VERSION")
           ASSET_SHA=$(sha256sum "$RUNNER_TEMP/protomolt-authoring-starter-$VERSION.zip" | cut -d ' ' -f1)
