@@ -5,6 +5,7 @@ import static ai.protomolt.proto.workflow.ReplayFixtures.parse;
 import static ai.protomolt.proto.workflow.ReplayFixtures.valid;
 
 import ai.protomolt.proto.grpc.workflow.v1.BranchEvidence;
+import ai.protomolt.proto.grpc.workflow.v1.BranchFailurePolicy;
 import ai.protomolt.proto.grpc.workflow.v1.EdgeEvidence;
 import ai.protomolt.proto.grpc.workflow.v1.StepEvidence;
 import ai.protomolt.proto.grpc.workflow.v1.StepStatus;
@@ -97,6 +98,15 @@ final class WorkflowFanOutReplay {
             // A failed fan-out step ends the run; nothing after it can be replayed.
             replay.addVerifiedStep(name, recorded.getStatus());
             return replay.terminalTail(index);
+        }
+        if (fanOut.getFailurePolicy() == BranchFailurePolicy.BRANCH_FAILURE_POLICY_FAIL_FAST) {
+            for (var branch : recorded.getEdge().getBranchesList()) {
+                if (branch.getStatus() != StepStatus.STEP_STATUS_SUCCEEDED) {
+                    return replay.failStep(name, recorded.getStatus(),
+                            "succeeded FAIL_FAST step records failed branch '"
+                                    + branch.getBranchId() + "'");
+                }
+            }
         }
         return verifyCollectedOutput(collectType, outputs);
     }
