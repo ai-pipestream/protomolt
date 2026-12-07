@@ -5,6 +5,7 @@ plugins {
 description = 'The document platform in one container: repo-service, the authenticated intake service, the parsing coordinator with the embedded reference parser, the durable jobs worker, the git-backed schema registry (on by default, jobs verbs mounted), the streaming parser playground, and the search service, all wired over the in-process transport'
 
 dependencies {
+    testImplementation project(':protomolt-repo-accession')
     implementation project(':protomolt-authz')
     implementation project(':protomolt-authz-jdbc')
     implementation project(':protomolt-composer')
