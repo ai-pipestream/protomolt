@@ -3,6 +3,7 @@ package ai.protomolt.proto.cel;
 import dev.cel.bundle.Cel;
 import dev.cel.common.CelAbstractSyntaxTree;
 import dev.cel.runtime.CelRuntime;
+import dev.cel.common.types.CelType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,8 +33,10 @@ public final class CelEvaluator {
      */
     private static final int MAX_CACHE_SIZE = 1024;
 
+    private record Compiled(CelRuntime.Program program, CelType resultType) {}
+
     private final Cel cel;
-    private final ConcurrentHashMap<String, CelRuntime.Program> programs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Compiled> programs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CelCompilationException> compileFailures = new ConcurrentHashMap<>();
 
     public CelEvaluator() {
@@ -61,7 +64,7 @@ public final class CelEvaluator {
     }
 
     public Object evaluateValue(String expression, Map<String, Object> bindings) {
-        CelRuntime.Program program = compile(expression);
+        CelRuntime.Program program = compile(expression).program();
         try {
             return program.eval(bindings == null ? Map.of() : bindings);
         } catch (Exception e) {
@@ -80,6 +83,14 @@ public final class CelEvaluator {
      */
     public void precompile(String expression) {
         compile(expression);
+    }
+
+    /**
+     * Returns the checked result type from the same compilation used for evaluation.
+     * A dynamic result still needs a runtime type check.
+     */
+    public CelType resultType(String expression) {
+        return compile(expression).resultType();
     }
 
     public void warmup(Collection<String> expressions) {
@@ -118,11 +129,11 @@ public final class CelEvaluator {
         return programs.size();
     }
 
-    private CelRuntime.Program compile(String expression) {
+    private Compiled compile(String expression) {
         if (expression == null || expression.isBlank()) {
             throw new CelEvaluationException("CEL expression must not be blank");
         }
-        CelRuntime.Program cached = programs.get(expression);
+        Compiled cached = programs.get(expression);
         if (cached != null) {
             return cached;
         }
@@ -130,7 +141,7 @@ public final class CelEvaluator {
         if (cachedFailure != null) {
             throw cachedFailure;
         }
-        CelRuntime.Program program;
+        Compiled program;
         try {
             program = compileProgram(expression);
         } catch (CelCompilationException e) {
@@ -145,18 +156,18 @@ public final class CelEvaluator {
         if (programs.size() >= MAX_CACHE_SIZE) {
             programs.clear();
         }
-        CelRuntime.Program existing = programs.putIfAbsent(expression, program);
+        Compiled existing = programs.putIfAbsent(expression, program);
         return existing != null ? existing : program;
     }
 
-    private CelRuntime.Program compileProgram(String expression) {
+    private Compiled compileProgram(String expression) {
         try {
             var validation = cel.compile(expression);
             if (validation.hasError()) {
                 throw new CelCompilationException("Invalid CEL expression: " + validation.getErrorString());
             }
             CelAbstractSyntaxTree ast = validation.getAst();
-            return cel.createProgram(ast);
+            return new Compiled(cel.createProgram(ast), ast.getResultType());
         } catch (CelCompilationException e) {
             throw e;
         } catch (Exception e) {

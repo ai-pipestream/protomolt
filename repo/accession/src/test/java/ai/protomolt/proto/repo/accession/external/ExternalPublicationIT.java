@@ -2691,7 +2691,8 @@ class ExternalPublicationIT {
             String serverName = "ext-pub-it-" + UUID.randomUUID();
             Server server = InProcessServerBuilder.forName(serverName)
                     .directExecutor()
-                    .addService(ServerInterceptors.intercept(grpcService, new ServerInterceptor() {
+                    .addService(ServerInterceptors.intercept(grpcService,
+                            new ai.protomolt.proto.repo.accession.ExternalRecordAuthority(), new ServerInterceptor() {
                         @Override
                         public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
                                 ServerCall<ReqT, RespT> call,
