@@ -467,6 +467,20 @@ class IntakeHttpServerTest {
     }
 
     @Test
+    void authenticatedUploadReceivesIntakeChallengeWhenRepositoryRejectsSave() throws Exception {
+        repo.failure = Status.UNAUTHENTICATED.withDescription("repository refused save").asRuntimeException();
+        HttpResponse<String> response =
+                post(IntakeHttpServer.UPLOAD_PATH + "?datasource_id=ds-http", new byte[] {1},
+                        "x-api-key", KEY_UNRESTRICTED);
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.body()).contains("repository refused save");
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly("Bearer realm=\"protomolt-intake\"");
+        assertThat(response.headers().allValues("Allow")).isEmpty();
+    }
+
+    @Test
     void repoNotFoundFlattensTo404() throws Exception {
         repo.failure =
                 Status.NOT_FOUND
