@@ -15,7 +15,6 @@ import io.grpc.stub.ClientResponseObserver;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
-import java.time.Clock;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -56,7 +55,7 @@ class StreamingReadCancellationIT {
                     new DocumentSaves.Drives("default", Map.of("default", stack)), limits(), bytes -> {
                         outstanding.addAndGet(bytes);
                         return () -> { if (outstanding.addAndGet(-bytes) == 0) released.countDown(); };
-                    }, Clock.systemUTC());
+                    });
             var service = new AccessionGrpcService(fixture.saves, fixture.uploads, reads, ignored -> processAuthority());
             var interceptor = new ServerInterceptor() {
                 @Override public <Q, S> ServerCall.Listener<Q> interceptCall(ServerCall<Q, S> call,

@@ -24,6 +24,57 @@ them while exact stored manifest/schema/CORE bytes (including unknown fields),
 operation outcomes and outbox records survive. Historical repair cannot overwrite a
 new current entry. Corruption and insufficient read budget fail without repair.
 
+## Embedded catalog administration queries
+
+An operator host uses the `CatalogAdministration` interface implemented by
+`PostgresCatalog` for bounded reads of authority, outcome and outbox records.
+
+- `listGrants(accountId, afterGrantId, limit)` includes active and revoked grants,
+  preserving their stored protobuf snapshots and checking their digests.
+- `listCredentials(issuer, afterCredentialId, limit)` returns credential IDs,
+  principals, generations and revocation state. Authority rows contain no secret
+  values; this does not expose a credential resolver.
+- `listRecentOutcomes(accountId, filter, after, limit)` returns recorded protobuf
+  outcomes. `REJECTED` selects stored rejections; `SUCCEEDED` includes accessions
+  and unchanged saves; `ALL` includes both. Authorization failures that were never
+  recorded are absent. The rejection reason stays in the original protobuf result.
+- `outboxSummary(accountId)` reports pending count, oldest pending timestamp and
+  database observation time, including revision-zero purge events. `pendingAge()`
+  measures the oldest pending event's age, clamped to zero for an empty queue or
+  future timestamp. It is not broker consumer lag or proof of downstream delivery.
+
+Account and issuer scopes must be nonblank. Grant and operation cursor IDs must be
+nonempty. All text keys must contain well-formed Unicode and exclude NUL. Pass
+returned IDs verbatim, including tabs or Unicode spaces. An absent cursor starts
+the first page. Page sizes range from 1 through 1000
+(`CatalogAdministration.MAX_ADMIN_PAGE_SIZE`). Null
+arguments fail fast with `NullPointerException`; invalid text scopes or cursors,
+cursor timestamps outside the finite PostgreSQL range or finer than one microsecond,
+and out-of-range page sizes fail fast with
+`IllegalArgumentException` before opening a database transaction.
+These are internal operator primitives, with no RPC, CLI command, or console exposure.
+An exposing host must enforce administrator authorization; the catalog does not
+interpret an end-user token or apply document ACL filtering.
+
+Grant pages use unsigned UTF-8 grant-ID order; credential pages use unsigned 128-bit
+UUID order. Outcome pages use descending database timestamp, then ascending unsigned
+UTF-8 operation ID. Continue from the last returned ID or outcome cursor without
+rounding its database timestamp. A short page ends the listing; an exactly full
+page may require an empty following page. Each call is a fresh transaction, so
+pagination is not a multi-page snapshot: concurrent insertions before a cursor
+appear on refresh, and revocation state can change between calls.
+
+The additive V5 migration adds listing indexes without rewriting authoritative
+records. Queries use SQL scope, filter, cursor and limit before loading protobuf
+bytes. Selected grant rows verify their SHA-256 digest, protobuf encoding, and row
+identity (grant ID, account, issuer and credential UUID). Outcome rows verify the
+result type and compare each accession or unchanged address and revision with the
+referenced document and revision. A retained rejection address must belong to
+the listed account. Malformed or mismatched selected records fail with
+`CatalogDataLoss`. Unavailable storage raises `CatalogException`.
+Outbox aggregation scans pending metadata rows for the selected account without
+decoding payloads.
+
 ## Commands and authority
 
 Use the installed repository-service distribution with the same database, stack,

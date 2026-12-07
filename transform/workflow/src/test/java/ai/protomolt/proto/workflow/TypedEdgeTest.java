@@ -303,6 +303,11 @@ class TypedEdgeTest {
     /** Fan-out over a batch input into the Worker fake. */
     private static CompiledWorkflow fanOutWorkflow(int maxConcurrency,
                                                CompiledWorkflow.BranchFailurePolicy policy) {
+        return fanOutWorkflow(8, maxConcurrency, policy);
+    }
+
+    private static CompiledWorkflow fanOutWorkflow(int maxItems, int maxConcurrency,
+                                               CompiledWorkflow.BranchFailurePolicy policy) {
         return new CompiledWorkflow("process-batch", List.of(file), batch, 30_000,
                 List.of(new CompiledWorkflow.Step("process", "in-process", false,
                         CompiledWorkflow.resolveMethod(List.of(file),
@@ -310,7 +315,7 @@ class TypedEdgeTest {
                         null, List.of(), List.of(), false, 0, "", null,
                         new CompiledWorkflow.EdgeSpec(List.of("input"), batch,
                                 List.of("items = input.items"), List.of(), null, false),
-                        new CompiledWorkflow.FanOutSpec("items", 8, maxConcurrency, policy,
+                        new CompiledWorkflow.FanOutSpec("items", maxItems, maxConcurrency, policy,
                                 batchResult, "results"))),
                 null);
     }
@@ -482,6 +487,67 @@ class TypedEdgeTest {
                 assertThat(branch.getStatus()).isEqualTo(StepStatus.STEP_STATUS_SUCCEEDED));
         WorkflowReplay.ReplayResult replay = replay(definition, evidence, artifacts);
         assertThat(replay.ok()).as(replay.failure()).isTrue();
+    }
+
+    @Test
+    void fanOutStepClaimingSuccessWithANonOkGrpcStatusFailsReplay(@TempDir Path dir)
+            throws Exception {
+        // #1071: ordinary and single-edge replay refuse a succeeded step whose recorded
+        // gRPC status is not OK; the fan-out path must refuse it the same way instead of
+        // verifying the branches and collecting their output as if the step had run.
+        ArtifactRepository artifacts = new FileSystemArtifactRepository(dir.resolve("a"));
+        RunEvidenceRepository runs = new FileSystemRunEvidenceRepository(dir.resolve("r"));
+        CompiledWorkflow definition = fanOutWorkflow(1,
+                CompiledWorkflow.BranchFailurePolicy.CONTINUE);
+
+        RunEvidence evidence = new WorkflowRunRecorder(runner(), artifacts, runs)
+                .record("run-edge-grpc-status", null, definition, batchOf("one", "two"));
+        assertThat(replay(definition, evidence, artifacts).ok()).isTrue();
+
+        RunEvidence forged = evidence.toBuilder()
+                .setSteps(0, evidence.getSteps(0).toBuilder().setGrpcStatusCode(13).build())
+                .build();
+        WorkflowReplay.ReplayResult result = replay(definition, forged, artifacts);
+        assertThat(result.ok()).isFalse();
+        assertThat(result.failure())
+                .contains("process").contains("succeeded step records gRPC status 13");
+    }
+
+    @Test
+    void replayEnforcesThePerStepFanOutItemLimit(@TempDir Path dir) throws Exception {
+        // #1069: the live runner refuses a fan-out over its step's max_items cap before
+        // execution, so internally consistent evidence above the cap could never have
+        // been recorded by that workflow. Replay must apply the same bound instead of
+        // only checking that the recorded counts agree with each other.
+        ArtifactRepository artifacts = new FileSystemArtifactRepository(dir.resolve("a"));
+        RunEvidenceRepository runs = new FileSystemRunEvidenceRepository(dir.resolve("r"));
+        CompiledWorkflow capped = fanOutWorkflow(2, 1,
+                CompiledWorkflow.BranchFailurePolicy.CONTINUE);
+
+        // Exactly at the limit is a legitimate run and replays clean.
+        RunEvidence atLimit = new WorkflowRunRecorder(runner(), artifacts, runs)
+                .record("run-edge-at-cap", null, capped, batchOf("one", "two"));
+        assertThat(replay(capped, atLimit, artifacts).ok()).isTrue();
+
+        // Three items recorded under a looser cap, re-fingerprinted onto the capped
+        // workflow: every count agrees internally, but the run exceeds max_items.
+        CompiledWorkflow loose = fanOutWorkflow(8, 1,
+                CompiledWorkflow.BranchFailurePolicy.CONTINUE);
+        RunEvidence threeItems = new WorkflowRunRecorder(runner(), artifacts, runs)
+                .record("run-edge-over-cap", null, loose, batchOf("one", "two", "three"));
+        var cappedWorkflow = WorkflowCompiler.compile(capped);
+        RunEvidence overCap = threeItems.toBuilder()
+                .setWorkflowFingerprint(WorkflowValidation.fingerprint(cappedWorkflow))
+                .setSteps(0, threeItems.getSteps(0).toBuilder()
+                        .setEdge(threeItems.getSteps(0).getEdge().toBuilder()
+                                .setEdgeFingerprint(WorkflowValidation.edgeFingerprint(
+                                        cappedWorkflow.getSteps(0))))
+                        .build())
+                .build();
+        WorkflowReplay.ReplayResult result = replay(capped, overCap, artifacts);
+        assertThat(result.ok()).isFalse();
+        assertThat(result.failure())
+                .contains("process").contains("3 items").contains("max_items cap of 2");
     }
 
     @Test

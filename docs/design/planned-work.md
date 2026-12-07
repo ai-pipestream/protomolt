@@ -118,8 +118,11 @@ stronger recovery:
 - automatic reoffer from the latest valid checkpoint after restart. Resuming
   from a checkpoint works today, but the caller names the checkpoint; nothing
   re-offers on its own, and lease expiry only expires;
-- fenced or compare-and-set transcript writes for multiple coordinators. The
-  transcript repository is a full-snapshot replace with no precondition;
+- automatic coordinator ownership and conflict recovery. Repository-backed
+  transcripts already use document-revision compare-and-set; in-memory writes
+  preserve the confirmed prefix atomically. A conflicting coordinator fails
+  closed and must be recreated from current state; projections do not synchronize
+  live and no leader election or automatic conflict retry is provided;
 - capability-based offer routing across multiple connected workers. Workers
   advertise capabilities and several sessions can connect, but every offer
   still names one worker explicitly and nothing matches a spec against the

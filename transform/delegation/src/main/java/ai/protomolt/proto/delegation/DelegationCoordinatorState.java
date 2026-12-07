@@ -5,9 +5,11 @@ import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Instant;
@@ -37,6 +39,7 @@ final class DelegationCoordinatorState {
     final Map<String, ByteString> workerFrames = new HashMap<>();
     final List<TranscriptEntry> entries = new ArrayList<>();
     final List<InProcessDelegationCoordinator.Event> events = new ArrayList<>();
+    UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
     boolean publicationFailed;
@@ -47,6 +50,10 @@ final class DelegationCoordinatorState {
      * reduction cache) compare versions instead of re-deriving when nothing was appended.
      */
     long transcriptVersion;
+
+    Transcript.Builder transcriptBuilder() {
+        return Transcript.newBuilder().setUnknownFields(transcriptUnknownFields).addAllEntries(entries);
+    }
 
     /**
      * Records one committed entry and its cursor-addressable event. Call only after the

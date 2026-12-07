@@ -32,8 +32,6 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.UnsafeByteOperations;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -42,7 +40,6 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,6 +51,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 import javax.sql.DataSource;
 
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.bindAddress;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.grant;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.link;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.parseEntry;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.parseEvent;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.parseManifest;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.selectCurrent;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.selectOutcome;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.sha256Hex;
+import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.toTimestamp;
+
 /**
  * The PostgreSQL catalog (requirements §7). A save commits in one READ COMMITTED
  * transaction: outcome lookup, writer-authority recheck under share locks,
@@ -61,7 +69,7 @@ import javax.sql.DataSource;
  * objects, then the revision, part references, outcome and outbox event. The
  * compare-and-set is the only coordination between hosts; there are no leases.
  */
-public final class PostgresCatalog implements Catalog {
+public final class PostgresCatalog implements Catalog, CatalogAdministration {
     private static final String OUTCOME_KEY = "catalog_operation_outcomes_pkey";
     /** Bound on the digests remembered as persisted; past it the set starts again from empty. */
     private static final int KNOWN_ARTIFACTS = 4096;
@@ -164,11 +172,11 @@ public final class PostgresCatalog implements Catalog {
         });
     }
 
-    private static Optional<StackRecord> readStack(java.sql.ResultSet rows) throws java.sql.SQLException {
+    private static Optional<StackRecord> readStack(ResultSet rows) throws SQLException {
         if (!rows.next()) return Optional.empty();
         final StackRecord record;
         try { record = StackRecord.parseFrom(rows.getBytes(1)); }
-        catch (com.google.protobuf.InvalidProtocolBufferException invalid) {
+        catch (InvalidProtocolBufferException invalid) {
             throw new CatalogDataLoss("Invalid retained stack record", invalid);
         }
         if (!record.getStackId().equals(rows.getString(2)) || !record.getProvider().equals(rows.getString(3))
@@ -450,17 +458,6 @@ public final class PostgresCatalog implements Catalog {
         });
     }
 
-    static CatalogEntry parseEntry(byte[] bytes, String sha256, NodeAddress address) {
-        if (bytes == null || !sha256Hex(bytes).equals(sha256)) throw new CatalogDataLoss("Catalog entry digest mismatch");
-        final CatalogEntry entry;
-        try { entry = CatalogEntry.parseFrom(bytes); }
-        catch (InvalidProtocolBufferException bad) { throw new CatalogDataLoss("Catalog entry does not decode", bad); }
-        if (!entry.getDocId().equals(address.getDocId()) || !entry.hasOwnership()
-                || !entry.getOwnership().getAccountId().equals(address.getAccountId()) || !entry.hasCommittedAt())
-            throw new CatalogDataLoss("Catalog entry identity mismatch");
-        return entry;
-    }
-
     @Override public boolean rewriteEntry(NodeAddress address, long revision, Optional<DocumentLookup> lookup,
             List<CatalogRecords.Link> links, List<CatalogRecords.ConceptTag> concepts) {
         if (lookup.isEmpty() && (!links.isEmpty() || !concepts.isEmpty()))
@@ -688,15 +685,6 @@ public final class PostgresCatalog implements Catalog {
         });
     }
 
-    /** One link row from its first eight columns. */
-    private static CatalogRecords.Link link(ResultSet rows) throws SQLException {
-        var target = NodeAddress.newBuilder().setAccountId(rows.getString(4)).setGraphId(rows.getString(5))
-                .setGraphAddressId(rows.getString(6)).setDocId(rows.getString(7)).build();
-        long pinned = rows.getLong(8);
-        var revision = rows.wasNull() ? OptionalLong.empty() : OptionalLong.of(pinned);
-        return new CatalogRecords.Link(rows.getString(1), rows.getInt(2), rows.getString(3), target, revision);
-    }
-
     /** The derived columns of a revision, in the order {@link #bindLookup} binds them. */
     private static final String LOOKUP_ASSIGNMENTS = "committed_nanos = ?, lookup_title = ?, lookup_document_type = ?, lookup_source_uri = ?, "
             + "lookup_source_mime_type = ?, lookup_language = ?, lookup_author = ?, lookup_category = ?, "
@@ -764,6 +752,8 @@ public final class PostgresCatalog implements Catalog {
         if (commit.event().getRevision() != next || !commit.outcome().hasAccession()
                 || commit.outcome().getAccession().getRevision() != next)
             throw new IllegalArgumentException("Commit outcome and event must describe revision " + next);
+        if (!commit.outcome().getAccession().getAddress().equals(commit.address()))
+            throw new IllegalArgumentException("Commit outcome must name the committed address");
         var account = commit.address().getAccountId();
         boolean conflicted;
         try (var connection = dataSource.getConnection()) {
@@ -833,6 +823,8 @@ public final class PostgresCatalog implements Catalog {
             RecordedOutcome outcome, List<String> grantIds, Optional<CredentialCheck> credential,
             NodeAddress address, boolean creating) {
         if (!outcome.hasRejection()) throw new IllegalArgumentException("Only a rejection is recorded without an accession");
+        if (!accountId.equals(address.getAccountId()))
+            throw new IllegalArgumentException("Rejection address must belong to the operation account");
         return inTransaction("Rejection record", connection -> {
             var existing = selectOutcome(connection, accountId, operationId);
             if (existing.isPresent()) return new Recorded(existing.get());
@@ -1214,7 +1206,7 @@ public final class PostgresCatalog implements Catalog {
                 try (var rows = select.executeQuery()) {
                     while (rows.next()) result.add(grant(rows.getBytes(1), rows.getString(2), rows.getBoolean(3)));
                 }
-                result.sort((left, right) -> compareUtf8(left.grant().getGrantId(), right.grant().getGrantId()));
+                result.sort((left, right) -> CatalogRecords.compareUtf8(left.grant().getGrantId(), right.grant().getGrantId()));
                 return result;
             }
         });
@@ -1293,6 +1285,24 @@ public final class PostgresCatalog implements Catalog {
                 }
             }
         });
+    }
+
+    @Override public List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit) {
+        return PostgresCatalogAdminQueries.listGrants(this, accountId, afterGrantId, limit);
+    }
+
+    @Override public List<CatalogRecords.ListedCredential> listCredentials(
+            String issuer, Optional<UUID> afterCredentialId, int limit) {
+        return PostgresCatalogAdminQueries.listCredentials(this, issuer, afterCredentialId, limit);
+    }
+
+    @Override public List<CatalogRecords.ListedOutcome> listRecentOutcomes(String accountId,
+            CatalogRecords.OutcomeFilter filter, Optional<CatalogRecords.OutcomeCursor> after, int limit) {
+        return PostgresCatalogAdminQueries.listRecentOutcomes(this, accountId, filter, after, limit);
+    }
+
+    @Override public CatalogRecords.OutboxSummary outboxSummary(String accountId) {
+        return PostgresCatalogAdminQueries.outboxSummary(this, accountId);
     }
 
     // ------------------------------------------------------------------ outbox
@@ -1396,9 +1406,9 @@ public final class PostgresCatalog implements Catalog {
 
     // ------------------------------------------------------------------ helpers
 
-    @FunctionalInterface private interface Work<T> { T run(Connection connection) throws SQLException; }
+    @FunctionalInterface interface Work<T> { T run(Connection connection) throws SQLException; }
 
-    private <T> T inTransaction(String operation, Work<T> work) {
+    <T> T inTransaction(String operation, Work<T> work) {
         try (var connection = dataSource.getConnection()) {
             try {
                 var result = work.run(connection);
@@ -1418,95 +1428,5 @@ public final class PostgresCatalog implements Catalog {
 
     private static void rollbackQuietly(Connection connection, SQLException failure) {
         try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
-    }
-
-    private static Optional<Outcome> selectOutcome(Connection connection, String accountId, String operationId)
-            throws SQLException {
-        try (var select = connection.prepareStatement(
-                """
-                SELECT intent_sha256, outcome, rejection_address, rejection_create, rejection_issuer, rejection_credential_id
-                FROM catalog_operation_outcomes WHERE account_id = ? AND operation_id = ?""")) {
-            select.setString(1, accountId);
-            select.setString(2, operationId);
-            try (var rows = select.executeQuery()) {
-                if (!rows.next()) return Optional.empty();
-                try {
-                    var addressBytes = rows.getBytes(3);
-                    Optional<CatalogRecords.RejectionAccess> access = Optional.empty();
-                    if (addressBytes != null) {
-                        var issuer = rows.getString(5);
-                        var creator = issuer == null ? Optional.<CatalogRecords.CredentialIdentity>empty()
-                                : Optional.of(new CatalogRecords.CredentialIdentity(issuer, rows.getObject(6, java.util.UUID.class)));
-                        access = Optional.of(new CatalogRecords.RejectionAccess(NodeAddress.parseFrom(addressBytes), rows.getBoolean(4), creator));
-                    }
-                    return Optional.of(new Outcome(rows.getString(1), RecordedOutcome.parseFrom(rows.getBytes(2)), access));
-                } catch (InvalidProtocolBufferException corrupt) {
-                    throw new CatalogDataLoss("Recorded outcome does not decode", corrupt);
-                }
-            }
-        }
-    }
-
-    private static Optional<Current> selectCurrent(Connection connection, NodeAddress address, boolean lock)
-            throws SQLException {
-        try (var select = connection.prepareStatement("""
-                SELECT current_revision, tombstone FROM catalog_documents
-                WHERE NOT purged AND account_id = ? AND graph_id = ? AND graph_address_id = ? AND doc_id = ?""" + (lock ? " FOR UPDATE" : ""))) {
-            bindAddress(select, 1, address);
-            try (var rows = select.executeQuery()) {
-                return rows.next() ? Optional.of(new Current(rows.getLong(1), rows.getBoolean(2))) : Optional.empty();
-            }
-        }
-    }
-
-    private static void bindAddress(PreparedStatement statement, int first, NodeAddress address) throws SQLException {
-        statement.setString(first, address.getAccountId());
-        statement.setString(first + 1, address.getGraphId());
-        statement.setString(first + 2, address.getGraphAddressId());
-        statement.setString(first + 3, address.getDocId());
-    }
-
-    private static StoredManifest parseManifest(byte[] bytes, String sha256, NodeAddress address, long revision) {
-        if (!sha256Hex(bytes).equals(sha256)) throw new CatalogDataLoss("Stored manifest differs from its digest");
-        try {
-            var manifest = StoredManifest.parseFrom(bytes);
-            if (!manifest.getAddress().equals(address) || manifest.getRevision() != revision)
-                throw new CatalogDataLoss("Stored manifest describes another revision");
-            return manifest;
-        } catch (InvalidProtocolBufferException corrupt) {
-            throw new CatalogDataLoss("Stored manifest does not decode", corrupt);
-        }
-    }
-
-    private static DocumentEvent parseEvent(byte[] bytes) {
-        try {
-            return DocumentEvent.parseFrom(bytes);
-        } catch (InvalidProtocolBufferException corrupt) {
-            throw new CatalogDataLoss("Outbox event does not decode", corrupt);
-        }
-    }
-
-    private static Grant grant(byte[] snapshot, String sha256, boolean revoked) {
-        if (!sha256Hex(snapshot).equals(sha256)) throw new CatalogDataLoss("Writer grant snapshot differs from its digest");
-        try {
-            return new Grant(WriterGrant.parseFrom(snapshot), ByteString.copyFrom(snapshot), sha256, revoked);
-        } catch (InvalidProtocolBufferException corrupt) {
-            throw new CatalogDataLoss("Writer grant snapshot does not decode", corrupt);
-        }
-    }
-
-    private static Timestamp toTimestamp(com.google.protobuf.Timestamp value) {
-        return Timestamp.from(Instant.ofEpochSecond(value.getSeconds(), value.getNanos()));
-    }
-
-
-    static int compareUtf8(String left, String right) { return CatalogRecords.compareUtf8(left, right); }
-
-    static String sha256Hex(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
     }
 }

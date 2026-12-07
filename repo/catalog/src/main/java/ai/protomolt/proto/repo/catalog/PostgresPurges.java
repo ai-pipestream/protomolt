@@ -7,7 +7,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -66,7 +65,7 @@ final class PostgresPurges {
             select.setLong(1, documentId);
             try (var rows = select.executeQuery()) {
                 if (!rows.next()) throw new IllegalStateException("Locked document row vanished");
-                entry = PostgresCatalog.parseEntry(rows.getBytes(1), rows.getString(2), request.getAddress())
+                entry = PostgresCatalogRows.parseEntry(rows.getBytes(1), rows.getString(2), request.getAddress())
                         .toBuilder().clearLookup().build().toByteArray();
             }
         }
@@ -75,7 +74,7 @@ final class PostgresPurges {
                     lookup_document_type = NULL, lookup_source_uri = NULL, lookup_source_mime_type = NULL, lookup_language = NULL,
                     lookup_author = NULL, lookup_category = NULL, lookup_datasource_id = NULL, lookup_connector_id = NULL
                 WHERE document_id = ?""")) {
-            update.setBytes(1, entry); update.setString(2, PostgresCatalog.sha256Hex(entry)); update.setLong(3, documentId);
+            update.setBytes(1, entry); update.setString(2, PostgresCatalogRows.sha256Hex(entry)); update.setLong(3, documentId);
             update.executeUpdate();
         }
         try (var delete = connection.prepareStatement("DELETE FROM catalog_document_metadata WHERE document_id = ?")) {
@@ -114,7 +113,7 @@ final class PostgresPurges {
                 INSERT INTO catalog_purges(account_id, purge_id, document_id, record, record_sha256)
                 VALUES (?, ?, ?, ?, ?)""")) {
             insert.setString(1, request.getAddress().getAccountId()); insert.setString(2, request.getPurgeId());
-            insert.setLong(3, documentId); insert.setBytes(4, bytes); insert.setString(5, digest(bytes)); insert.executeUpdate();
+            insert.setLong(3, documentId); insert.setBytes(4, bytes); insert.setString(5, PostgresCatalogRows.sha256Hex(bytes)); insert.executeUpdate();
         }
         var event = baseEvent(request, "marked", now).setPurgeMarked(PurgeMarked.newBuilder()
                 .setPurgeId(request.getPurgeId()).setReferencesPurged(references)).build();
@@ -144,7 +143,7 @@ final class PostgresPurges {
             try (var rows = select.executeQuery()) {
                 if (!rows.next()) return Optional.empty();
                 byte[] bytes = rows.getBytes(1);
-                if (!digest(bytes).equals(rows.getString(2))) throw new CatalogDataLoss("Purge record digest mismatch");
+                if (!PostgresCatalogRows.sha256Hex(bytes).equals(rows.getString(2))) throw new CatalogDataLoss("Purge record digest mismatch");
                 try {
                     var record = CatalogPurge.parseFrom(bytes);
                     if (!record.getRequest().getAddress().getAccountId().equals(accountId) || !record.getRequest().getPurgeId().equals(purgeId))
@@ -182,10 +181,5 @@ final class PostgresPurges {
             insert.setTimestamp(5, java.sql.Timestamp.from(Instant.ofEpochSecond(event.getOccurredAt().getSeconds(), event.getOccurredAt().getNanos())));
             insert.executeUpdate();
         }
-    }
-
-    private static String digest(byte[] bytes) {
-        try { return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
-        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException("SHA-256 unavailable", impossible); }
     }
 }

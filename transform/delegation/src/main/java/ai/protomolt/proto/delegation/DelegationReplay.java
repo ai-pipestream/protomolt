@@ -71,6 +71,7 @@ final class DelegationReplay {
             throw new IllegalArgumentException("stored transcript is invalid: "
                     + finding.kind() + ": " + finding.error());
         }
+        state.transcriptUnknownFields = transcript.getUnknownFields();
         for (TranscriptEntry entry : transcript.getEntriesList()) {
             state.record(entry);
             if (entry.getLane() == Lane.LANE_WORKER) {

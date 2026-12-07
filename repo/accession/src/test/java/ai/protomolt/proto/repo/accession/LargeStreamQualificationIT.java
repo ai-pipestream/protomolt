@@ -101,7 +101,7 @@ class LargeStreamQualificationIT {
                 });
         var drives = new DocumentSaves.Drives("default", java.util.Map.of("default", f.stack, "durable", measured));
         var saves = new DocumentSaves(f.catalog, drives, resolver(), limits(), bytes -> () -> {}, java.time.Clock.systemUTC());
-        var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {}, java.time.Clock.systemUTC());
+        var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {});
         var serverName = "large-stream-" + UUID.randomUUID();
         server = InProcessServerBuilder.forName(serverName)
                 .executor(Executors.newVirtualThreadPerTaskExecutor())

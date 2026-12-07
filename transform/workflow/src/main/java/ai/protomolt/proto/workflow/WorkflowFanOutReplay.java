@@ -62,6 +62,11 @@ final class WorkflowFanOutReplay {
             return replay.failStep(name, recorded.getStatus(),
                     "fan-out items path rejected: " + e.getMessage());
         }
+        if (items.size() > fanOut.getMaxItems()) {
+            return replay.failStep(name, recorded.getStatus(),
+                    "fan-out produced " + items.size() + " items, over the max_items "
+                            + "cap of " + fanOut.getMaxItems());
+        }
         EdgeEvidence edgeEvidence = recorded.getEdge();
         if (edgeEvidence.getItemCount() != items.size()) {
             return replay.failStep(name, recorded.getStatus(),
@@ -98,6 +103,10 @@ final class WorkflowFanOutReplay {
             // A failed fan-out step ends the run; nothing after it can be replayed.
             replay.addVerifiedStep(name, recorded.getStatus());
             return replay.terminalTail(index);
+        }
+        if (recorded.getGrpcStatusCode() != 0) {
+            return replay.failStep(name, recorded.getStatus(),
+                    "succeeded step records gRPC status " + recorded.getGrpcStatusCode());
         }
         if (fanOut.getFailurePolicy() == BranchFailurePolicy.BRANCH_FAILURE_POLICY_FAIL_FAST) {
             for (var branch : recorded.getEdge().getBranchesList()) {

@@ -31,7 +31,6 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.DriverManager;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -95,8 +94,7 @@ class OpaqueStreamReadIT {
                     reserved.addAndGet(bytes);
                     largestReservation.accumulateAndGet(bytes, Math::max);
                     return () -> released.addAndGet(bytes);
-                },
-                Clock.systemUTC());
+                });
 
         var frames = new ArrayList<ReadDocumentResponse>();
         var readAtFirstFrame = new AtomicLong(-1);
@@ -184,8 +182,7 @@ class OpaqueStreamReadIT {
                 bytes -> {
                     throw new RepositoryException(RepositoryException.Code.RESOURCE_EXHAUSTED,
                             "read reservation exhausted");
-                },
-                Clock.systemUTC());
+                });
 
         var frames = new ArrayList<ReadDocumentResponse>();
         var error = new AtomicReference<Throwable>();
@@ -225,8 +222,7 @@ class OpaqueStreamReadIT {
                                 "read reservation exhausted: " + bytes + " > " + budget);
                     }
                     return () -> {};
-                },
-                Clock.systemUTC());
+                });
 
         var frames = new ArrayList<ReadDocumentResponse>();
         var error = new AtomicReference<Throwable>();
@@ -262,8 +258,7 @@ class OpaqueStreamReadIT {
                 bytes -> {
                     held.addAndGet(bytes);
                     return () -> held.addAndGet(-bytes);
-                },
-                Clock.systemUTC());
+                });
         reads.readDocument(caller, coreRead(address), new StreamObserver<>() {
             @Override public void onNext(ReadDocumentResponse value) {
                 if (value.hasPartData()) duringCallback.set(held.get());
@@ -321,8 +316,7 @@ class OpaqueStreamReadIT {
                 bytes -> {
                     held.addAndGet(bytes);
                     return () -> held.addAndGet(-bytes);
-                },
-                Clock.systemUTC());
+                });
 
         // 1. Backpressure pause immediately after the opaque CORE part's final frame, before PARSED loads:
         //    the opaque reservation is 0 while paused, and PARSED reserves only its own length when resumed.

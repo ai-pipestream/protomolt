@@ -18,7 +18,6 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.DriverManager;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -308,7 +307,7 @@ class UnaryReadBudgetIT {
             DocumentAdmissionReservations reservations) {
         return new DocumentReads(f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", stack)),
-                limits(), reservations, Clock.systemUTC());
+                limits(), reservations);
     }
 
     private static DocumentAdmissionReservations tracking(AtomicLong held) {

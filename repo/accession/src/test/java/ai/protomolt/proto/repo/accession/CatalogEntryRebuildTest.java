@@ -8,7 +8,6 @@ import ai.protomolt.proto.repo.stack.Stack;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.StoredManifest;
 import java.lang.reflect.Proxy;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +85,6 @@ class CatalogEntryRebuildTest {
                     throw new UnsupportedOperationException("Unexpected Stack call: " + method.getName());
                 });
         return new DocumentReads(catalog, new DocumentSaves.Drives("drive", Map.of("drive", stack)),
-                DocumentSchemaAdmission.Limits.SERVICE_DEFAULTS, bytes -> () -> {}, Clock.systemUTC());
+                DocumentSchemaAdmission.Limits.SERVICE_DEFAULTS, bytes -> () -> {});
     }
 }
