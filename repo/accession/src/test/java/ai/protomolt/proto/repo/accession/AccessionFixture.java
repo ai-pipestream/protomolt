@@ -103,7 +103,7 @@ final class AccessionFixture implements AutoCloseable {
         saves = new DocumentSaves(catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
         opaqueSaves = new DocumentSaves(catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC(), true);
         uploads = new DocumentUploads(saves);
-        reads = new DocumentReads(catalog, drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        reads = new DocumentReads(catalog, drives, limits(), bytes -> () -> {});
     }
 
     /** A second host over the same catalog and stack, as after a restart. */
@@ -118,7 +118,7 @@ final class AccessionFixture implements AutoCloseable {
         saves = new DocumentSaves(catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
         opaqueSaves = new DocumentSaves(catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC(), true);
         uploads = new DocumentUploads(saves);
-        reads = new DocumentReads(catalog, drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        reads = new DocumentReads(catalog, drives, limits(), bytes -> () -> {});
     }
 
     static S3Client s3() { return client; }

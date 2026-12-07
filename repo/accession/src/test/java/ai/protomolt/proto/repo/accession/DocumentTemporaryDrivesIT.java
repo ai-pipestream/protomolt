@@ -376,7 +376,7 @@ class DocumentTemporaryDrivesIT {
                                 .findFirst().map(stack -> stack == temp);
                     });
             var saves = new DocumentSaves(f.catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
-            var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+            var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {});
             uploads = new DocumentUploads(saves);
             var service = new AccessionGrpcService(saves, uploads, reads,
                     new DocumentDeletes(f.catalog, Clock.systemUTC()), null, null, ignored -> processAuthority());

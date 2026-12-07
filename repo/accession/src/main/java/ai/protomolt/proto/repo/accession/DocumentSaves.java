@@ -1769,6 +1769,7 @@ public final class DocumentSaves {
     private static NodeAddress resolveAddress(SaveDocumentRequest request, Document document) {
         if (request.getTarget().hasAddress()) {
             DocumentReads.requireAddress(request.getTarget().getAddress());
+            ExternalRecordAuthority.requireMutation(request.getTarget().getAddress());
             return request.getTarget().getAddress();
         }
         if (!document.hasOwnership() || document.getOwnership().getAccountId().isBlank())

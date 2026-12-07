@@ -674,8 +674,7 @@ class PerDriveReadThroughCacheIT {
                             v2.catalog(),
                             v2.drives(),
                             v2.limits(),
-                            new ReadByteBudget(64 * 1024 * 1024),
-                            clock),
+                            new ReadByteBudget(64 * 1024 * 1024)),
                     null,
                     null,
                     new DocumentPurges(

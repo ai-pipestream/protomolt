@@ -10,7 +10,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Optional;
-import java.time.Clock;
 import ai.protomolt.proto.repo.spi.RepositoryException;
 import ai.protomolt.proto.repo.v2.*;
 import com.google.protobuf.ByteString;
@@ -313,7 +312,7 @@ class BulkStreamsGrpcIT {
                         RepositoryException.Code.RESOURCE_EXHAUSTED, "budget full");
                 held.addAndGet(bytes);
                 return () -> held.addAndGet(-bytes);
-            }, Clock.systemUTC());
+            });
             try (var server = server(f, reads)) {
                 var received = new ArrayList<ReadDocumentsResponse>();
                 var heldAtFrames = new ArrayList<Long>();

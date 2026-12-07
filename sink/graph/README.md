@@ -80,11 +80,12 @@ The graph records each tag's source revision, part, retained binding, field path
 ordinal, scheme ID and concept ID. Repeated equal values remain distinct
 occurrences. Account-scoped derived concept resources join those occurrences via
 `dcterms:subject`; these are identifiers derived from the stored IDs, not guessed
-external SKOS IRIs. The graph keeps only the content evidence of the validation
-record: its status, the part bindings, the resolved occurrences and, for each opaque
-occurrence, its locator, type URL, digest and length. Write authority, writer-grant
-snapshots, producing-step provenance and rule results are not projected; they stay
-in the repository's validation record. Reader-relative `content_included` flags are excluded from replay
+external SKOS IRIs. The graph records the verified candidate digest of the ordered
+part selectors, states, lengths and hashes. It also records validation status,
+part bindings, resolved occurrences and each opaque occurrence's locator,
+type URL, digest and length. The authorization gate still receives the full
+manifest and validation record. Part owners, writer grants, producing-step
+provenance, rule results and read selection flags stay out of RDF and replay
 identity. Graph/guard replacement, replay, stale refusal and rollback reuse the
 existing transaction path.
 

@@ -154,7 +154,7 @@ class SchemaDescriptorReadIT {
         var budgeted = new DocumentReads(counting, f.drives, limits(), bytes -> {
             requested.add(bytes);
             return released::incrementAndGet;
-        }, Clock.systemUTC());
+        });
         assertThat(budgeted.getSchemaDescriptor(reader(account), request(address, digest).build()).getDescriptorSet().size())
                 .isEqualTo(length);
         assertThat(requested).containsExactly(length);
@@ -163,7 +163,7 @@ class SchemaDescriptorReadIT {
 
         var exhausted = new DocumentReads(counting, f.drives, limits(), bytes -> {
             throw new RepositoryException(RepositoryException.Code.RESOURCE_EXHAUSTED, "Read buffer budget exhausted");
-        }, Clock.systemUTC());
+        });
         assertThatThrownBy(() -> exhausted.getSchemaDescriptor(reader(account), request(address, digest).build()))
                 .isInstanceOfSatisfying(AccessionException.class,
                         failure -> assertThat(failure.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
@@ -177,7 +177,7 @@ class SchemaDescriptorReadIT {
         var reads = new DocumentReads(oversized, f.drives, limits(), bytes -> {
             reserved.incrementAndGet();
             return () -> {};
-        }, Clock.systemUTC());
+        });
         assertThatThrownBy(() -> reads.getSchemaDescriptor(reader(account),
                 request(address, payloadSchema(first).getDescriptorSha256()).build()))
                 .isInstanceOfSatisfying(AccessionException.class,
@@ -197,7 +197,7 @@ class SchemaDescriptorReadIT {
         UnaryOperator<ByteString> longer = bytes -> bytes.concat(ByteString.copyFromUtf8("x"));
         for (var damage : List.of(flipped, longer)) {
             var reads = new DocumentReads(catalog(new AtomicInteger(), damage, OptionalLong.empty()), f.drives, limits(),
-                    bytes -> () -> {}, Clock.systemUTC());
+                    bytes -> () -> {});
             assertThatThrownBy(() -> reads.getSchemaDescriptor(reader(account), request(address, digest).build()))
                     .isInstanceOfSatisfying(AccessionException.class,
                             failure -> assertThat(failure.code()).isEqualTo(Status.Code.DATA_LOSS));
@@ -212,7 +212,7 @@ class SchemaDescriptorReadIT {
                     case "artifact" -> Optional.empty();
                     default -> forward(method, arguments);
                 });
-        var reads = new DocumentReads(missing, f.drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(missing, f.drives, limits(), bytes -> () -> {});
         assertThatThrownBy(() -> reads.getSchemaDescriptor(reader(account), request(address, digest).build()))
                 .isInstanceOfSatisfying(AccessionException.class,
                         failure -> assertThat(failure.code()).isEqualTo(Status.Code.DATA_LOSS));

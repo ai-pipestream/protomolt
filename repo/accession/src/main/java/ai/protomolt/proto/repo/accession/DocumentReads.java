@@ -27,7 +27,6 @@ import com.google.protobuf.Message;
 import com.google.protobuf.UnsafeByteOperations;
 import io.grpc.Status;
 import java.io.IOException;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -67,15 +66,13 @@ public final class DocumentReads {
      * @param drives the configured stacks
      * @param limits the admission structural limits
      * @param reservations the admission memory reservation tracker
-     * @param clock host clock, unused during evidence-based replay
      */
     public DocumentReads(Catalog catalog, DocumentSaves.Drives drives, DocumentSchemaAdmission.Limits limits,
-            DocumentAdmissionReservations reservations, Clock clock) {
+            DocumentAdmissionReservations reservations) {
         this.catalog = Objects.requireNonNull(catalog);
         this.drives = Objects.requireNonNull(drives);
         this.limits = Objects.requireNonNull(limits);
         this.reservations = Objects.requireNonNull(reservations);
-        Objects.requireNonNull(clock);
     }
 
     /**

@@ -243,8 +243,7 @@ public final class V2RepositoryFixture implements AutoCloseable {
                         this.catalog,
                         drives,
                         builder.limits,
-                        bytes -> () -> {},
-                        Clock.systemUTC());
+                        bytes -> () -> {});
         if (builder.catalogInitializer != null) {
             builder.catalogInitializer.accept(this.catalog);
         }

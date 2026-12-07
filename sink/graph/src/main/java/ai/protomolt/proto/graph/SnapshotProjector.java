@@ -292,11 +292,10 @@ public final class SnapshotProjector {
         }
         try (ModelScope model = new ModelScope(base(source, View.CONCEPTS))) {
             var root = model.value.createResource(sourceIri(source));
-            var stableManifest = manifest.toBuilder().clearParts();
-            manifest.getPartsList().forEach(entry -> stableManifest.addParts(entry.toBuilder().clearContentIncluded()));
-            binary(root, "manifestProto", stableManifest.build());
+            var verdict = reader.verdict(manifest.getPartsList(), validation);
+            root.addLiteral(property("candidateSha256"), validation.getCandidateSha256());
             validationEvidence(model.value, root, validation);
-            var context = new ConceptProjection(model.value, root, source, reader.verdict(manifest.getPartsList(), validation));
+            var context = new ConceptProjection(model.value, root, source, verdict);
             for (var entry : entries.values()) {
                 projectConceptPart(context, entry, supplied.get(entry.getSelector()), bindings.get(entry.getSelector()), reader);
             }

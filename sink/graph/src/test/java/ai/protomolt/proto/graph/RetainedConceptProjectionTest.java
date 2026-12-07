@@ -5,6 +5,7 @@ import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.repo.admission.*;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
+import ai.protomolt.proto.repo.v1.WriteProvenance;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.OwnershipContext;
 import ai.protomolt.proto.repo.v1.ParseStatus;
@@ -339,19 +340,28 @@ class RetainedConceptProjectionTest {
         var schema = fixture.validation.getPartSchemas(0).getFragmentSchema();
         var granted = fixture.validation.toBuilder().setWriterGrant(grant("grant-a", 1, schema)).build();
         var regranted = fixture.validation.toBuilder().setWriterGrant(grant("grant-b", 7, schema)).build();
+        var stepManifest = fixture.manifest.toBuilder();
+        stepManifest.getPartsBuilder(0).setOwner(SaveOwner.newBuilder().setStep(WriteProvenance.newBuilder()
+                .setModuleId("private-module").setNodeId("private-node").setGraphId("private-graph").setGraphVersion(7)));
         try (var scope = new Scope()) {
             var projector = projector(scope.dataset, (s, m, e, o) -> {});
-            assertThat(projector.replaceConcepts(source(2), fixture.manifest, granted, fixture.parts, fixture.reader()))
+            assertThat(projector.replaceConcepts(source(2), stepManifest.build(), granted, fixture.parts, fixture.reader()))
                     .isEqualTo(SnapshotProjector.Result.REPLACED);
             var graph = read(scope.dataset);
             try {
+                assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "manifestProto")).toList())
+                        .isEmpty();
+                assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "candidateSha256")).toList())
+                        .extracting(node -> node.asLiteral().getString()).containsExactly(granted.getCandidateSha256());
                 assertThat(graph.listStatements(null, ResourceFactory.createProperty(NS + "validationProto"), (String) null)
                         .toList()).isEmpty();
                 assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "validationStatus")).toList())
                         .extracting(node -> node.asLiteral().getString()).containsExactly("VALIDATION_STATUS_TYPED_VALID");
                 assertThat(graph.listObjectsOfProperty(ResourceFactory.createProperty(NS + "resolvedOccurrenceProto")).toList())
                         .hasSize(granted.getResolvedOccurrencesCount());
-                // The same content under a different grant is the same graph.
+                assertThat(projector.replaceConcepts(source(2), fixture.manifest, granted, fixture.parts, fixture.reader()))
+                        .as("intake and step ownership of identical content produce the same graph")
+                        .isEqualTo(SnapshotProjector.Result.REPLAYED);
                 assertThat(projector.replaceConcepts(source(2), fixture.manifest, regranted, fixture.parts, fixture.reader()))
                         .isEqualTo(SnapshotProjector.Result.REPLAYED);
                 assertGraphEquals(scope.dataset, graph);

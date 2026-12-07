@@ -468,7 +468,7 @@ class DocumentLinkReadsTest {
                 LIMITS.maxEvidenceBytes(), LIMITS.maxBindings(), LIMITS.maxRetainedBytes(),
                 LIMITS.maxDecodedBytes(), 100L, LIMITS.maxWireDepth(), LIMITS.maxParserEntries());
         var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, harness.stack));
-        var tightReads = new DocumentReads(harness.catalog, drives, tightWireLimits, RESERVATIONS, Clock.systemUTC());
+        var tightReads = new DocumentReads(harness.catalog, drives, tightWireLimits, RESERVATIONS);
         var tightLinkReads = new DocumentLinkReads(tightReads, new DocumentLists(harness.catalog));
 
         var coreBytes = harness.stack.objects.get(stored.getParts(0).getRef().getKey());
@@ -516,7 +516,7 @@ class DocumentLinkReadsTest {
                 LIMITS.maxEvidenceBytes(), LIMITS.maxBindings(), LIMITS.maxRetainedBytes(),
                 LIMITS.maxDecodedBytes(), 136L, LIMITS.maxWireDepth(), LIMITS.maxParserEntries());
         var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, harness.stack));
-        var separateReads = new DocumentReads(harness.catalog, drives, separateLimits, RESERVATIONS, Clock.systemUTC());
+        var separateReads = new DocumentReads(harness.catalog, drives, separateLimits, RESERVATIONS);
         var separateLinkReads = new DocumentLinkReads(separateReads, new DocumentLists(harness.catalog));
 
         var coreBytes = harness.stack.objects.get(stored.getParts(0).getRef().getKey());
@@ -558,7 +558,7 @@ class DocumentLinkReadsTest {
             artifacts.putAll(TAGGED_RETAINED.artifacts());
             artifacts.putAll(ANY_RETAINED.artifacts());
             var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, stack));
-            this.reads = new DocumentReads(catalog, drives, LIMITS, RESERVATIONS, Clock.systemUTC());
+            this.reads = new DocumentReads(catalog, drives, LIMITS, RESERVATIONS);
             this.linkReads = new DocumentLinkReads(reads, new DocumentLists(catalog));
         }
 
