@@ -85,6 +85,11 @@ final class ExternalPublicationTestFixtures {
             String datasourceId,
             NodeAddress address,
             DocumentSecurity security) {
+        docs.saveDocument(sourceSave(drive, datasourceId, address, security));
+    }
+
+    static SaveDocumentRequest sourceSave(
+            String drive, String datasourceId, NodeAddress address, DocumentSecurity security) {
         Document doc = Document.newBuilder()
                 .setDocId(address.getDocId())
                 .setOwnership(OwnershipContext.newBuilder()
@@ -95,7 +100,7 @@ final class ExternalPublicationTestFixtures {
                         .setTitle(address.getDocId())
                         .setBody("body of " + address.getDocId()))
                 .build();
-        docs.saveDocument(SaveDocumentRequest.newBuilder()
+        return SaveDocumentRequest.newBuilder()
                 .setOperationId("seed-src-" + address.getDocId())
                 .setTarget(DocumentTarget.newBuilder().setAddress(address))
                 .setExpected(ExpectedRevision.newBuilder().setNone(true))
@@ -106,7 +111,7 @@ final class ExternalPublicationTestFixtures {
                 .setDrive(drive)
                 .setOwner(SaveOwner.newBuilder()
                         .setIntake(IntakeOrigin.newBuilder().setDatasourceId(datasourceId)))
-                .build());
+                .build();
     }
 
     static void seedConfirmedLedger(

@@ -3,6 +3,19 @@ package ai.protomolt.proto.platform;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
+import ai.protomolt.proto.grpc.profile.v1.SchemaSource;
+import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
+import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
+import ai.protomolt.proto.grpc.profile.v1.SourceKind;
+import ai.protomolt.proto.grpc.profile.v1.Transport;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinates;
+import ai.protomolt.proto.repo.external.v1.ExternalIdentityProof;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
+import ai.protomolt.proto.repo.external.v1.GetExternalBindingRequest;
+import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
+import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.intake.service.identity.ApiKeyServerInterceptor;
 import ai.protomolt.proto.intake.service.identity.InMemoryApiKeyIdentityResolver;
 import ai.protomolt.proto.intake.service.identity.IntakeScope;
@@ -127,6 +140,72 @@ class PlatformRoleNodeIT {
         }
         if (repoNode != null) {
             repoNode.close();
+        }
+    }
+
+    @Test
+    void shippedHostPersistsAndMirrorsBindingsWithEndpointScopedCredentials(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var registry = root.resolve("registry");
+        var profiles = new FileSystemServiceProfileRepository(root.resolve("registry.external-profiles"));
+        var profile = ServiceProfile.newBuilder().setName("search")
+                .addEndpoints(ServiceEndpoint.newBuilder().setName("ingest")
+                        .setHost("search.example.com").setPort(443).setTransport(Transport.TRANSPORT_TLS)
+                        .setCredentialRef("env:SEARCH_TOKEN"))
+                .setSchemaSource(SchemaSource.newBuilder().setKind(SourceKind.SOURCE_KIND_ARTIFACT)
+                        .setSourceRef("registry://search").setDescriptorArtifactRef("a".repeat(64))
+                        .setDescriptorFingerprint("a".repeat(64)))
+                .build();
+        profiles.save(profile);
+        var repo = new RepoServiceConfig(0,
+                new LedgerConfig(REPO_DB.getJdbcUrl(), REPO_DB.getUsername(), REPO_DB.getPassword()),
+                LOCALSTACK.getEndpoint().toString(), LOCALSTACK.getRegion(),
+                LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey(),
+                "platform-role-node-docs", 0, null, null, 0, 0L);
+        var env = Map.of(DocumentPlatformConfig.ENV_API_TOKEN, OPERATOR_TOKEN,
+                "SEARCH_TOKEN", "synthetic-search-token",
+                "PROTOMOLT_EXTERNAL_DRIVE", "bindings",
+                "PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID", "bindings-ds",
+                "PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID", "ledger-ds",
+                "PROTOMOLT_EXTERNAL_BINDING_WRITERS", "user:writer",
+                "PROTOMOLT_EXTERNAL_VERIFIER", "unsigned");
+        var config = new DocumentPlatformConfig(repo, null, registry, 0, 0, 0, 0,
+                null, null, null, 60L, 1, 0, null, 0, 0, List.of("repo", "registry"), env);
+        try (var node = DocumentPlatform.start(config, null)) {
+            var headers = new Metadata();
+            headers.put(Metadata.Key.of("api_token", Metadata.ASCII_STRING_MARSHALLER), OPERATOR_TOKEN);
+            var channel = NettyChannelBuilder.forAddress("127.0.0.1", node.repoPort()).usePlaintext()
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(headers)).build();
+            try {
+                DriveServiceGrpc.newBlockingStub(channel).createDrive(CreateDriveRequest.newBuilder()
+                        .setAccountId("external").setName("bindings").setDriveType(DriveType.DRIVE_TYPE_CUSTOM)
+                        .build());
+                var external = ExternalPublicationServiceGrpc.newBlockingStub(channel);
+                var save = SaveExternalBindingRequest.newBuilder()
+                        .setAccountId("external").setOperationId("create-search").setBindingId("search")
+                        .setProvider("managed-search").setServiceProfileId("search").setServiceEndpointId("ingest")
+                        .setDataset("corpus").setNamespace("documents").setContractVersion("v1")
+                        .setRetentionPolicy(ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY)
+                        .setRequiredIdentityProof(ExternalIdentityProof.EXTERNAL_IDENTITY_PROOF_RECEIPT);
+                var saved = external.saveExternalBinding(save.build()).getBinding();
+                assertThat(saved.getBindingRevision()).isEqualTo(1);
+                assertThat(external.getExternalBinding(GetExternalBindingRequest.newBuilder()
+                        .setAccountId("external").setBindingId("search").build()).getBinding()).isEqualTo(saved);
+
+                var altered = profile.toBuilder();
+                altered.getEndpointsBuilder(0).setHost("other.example.com");
+                profiles.save(altered.build());
+                assertThatThrownBy(() -> external.saveExternalBinding(
+                        save.setOperationId("create-other").setBindingId("other").build()))
+                        .satisfies(error -> assertThat(io.grpc.Status.fromThrowable(error).getCode())
+                                .isEqualTo(io.grpc.Status.Code.FAILED_PRECONDITION));
+            } finally {
+                channel.shutdownNow();
+            }
+        }
+        try (var store = GitSchemaRegistryStore.builder().repositoryDir(registry).build()) {
+            assertThat(store.config(ExternalPublicationCoordinates.configRevisionDocumentName(
+                    "external", "search", 1))).isPresent();
         }
     }
 

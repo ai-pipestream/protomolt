@@ -81,6 +81,61 @@ public final class RendererRegistry {
     /** Check actual input/options compatibility and current policy without rendering or saving. */
     public RendererCapability check(String id, Message input, Message options, Authorization authorization,
                                     RendererProvider.Cancellation cancellation) throws RenderFailure {
+        Entry entry = qualify(id, input, options, authorization, cancellation);
+        try {
+            entry.provider().check(input, options, cancellation);
+        } catch (RenderFailure e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer capability check failed", e);
+        }
+        cancellation.check();
+        return entry.capability();
+    }
+
+    /** No bytes escape on failed rendering. Returning an artifact is not repository success. */
+    public ByteString render(String id, Message input, Message options, Authorization authorization,
+                             RendererProvider.Cancellation cancellation) throws IOException {
+        Entry entry = qualify(id, input, options, authorization, cancellation);
+        RendererCapability c = entry.capability();
+        class Output extends OutputStream implements RendererProvider.ArtifactTarget {
+            private final ByteString.Output bytes = ByteString.newOutput();
+            private ByteString completed;
+
+            @Override
+            public void acceptArtifact(ByteString artifact) throws IOException {
+                if (size != 0) throw new IOException("Renderer already wrote output");
+                reserve(artifact.size());
+                completed = artifact;
+            }
+
+            private int size;
+            private void reserve(int count) throws IOException {
+                if (completed != null) throw new IOException("Renderer already supplied a complete artifact");
+                cancellation.check();
+                if (count > c.getMaxOutputBytes() - size)
+                    throw new RenderFailure(RenderFailure.Kind.LIMIT, "Renderer output limit exceeded");
+                size += count;
+            }
+            @Override public void write(int b) throws IOException { reserve(1); bytes.write(b); }
+            @Override public void write(byte[] b, int offset, int length) throws IOException {
+                Objects.checkFromIndexSize(offset, length, b.length);
+                reserve(length); bytes.write(b, offset, length);
+            }
+        }
+        var bounded = new Output();
+        try {
+            entry.provider().checkAndRender(input, options, bounded, cancellation);
+            cancellation.check();
+            return bounded.completed == null ? bounded.bytes.toByteString() : bounded.completed;
+        } catch (RenderFailure e) { throw e; }
+        catch (IOException | RuntimeException e) {
+            throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer failed: " + id, e);
+        }
+    }
+
+    private Entry qualify(String id, Message input, Message options, Authorization authorization,
+                          RendererProvider.Cancellation cancellation) throws RenderFailure {
         Objects.requireNonNull(input); Objects.requireNonNull(options);
         Objects.requireNonNull(authorization); Objects.requireNonNull(cancellation).check();
         Entry entry = enabled.get(id);
@@ -97,41 +152,7 @@ public final class RendererRegistry {
         requireKnownOptions(options);
         if (!entry.optionsValidator().validate(options).valid())
             throw new RenderFailure(RenderFailure.Kind.INVALID, "Invalid renderer options");
-        try { entry.provider().check(input, options); }
-        catch (RenderFailure e) { throw e; }
-        catch (RuntimeException e) { throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer capability check failed", e); }
-        cancellation.check();
-        return c;
-    }
-
-    /** No bytes escape on failed rendering. Returning an artifact is not repository success. */
-    public ByteString render(String id, Message input, Message options, Authorization authorization,
-                             RendererProvider.Cancellation cancellation) throws IOException {
-        var c = check(id, input, options, authorization, cancellation);
-        Entry entry = enabled.get(id);
-        ByteString.Output bytes = ByteString.newOutput();
-        OutputStream bounded = new OutputStream() {
-            private int size;
-            private void reserve(int count) throws RenderFailure {
-                cancellation.check();
-                if (count > c.getMaxOutputBytes() - size)
-                    throw new RenderFailure(RenderFailure.Kind.LIMIT, "Renderer output limit exceeded");
-                size += count;
-            }
-            @Override public void write(int b) throws IOException { reserve(1); bytes.write(b); }
-            @Override public void write(byte[] b, int offset, int length) throws IOException {
-                Objects.checkFromIndexSize(offset, length, b.length);
-                reserve(length); bytes.write(b, offset, length);
-            }
-        };
-        try {
-            entry.provider().render(input, options, bounded, cancellation);
-            cancellation.check();
-            return bytes.toByteString();
-        } catch (RenderFailure e) { throw e; }
-        catch (IOException | RuntimeException e) {
-            throw new RenderFailure(RenderFailure.Kind.FAILED, "Renderer failed: " + id, e);
-        }
+        return entry;
     }
 
     private static void requireKnownOptions(Message root) throws RenderFailure {
