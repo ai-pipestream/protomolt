@@ -1092,15 +1092,20 @@ public final class InProcessDelegationCoordinator
         try {
             transcripts.save(candidate);
         } catch (RuntimeException uncertain) {
-            projection.publicationFailed = true;
+            fencePublication();
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
-            projection.publicationFailed = true;
+            fencePublication();
             throw uncertain;
         }
         for (TranscriptEntry entry : batch) {
             projection.record(entry);
         }
+        eventAvailable.signalAll();
+    }
+
+    private void fencePublication() {
+        projection.publicationFailed = true;
         eventAvailable.signalAll();
     }
 

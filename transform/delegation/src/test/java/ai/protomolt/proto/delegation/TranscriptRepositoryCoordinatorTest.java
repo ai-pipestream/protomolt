@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -126,6 +127,84 @@ class TranscriptRepositoryCoordinatorTest {
             assertThat(repository.load()).contains(confirmed);
             assertThatThrownBy(() -> stale.eventsAfter("", 0))
                     .hasMessage("transcript publication is unavailable");
+        }
+    }
+
+    @Test
+    void pendingWatchesWakeWhenAnotherCoordinatorWinsPublication() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        var initial = candidateAwaitingReview();
+        repository.save(initial);
+        try (var winner = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository);
+                var stale = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            winner.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "committed", "", List.of());
+            var confirmed = winner.transcript();
+            assertWatchersWakeOnFence(stale, initial.getEntriesCount(), () ->
+                    assertThatThrownBy(() -> stale.sendMessage(WORKER, TASK,
+                            TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "divergent", "", List.of()))
+                            .hasRootCauseMessage("transcript must preserve confirmed history"));
+            assertThat(repository.load()).contains(confirmed);
+            assertThat(winner.eventsAfter(TASK, initial.getEntriesCount())).singleElement()
+                    .satisfies(event -> assertThat(event.entry()).isEqualTo(confirmed.getEntriesList().getLast()));
+        }
+    }
+
+    @Test
+    void pendingWatchesWakeWhenPublicationCommitsBeforeAnError() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        var initial = candidateAwaitingReview();
+        repository.save(initial);
+        var lostAcknowledgement = new AssertionError("acknowledgement lost");
+        TranscriptRepository uncertain = new TranscriptRepository() {
+            @Override public Optional<Transcript> load() { return repository.load(); }
+            @Override public void save(Transcript candidate) {
+                repository.save(candidate);
+                throw lostAcknowledgement;
+            }
+        };
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, uncertain)) {
+            assertWatchersWakeOnFence(coordinator, initial.getEntriesCount(), () ->
+                    assertThatThrownBy(() -> coordinator.sendMessage(WORKER, TASK,
+                            TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "committed", "", List.of()))
+                            .isSameAs(lostAcknowledgement));
+        }
+        try (var recovered = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            var persisted = repository.load().orElseThrow();
+            assertThat(persisted.getEntriesCount()).isEqualTo(initial.getEntriesCount() + 1);
+            assertThat(recovered.eventsAfter(TASK, initial.getEntriesCount())).singleElement()
+                    .satisfies(event -> assertThat(event.entry()).isEqualTo(persisted.getEntriesList().getLast()));
+        }
+    }
+
+    private static void assertWatchersWakeOnFence(InProcessDelegationCoordinator coordinator,
+            long cursor, Runnable publish) throws Exception {
+        var watchers = new ArrayList<FutureTask<Void>>();
+        try {
+            for (String filter : List.of("", TASK)) {
+                var watch = new FutureTask<Void>(() -> {
+                    assertThatThrownBy(() -> coordinator.waitForEvent(filter, cursor, Duration.ofHours(1)))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessage("transcript publication is unavailable");
+                    return null;
+                });
+                watchers.add(watch);
+                Thread thread = Thread.ofPlatform().daemon().start(watch);
+                // The watch's only timed wait is the event condition. Publish after both watches have parked.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (thread.getState() != Thread.State.TIMED_WAITING && !watch.isDone()
+                        && System.nanoTime() < deadline) {
+                    Thread.yield();
+                }
+                assertThat(thread.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            }
+            publish.run();
+            for (var watch : watchers) watch.get(5, TimeUnit.SECONDS);
+        } finally {
+            watchers.forEach(watch -> watch.cancel(true));
         }
     }
 

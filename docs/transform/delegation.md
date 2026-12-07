@@ -256,7 +256,8 @@ unknown fields, must remain an exact prefix of the candidate, and
 snapshot-level unknown fields must stay unchanged.
 
 A coordinator whose publication conflicts or becomes uncertain refuses further
-mutations, transcript reads, event reads, and state queries. Recreate it over a
+mutations, transcript reads, event reads, and state queries. Pending event watches
+wake and report the publication failure. Recreate the coordinator over a
 fresh repository load to resume from confirmed history; the durable adapter also
 fails closed after any read failure or unconfirmed write and requires a new
 instance for recovery. This fencing prevents lost updates, but does not provide
