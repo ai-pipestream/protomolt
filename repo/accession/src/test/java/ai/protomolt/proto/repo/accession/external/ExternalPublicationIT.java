@@ -2657,8 +2657,7 @@ class ExternalPublicationIT {
                     catalog,
                     drives,
                     DocumentSchemaAdmission.Limits.SERVICE_DEFAULTS,
-                    bytes -> () -> {},
-                    clock);
+                    bytes -> () -> {});
             DocumentDeletes deletes = new DocumentDeletes(catalog, clock);
             DocumentLists lists = new DocumentLists(catalog);
 

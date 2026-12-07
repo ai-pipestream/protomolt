@@ -147,7 +147,7 @@ class RetainedSchemaReadIT {
                         throw failure.getCause();
                     }
                 });
-        var reads = new DocumentReads(unreachable, f.drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(unreachable, f.drives, limits(), bytes -> () -> {});
         assertThatThrownBy(() -> reads.getDocument(processAuthority(), GetDocumentRequest.newBuilder().setAddress(address)
                 .build())).isInstanceOfSatisfying(AccessionException.class,
                 failure -> assertThat(failure.code()).isEqualTo(Status.Code.UNAVAILABLE));

@@ -97,7 +97,7 @@ class UploadHttpServerV2DelegationIT {
         var saves = new DocumentSaves(catalog, drives, selection -> null, limits, bytes -> () -> {},
                 Clock.systemUTC());
         uploads = new DocumentUploads(saves);
-        var reads = new DocumentReads(catalog, drives, limits, bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(catalog, drives, limits, bytes -> () -> {});
         var accession = new AccessionGrpcService(
                 saves,
                 uploads,

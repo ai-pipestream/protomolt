@@ -578,7 +578,7 @@ class RealisticPipelineAndEdgeCasesIT {
         var archiveStack = new CountingStack(new BlobStoreStack(archiveStackId, new S3BlobStore(s3()), BUCKET, archivePrefix));
         var drives = new DocumentSaves.Drives("default", Map.of("default", f.stack, "archive", archiveStack));
         var saves = new DocumentSaves(f.catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
-        var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {});
 
         var rawBlobBytes = ByteString.copyFromUtf8("archived-raw-payload");
         var seg = bodySegmentation("seg-1", SegmentationKind.SEGMENTATION_KIND_TOKEN_WINDOW, "Archived body",
@@ -663,7 +663,7 @@ class RealisticPipelineAndEdgeCasesIT {
                 id -> java.util.Optional.ofNullable(byStackId.get(id)));
 
         var saves = new DocumentSaves(f.catalog, dynamicDrives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
-        var reads = new DocumentReads(f.catalog, dynamicDrives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(f.catalog, dynamicDrives, limits(), bytes -> () -> {});
 
         // Account A saves to "tenant-only" -> routes to f.stack (1 raw blob + CORE + BLOBS + PARSED = 4 puts)
         saves.save(processAuthority(), create("dyn-a-1", address, document(account, address.getDocId(), "A-title"))
