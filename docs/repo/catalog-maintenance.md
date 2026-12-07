@@ -26,7 +26,8 @@ new current entry. Corruption and insufficient read budget fail without repair.
 
 ## Embedded catalog administration queries
 
-The internal `Catalog` interface provides bounded read methods for an operator host:
+An operator host uses the `CatalogAdministration` interface implemented by
+`PostgresCatalog` for bounded reads of authority, outcome and outbox records.
 
 - `listGrants(accountId, afterGrantId, limit)` includes active and revoked grants,
   preserving their stored protobuf snapshots and checking their digests.
@@ -42,13 +43,13 @@ The internal `Catalog` interface provides bounded read methods for an operator h
   measures the oldest pending event's age, clamped to zero for an empty queue or
   future timestamp. It is not broker consumer lag or proof of downstream delivery.
 
-These methods require non-null, nonblank scopes (`accountId` or `issuer`) without NUL
-characters and page sizes from 1 through 1000 (`Catalog.MAX_ADMIN_PAGE_SIZE`). Null
-arguments fail fast with `NullPointerException`; blank/NUL scopes, blank/NUL cursors,
+Text scopes and cursors require nonblank values containing well-formed Unicode and
+no NUL characters. Page sizes range from 1 through 1000
+(`CatalogAdministration.MAX_ADMIN_PAGE_SIZE`). Null
+arguments fail fast with `NullPointerException`; invalid text scopes or cursors,
 cursor timestamps outside the finite PostgreSQL range or finer than one microsecond,
 and out-of-range page sizes fail fast with
-`IllegalArgumentException` before opening a database transaction. Unimplemented
-`Catalog` instances refuse these default methods with `UnsupportedOperationException`.
+`IllegalArgumentException` before opening a database transaction.
 These are internal operator primitives, with no RPC, CLI command, or console exposure.
 An exposing host must enforce administrator authorization; the catalog does not
 interpret an end-user token or apply document ACL filtering.

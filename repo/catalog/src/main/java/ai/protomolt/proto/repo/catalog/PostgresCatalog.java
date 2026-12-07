@@ -69,7 +69,7 @@ import static ai.protomolt.proto.repo.catalog.PostgresCatalogRows.toTimestamp;
  * objects, then the revision, part references, outcome and outbox event. The
  * compare-and-set is the only coordination between hosts; there are no leases.
  */
-public final class PostgresCatalog implements Catalog {
+public final class PostgresCatalog implements Catalog, CatalogAdministration {
     private static final String OUTCOME_KEY = "catalog_operation_outcomes_pkey";
     /** Bound on the digests remembered as persisted; past it the set starts again from empty. */
     private static final int KNOWN_ARTIFACTS = 4096;

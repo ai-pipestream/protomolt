@@ -18,8 +18,6 @@ import ai.protomolt.proto.repo.v2.StoredManifest;
 import ai.protomolt.proto.repo.v2.WriterCredential;
 import ai.protomolt.proto.repo.v2.WriterGrant;
 import com.google.protobuf.Timestamp;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -29,24 +27,8 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Unit tests for {@link Catalog} administrative defaults, {@link CatalogRecords} invariants, and row decoders. */
+/** Checks administrative record invariants, row decoding and query arguments. */
 class CatalogAdminQueriesTest {
-
-    @Test void defaultAdminMethodsThrowUnsupportedOperationException() {
-        Catalog minimal = minimalCatalog();
-        assertThatThrownBy(() -> minimal.listGrants("acct", Optional.empty(), 10))
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("grant listing");
-        assertThatThrownBy(() -> minimal.listCredentials("issuer", Optional.empty(), 10))
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("credential listing");
-        assertThatThrownBy(() -> minimal.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.empty(), 10))
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("outcome listing");
-        assertThatThrownBy(() -> minimal.outboxSummary("acct"))
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("outbox summary");
-    }
 
     @Test void adminRecordsValidateNullsBlanksNulAndSummaryInvariants() {
         Instant now = Instant.ofEpochSecond(1_800_000_000L, 123_000);
@@ -141,20 +123,5 @@ class CatalogAdminQueriesTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> PostgresCatalogAdminQueries.outboxSummary(null, "acct"))
                 .isInstanceOf(NullPointerException.class);
-    }
-
-    private static Catalog minimalCatalog() {
-        return (Catalog) Proxy.newProxyInstance(
-                Catalog.class.getClassLoader(),
-                new Class<?>[]{Catalog.class},
-                (proxy, method, args) -> {
-                    if (method.isDefault()) {
-                        return InvocationHandler.invokeDefault(proxy, method, args);
-                    }
-                    if ("close".equals(method.getName())) {
-                        return null;
-                    }
-                    throw new AssertionError("Unexpected abstract method call: " + method.getName());
-                });
     }
 }

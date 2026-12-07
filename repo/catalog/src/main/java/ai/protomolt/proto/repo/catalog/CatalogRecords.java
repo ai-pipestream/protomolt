@@ -257,7 +257,7 @@ public final class CatalogRecords {
     }
 
     /**
-     * Filter for {@link Catalog#listRecentOutcomes}.
+     * Filter for {@link CatalogAdministration#listRecentOutcomes}.
      * {@link #ALL} returns every stored outcome; {@link #REJECTED} selects stored rejections
      * (rows without an accession {@code document_id}); {@link #SUCCEEDED} selects stored
      * accessions and unchanged saves (rows with a {@code document_id}).
@@ -268,20 +268,28 @@ public final class CatalogRecords {
      * Database-precision timestamp and operation ID of a recent-outcome listing row.
      *
      * @param recordedAt the database-precision outcome timestamp
-     * @param operationId the nonblank operation ID without NUL characters
+     * @param operationId the nonblank, well-formed Unicode operation ID without NUL characters
      */
     public record OutcomeCursor(Instant recordedAt, String operationId) {
         /**
-         * Validates non-null timestamp and nonblank operation ID without NUL characters.
+         * Validates the timestamp and the operation ID used for database keyset pagination.
          *
          * @throws NullPointerException if {@code recordedAt} or {@code operationId} is null
-         * @throws IllegalArgumentException if {@code operationId} is blank or contains NUL
+         * @throws IllegalArgumentException if {@code operationId} is blank, contains NUL or has malformed UTF-16
          */
         public OutcomeCursor {
             Objects.requireNonNull(recordedAt, "recordedAt");
-            Objects.requireNonNull(operationId, "operationId");
-            if (operationId.isBlank()) throw new IllegalArgumentException("Operation ID must not be blank");
-            if (operationId.indexOf('\0') >= 0) throw new IllegalArgumentException("Operation ID must not contain NUL");
+            requireAdminText(operationId, "Operation ID");
+        }
+    }
+
+    static void requireAdminText(String value, String label) {
+        Objects.requireNonNull(value, label);
+        if (value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");
+        if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
+        // codePoints combines surrogate pairs. A remaining surrogate has no UTF-8 representation.
+        if (value.codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)) {
+            throw new IllegalArgumentException(label + " must contain well-formed Unicode");
         }
     }
 

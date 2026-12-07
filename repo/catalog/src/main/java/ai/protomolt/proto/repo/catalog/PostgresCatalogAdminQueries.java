@@ -48,7 +48,7 @@ final class PostgresCatalogAdminQueries {
      * @param catalog the catalog executing the read transaction
      * @param accountId non-null, nonblank account scope without NUL characters
      * @param afterGrantId optional nonblank keyset cursor without NUL characters
-     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} verified grants in unsigned UTF-8 {@code grant_id} order
      * @throws NullPointerException if {@code catalog}, {@code accountId}, or {@code afterGrantId} is null
      * @throws IllegalArgumentException if scope/cursor is blank or contains NUL, or {@code limit} is out of bounds
@@ -59,7 +59,7 @@ final class PostgresCatalogAdminQueries {
             PostgresCatalog catalog, String accountId, Optional<String> afterGrantId, int limit) {
         Objects.requireNonNull(catalog, "catalog");
         requireAdminPage(accountId, limit);
-        Objects.requireNonNull(afterGrantId, "afterGrantId").ifPresent(id -> requireScope(id, "Grant cursor"));
+        Objects.requireNonNull(afterGrantId, "afterGrantId").ifPresent(id -> CatalogRecords.requireAdminText(id, "Grant cursor"));
         return catalog.inTransaction("Administrative grant listing", connection -> {
             try (var select = connection.prepareStatement("""
                     SELECT grant_id, snapshot, snapshot_sha256, revoked, issuer, credential_id FROM catalog_writer_grants
@@ -103,7 +103,7 @@ final class PostgresCatalogAdminQueries {
      * @param catalog the catalog executing the read transaction
      * @param issuer non-null, nonblank issuer scope without NUL characters
      * @param afterCredentialId optional keyset UUID cursor
-     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} issuer-scoped credential rows without secret material
      * @throws NullPointerException if {@code catalog}, {@code issuer}, or {@code afterCredentialId} is null
      * @throws IllegalArgumentException if {@code issuer} is blank or contains NUL, or {@code limit} is out of bounds
@@ -143,7 +143,7 @@ final class PostgresCatalogAdminQueries {
      * @param accountId non-null, nonblank account scope without NUL characters
      * @param filter non-null outcome selection filter
      * @param after optional keyset cursor from a prior page
-     * @param limit page size in {@code 1..Catalog.MAX_ADMIN_PAGE_SIZE}
+     * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} stored outcomes with continuation cursors
      * @throws NullPointerException if {@code catalog}, {@code accountId}, {@code filter}, or {@code after} is null
      * @throws IllegalArgumentException if {@code accountId} is blank/contains NUL, {@code limit} is out of bounds,
@@ -256,7 +256,7 @@ final class PostgresCatalogAdminQueries {
      */
     static OutboxSummary outboxSummary(PostgresCatalog catalog, String accountId) {
         Objects.requireNonNull(catalog, "catalog");
-        requireScope(accountId, "Administrative scope");
+        CatalogRecords.requireAdminText(accountId, "Administrative scope");
         return catalog.inTransaction("Administrative outbox summary", connection -> {
             try (var select = connection.prepareStatement("""
                     SELECT count(*), min(o.created_at), statement_timestamp()
@@ -275,17 +275,11 @@ final class PostgresCatalogAdminQueries {
     }
 
     private static void requireAdminPage(String scope, int limit) {
-        requireScope(scope, "Administrative scope");
-        if (limit < 1 || limit > Catalog.MAX_ADMIN_PAGE_SIZE) {
+        CatalogRecords.requireAdminText(scope, "Administrative scope");
+        if (limit < 1 || limit > CatalogAdministration.MAX_ADMIN_PAGE_SIZE) {
             throw new IllegalArgumentException(
-                    "Administrative page size must be between 1 and " + Catalog.MAX_ADMIN_PAGE_SIZE);
+                    "Administrative page size must be between 1 and " + CatalogAdministration.MAX_ADMIN_PAGE_SIZE);
         }
-    }
-
-    private static void requireScope(String value, String label) {
-        Objects.requireNonNull(value, label + " must not be null");
-        if (value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");
-        if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
     }
 
     private static String toCursorTimestamp(Instant value) {

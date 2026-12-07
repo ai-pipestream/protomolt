@@ -259,9 +259,49 @@ class CatalogAdminQueriesIT {
         }
     }
 
+    @Test void malformedTextIsRefusedBeforeOpeningAnAdministrativeRead() throws Exception {
+        var catalog = new PostgresCatalog(database());
+        catalog.close();
+        CatalogAdministration administration = catalog;
+        for (String malformed : List.of("\uD800", "\uDC00", "a\uD800b", "a\uDC00b")) {
+            assertThatThrownBy(() -> administration.listCredentials(malformed, Optional.empty(), 1))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+            assertThatThrownBy(() -> administration.outboxSummary(malformed))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+            assertThatThrownBy(() -> administration.listGrants(malformed, Optional.empty(), 1))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+            assertThatThrownBy(() -> administration.listGrants("acct", Optional.of(malformed), 1))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+            assertThatThrownBy(() -> administration.listRecentOutcomes(malformed, OutcomeFilter.ALL, Optional.empty(), 1))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+            assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.EPOCH, malformed))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("well-formed Unicode");
+        }
+    }
+
+    @Test void supplementaryCharactersRoundTripInScopesAndContinuationKeys() throws Exception {
+        try (var catalog = new PostgresCatalog(database())) {
+            CatalogAdministration administration = catalog;
+            String scope = "north-😀";
+            UUID id = UUID.randomUUID();
+            catalog.registerCredential(scope, id, "operator");
+            assertThat(administration.listCredentials(scope, Optional.empty(), 1))
+                    .extracting(CatalogRecords.ListedCredential::credentialId).containsExactly(id);
+            assertThat(administration.listCredentials("north-?", Optional.empty(), 1)).isEmpty();
+
+            reject(catalog, scope, "op-😀", TIME);
+            reject(catalog, scope, "op-😁", TIME);
+            var first = administration.listRecentOutcomes(scope, OutcomeFilter.REJECTED, Optional.empty(), 1);
+            assertThat(first).extracting(row -> row.cursor().operationId()).containsExactly("op-😀");
+            var second = administration.listRecentOutcomes(scope, OutcomeFilter.REJECTED,
+                    Optional.of(first.getFirst().cursor()), 1);
+            assertThat(second).extracting(row -> row.cursor().operationId()).containsExactly("op-😁");
+        }
+    }
+
     @Test void emptyScopesAndUnboundedPageSizesAreRefused() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
-            for (int limit : new int[]{Integer.MIN_VALUE, -1, 0, Catalog.MAX_ADMIN_PAGE_SIZE + 1, Integer.MAX_VALUE}) {
+            for (int limit : new int[]{Integer.MIN_VALUE, -1, 0, CatalogAdministration.MAX_ADMIN_PAGE_SIZE + 1, Integer.MAX_VALUE}) {
                 assertThatThrownBy(() -> catalog.listGrants("acct", Optional.empty(), limit))
                         .isInstanceOf(IllegalArgumentException.class);
                 assertThatThrownBy(() -> catalog.listCredentials("issuer", Optional.empty(), limit))
@@ -352,12 +392,12 @@ class CatalogAdminQueriesIT {
     @Test void boundaryPageSizesEmptyResultsAndOutboxSummaryInvariants() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
             assertThat(catalog.listGrants("empty", Optional.empty(), 1)).isEmpty();
-            assertThat(catalog.listGrants("empty", Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE)).isEmpty();
+            assertThat(catalog.listGrants("empty", Optional.empty(), CatalogAdministration.MAX_ADMIN_PAGE_SIZE)).isEmpty();
             assertThat(catalog.listCredentials("empty", Optional.empty(), 1)).isEmpty();
-            assertThat(catalog.listCredentials("empty", Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE)).isEmpty();
+            assertThat(catalog.listCredentials("empty", Optional.empty(), CatalogAdministration.MAX_ADMIN_PAGE_SIZE)).isEmpty();
             for (OutcomeFilter filter : OutcomeFilter.values()) {
                 assertThat(catalog.listRecentOutcomes("empty", filter, Optional.empty(), 1)).isEmpty();
-                assertThat(catalog.listRecentOutcomes("empty", filter, Optional.empty(), Catalog.MAX_ADMIN_PAGE_SIZE))
+                assertThat(catalog.listRecentOutcomes("empty", filter, Optional.empty(), CatalogAdministration.MAX_ADMIN_PAGE_SIZE))
                         .isEmpty();
             }
             var emptySummary = catalog.outboxSummary("empty");
