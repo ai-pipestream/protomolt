@@ -36,7 +36,6 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Host integration tests for {@code RepositorySinkSettlement} provenance recovery: crashed retries
@@ -49,7 +48,7 @@ class RepositorySinkSettlementProvenanceIT {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String OPERATOR = "synthetic-settle-prov-operator";
     private static final String READER_TOKEN = "synthetic-settle-prov-reader";

@@ -40,6 +40,10 @@ apicurio = "3.3.6"
 # build injects both into every Test task as system properties, so the
 # Testcontainers suites track this file instead of hardcoding tags.
 opensearch-image = "3.10.1"
+# Container image tag for the LocalStack S3 integration suites. 4.14.0 is the
+# final unauthenticated Community release; unified images starting with 2026.3.0
+# require LOCALSTACK_AUTH_TOKEN at container startup.
+localstack-image = "4.14.0"
 # Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
 # 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
 # with the external group consumer kind.
