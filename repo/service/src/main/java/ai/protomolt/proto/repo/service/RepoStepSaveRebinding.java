@@ -67,6 +67,14 @@ final class RepoStepSaveRebinding {
             @Override public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
                     ServerCall<ReqT, RespT> call, Metadata headers,
                     ServerCallHandler<ReqT, RespT> next) {
+                var authentication = CallerContexts.authentication().orElse(null);
+                if (authentication != null && !authentication.caller().unrestricted()) {
+                    // Match the credential that the host binds to this scoped writer before
+                    // accession checks caller identity, including at stream creation.
+                    var context = Context.current().withValue(CallerContexts.AUTHENTICATED_CALLER,
+                            callers.withBindingWriter(authentication));
+                    return io.grpc.Contexts.interceptCall(context, call, headers, next);
+                }
                 return new ForwardingServerCallListener.SimpleForwardingServerCallListener<>(next.startCall(call, headers)) {
                     private Context stepContext;
                     @Override public void onMessage(ReqT message) {

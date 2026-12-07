@@ -194,7 +194,7 @@ class DocumentPromotionIT {
             target = new CountingStack(new BlobStoreStack(id, new S3BlobStore(s3()), BUCKET, prefix));
             var drives = new DocumentSaves.Drives("default", Map.of("default", f.stack, "durable", target));
             var saves = new DocumentSaves(f.catalog, drives, resolver(), limits(), bytes -> () -> {}, Clock.systemUTC());
-            var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+            var reads = new DocumentReads(f.catalog, drives, limits(), bytes -> () -> {});
             var service = new AccessionGrpcService(saves, new DocumentUploads(saves), reads, ignored -> caller);
             var interceptor = new ServerInterceptor() {
                 @Override public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call,

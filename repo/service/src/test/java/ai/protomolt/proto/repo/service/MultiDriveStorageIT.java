@@ -482,7 +482,7 @@ class MultiDriveStorageIT {
             var v2 = services.v2Composition(); var clock = Clock.systemUTC();
             var saves = new DocumentSaves(v2.catalog(), v2.drives(), v2.resolver(), v2.limits(), ReadByteBudget.forSaves(64 * 1024 * 1024), clock);
             var service = new AccessionGrpcService(saves, new DocumentUploads(saves),
-                    new DocumentReads(v2.catalog(), v2.drives(), v2.limits(), new ReadByteBudget(64 * 1024 * 1024), clock), null, null,
+                    new DocumentReads(v2.catalog(), v2.drives(), v2.limits(), new ReadByteBudget(64 * 1024 * 1024)), null, null,
                     new DocumentPurges(v2.catalog(), drives, (caller, tenant) -> new PurgeAuthorization.Decision(true, true), clock),
                     auth -> new RepositoryCaller("mesh-admin", false, Set.of(account), Set.of()));
             var interceptor = new ServerInterceptor() {
