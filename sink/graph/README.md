@@ -164,10 +164,11 @@ single-argument graph IRI identifies the document revision guard, `graphIri(addr
 records the revision, the deletion flag, the mapping version and which views are
 present. The rules:
 
-- A view at the guard's revision is added beside the views already there. The same
-  view again is a replay when isomorphic and a conflict when not; the other views
-  are not consulted. Links, scheme and concepts for one exact revision therefore
-  coexist and each reads back from its own graph.
+- All views of one revision must have the same mapping version and complete static
+  relation-to-predicate table. The projector compares relation and predicate IRIs
+  when adding a sibling view. Entry order has no effect. Replaying an existing
+  view requires its entire graph to be isomorphic. Each view reads back from its
+  own named graph.
 - A view at a newer revision first removes every view of the older revision, so a
   document graph never mixes revisions; the other views of the new revision arrive
   with their own calls. Readers joining views must expect a view to be absent until
