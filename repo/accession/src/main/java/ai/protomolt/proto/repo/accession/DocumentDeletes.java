@@ -48,6 +48,7 @@ public final class DocumentDeletes {
         DocumentReads.requireBinding(caller);
         var address = request.getAddress();
         DocumentReads.requireAddress(address);
+        ExternalRecordAuthority.requireMutation(address);
         DocumentReads.requireAccount(caller, address.getAccountId());
         var intent = DeleteIntent.newBuilder().setEncodingVersion(1).setAddress(address)
                 .setExpected(request.getExpected()).setReason(request.getReason()).setOperationKind("delete").build();
