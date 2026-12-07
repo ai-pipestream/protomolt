@@ -617,6 +617,41 @@ class TypedEdgeTest {
     }
 
     @Test
+    void successfulFailFastStepWithAFailedBranchFailsReplay(@TempDir Path dir)
+            throws Exception {
+        // #1070: a failed branch inside a succeeded step is legitimate under CONTINUE
+        // but impossible under FAIL_FAST, where the first branch failure fails the
+        // step. Replay must reconcile branch outcomes with the failure policy instead
+        // of collecting the survivors either way.
+        ArtifactRepository artifacts = new FileSystemArtifactRepository(dir.resolve("a"));
+        RunEvidenceRepository runs = new FileSystemRunEvidenceRepository(dir.resolve("r"));
+        CompiledWorkflow continuing = fanOutWorkflow(2,
+                CompiledWorkflow.BranchFailurePolicy.CONTINUE);
+
+        RunEvidence evidence = new WorkflowRunRecorder(runner(), artifacts, runs)
+                .record("run-edge-failfast-policy", null, continuing, batchOf("bad", "good"));
+        assertThat(evidence.getSteps(0).getStatus())
+                .isEqualTo(StepStatus.STEP_STATUS_SUCCEEDED);
+        assertThat(replay(continuing, evidence, artifacts).ok()).isTrue();
+
+        CompiledWorkflow failFast = fanOutWorkflow(2,
+                CompiledWorkflow.BranchFailurePolicy.FAIL_FAST);
+        var failFastWorkflow = WorkflowCompiler.compile(failFast);
+        RunEvidence forged = evidence.toBuilder()
+                .setWorkflowFingerprint(WorkflowValidation.fingerprint(failFastWorkflow))
+                .setSteps(0, evidence.getSteps(0).toBuilder()
+                        .setEdge(evidence.getSteps(0).getEdge().toBuilder()
+                                .setEdgeFingerprint(WorkflowValidation.edgeFingerprint(
+                                        failFastWorkflow.getSteps(0))))
+                        .build())
+                .build();
+        WorkflowReplay.ReplayResult result = replay(failFast, forged, artifacts);
+        assertThat(result.ok()).isFalse();
+        assertThat(result.failure())
+                .contains("process").contains("FAIL_FAST").contains("process#0");
+    }
+
+    @Test
     void structuredFanOutGroundsEachBranchOnItsOwnItem(@TempDir Path dir)
             throws Exception {
         // Each branch answers from its own grounding: the provider derives the
