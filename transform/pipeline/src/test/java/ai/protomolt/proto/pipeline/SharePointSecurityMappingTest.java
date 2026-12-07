@@ -7,13 +7,16 @@ import ai.protomolt.proto.repo.spi.DocumentSecurityTerms;
 import ai.protomolt.proto.repo.v1.Access;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.IdentityLink;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.TextFormat;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static ai.protomolt.proto.pipeline.AclMappingTestSupport.caller;
 import static ai.protomolt.proto.pipeline.AclMappingTestSupport.loadEdge;
@@ -140,6 +143,26 @@ class SharePointSecurityMappingTest {
         assertThat(DocumentSecurityTerms.of(security, List.of()).allow()).containsExactlyElementsOf(expected);
         assertThat(reads(security, "email:falls-back@example.org")).isTrue();
         assertThat(reads(security, "user-principal-name:kept@contoso.com")).isTrue();
+    }
+
+    @Test
+    void preferredIdentityUsesDocumentAclWhitespaceSemantics() throws Exception {
+        var whitespace = IntStream.rangeClosed(0, Character.MAX_CODE_POINT).filter(Character::isWhitespace);
+        var boundaries = IntStream.of(0, 0x1b, 0x21, 0x85, 0xa0, 0x2007, 0x200b, 0x202f, 0x1f600);
+        for (int codePoint : IntStream.concat(whitespace, boundaries).toArray()) {
+            String preferred = Character.toString(codePoint);
+            DocumentSecurity security = map(parseText(siteAcl, """
+                    securable { site_id: "site" }
+                    assignments { member { id: 1 principal_type: SITE_PRINCIPAL_TYPE_USER
+                        user_principal_name: "%s" email: "fallback@example.org" }
+                      roles { base_permissions_low: 33 } }
+                    completeness: ACL_COMPLETENESS_COMPLETE
+                    """.formatted(TextFormat.escapeBytes(ByteString.copyFromUtf8(preferred)))));
+            String expected = preferred.isBlank() ? "email:fallback@example.org" : "user-principal-name:" + preferred;
+            assertThat(security.getPermissionsList()).as("U+%04X", codePoint)
+                    .extracting(rule -> rule.getIdentityType() + ":" + rule.getIdentity())
+                    .containsExactly(expected, "sharepoint-site-admin:site");
+        }
     }
 
     @Test

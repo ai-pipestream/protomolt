@@ -52,11 +52,12 @@ cel_rules {
     "           access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ},"
     "         ai.protomolt.proto.repo.v1.AccessRule{"
     "           identity_type: 'email', identity: m.email, access: ai.protomolt.proto.repo.v1.Access.ACCESS_READ}])"
-    # Security groups and users keep their first usable identity, in the order listed.
-    # A usable identity contains a character outside Java String.isBlank() whitespace.
-    # Match String.isBlank, including its four information separators. The three
-    # nonbreaking spaces count as usable identity characters and prevent fallback.
-    "    .filter(rule, rule.identity.matches(r'[^\\pZ\\t-\\r\\x1c-\\x1f]|[\\x{a0}\\x{2007}\\x{202f}]')))"
+    # Select the first identity with a character outside Java's whitespace set.
+    # Nonbreaking spaces are valid identity characters in the document ACL.
+    "    .filter(rule, rule.identity.split('').exists(ch,"
+    "      !'\\t\\n\\v\\f\\r\\u001c\\u001d\\u001e\\u001f \\u1680"
+    "\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2008\\u2009\\u200a"
+    "\\u2028\\u2029\\u205f\\u3000'.contains(ch))))"
     ".filter(candidates, candidates.size() > 0).map(candidates, candidates[0])"
     "+ [ai.protomolt.proto.repo.v1.AccessRule{identity_type: 'sharepoint-site-admin',"
     "     identity: has(acl.securable.site_id) ? acl.securable.site_id : has(acl.securable.list) ? acl.securable.list.site_id : acl.securable.list_item.site_id,"
