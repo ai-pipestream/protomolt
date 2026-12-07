@@ -456,20 +456,12 @@ public final class RepoServices implements AutoCloseable {
             List<BindableService> services) {
     }
 
-    private WiredGrpcSurface wireGrpcSurface(
-            ai.protomolt.proto.repo.accession.AccessionGrpcService accessionImpl,
-            BridgeEngine bridges,
-            BoundedArchiveProfile bounded,
-            RepoExternalPublications.Spec external) {
-        var stepSaveInterceptor = stepSave.interceptor();
+    io.grpc.Channel privateDocumentChannel(ServerServiceDefinition documents) {
         String internalName = InProcessServerBuilder.generateName();
         var internalBuilder = InProcessServerBuilder.forName(internalName)
                 .directExecutor()
                 .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
-                .addService(io.grpc.ServerInterceptors.intercept(
-                        accessionImpl,
-                        stepSaveInterceptor,
-                        ArchiveCallerHandoff.serverInterceptor()));
+                .addService(documents);
         try {
             GrpcServerLifetime.start(internalBuilder, servers::add);
         } catch (IOException e) {
@@ -480,6 +472,18 @@ public final class RepoServices implements AutoCloseable {
                 .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
                 .build();
         owned.add(internalChannel::shutdownNow);
+        return internalChannel;
+    }
+
+    private WiredGrpcSurface wireGrpcSurface(
+            ai.protomolt.proto.repo.accession.AccessionGrpcService accessionImpl,
+            BridgeEngine bridges,
+            BoundedArchiveProfile bounded,
+            RepoExternalPublications.Spec external) {
+        var stepSaveInterceptor = stepSave.interceptor();
+        var documents = io.grpc.ServerInterceptors.intercept(
+                accessionImpl, stepSaveInterceptor, ArchiveCallerHandoff.serverInterceptor());
+        var internalChannel = privateDocumentChannel(documents);
         var interceptedChannel = ArchiveCallerHandoff.interceptChannel(internalChannel);
         var bindingsChannel = ArchiveCallerHandoff.interceptBindingsChannel(internalChannel, callerBindings);
         var archiveBindings = ai.protomolt.proto.repo.archive.ArchiveBindings.overDocuments(
@@ -525,8 +529,10 @@ public final class RepoServices implements AutoCloseable {
             var sinkGrpc = new ai.protomolt.proto.repo.archive.RepositorySinkGrpcService(builtSink);
             configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(sinkGrpc, sinkAuth.serverInterceptor()));
             if (external != null) {
-                configuredServices.add(
-                        RepoExternalPublications.bindableService(external, interceptedChannel, callerBindings));
+                var externalDocuments = privateDocumentChannel(io.grpc.ServerInterceptors.intercept(
+                        documents, new ai.protomolt.proto.repo.accession.ExternalRecordAuthority()));
+                configuredServices.add(RepoExternalPublications.bindableService(
+                        external, ArchiveCallerHandoff.interceptChannel(externalDocuments), callerBindings));
             }
         }
         return new WiredGrpcSurface(

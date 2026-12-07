@@ -145,7 +145,7 @@ final class RepoV2Wiring {
                         // Verified reads buffer typed parts, so they draw on a real host
                         // byte budget; a read past the budget is RESOURCE_EXHAUSTED
                         // before anything is allocated.
-                        readBudget, Clock.systemUTC()),
+                        readBudget),
                 new DocumentDeletes(catalog, Clock.systemUTC()),
                 new DocumentLists(catalog, conceptSchemes),
                 new DocumentPurges(catalog, v2Drives,

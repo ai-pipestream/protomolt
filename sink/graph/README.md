@@ -7,10 +7,11 @@ Issue #752; branch `feat/752-jena-snapshot-projector`; clean starting commit
 Owned scope: optional `sink/graph`, settings and BOM/catalog registration.
 
 Behavior: an explicitly trusted caller supplies an authorized exact revision,
-protobuf snapshot and genuine retained evidence. Replace one derived document
-named graph and its revision guard in one abortable Jena transaction. Refuse
-missing evidence, stale revisions and conflicting same-revision replays. Delete
-using an authorized tombstone; keep the guard to prevent stale resurrection.
+protobuf snapshot and genuine retained evidence. Replace one view (links, scheme
+or concepts) of the document's derived graph, a named graph per view under one
+revision guard, in one abortable Jena transaction. Refuse missing evidence, stale
+revisions and conflicting same-revision replays. Delete using an authorized
+tombstone; keep the guard to prevent stale resurrection.
 
 Reuse: `SourceRevision`, full `NodeAddress`, `ListLinksResponse`,
 `PartSchemaBinding`, `ResolvedOccurrence`, `DocumentManifest`, `ConceptScheme`,
@@ -19,7 +20,7 @@ Reuse: `SourceRevision`, full `NodeAddress`, `ListLinksResponse`,
 No generic mapper is needed for this small explicit RDF relation mapping.
 
 Verified read path: `AccessionGrpcService.listLinks` ->
-`DocumentLinkReads.listLinks` -> `DocumentReads.coreLinks/decodeCoreLinks` ->
+`DocumentLinkReads.listLinks` -> `DocumentReads.coreLinks → DocumentCoreLinkDecoder.decode` ->
 authorized retained CORE/schema reads -> `ListLinksResponse`. This response has
 neither source address nor schema evidence. The caller must supply those from
 that same authorized revision; this library cannot derive them from the response.
@@ -39,6 +40,73 @@ required evidence and authorization refusal. Focused converter/projector tests,
 zero-regex/test-naming and BOM/catalog checks, repository runtime dependency check.
 
 ## Integration contract and limits
+
+### Retained concept snapshots (#776)
+
+`replaceConcepts(source, manifest, validation, parts, reader)` projects bound
+`ConceptRef` occurrences from the exact revision's complete CORE and PARSED
+fragments. The same mandatory authorization gate sees the manifest, full
+`RevisionValidation`, and every `PartData` frame before artifact lookup or graph
+mutation. The gate must establish their association with the authorized source,
+including the retained opaque writer-grant checks performed by repository reads.
+Neither a matching digest nor a caller-supplied validation record grants access.
+
+The method requires a live (non-tombstone) manifest, an accepted
+validation status (`VALIDATION_STATUS_TYPED_VALID` or
+`VALIDATION_STATUS_OPAQUE_ACCEPTED`), and every PRESENT CORE/PARSED part named by
+the manifest, in any input order, as one complete frame (offset zero,
+`last=true`). Validation bindings or occurrences targeting a non-present CORE or
+PARSED part are refused rather than silently dropped. `DocumentRetainedConcepts`
+validates non-blank document identity, unknown fields, validation status, and stored
+byte length and SHA-256, then delegates retained descriptor/metadata/source loading
+and exact typed/opaque occurrence verification to the shared
+`DocumentRetainedDefinitions.Verdict` path shared with accession reads and
+catalog rebuilds. The ordered manifest must reproduce the admitted candidate
+digest under the recognized validator profile. Replay checks confinement,
+canonical links and tags, retained schemas and exact occurrence identities.
+It trusts the original schema-rule verdict because a single fragment lacks
+its siblings and the original evaluation instant (#1093, #1094). Standalone
+reads without the complete manifest still evaluate rules. Authorization gates
+inspect `Evidence.binding()` for CORE or PARSED. `core()` requires CORE. Missing,
+corrupt, or inconsistent artifacts and payloads fail with `DataLoss` even when
+fragment digests match; store outages, budget exhaustion, reservation failures,
+and interruption/cancellation signals propagate without being masked by lease
+cleanup. Opaque bytes remain undecoded.
+
+`DocumentCandidateAdmission.Accepted.partConcepts()` exposes the already-validated
+tags with their physical part and key, while `concepts()` remains the existing
+CORE-only catalog output. This does not change catalog filters or save admission.
+The graph records each tag's source revision, part, retained binding, field path,
+ordinal, scheme ID and concept ID. Repeated equal values remain distinct
+occurrences. Account-scoped derived concept resources join those occurrences via
+`dcterms:subject`; these are identifiers derived from the stored IDs, not guessed
+external SKOS IRIs. The graph records the verified candidate digest of the ordered
+part selectors, states, lengths and hashes. It also records validation status,
+part bindings, resolved occurrences and each opaque occurrence's locator,
+type URL, digest and length. The authorization gate still receives the full
+manifest and validation record. Part owners, writer grants, producing-step
+provenance, rule results and read selection flags stay out of RDF and replay
+identity. Graph/guard replacement, replay, stale refusal and rollback reuse the
+existing transaction path.
+
+This is an optional trusted snapshot library, not a new document RPC. It replaces
+the document's concepts view; the links and scheme views of the same revision
+stay beside it (see Views below). The caller supplies
+read/admission reservations and limits. Complete fragment buffers and the Jena
+candidate model remain in memory; this is not a large-document streaming claim.
+The artifact reader returns buffered bytes and must enforce its own read limits
+before allocation; this reader's reservations cover their subsequent lifetime.
+Kafka consumption/checkpoints, revision-zero purge fencing, remote jena-grpc,
+backfill and end-user query authorization remain open under #776. The separate
+Turtle byte-conversion fix is tracked by #770/#791.
+
+The tests use genuine admission-generated retained artifacts and actual Jena
+transactions, covering both parts, repeated equal tags, opaque/typed separation,
+missing/corrupt/unavailable artifacts, exact byte/occurrence refusal, complete
+parts, authorization, cancellation, replay and stale snapshots. They do not
+qualify a live repository event worker or provider durability.
+
+### Shared snapshot contract
 
 `SnapshotProjector` takes a dedicated caller-owned abortable Jena Dataset, an
 explicit mapping version, a static relation -> absolute predicate URI table and
@@ -70,8 +138,7 @@ snapshot fingerprint. This does not add a generic Any or tag reader. Original
 protobuf remains authoritative; RDF has the converter's documented profile limits.
 
 `delete(DocumentManifest)` requires an authorized positive-revision tombstone
-(and passes null evidence to the gate). It removes only that source document's
-named graph. Incoming links remain references; no target state is asserted. The
+(and passes null evidence to the gate). It removes all three view graphs for that source document. Incoming links remain references; no target state is asserted. The
 control graph keeps its last revision, deletion flag and mapping version, so a
 stale snapshot cannot resurrect it. This method does **not** accept revision-zero
 purge events. Purge-event fencing belongs to a later live-feed implementation.
@@ -83,9 +150,40 @@ protobuf, exact int64 revision, mapping version, static relation table and retai
 evidence as protobuf literals. An unpinned static target names the logical document;
 a pinned target names its exact revision. Named graphs separate provenance, not ACLs.
 
-One transaction checks the guard, replaces the graph and updates the guard.
-Same-revision equivalent projection is a replay; different content, evidence or
-mapping is a conflict. Older revisions fail; later snapshots may jump revisions.
+One transaction checks the guard, replaces the view's graph and updates the guard.
+Same-revision equivalent projection of a view is a replay; different content,
+evidence or mapping is a conflict. Older revisions fail; later snapshots may jump
+revisions.
+
+### Views (#1106)
+
+A document's derived graph is three named graphs, one per view:
+`graphIri(address, View.LINKS)`, `graphIri(address, View.SCHEME)` and
+`graphIri(address, View.CONCEPTS)`, each `documentIri + ":graph:" + kind`. The
+single-argument graph IRI identifies the document revision guard, `graphIri(address)` in the control graph, which
+records the revision, the deletion flag, the mapping version and which views are
+present. The rules:
+
+- A view at the guard's revision is added beside the views already there. The same
+  view again is a replay when isomorphic and a conflict when not; the other views
+  are not consulted. Links, scheme and concepts for one exact revision therefore
+  coexist and each reads back from its own graph.
+- A view at a newer revision first removes every view of the older revision, so a
+  document graph never mixes revisions; the other views of the new revision arrive
+  with their own calls. Readers joining views must expect a view to be absent until
+  its snapshot for that revision has been projected.
+- A view at an older revision is stale. A view at a tombstoned revision, a tombstone
+  at a live revision, and any other mapping version are conflicts.
+- `delete` removes every view and keeps the guard, so a stale snapshot of any view
+  cannot resurrect the document.
+
+For a single-graph installation, rebuild authorized snapshots into a fresh
+dedicated dataset. Update payload queries to use the view-qualified IRIs.
+Switch readers after the new dataset is complete, including tombstones.
+An existing single payload graph or a live guard without view markers blocks
+replacement and deletion for that document. Keep the original dataset intact
+during the rebuild.
+
 Operators must rebuild into a fresh dedicated dataset for a mapping change;
 there is no in-place migration API, and same-revision changes are refused. Do not modify projector graphs/control state externally.
 The projector refuses an already active transaction rather than joining it.
@@ -106,21 +204,10 @@ Kafka worker, end-user query API or ACL enforcement is delivered here.
 
 ## Verification
 
-Verified on 2026-11-01 with Temurin JDK 25.0.4 and the catalog's Jena 6.2.0:
+Run the projector and converter checks and inspect the repository runtime dependencies.
 
 ```bash
 flock /work/.gradle-krick.lock ./gradlew :protomolt-graph:test :protomolt-graph:javadoc checkZeroRegex checkTestNaming :bom:checkBomCompleteness :bom:checkConsumerCatalog --max-workers=2
 flock /work/.gradle-krick.lock ./gradlew :protomolt-skos:test --rerun --max-workers=2
 flock /work/.gradle-krick.lock ./gradlew :protomolt-repo-service:dependencies --configuration runtimeClasspath --max-workers=2
 ```
-
-11 projector tests and 18 converter tests: zero failures, errors or skips.
-Zero-regex, test naming, Javadoc, BOM and consumer catalog checks passed.
-The repository runtime report contains no `org.apache.jena`, `protomolt-graph`
-or `protomolt-skos` dependency. Module/package naming follows `sink/graph` ->
-`protomolt-graph` -> `ai.protomolt.proto.graph`. `git diff --check` passed.
-Local logs: `/tmp/752-review-checks.log`, `/tmp/752-skos-tests.log`, and
-`/tmp/752-repo-dependencies.log`. Initial API compilation errors were corrected;
-these are the final passing runs. Gradle reports existing deprecation notices.
-No repository integration tests, full build, disk durability, live feed or
-end-user authorization qualification is claimed. GitHub companion CI is separate.

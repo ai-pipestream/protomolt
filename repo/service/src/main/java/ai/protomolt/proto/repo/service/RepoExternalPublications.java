@@ -1,9 +1,12 @@
 package ai.protomolt.proto.repo.service;
 
 import ai.protomolt.proto.composer.NodeContext;
+import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
 import ai.protomolt.proto.grpc.validate.ValidatingServerInterceptor;
+import ai.protomolt.proto.grpc.workspace.EnvProfileCredentialResolver;
 import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.inference.spi.EnvCredentialResolver;
 import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.repo.accession.external.ExternalBindingStore;
@@ -16,7 +19,11 @@ import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import io.grpc.BindableService;
 import io.grpc.Channel;
 import io.grpc.ServerInterceptors;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -41,6 +48,29 @@ final class RepoExternalPublications {
     }
 
     private RepoExternalPublications() {
+    }
+
+    /** Freezes the operator-provisioned endpoint and credential pairs at startup. */
+    static void mountProfiles(NodeContext context, Path directory) {
+        try {
+            var profiles = new FileSystemServiceProfileRepository(directory);
+            var allowed = new HashSet<EnvProfileCredentialResolver.Binding>();
+            for (var profile : profiles.list()) {
+                for (var endpoint : profile.getEndpointsList()) {
+                    if (!endpoint.getCredentialRef().isEmpty()) {
+                        allowed.add(new EnvProfileCredentialResolver.Binding(
+                                profile.getName(), endpoint.getName(), endpoint.getHost(),
+                                endpoint.getPort(), endpoint.getTransport(), endpoint.getCredentialRef()));
+                    }
+                }
+            }
+            var credentials = new EnvProfileCredentialResolver(
+                    allowed, new EnvCredentialResolver(context.environment()::get));
+            context.contributions().contribute(ServiceProfileRepository.class, profiles);
+            context.contributions().contribute(ProfileCredentialResolver.class, credentials);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("Cannot load external publication profiles", failure);
+        }
     }
 
     /**

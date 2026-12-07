@@ -2,6 +2,7 @@ description = 'Optional trusted protobuf snapshot projection into derived Jena n
 
 dependencies {
     api project(':protomolt-repo-proto')
+    api project(':protomolt-repo-admission')
     api project(':protomolt-skos')
     api libs.jena.arq
     implementation project(':protomolt-descriptors')

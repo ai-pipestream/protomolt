@@ -45,6 +45,7 @@ import ai.protomolt.proto.repo.v2.LinksProto;
 import ai.protomolt.proto.repo.v2.ListLinksRequest;
 import ai.protomolt.proto.repo.v2.OccurrenceLocator;
 import ai.protomolt.proto.repo.v2.OpaqueOccurrence;
+import ai.protomolt.proto.repo.v2.GetDocumentRequest;
 import ai.protomolt.proto.repo.v2.PartManifestEntry;
 import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartState;
@@ -311,6 +312,25 @@ class DocumentLinkReadsTest {
     }
 
     @Test
+    void interruptedRetainedDocumentReadReportsCancellation() {
+        var harness = new Harness();
+        var source = address("interrupted");
+        harness.storeAdmitted(source, 1L, document("interrupted", citation(c -> {})), List.of());
+        var request = GetDocumentRequest.newBuilder().setAddress(source).build();
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> harness.reads.getDocument(READER, request))
+                    .isInstanceOfSatisfying(AccessionException.class, failure -> {
+                        assertThat(failure.code()).isEqualTo(Status.Code.CANCELLED);
+                        assertThat(failure.getCause()).isInstanceOf(java.util.concurrent.CancellationException.class);
+                    });
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void coreLinksPreservesDataLossOnCorruptBytesMissingArtifactsAndOccurrenceMismatch() {
         var harness = new Harness();
         var target = address("target-1");
@@ -448,7 +468,7 @@ class DocumentLinkReadsTest {
                 LIMITS.maxEvidenceBytes(), LIMITS.maxBindings(), LIMITS.maxRetainedBytes(),
                 LIMITS.maxDecodedBytes(), 100L, LIMITS.maxWireDepth(), LIMITS.maxParserEntries());
         var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, harness.stack));
-        var tightReads = new DocumentReads(harness.catalog, drives, tightWireLimits, RESERVATIONS, Clock.systemUTC());
+        var tightReads = new DocumentReads(harness.catalog, drives, tightWireLimits, RESERVATIONS);
         var tightLinkReads = new DocumentLinkReads(tightReads, new DocumentLists(harness.catalog));
 
         var coreBytes = harness.stack.objects.get(stored.getParts(0).getRef().getKey());
@@ -496,7 +516,7 @@ class DocumentLinkReadsTest {
                 LIMITS.maxEvidenceBytes(), LIMITS.maxBindings(), LIMITS.maxRetainedBytes(),
                 LIMITS.maxDecodedBytes(), 136L, LIMITS.maxWireDepth(), LIMITS.maxParserEntries());
         var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, harness.stack));
-        var separateReads = new DocumentReads(harness.catalog, drives, separateLimits, RESERVATIONS, Clock.systemUTC());
+        var separateReads = new DocumentReads(harness.catalog, drives, separateLimits, RESERVATIONS);
         var separateLinkReads = new DocumentLinkReads(separateReads, new DocumentLists(harness.catalog));
 
         var coreBytes = harness.stack.objects.get(stored.getParts(0).getRef().getKey());
@@ -538,7 +558,7 @@ class DocumentLinkReadsTest {
             artifacts.putAll(TAGGED_RETAINED.artifacts());
             artifacts.putAll(ANY_RETAINED.artifacts());
             var drives = new DocumentSaves.Drives(DRIVE, Map.of(DRIVE, stack));
-            this.reads = new DocumentReads(catalog, drives, LIMITS, RESERVATIONS, Clock.systemUTC());
+            this.reads = new DocumentReads(catalog, drives, LIMITS, RESERVATIONS);
             this.linkReads = new DocumentLinkReads(reads, new DocumentLists(catalog));
         }
 
@@ -628,15 +648,23 @@ class DocumentLinkReadsTest {
                 ByteString coreBytes,
                 RevisionValidation validation) {
             var ref = stack.putBytes(coreBytes);
+            boolean opaque = validation.getOpaqueOccurrencesCount() > 0;
+            var entry = PartManifestEntry.newBuilder().setSelector(DocumentSaves.CORE_SELECTOR)
+                    .setState(PartState.PART_STATE_PRESENT).setWrittenInRevision(revision)
+                    .setSha256(ai.protomolt.proto.descriptors.MessageFingerprints.sha256Hex(coreBytes.toByteArray()))
+                    .setSizeBytes(coreBytes.size()).setOpaque(opaque).build();
+            validation = validation.toBuilder()
+                    .setStatus(opaque ? ai.protomolt.proto.repo.v2.ValidationStatus.VALIDATION_STATUS_OPAQUE_ACCEPTED
+                            : ai.protomolt.proto.repo.v2.ValidationStatus.VALIDATION_STATUS_TYPED_VALID)
+                    .setValidatorProfile(ai.protomolt.proto.repo.admission.DocumentCandidateAdmission.PROFILE)
+                    .setCandidateSha256(ai.protomolt.proto.repo.admission.DocumentRetainedDefinitions
+                            .candidateDigest(List.of(entry), () -> {})).build();
             var stored = StoredManifest.newBuilder()
                     .setAddress(address)
                     .setRevision(revision)
                     .setOwnership(ownership())
                     .addParts(StoredPartEntry.newBuilder()
-                            .setEntry(PartManifestEntry.newBuilder()
-                                    .setSelector(DocumentSaves.CORE_SELECTOR)
-                                    .setState(PartState.PART_STATE_PRESENT)
-                                    .setWrittenInRevision(revision))
+                            .setEntry(entry)
                             .setRef(ref))
                     .setValidation(validation)
                     .build();
