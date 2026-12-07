@@ -31,6 +31,7 @@ public final class DocumentPurges {
                 throw DocumentSaves.malformedException("Purge requires a valid request");
             if (caller.processAuthority()) throw WriterAuthority.denied("Process authority cannot purge documents");
             DocumentReads.requireAddress(request.getAddress());
+            ExternalRecordAuthority.requireMutation(request.getAddress());
             try {
                 DocumentReads.requireBinding(caller);
                 DocumentReads.requireAccount(caller, request.getAddress().getAccountId());

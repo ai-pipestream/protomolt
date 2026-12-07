@@ -133,8 +133,10 @@ permission levels include ViewListItems and OpenItems becomes a read rule on the
 group (`sharepoint-group:<site id>/<group id>`), user (`user-principal-name`,
 or `email`), Entra group (`entra-group`) or other claim (`sharepoint-claim`).
 Every complete ACL also lets `sharepoint-site-admin:<site id>` read, and the
-owners claim of a Microsoft 365 group maps to `entra-group-owner`. SharePoint
-keeps a hidden group for each sharing link; the connector marks it
+owners claim of a Microsoft 365 group maps to `entra-group-owner`. A security
+group with neither a usable object id nor a usable login name grants nothing,
+and neither does a user with neither a usable user principal name nor a usable
+email. SharePoint keeps a hidden group for each sharing link; the connector marks it
 (`sharing_link`) with the link's scope. Only the group of a link for named
 people (`users`) becomes a rule, so the people granted on that link read
 through their membership; the group of an organization or anyone link grants

@@ -49,6 +49,13 @@ public final class GrpcRendererProvider implements RendererProvider {
     @Override public Descriptor optionsDescriptor() { return options; }
 
     @Override public void check(Message input, Message ignored) throws RenderFailure {
+        check(input, ignored, () -> false);
+    }
+
+    @Override public void check(Message input, Message ignored, Cancellation cancellation) throws RenderFailure {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(ignored, "options");
+        Objects.requireNonNull(cancellation, "cancellation").check();
         if (!source.getFullName().equals(input.getDescriptorForType().getFullName())
                 || !DescriptorFingerprints.fingerprintOf(source)
                     .equals(DescriptorFingerprints.fingerprintOf(input.getDescriptorForType())))
@@ -57,6 +64,7 @@ public final class GrpcRendererProvider implements RendererProvider {
         // A matching type URL or a registered descriptor cannot supply that authority.
         var pending = new java.util.ArrayDeque<Message>(); pending.add(input);
         while (!pending.isEmpty()) {
+            cancellation.check();
             Message value = pending.removeFirst();
             if (value.getDescriptorForType().getFullName().equals("google.protobuf.Any"))
                 throw new RenderFailure(RenderFailure.Kind.UNSUPPORTED,
@@ -74,8 +82,8 @@ public final class GrpcRendererProvider implements RendererProvider {
 
     @Override public void render(Message input, Message options, OutputStream output, Cancellation cancellation)
             throws IOException {
-        cancellation.check();
-        check(input, options);
+        Objects.requireNonNull(output, "output");
+        check(input, options, cancellation);
         var request = RenderRequest.newBuilder().setCapability(capability)
                 .setInputType(source.getFullName())
                 .setInputFingerprint(DescriptorFingerprints.fingerprintOf(source))
@@ -113,5 +121,10 @@ public final class GrpcRendererProvider implements RendererProvider {
         } finally {
             if (!future.isDone()) future.cancel(true);
         }
+    }
+
+    @Override public void checkAndRender(Message input, Message options, OutputStream output, Cancellation cancellation)
+            throws IOException {
+        render(input, options, output, cancellation);
     }
 }

@@ -29,6 +29,7 @@ public final class RepoServiceModule implements ServiceModule {
     private final CallerResolver callers;
     private final AccountBindingResolver accounts;
     private RepoServices services;
+    private final java.nio.file.Path externalProfiles;
     private Server netty;
     private UploadHttpServer http;
 
@@ -51,6 +52,13 @@ public final class RepoServiceModule implements ServiceModule {
      */
     public RepoServiceModule(RepoServiceConfig config, CallerResolver callers,
             AccountBindingResolver accounts) {
+        this(config, callers, accounts, null);
+    }
+
+    /** Uses an operator-owned profile directory for the composed platform's publication service. */
+    public RepoServiceModule(RepoServiceConfig config, CallerResolver callers,
+            AccountBindingResolver accounts, java.nio.file.Path externalProfiles) {
+        this.externalProfiles = externalProfiles;
         if (config == null) {
             throw new IllegalArgumentException("config must not be null");
         }
@@ -85,6 +93,9 @@ public final class RepoServiceModule implements ServiceModule {
         ConsoleSignIn signIn = config.httpPort() > 0
                 ? ConsoleSignIn.fromEnvironment(context.environment())
                 : ConsoleSignIn.none();
+        if (externalProfiles != null) {
+            RepoExternalPublications.mountProfiles(context, externalProfiles);
+        }
         services = RepoExternalPublications.buildForModule(config, context)
                 .withAccountBindings(accounts)
                 .withRenderers(RepoServices.defaultSaveAsRenderers());
