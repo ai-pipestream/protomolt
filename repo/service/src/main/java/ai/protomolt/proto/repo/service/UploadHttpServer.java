@@ -71,6 +71,12 @@ public final class UploadHttpServer implements AutoCloseable {
     /** The archive's upload route (served when the archive surface is wired). */
     public static final String ARCHIVE_UPLOAD_PATH = "/v1/archive:upload";
 
+    /**
+     * The challenge every 401 from the archive route carries (RFC 9110 section 15.5.2). It
+     * names the server only: not the presented credential, not the route's methods.
+     */
+    public static final String WWW_AUTHENTICATE = UploadHttpHandler.WWW_AUTHENTICATE;
+
     /** Canonical route ID for {@link #UPLOAD_PATH}. */
     public static final String ROUTE_DOCUMENTS_UPLOAD = "repo-http:documents.upload";
 
@@ -571,6 +577,7 @@ public final class UploadHttpServer implements AutoCloseable {
                 default -> 502;
             };
             exchange.getResponseHeaders().set("Connection", "close");
+            challengeIfUnauthorized(exchange, status);
             writeProtobuf(exchange, status, io.grpc.protobuf.StatusProto.fromThrowable(e));
         } catch (RuntimeException | IOException e) {
             LOG.warn("archive upload failed: {}", e.getMessage());
@@ -968,9 +975,17 @@ public final class UploadHttpServer implements AutoCloseable {
         }
     }
 
+    /** A 401 must carry a challenge (RFC 9110 section 15.5.2); other statuses never do. */
+    private static void challengeIfUnauthorized(HttpExchange exchange, int status) {
+        if (status == 401) {
+            exchange.getResponseHeaders().set("WWW-Authenticate", WWW_AUTHENTICATE);
+        }
+    }
+
     private static void writeError(HttpExchange exchange, int status, String message) throws IOException {
         // Refuse from headers without consuming an untrusted request body first.
         exchange.getResponseHeaders().set("Connection", "close");
+        challengeIfUnauthorized(exchange, status);
         int code = switch (status) {
             case 400, 411 -> Status.Code.INVALID_ARGUMENT.value();
             case 401 -> Status.Code.UNAUTHENTICATED.value();

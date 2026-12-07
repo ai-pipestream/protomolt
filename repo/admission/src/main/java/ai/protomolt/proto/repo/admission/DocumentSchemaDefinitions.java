@@ -91,6 +91,12 @@ final class DocumentSchemaDefinitions {
         }
     }
 
+    /** Reuse a verified artifact under the replay reader's lease. put still checks collisions and limits. */
+    void borrow(String digest, ByteString value) {
+        control.run();
+        put(digest, value, false);
+    }
+
     private ByteString put(String digest, ByteString value, boolean copy) {
         control.run();
         var prior = artifacts.get(digest);

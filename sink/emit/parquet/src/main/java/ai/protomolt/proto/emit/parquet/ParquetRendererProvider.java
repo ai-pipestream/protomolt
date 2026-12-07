@@ -272,7 +272,32 @@ public final class ParquetRendererProvider implements RendererProvider {
 
     @Override
     public void check(Message input, Message options) throws RenderFailure {
-        prepare(input, options, () -> false);
+        check(input, options, () -> false);
+    }
+
+    @Override
+    public void check(Message input, Message options, Cancellation cancellation)
+            throws RenderFailure {
+        PreparedRender prepared = prepare(input, options, cancellation);
+        long maxUncompressedBytes = prepared.maxUncompressedBytes();
+        long cumulativeRowBytes = 0L;
+        try {
+            for (Message row : prepared.rows()) {
+                cancellation.check();
+                int rowSize = row.getSerializedSize();
+                if (maxUncompressedBytes > 0
+                        && rowSize > maxUncompressedBytes - cumulativeRowBytes) {
+                    throw new RenderFailure(
+                            RenderFailure.Kind.LIMIT,
+                            "Cumulative uncompressed row payload exceeded bounded budget ("
+                                    + maxUncompressedBytes + " bytes)");
+                }
+                cumulativeRowBytes += rowSize;
+            }
+        } catch (ParquetRowMode.UncheckedRenderFailure unchecked) {
+            throw unchecked.failure();
+        }
+        cancellation.check();
     }
 
     @Override
@@ -284,18 +309,24 @@ public final class ParquetRendererProvider implements RendererProvider {
         Objects.requireNonNull(output, "output");
         Cancellation activeCancellation = Objects.requireNonNull(cancellation, "cancellation");
         PreparedRender prepared = prepare(input, options, activeCancellation);
-        long maxUncompressedBytes = Math.max(
-                prepared.effectiveMaxOutputBytes() * 8L,
-                (long) capability.getMaxInputBytes() * 4L);
         ParquetEmitter.writeBounded(
-                prepared.rowDescriptor(),
-                prepared.rows(),
-                ProtoParquetSchemas.FieldIdResolver.NONE,
-                prepared.exportOptions(),
+                new ParquetEmitter.BoundedWriteSpec(
+                        prepared.rowDescriptor(),
+                        prepared.rows(),
+                        prepared.exportOptions().withoutValidation(),
+                        prepared.effectiveMaxOutputBytes(),
+                        prepared.maxUncompressedBytes()),
                 output,
-                prepared.effectiveMaxOutputBytes(),
-                maxUncompressedBytes,
                 activeCancellation);
+    }
+
+    @Override
+    public void checkAndRender(
+            Message input,
+            Message options,
+            OutputStream output,
+            Cancellation cancellation) throws IOException {
+        render(input, options, output, cancellation);
     }
 
     private PreparedRender prepare(
@@ -325,6 +356,8 @@ public final class ParquetRendererProvider implements RendererProvider {
         }
         long effectiveMaxOutputBytes =
                 requestedMaxOut > 0 ? requestedMaxOut : capability.getMaxOutputBytes();
+        long maxUncompressedBytes = mode.maxUncompressedRowBytes(
+                effectiveMaxOutputBytes, capability.getMaxInputBytes());
 
         Set<String> selectedColumns = extractSelectedColumns(typedOptions);
         ParquetExportOptions exportOptions = toExportOptions(typedOptions, selectedColumns);
@@ -342,11 +375,14 @@ public final class ParquetRendererProvider implements RendererProvider {
         // projection or masking runs.
         validateMessageRules(inputDescriptor, input, -1);
 
-        List<Message> rows = mode.rows(input, selectedColumns, cancellation);
-
+        Iterable<Message> rows = mode.rows(input, selectedColumns, cancellation);
         cancellation.check();
         return new PreparedRender(
-                rowDescriptor, rows, exportOptions, effectiveMaxOutputBytes);
+                rowDescriptor,
+                rows,
+                exportOptions,
+                effectiveMaxOutputBytes,
+                maxUncompressedBytes);
     }
 
     private static RendererCapability buildCapability(
@@ -410,7 +446,8 @@ public final class ParquetRendererProvider implements RendererProvider {
 
     private record PreparedRender(
             Descriptor rowDescriptor,
-            List<Message> rows,
+            Iterable<Message> rows,
             ParquetExportOptions exportOptions,
-            long effectiveMaxOutputBytes) {}
+            long effectiveMaxOutputBytes,
+            long maxUncompressedBytes) {}
 }

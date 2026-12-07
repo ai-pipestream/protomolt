@@ -201,6 +201,15 @@ the variable.
 
 ## Document platform launcher (`apps/document-platform`)
 
+External binding administration needs the `repo` and `registry` roles and all five
+`PROTOMOLT_EXTERNAL_*` settings. Provision binary service profiles with
+`FileSystemServiceProfileRepository` in the sibling directory formed by appending
+`.external-profiles` to `DOCUMENT_PLATFORM_REGISTRY_GIT`. Restrict writes to
+operators. At startup the host approves each configured bearer reference for its
+exact profile, endpoint, host, port and transport. It resolves `env:` references
+from the host environment. Restart after changing a credential or endpoint
+pairing. Generic document writes cannot modify the binding or publication graphs.
+
 Read by `DocumentPlatformConfig`, `MetricsIcebergConfig` and
 `SearchSnapshotConfig`. Ports fail fast on a non-integer; an unknown role
 in `PROTOMOLT_ROLES` fails fast listing the known set; a snapshot or

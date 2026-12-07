@@ -17,6 +17,17 @@ class DescriptorFingerprintsTest {
         assertThat(DescriptorFingerprints.fingerprint(FileDescriptorSet.newBuilder().addFile(b).addFile(a).build())).isEqualTo(expected);
     }
 
+    @Test void streamedFingerprintMatchesCanonicalBytesAcrossBufferBoundaries() {
+        var a = FileDescriptorProto.newBuilder().setName("a.proto")
+                .setPackage("example".repeat(3000)).build();
+        var b = FileDescriptorProto.newBuilder().setName("b.proto").build();
+        var ordered = FileDescriptorSet.newBuilder().addFile(a).addFile(b).build();
+        var reversed = FileDescriptorSet.newBuilder().addFile(b).addFile(a).build();
+        assertThat(DescriptorFingerprints.bufferBytes(reversed)).isLessThan(ordered.getSerializedSize());
+        assertThat(DescriptorFingerprints.fingerprint(reversed))
+                .isEqualTo(MessageFingerprints.sha256Hex(ordered.toByteArray()));
+    }
+
     @Test void preservesFileUnknownFieldsButNotSetEnvelopeUnknownFields() throws Exception {
         var unknown = UnknownFieldSet.newBuilder().addField(1000, UnknownFieldSet.Field.newBuilder().addVarint(7).build()).build();
         var original = FileDescriptorSet.newBuilder().addFile(FileDescriptorProto.newBuilder().setName("a.proto")).build();

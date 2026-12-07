@@ -8,7 +8,6 @@ import ai.protomolt.proto.repo.catalog.PostgresCatalog;
 import ai.protomolt.proto.repo.container.ledger.DriveLedger;
 import ai.protomolt.proto.repo.container.ledger.LedgerDatabase;
 import ai.protomolt.proto.repo.container.ledger.Tx;
-import java.time.Clock;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -52,7 +51,7 @@ final class RepoMaintenanceComposition implements AutoCloseable {
                     CATALOG_SCHEMA));
             var drives = RepoV2Wiring.drives(catalog, driveLedger, pool);
             var reads = new DocumentReads(catalog, drives, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Limits.SERVICE_DEFAULTS,
-                    new ReadByteBudget(config.readBudgetBytes()), Clock.systemUTC());
+                    new ReadByteBudget(config.readBudgetBytes()));
             this.rebuild = new CatalogEntryRebuild(catalog, reads);
         } catch (RuntimeException | Error failure) {
             if (startingReader != null) {

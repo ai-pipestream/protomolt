@@ -64,6 +64,8 @@ class UploadHttpServerCredentialTest {
 
             assertThat(response.statusCode()).as(method).isEqualTo(405);
             assertThat(response.headers().allValues("Allow")).as(method).containsExactly("POST");
+            // The challenge belongs to 401 alone.
+            assertThat(response.headers().firstValue("WWW-Authenticate")).as(method).isEmpty();
         }
     }
 
@@ -79,6 +81,9 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.headers().firstValue("Allow")).isEmpty();
+        // RFC 9110 section 15.5.2: a 401 carries at least one challenge.
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly("Bearer realm=\"protomolt-repository\"");
     }
 
     @Test
@@ -87,6 +92,8 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).contains("api_token");
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly("Bearer realm=\"protomolt-repository\"");
     }
 
     @Test
@@ -96,6 +103,8 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).doesNotContain("not-the-token");
+        assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow())
+                .isEqualTo("Bearer realm=\"protomolt-repository\"").doesNotContain("not-the-token");
     }
 
     @Test
@@ -107,6 +116,8 @@ class UploadHttpServerCredentialTest {
                 post(UploadHttpServer.ARCHIVE_UPLOAD_PATH + "/probe", null, null);
 
         assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly("Bearer realm=\"protomolt-repository\"");
     }
 
     @Test
@@ -117,6 +128,7 @@ class UploadHttpServerCredentialTest {
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("account_id is required");
+        assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
     }
 
     @Test
@@ -197,6 +209,8 @@ class UploadHttpServerCredentialTest {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
 
             // Outage -> 503
             HttpResponse<String> outage = client.send(
@@ -283,6 +297,27 @@ class UploadHttpServerCredentialTest {
     /** A v2 archive whose document service records the caller of each upload and answers NOT_FOUND. */
     static ai.protomolt.proto.repo.archive.DocumentArchive recordingArchive(
             java.util.concurrent.atomic.AtomicReference<ai.protomolt.proto.repo.spi.RepositoryCaller> captured) {
+        return recordingArchive(captured, io.grpc.Status.NOT_FOUND.withDescription("synthetic not found"));
+    }
+
+    @Test
+    void authenticatedUploadChallengesBackendUnauthenticated() throws Exception {
+        var captured = new java.util.concurrent.atomic.AtomicReference<ai.protomolt.proto.repo.spi.RepositoryCaller>();
+        var archive = recordingArchive(captured, io.grpc.Status.UNAUTHENTICATED);
+        try (var direct = new UploadHttpServer(null, null, TOKEN, archive, RepositoryConsole.notConfigured())) {
+            String target = "http://127.0.0.1:" + direct.start(0) + UploadHttpServer.ARCHIVE_UPLOAD_PATH
+                    + "?account_id=acct-1&archive=arc&entry_id=e1";
+            var response = send(target, "api_token", TOKEN);
+            assertThat(captured.get().principalName()).isEqualTo("operator");
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(response.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
+        }
+    }
+
+    private static ai.protomolt.proto.repo.archive.DocumentArchive recordingArchive(
+            java.util.concurrent.atomic.AtomicReference<ai.protomolt.proto.repo.spi.RepositoryCaller> captured,
+            io.grpc.Status status) {
         io.grpc.Channel recording = new io.grpc.Channel() {
             @Override
             public <RequestT, ResponseT> io.grpc.ClientCall<RequestT, ResponseT> newCall(
@@ -305,8 +340,7 @@ class UploadHttpServerCredentialTest {
 
                     @Override
                     public void halfClose() {
-                        listener.onClose(io.grpc.Status.NOT_FOUND.withDescription("synthetic not found"),
-                                new io.grpc.Metadata());
+                        listener.onClose(status, new io.grpc.Metadata());
                     }
 
                     @Override

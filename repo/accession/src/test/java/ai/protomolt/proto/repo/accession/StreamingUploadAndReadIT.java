@@ -145,7 +145,7 @@ class StreamingUploadAndReadIT {
         };
         var reads = new DocumentReads(f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", tracking)),
-                limits(), bytes -> () -> {}, java.time.Clock.systemUTC());
+                limits(), bytes -> () -> {});
         var failure = new IllegalStateException("listener setup failed");
         var observer = new io.grpc.stub.ServerCallStreamObserver<ReadBlobResponse>() {
             @Override public boolean isCancelled() { return false; }
@@ -196,8 +196,7 @@ class StreamingUploadAndReadIT {
         };
         var reads = new DocumentReads(f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", tracking)),
-                limits(), bytes -> { reserved.addAndGet(bytes); return () -> released.addAndGet(bytes); },
-                java.time.Clock.systemUTC());
+                limits(), bytes -> { reserved.addAndGet(bytes); return () -> released.addAndGet(bytes); });
         var failure = new IllegalStateException("ready registration failed after callback");
         var observer = new io.grpc.stub.ServerCallStreamObserver<ReadDocumentResponse>() {
             private boolean ready = true;
@@ -866,6 +865,8 @@ class StreamingUploadAndReadIT {
             var none = client.send(HttpRequest.newBuilder(URI.create(uri)).header("Accept", "application/proto")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(), HttpResponse.BodyHandlers.ofByteArray());
             assertThat(none.statusCode()).isEqualTo(401);
+            assertThat(none.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
             assertThat(ItemError.parseFrom(none.body()).getCode()).isEqualTo(16);
 
             outage.set(true);
@@ -910,6 +911,10 @@ class StreamingUploadAndReadIT {
                             .build(),
                     HttpResponse.BodyHandlers.ofByteArray());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            // RFC 9110 section 15.5.2: a 401 carries a challenge, which never echoes the credential.
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
+            assertThat(unauth.headers().firstValue("WWW-Authenticate").orElseThrow()).doesNotContain("wrong-token");
             assertThat(unauth.headers().firstValue("grpc-status")).hasValue("16");
             assertThat(unauth.headers().firstValue("grpc-message")).hasValue("Unauthorized");
             assertThat(unauth.headers().firstValue("Content-Type")).hasValue("application/proto");
@@ -1002,6 +1007,8 @@ class StreamingUploadAndReadIT {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unauth.statusCode()).isEqualTo(401);
+            assertThat(unauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
 
             // 2. Wrong path -> 404 Not Found; wrong method -> 405 Method Not Allowed.
             var notFound = client.send(
@@ -1032,6 +1039,7 @@ class StreamingUploadAndReadIT {
                     HttpResponse.BodyHandlers.ofByteArray());
             assertThat(wrongMethodProto.statusCode()).isEqualTo(405);
             assertThat(wrongMethodProto.headers().allValues("Allow")).containsExactly("POST");
+            assertThat(wrongMethodProto.headers().firstValue("WWW-Authenticate")).isEmpty();
 
             // The credential is checked first: a wrong method without one is a bare 401.
             var wrongMethodUnauth = client.send(
@@ -1041,6 +1049,8 @@ class StreamingUploadAndReadIT {
                     HttpResponse.BodyHandlers.ofString());
             assertThat(wrongMethodUnauth.statusCode()).isEqualTo(401);
             assertThat(wrongMethodUnauth.headers().firstValue("Allow")).isEmpty();
+            assertThat(wrongMethodUnauth.headers().allValues("WWW-Authenticate"))
+                    .containsExactly("Bearer realm=\"protomolt-repository\"");
 
             // 3. Chunked transfer (unknown Content-Length) -> 411 Length Required.
             var chunked = client.send(
@@ -1293,8 +1303,7 @@ class StreamingUploadAndReadIT {
                 bytes -> {
                     readReserved.addAndGet(bytes);
                     return () -> readReleased.addAndGet(bytes);
-                },
-                java.time.Clock.systemUTC());
+                });
 
         var cancelHandler = new AtomicReference<Runnable>();
         var ready = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -1451,8 +1460,7 @@ class StreamingUploadAndReadIT {
                 bytes -> {
                     activeBytes.addAndGet(bytes);
                     return () -> activeBytes.addAndGet(-bytes);
-                },
-                java.time.Clock.systemUTC());
+                });
         var concurrentCancelRef = new AtomicReference<Runnable>();
         var concurrentCancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
         var concurrentObserver = new io.grpc.stub.ServerCallStreamObserver<ReadDocumentResponse>() {
@@ -1524,8 +1532,7 @@ class StreamingUploadAndReadIT {
                 f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", failingCloseStack)),
                 limits(),
-                bytes -> () -> {},
-                java.time.Clock.systemUTC());
+                bytes -> () -> {});
         var errorRef = new AtomicReference<Throwable>();
         failingReads.readDocument(
                 processAuthority(),

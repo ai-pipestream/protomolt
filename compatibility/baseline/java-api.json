@@ -77942,8 +77942,7 @@
             "ai.protomolt.proto.repo.catalog.Catalog",
             "ai.protomolt.proto.repo.accession.DocumentSaves.Drives",
             "ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Limits",
-            "ai.protomolt.proto.repo.admission.DocumentAdmissionReservations",
-            "java.time.Clock"
+            "ai.protomolt.proto.repo.admission.DocumentAdmissionReservations"
           ],
           "visibility" : "PUBLIC",
           "stability" : "STABLE"
