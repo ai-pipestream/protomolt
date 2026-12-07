@@ -223,7 +223,7 @@ class DocumentCandidateAdmissionTest {
             var reservations = new TrackingReservations();
             var cancelled = new CancellationException("deadline expired at tick " + stopPoint);
             assertThatThrownBy(() -> {
-                try (var ignored = DocumentCandidateAdmission.check(
+                try (var _ = DocumentCandidateAdmission.check(
                         request,
                         selection -> innerDef,
                         limits(),
@@ -297,6 +297,10 @@ class DocumentCandidateAdmissionTest {
             assertThat(result).isInstanceOf(DocumentCandidateAdmission.Accepted.class);
             var accepted = (DocumentCandidateAdmission.Accepted) result;
             assertThat(accepted.concepts()).isEmpty();
+            assertThat(accepted.partConcepts()).extracting(DocumentCandidateAdmission.PartConcept::part)
+                    .containsOnly(DocumentPart.DOCUMENT_PART_BLOBS);
+            assertThat(accepted.partConcepts()).extracting(p -> p.tag().fieldPath())
+                    .containsExactly("blob_bag.subject");
         }
 
         // 2. DOCUMENT_PART_PARSED fragment holding a bound ConceptRef in its typed Any root.
@@ -364,6 +368,137 @@ class DocumentCandidateAdmissionTest {
             assertThat(result).isInstanceOf(DocumentCandidateAdmission.Accepted.class);
             var accepted = (DocumentCandidateAdmission.Accepted) result;
             assertThat(accepted.concepts()).isEmpty();
+            assertThat(accepted.partConcepts()).extracting(DocumentCandidateAdmission.PartConcept::part)
+                    .containsOnly(DocumentPart.DOCUMENT_PART_PARSED);
+            assertThat(accepted.partConcepts()).extracting(p -> p.tag().fieldPath())
+                    .containsExactly("parser_results[\"tagger\"].document.shape.subject");
+        }
+    }
+
+    @Test
+    void partConceptRejectsUndefinedPartsMismatchedKeysAndBlankKeys() {
+        var tag = new DocumentConcepts.Tag("structured_data.tags", 0, false, "subject", "physics");
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_UNSPECIFIED, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.UNRECOGNIZED, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CORE, List.of("extra"), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CHUNKS, List.of(), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DocumentCandidateAdmission.PartConcept(
+                DocumentPart.DOCUMENT_PART_CHUNKS, List.of("  "), tag))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void replayFragmentVerifiesRetainedParsedAndRefusesInvalidSelectors() throws Exception {
+        var file = buildNestedLinkAndConceptFile();
+        var innerType = file.findMessageTypeByName("Inner");
+        String innerUrl = "type.test/" + innerType.getFullName();
+        var innerDef = definition(innerType);
+        var containerDef = BuiltinDocumentSchema.definition();
+
+        var concept = ConceptRef.newBuilder().setSchemeId("subject").setConceptId("physics").build();
+        var innerMsg = DynamicMessage.newBuilder(innerType)
+                .setField(innerType.findFieldByName("subject"),
+                        DynamicMessage.parseFrom(innerType.findFieldByName("subject").getMessageType(), concept.toByteString()))
+                .build();
+        var parsedDoc = Document.newBuilder()
+                .setDocId("doc-replay")
+                .putParserResults("tagger", ParserResult.newBuilder()
+                        .setParserName("tagger")
+                        .setParserVersion("1")
+                        .setStatus(ParseStatus.PARSE_STATUS_OK)
+                        .setDocument(ParserDocument.newBuilder()
+                                .setShape(Any.newBuilder().setTypeUrl(innerUrl).setValue(innerMsg.toByteString())))
+                        .build())
+                .build();
+        var validator = DocumentSchemaAdmission.contentValidator(scheme -> Optional.of(
+                new ConceptSchemeCatalog.Mounted("subject", "s1", Set.of("physics"))));
+        try (var admitted = DocumentCandidateAdmission.check(
+                new DocumentCandidateAdmission.Request(
+                        "doc-replay",
+                        List.of(new DocumentCandidateAdmission.Fragment(DocumentPart.DOCUMENT_PART_PARSED, parsedDoc.toByteString())),
+                        containerDef),
+                selection -> innerDef,
+                limits(),
+                new TrackingReservations(),
+                Instant.EPOCH,
+                () -> {},
+                validator)) {
+            var accepted = (DocumentCandidateAdmission.Accepted) admitted;
+            var parsedSelector = ai.protomolt.proto.repo.v2.PartSelector.newBuilder()
+                    .setPart(ai.protomolt.proto.repo.v2.DocumentPart.DOCUMENT_PART_PARSED)
+                    .build();
+            var occ = accepted.occurrences().getFirst();
+            var validation = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                    .addPartSchemas(ai.protomolt.proto.repo.v2.PartSchemaBinding.newBuilder()
+                            .setPart(parsedSelector)
+                            .setFragmentSchema(accepted.container()))
+                    .addResolvedOccurrences(ai.protomolt.proto.repo.v2.ResolvedOccurrence.newBuilder()
+                            .setOccurrence(ai.protomolt.proto.repo.v2.OccurrenceLocator.newBuilder()
+                                    .setPart(parsedSelector)
+                                    .addAllSteps(occ.steps()))
+                            .setSchema(occ.schema())
+                            .setPayloadSha256(occ.payloadSha256())
+                            .setPayloadLength(occ.payloadLength()))
+                    .build();
+            var reservations = new TrackingReservations();
+            var artifactReads = new AtomicInteger();
+            var replayed = DocumentRetainedDefinitions.replayFragment(
+                    new DocumentRetainedDefinitions.FragmentReplay(
+                            "doc-replay", parsedSelector, parsedDoc.toByteString(), validation, Instant.EPOCH),
+                    hash -> {
+                        artifactReads.incrementAndGet();
+                        return Optional.ofNullable(accepted.artifacts().get(hash));
+                    },
+                    limits(),
+                    reservations,
+                    () -> {});
+            assertThat(replayed.concepts()).isEmpty();
+            assertThat(replayed.partConcepts()).hasSize(1);
+            assertThat(replayed.partConcepts().getFirst().tag().fieldPath())
+                    .isEqualTo("parser_results[\"tagger\"].document.shape.subject");
+            assertThat(reservations.live).isZero();
+            assertThat(artifactReads.get()).isEqualTo(accepted.artifacts().size());
+
+            // Unset selector or blank segmentation key in stored validation fails as DataLoss.
+            var unsetSelector = ai.protomolt.proto.repo.v2.PartSelector.getDefaultInstance();
+            var unsetValidation = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                    .addPartSchemas(ai.protomolt.proto.repo.v2.PartSchemaBinding.newBuilder()
+                            .setPart(unsetSelector)
+                            .setFragmentSchema(accepted.container()))
+                    .build();
+            assertThatThrownBy(() -> DocumentRetainedDefinitions.replayFragment(
+                    new DocumentRetainedDefinitions.FragmentReplay(
+                            "doc-replay", unsetSelector, parsedDoc.toByteString(), unsetValidation, Instant.EPOCH),
+                    hash -> Optional.ofNullable(accepted.artifacts().get(hash)),
+                    limits(),
+                    reservations,
+                    () -> {}))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
+
+            var blankSegSelector = ai.protomolt.proto.repo.v2.PartSelector.newBuilder()
+                    .setSegmentationId("   ")
+                    .build();
+            var blankSegValidation = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                    .addPartSchemas(ai.protomolt.proto.repo.v2.PartSchemaBinding.newBuilder()
+                            .setPart(blankSegSelector)
+                            .setFragmentSchema(accepted.container()))
+                    .build();
+            assertThatThrownBy(() -> DocumentRetainedDefinitions.replayFragment(
+                    new DocumentRetainedDefinitions.FragmentReplay(
+                            "doc-replay", blankSegSelector, parsedDoc.toByteString(), blankSegValidation, Instant.EPOCH),
+                    hash -> Optional.ofNullable(accepted.artifacts().get(hash)),
+                    limits(),
+                    reservations,
+                    () -> {}))
+                    .isInstanceOf(DocumentSchemaAdmission.DataLoss.class);
         }
     }
 

@@ -10,7 +10,6 @@ import ai.protomolt.proto.repo.v2.*;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.DriverManager;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -88,7 +87,7 @@ class CatalogWorkIT {
                         throw failure.getCause();
                     }
                 });
-        var reads = new DocumentReads(spied, f.drives, limits(), bytes -> () -> {}, Clock.systemUTC());
+        var reads = new DocumentReads(spied, f.drives, limits(), bytes -> () -> {});
         var token = "";
         var seen = new ArrayList<Long>();
         int pages = 0;

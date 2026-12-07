@@ -37,6 +37,14 @@ import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.Principal;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import io.grpc.ManagedChannel;
+import ai.protomolt.proto.repo.v2.SaveDocumentsRequest;
+import ai.protomolt.proto.repo.v2.UploadDocumentRequest;
+import ai.protomolt.proto.repo.v2.UploadHeader;
+import ai.protomolt.proto.repo.v2.StreamedBody;
+import ai.protomolt.proto.repo.v2.StreamedPart;
+import ai.protomolt.proto.repo.v2.DeleteDocumentRequest;
+import ai.protomolt.proto.repo.v2.ExpectedRevision;
+import ai.protomolt.proto.repo.v2.PurgeDocumentRequest;
 import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -193,6 +201,46 @@ class ExternalPublicationHostIT {
         }
         if (services != null) {
             services.close();
+        }
+    }
+
+    @Test
+    void publicDocumentMutationsCannotOccupyReservedGraphs() throws Exception {
+        var bob = as(BOB_TOKEN, DocumentServiceGrpc.newBlockingStub(channel));
+        var operator = as(OPERATOR, DocumentServiceGrpc.newBlockingStub(channel));
+        var streams = as(BOB_TOKEN, DocumentServiceGrpc.newBlockingV2Stub(channel))
+                .withDeadlineAfter(15, java.util.concurrent.TimeUnit.SECONDS);
+        var security = DocumentSecurity.newBuilder()
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_WRITE)).build();
+        seedSourceDocument(bob, DRIVE, BINDINGS_DS, sourceAddress(ACCOUNT_A, "ordinary"), security);
+        for (String graph : List.of("external-bindings:", "external-publications:")) {
+            var target = sourceAddress(ACCOUNT_A, "reserved").toBuilder()
+                    .setGraphId(graph + ACCOUNT_A).build();
+            var save = ExternalPublicationTestFixtures.sourceSave(
+                    DRIVE, BINDINGS_DS, target, security);
+            String denied = "Reserved external records require the external publication service";
+            assertDenied(() -> bob.saveDocument(save), denied);
+            assertDenied(() -> bob.deleteDocument(DeleteDocumentRequest.newBuilder()
+                    .setAddress(target).setOperationId("delete-reserved")
+                    .setExpected(ExpectedRevision.newBuilder().setRevision(1)).build()), denied);
+            assertDenied(() -> bob.purgeDocument(PurgeDocumentRequest.newBuilder()
+                    .setAddress(target).setPurgeId("purge-reserved").setReason("test").build()), denied);
+            assertDenied(() -> operator.saveDocument(save), denied);
+
+            var batch = streams.saveDocuments();
+            batch.write(SaveDocumentsRequest.newBuilder().setRequestId("one").setSave(save).build());
+            batch.halfClose();
+            assertThat(batch.read().getError().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED.value());
+            assertThat(batch.read()).isNull();
+
+            var upload = streams.uploadDocument();
+            upload.write(UploadDocumentRequest.newBuilder().setHeader(UploadHeader.newBuilder()
+                    .setSave(save).setEncodedPart(StreamedPart.newBuilder().setSelector(save.getWrites(0).getSelector()))
+                    .setStreamed(StreamedBody.getDefaultInstance())).build());
+            upload.halfClose();
+            assertThatThrownBy(upload::read).satisfies(failure ->
+                    assertThat(Status.fromThrowable(failure).getCode()).isEqualTo(Status.Code.PERMISSION_DENIED));
         }
     }
 
@@ -391,11 +439,18 @@ class ExternalPublicationHostIT {
         seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, alicePrivate, aliceOnly);
         seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedTwo, bothRead);
 
+        var documents = services.services().stream().map(io.grpc.BindableService::bindService)
+                .filter(service -> service.getServiceDescriptor().getName().equals(DocumentServiceGrpc.SERVICE_NAME))
+                .findFirst().orElseThrow();
+        var ledgerDocs = DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
+                io.grpc.ServerInterceptors.intercept(documents,
+                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
+
         // Seed alicePrivate's ledger with bothRead on the ledger itself while the live source
         // document restricts READ to Alice, proving live source ACL checks run as the caller.
-        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, sharedOne, snapshot, "op-pub-1", bothRead);
-        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, alicePrivate, snapshot, "op-pub-priv", bothRead);
-        seedConfirmedLedger(operatorDocs, DRIVE, PUBLICATIONS_DS, sharedTwo, snapshot, "op-pub-3", bothRead);
+        seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, sharedOne, snapshot, "op-pub-1", bothRead);
+        seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, alicePrivate, snapshot, "op-pub-priv", bothRead);
+        seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, sharedTwo, snapshot, "op-pub-3", bothRead);
 
         var aliceLedger = alice.getExternalPublicationLedger(
                 GetExternalPublicationLedgerRequest.newBuilder()

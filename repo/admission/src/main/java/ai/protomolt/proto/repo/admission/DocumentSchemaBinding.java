@@ -93,10 +93,8 @@ final class DocumentSchemaBinding {
         if (reservations == null) {
             fingerprint = DescriptorFingerprints.fingerprint(closure);
         } else {
-            // Fingerprints sort the closure's files and serialize one exact-sized array.
-            // File ordering does not change its encoded size. Linked descriptor heap
-            // is separate; this lease covers only that transient serialization.
-            try (var scratch = Objects.requireNonNull(reservations.reserve(closure.getSerializedSize()))) {
+            // Linked descriptor heap is separate from the bounded serialization buffer.
+            try (var scratch = Objects.requireNonNull(reservations.reserve(DescriptorFingerprints.bufferBytes(closure)))) {
                 control.run();
                 fingerprint = DescriptorFingerprints.fingerprint(closure);
                 control.run();

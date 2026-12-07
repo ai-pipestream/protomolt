@@ -4,6 +4,13 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import com.google.protobuf.CodedOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,10 +26,26 @@ import java.util.Map;
 public final class DescriptorFingerprints {
     private DescriptorFingerprints() {}
 
+    /** Upper bound on the serialized output buffer used to fingerprint a descriptor closure. */
+    public static int bufferBytes(FileDescriptorSet set) {
+        return Math.min(set.getSerializedSize(), CodedOutputStream.DEFAULT_BUFFER_SIZE);
+    }
+
     public static String fingerprint(FileDescriptorSet set) {
         var canonical = FileDescriptorSet.newBuilder().addAllFile(set.getFileList().stream()
                 .sorted(Comparator.comparing(FileDescriptorProto::getName)).toList()).build();
-        return MessageFingerprints.sha256Hex(canonical.toByteArray());
+        if (canonical.getSerializedSize() <= CodedOutputStream.DEFAULT_BUFFER_SIZE)
+            return MessageFingerprints.sha256Hex(canonical.toByteArray());
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            var sink = new DigestOutputStream(OutputStream.nullOutputStream(), digest);
+            var output = CodedOutputStream.newInstance(sink, bufferBytes(canonical));
+            canonical.writeTo(output);
+            output.flush();
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException | IOException failure) {
+            throw new IllegalStateException("Cannot fingerprint descriptor closure", failure);
+        }
     }
 
     public static String fingerprint(List<FileDescriptor> files) {

@@ -14,6 +14,8 @@ import ai.protomolt.proto.repo.v2.WriterGrant;
 import ai.protomolt.proto.types.ConceptRef;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -240,6 +242,108 @@ public final class CatalogRecords {
 
     /** One credential authority row. */
     public record Credential(long generation, String principal, boolean revoked) {}
+
+    /**
+     * An issuer-scoped credential row with its pagination identity; contains no secret bytes.
+     *
+     * @param credentialId the credential UUID
+     * @param credential the authority row (generation, principal, revocation state)
+     */
+    public record ListedCredential(UUID credentialId, Credential credential) {
+        public ListedCredential {
+            Objects.requireNonNull(credentialId, "credentialId");
+            Objects.requireNonNull(credential, "credential");
+        }
+    }
+
+    /**
+     * Filter for {@link CatalogAdministration#listRecentOutcomes}.
+     * {@link #ALL} returns every stored outcome; {@link #REJECTED} selects stored rejections
+     * (rows without an accession {@code document_id}); {@link #SUCCEEDED} selects stored
+     * accessions and unchanged saves (rows with a {@code document_id}).
+     */
+    public enum OutcomeFilter { ALL, REJECTED, SUCCEEDED }
+
+    /**
+     * Database-precision timestamp and operation ID of a recent-outcome listing row.
+     *
+     * @param recordedAt the database-precision outcome timestamp
+     * @param operationId the nonempty, well-formed Unicode operation ID without NUL characters
+     */
+    public record OutcomeCursor(Instant recordedAt, String operationId) {
+        /**
+         * Validates the timestamp and the operation ID used for database keyset pagination.
+         *
+         * @throws NullPointerException if {@code recordedAt} or {@code operationId} is null
+         * @throws IllegalArgumentException if {@code operationId} is empty, contains NUL or has malformed UTF-16
+         */
+        public OutcomeCursor {
+            Objects.requireNonNull(recordedAt, "recordedAt");
+            requireAdminKey(operationId, "Operation ID");
+        }
+    }
+
+    static void requireAdminKey(String value, String label) {
+        Objects.requireNonNull(value, label);
+        if (value.isEmpty()) throw new IllegalArgumentException(label + " must not be empty");
+        if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
+        // codePoints combines surrogate pairs. A remaining surrogate has no UTF-8 representation.
+        if (value.codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)) {
+            throw new IllegalArgumentException(label + " must contain well-formed Unicode");
+        }
+    }
+
+    /**
+     * A stored outcome and its continuation position, scoped by the listing's account.
+     *
+     * @param outcome the stored outcome record
+     * @param cursor the keyset continuation cursor
+     */
+    public record ListedOutcome(Outcome outcome, OutcomeCursor cursor) {
+        /**
+         * Validates non-null outcome and cursor.
+         *
+         * @throws NullPointerException if {@code outcome} or {@code cursor} is null
+         */
+        public ListedOutcome {
+            Objects.requireNonNull(outcome, "outcome");
+            Objects.requireNonNull(cursor, "cursor");
+        }
+    }
+
+    /**
+     * Aggregate over pending outbox rows for one account, measured at the database
+     * statement's observation time.
+     *
+     * @param pendingCount number of unrelayed rows ({@code >= 0})
+     * @param oldestPendingAt earliest pending {@code created_at}, empty iff {@code pendingCount == 0}
+     * @param observedAt database {@code statement_timestamp()} at observation
+     */
+    public record OutboxSummary(long pendingCount, Optional<Instant> oldestPendingAt, Instant observedAt) {
+        /**
+         * Validates non-null timestamps, non-negative count, and emptiness consistency.
+         *
+         * @throws NullPointerException if {@code oldestPendingAt} or {@code observedAt} is null
+         * @throws IllegalArgumentException if {@code pendingCount < 0} or {@code (pendingCount == 0) != oldestPendingAt.isEmpty()}
+         */
+        public OutboxSummary {
+            Objects.requireNonNull(oldestPendingAt, "oldestPendingAt");
+            Objects.requireNonNull(observedAt, "observedAt");
+            if (pendingCount < 0 || (pendingCount == 0) != oldestPendingAt.isEmpty())
+                throw new IllegalArgumentException("Pending count and oldest timestamp disagree");
+        }
+
+        /**
+         * Age of the oldest pending event relative to {@code observedAt}, clamped to
+         * {@link Duration#ZERO} when the queue is empty or {@code oldestPendingAt} is in the future.
+         *
+         * @return non-negative pending age
+         */
+        public Duration pendingAge() {
+            Duration age = oldestPendingAt.map(time -> Duration.between(time, observedAt)).orElse(Duration.ZERO);
+            return age.isNegative() ? Duration.ZERO : age;
+        }
+    }
 
     /** One outbox row awaiting relay. */
     public record OutboxEvent(String eventId, String key, DocumentEvent event, int attempts) {}

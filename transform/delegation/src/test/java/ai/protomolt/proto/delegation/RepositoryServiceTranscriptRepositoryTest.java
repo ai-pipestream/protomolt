@@ -166,13 +166,13 @@ class RepositoryServiceTranscriptRepositoryTest {
     @Test
     void rejectsUnknownFieldsInAuthenticatedEnvelopeAndTranscript() {
         Transcript transcript = acceptedTranscript("unknown state fields");
-        service.seed(stateDocument(envelopeFor(transcript.toByteArray()).toBuilder()
+        service.seed(stateDocument(envelopeFor(transcript).toBuilder()
                 .setUnknownFields(unknownFields()).build()));
         assertThatThrownBy(() -> repository().load()).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unknown");
 
         Transcript withUnknown = transcript.toBuilder().setUnknownFields(unknownFields()).build();
-        service.seed(stateDocument(envelopeFor(withUnknown.toByteArray())));
+        service.seed(stateDocument(envelopeFor(withUnknown)));
         assertThatThrownBy(() -> repository().load()).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unknown");
     }
@@ -540,6 +540,64 @@ class RepositoryServiceTranscriptRepositoryTest {
         }
     }
 
+    @Test
+    void saveRejectsNullWithoutPoisoningWriter() {
+        RepositoryServiceTranscriptRepository writer = repository();
+        assertThatThrownBy(() -> writer.save(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("transcript");
+        assertThat(writer.load()).isEmpty();
+        Transcript valid = acceptedTranscript("after null");
+        writer.save(valid);
+        assertThat(writer.load()).contains(valid);
+    }
+
+    @Test
+    void loadReportsDivergentStoredHistoryAsCorruptionAndFencesTheReader() {
+        RepositoryServiceTranscriptRepository reader = repository();
+        reader.save(acceptedTranscript("confirmed"));
+        Transcript divergent = acceptedTranscript("different history");
+        service.stored = stateDocument(envelopeFor(divergent));
+        service.revision++;
+
+        assertThatThrownBy(reader::load).isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("transcript must preserve confirmed history");
+        assertThatThrownBy(reader::load).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requires recovery");
+    }
+
+    @Test
+    void loadRejectsRegressedRevisionAndSameRevisionContentMutation() {
+        Transcript prefix = leasedTranscript("monotonic revision");
+        RepositoryServiceTranscriptRepository writer = repository();
+        writer.save(prefix);
+        writer.save(prefix);
+        assertThat(service.revision).isEqualTo(2);
+
+        // Stale read returning an older revision must fail closed rather than regressing CAS token.
+        service.revision = 1;
+        assertThatThrownBy(writer::load)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("revision");
+        assertThatThrownBy(writer::load)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requires recovery");
+
+        // Same-revision read with different content must also fail closed.
+        service.resetWriteFaults();
+        RepositoryServiceTranscriptRepository reader = repository();
+        reader.save(prefix);
+        Transcript extended = leasedTranscriptBuilder("monotonic revision")
+                .progress(TASK, WORKER, 1, 1, "mutated in place").build();
+        service.stored = stateDocument(envelopeFor(extended));
+        assertThatThrownBy(reader::load)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("revision");
+        assertThatThrownBy(() -> reader.save(extended))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requires recovery");
+    }
+
     private RepositoryServiceTranscriptRepository repository() {
         return repository(keyResolver(), 1024 * 1024);
     }
@@ -590,12 +648,12 @@ class RepositoryServiceTranscriptRepositoryTest {
                 .setStructuredData(Any.pack(envelope)).build();
     }
 
-    private static EncryptedRepositoryState envelopeFor(byte[] plaintext) {
+    private static EncryptedRepositoryState envelopeFor(Transcript transcript) {
         return new EncryptedRepositoryStateCodec(keyResolver(),
                 Clock.fixed(Instant.parse("2026-08-11T12:00:00Z"), ZoneOffset.UTC),
-                new SecureRandom(), 1024 * 1024).encrypt(plaintext,
+                new SecureRandom(), 1024 * 1024).encrypt(transcript.toByteArray(),
                 RepositoryServiceTranscriptRepository.CONTENT_TYPE,
-                acceptedTranscript("unused").getEntriesCount(), KEY_REF, DRIVE + "\n" + OBJECT_KEY);
+                transcript.getEntriesCount(), KEY_REF, DRIVE + "\n" + OBJECT_KEY);
     }
 
     private static UnknownFieldSet unknownFields() {

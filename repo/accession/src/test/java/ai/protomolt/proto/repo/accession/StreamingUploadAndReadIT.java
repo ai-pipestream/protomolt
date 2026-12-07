@@ -145,7 +145,7 @@ class StreamingUploadAndReadIT {
         };
         var reads = new DocumentReads(f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", tracking)),
-                limits(), bytes -> () -> {}, java.time.Clock.systemUTC());
+                limits(), bytes -> () -> {});
         var failure = new IllegalStateException("listener setup failed");
         var observer = new io.grpc.stub.ServerCallStreamObserver<ReadBlobResponse>() {
             @Override public boolean isCancelled() { return false; }
@@ -196,8 +196,7 @@ class StreamingUploadAndReadIT {
         };
         var reads = new DocumentReads(f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", tracking)),
-                limits(), bytes -> { reserved.addAndGet(bytes); return () -> released.addAndGet(bytes); },
-                java.time.Clock.systemUTC());
+                limits(), bytes -> { reserved.addAndGet(bytes); return () -> released.addAndGet(bytes); });
         var failure = new IllegalStateException("ready registration failed after callback");
         var observer = new io.grpc.stub.ServerCallStreamObserver<ReadDocumentResponse>() {
             private boolean ready = true;
@@ -1304,8 +1303,7 @@ class StreamingUploadAndReadIT {
                 bytes -> {
                     readReserved.addAndGet(bytes);
                     return () -> readReleased.addAndGet(bytes);
-                },
-                java.time.Clock.systemUTC());
+                });
 
         var cancelHandler = new AtomicReference<Runnable>();
         var ready = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -1462,8 +1460,7 @@ class StreamingUploadAndReadIT {
                 bytes -> {
                     activeBytes.addAndGet(bytes);
                     return () -> activeBytes.addAndGet(-bytes);
-                },
-                java.time.Clock.systemUTC());
+                });
         var concurrentCancelRef = new AtomicReference<Runnable>();
         var concurrentCancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
         var concurrentObserver = new io.grpc.stub.ServerCallStreamObserver<ReadDocumentResponse>() {
@@ -1535,8 +1532,7 @@ class StreamingUploadAndReadIT {
                 f.catalog,
                 new DocumentSaves.Drives("default", java.util.Map.of("default", failingCloseStack)),
                 limits(),
-                bytes -> () -> {},
-                java.time.Clock.systemUTC());
+                bytes -> () -> {});
         var errorRef = new AtomicReference<Throwable>();
         failingReads.readDocument(
                 processAuthority(),

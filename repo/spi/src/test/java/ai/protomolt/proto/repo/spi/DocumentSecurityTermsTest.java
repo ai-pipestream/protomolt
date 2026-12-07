@@ -6,8 +6,6 @@ import ai.protomolt.proto.repo.v1.AccessRuleSet;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.Principal;
 import com.google.protobuf.UnknownFieldSet;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -17,7 +15,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,6 +38,14 @@ class DocumentSecurityTermsTest {
                     .addRules(rule("atlassian-group", "g-hr", Access.ACCESS_READ))
                     .addRules(rule("atlassian-account", "acc-x", Access.ACCESS_DENY)))
             .build();
+
+    private static final List<Principal> CALLER_IDENTITIES = List.of(
+            principal("atlassian-group", "g-staff"),
+            principal("atlassian-account", "acc-1"),
+            principal("atlassian-group", "g-hr"),
+            principal("atlassian-account", "acc-w"),
+            principal("atlassian-account", "acc-banned"),
+            principal("atlassian-account", "acc-x"));
 
     @Test
     void unicodeGrantsAndDenialsMatchRepositoryPolicy() {
@@ -72,14 +77,12 @@ class DocumentSecurityTermsTest {
     @Test
     void termsAnswerWhatThePolicyAnswersForRead() {
         var terms = DocumentSecurityTerms.of(SECURITY, List.of());
-        List<String> pool = List.of("atlassian-group:g-staff", "atlassian-account:acc-1", "atlassian-group:g-hr",
-                "atlassian-account:acc-w", "atlassian-account:acc-banned", "atlassian-account:acc-x");
-        for (int mask = 0; mask < 1 << pool.size(); mask++) {
+        for (int mask = 0; mask < 1 << CALLER_IDENTITIES.size(); mask++) {
             Set<Principal> identities = new LinkedHashSet<>();
-            for (int i = 0; i < pool.size(); i++) {
+            for (int i = 0; i < CALLER_IDENTITIES.size(); i++) {
                 if ((mask & 1 << i) != 0) {
-                    String[] parts = pool.get(i).split(":", 2);
-                    identities.add(principal(parts[0], parts[1].toUpperCase(Locale.ROOT)));
+                    Principal identity = CALLER_IDENTITIES.get(i);
+                    identities.add(identity.toBuilder().setIdentity(identity.getIdentity().toUpperCase(Locale.ROOT)).build());
                 }
             }
             var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);
@@ -133,13 +136,102 @@ class DocumentSecurityTermsTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Collections.singleton((Principal) null)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(Principal.getDefaultInstance())))
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("", "acc-1"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal(" ", "acc-1"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("email", ""))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(Set.of(principal("email", " "))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> DocumentSecurityTerms.callerTerms(
                 Set.of(principal("email", "a@b.c").toBuilder().setUnknownFields(unknown).build())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void ofAndReadsRejectNullAndMalformedPoliciesFailFast() {
+        UnknownFieldSet unknown = UnknownFieldSet.newBuilder()
+                .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1L).build())
+                .build();
+        DocumentSecurity valid = DocumentSecurity.newBuilder()
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .build();
+        DocumentSecurityTerms validTerms = DocumentSecurityTerms.of(valid, null);
+
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(null, List.of()))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> validTerms.reads(null))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new DocumentSecurityTerms.Gate(null, List.of()))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder().setUnknownFields(unknown).build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("gate:unknown").setUnknownFields(unknown))
+                .build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(valid.toBuilder()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("gate:bad-rule")
+                        .addRules(rule("", "acc-1", Access.ACCESS_READ)))
+                .build(), List.of()))
+                .isInstanceOf(RepositoryException.class);
+    }
+
+    @Test
+    void emptyAndNonReadingRequiredRuleSetsActAsDenyGates() {
+        var identities = Set.of(principal("atlassian-group", "g-staff"), principal("atlassian-account", "acc-1"));
+        var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);
+        var callerTerms = DocumentSecurityTerms.callerTerms(identities);
+
+        var emptyGate = DocumentSecurity.newBuilder()
+                .addPermissions(rule("public", "public", Access.ACCESS_READ))
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:empty"))
+                .build();
+        var emptyGateTerms = DocumentSecurityTerms.of(emptyGate, List.of());
+
+        assertThat(emptyGateTerms.allow()).containsExactly(DocumentSecurityTerms.PUBLIC, "atlassian-group:g-staff");
+        assertThat(emptyGateTerms.gates()).singleElement().satisfies(gate -> {
+            assertThat(gate.source()).isEqualTo("confluence-owner:empty");
+            assertThat(gate.allow()).isEmpty();
+        });
+        assertThat(emptyGateTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", emptyGate, List.of(), Access.ACCESS_READ)).isFalse();
+
+        var matchingAndEmptyGate = emptyGate.toBuilder()
+                .addRequiredRuleSets(0, SECURITY.getRequiredRuleSets(0))
+                .build();
+        var mixedTerms = DocumentSecurityTerms.of(matchingAndEmptyGate, List.of());
+        assertThat(mixedTerms.gates()).hasSize(2);
+        assertThat(mixedTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", matchingAndEmptyGate, List.of(), Access.ACCESS_READ))
+                .isFalse();
+
+        var writeOnlyGate = DocumentSecurity.newBuilder()
+                .addPermissions(rule("atlassian-group", "g-staff", Access.ACCESS_READ))
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:write-only")
+                        .addRules(rule("atlassian-account", "acc-1", Access.ACCESS_WRITE)))
+                .build();
+        var writeOnlyGateTerms = DocumentSecurityTerms.of(writeOnlyGate, List.of());
+        assertThat(writeOnlyGateTerms.gates()).singleElement().satisfies(gate -> assertThat(gate.allow()).isEmpty());
+        assertThat(writeOnlyGateTerms.reads(callerTerms)).isFalse();
+        assertThat(DocumentAccessPolicy.allows(caller, "acct", writeOnlyGate, List.of(), Access.ACCESS_READ))
+                .isFalse();
+    }
+
+    @Test
+    void validatesInheritedEntriesOnlyWhenInheritanceIsEnabled() {
+        var security = DocumentSecurity.newBuilder()
+                .addPermissions(rule("public", "public", Access.ACCESS_READ)).build();
+        var inherited = List.of(AccessRule.getDefaultInstance());
+        assertThat(DocumentSecurityTerms.of(security, inherited).allow())
+                .containsExactly(DocumentSecurityTerms.PUBLIC);
+        assertThatThrownBy(() -> DocumentSecurityTerms.of(security.toBuilder().setInheritanceEnabled(true).build(),
+                inherited)).isInstanceOfSatisfying(RepositoryException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(RepositoryException.Code.FAILED_PRECONDITION));
     }
 
     @Test
@@ -157,89 +249,39 @@ class DocumentSecurityTermsTest {
     }
 
     @Test
-    void writesTheExhaustiveSearchFixture(@TempDir Path out) throws Exception {
+    void termsMatchThePolicyForEveryCallerSubsetAcrossDocumentShapes() {
         Map<String, DocumentSecurity> documents = new LinkedHashMap<>();
         documents.put("exhaustive:gated", SECURITY);
         documents.put("exhaustive:ungated", SECURITY.toBuilder().clearRequiredRuleSets().build());
+        documents.put("exhaustive:empty-gate", SECURITY.toBuilder().clearRequiredRuleSets()
+                .addRequiredRuleSets(AccessRuleSet.newBuilder().setSource("confluence-owner:empty")).build());
         documents.put("exhaustive:write-only", DocumentSecurity.newBuilder()
                 .addPermissions(rule("atlassian-account", "acc-w", Access.ACCESS_WRITE)).build());
         documents.put("exhaustive:gate-only", DocumentSecurity.newBuilder()
                 .addRequiredRuleSets(SECURITY.getRequiredRuleSets(0)).build());
         documents.put("exhaustive:no-rules", DocumentSecurity.getDefaultInstance());
-        List<String> pool = List.of("atlassian-group:g-staff", "atlassian-account:acc-1", "atlassian-group:g-hr",
-                "atlassian-account:acc-w", "atlassian-account:acc-banned", "atlassian-account:acc-x");
 
-        StringBuilder items = new StringBuilder();
         Map<String, DocumentSecurityTerms> terms = new LinkedHashMap<>();
         for (var document : documents.entrySet()) {
-            DocumentSecurityTerms t = DocumentSecurityTerms.of(document.getValue(), List.of());
-            terms.put(document.getKey(), t);
-            items.append("{\"_id\":").append(json(document.getKey()))
-                    .append(",\"acl_allow\":").append(json(t.allow()))
-                    .append(",\"acl_deny\":").append(json(t.deny()))
-                    .append(",\"acl_gates\":[");
-            for (int i = 0; i < t.gates().size(); i++) {
-                items.append(i == 0 ? "" : ",").append("{\"source\":").append(json(t.gates().get(i).source()))
-                        .append(",\"allow\":").append(json(t.gates().get(i).allow())).append('}');
-            }
-            items.append("],\"acl_complete\":true}\n");
+            terms.put(document.getKey(), DocumentSecurityTerms.of(document.getValue(), List.of()));
         }
-        StringBuilder callers = new StringBuilder("[");
         Set<Boolean> seen = new LinkedHashSet<>();
-        for (int mask = 0; mask < 1 << pool.size(); mask++) {
+        for (int mask = 0; mask < 1 << CALLER_IDENTITIES.size(); mask++) {
             Set<Principal> identities = new LinkedHashSet<>();
-            List<String> names = new ArrayList<>();
-            for (int i = 0; i < pool.size(); i++) {
+            for (int i = 0; i < CALLER_IDENTITIES.size(); i++) {
                 if ((mask & 1 << i) != 0) {
-                    String[] parts = pool.get(i).split(":", 2);
-                    identities.add(principal(parts[0], parts[1]));
-                    names.add(pool.get(i));
+                    identities.add(CALLER_IDENTITIES.get(i));
                 }
             }
             var caller = new RepositoryCaller("reader", false, Set.of("acct"), identities);
-            callers.append(mask == 0 ? "\n" : ",\n").append("{\"caller\":").append(json("mask-" + mask))
-                    .append(",\"identities\":").append(json(names))
-                    .append(",\"terms\":").append(json(List.copyOf(DocumentSecurityTerms.callerTerms(identities))))
-                    .append(",\"reads\":{");
-            int n = 0;
             for (var document : documents.entrySet()) {
                 boolean allowed = DocumentAccessPolicy.allows(caller, "acct", document.getValue(), List.of(),
                         Access.ACCESS_READ);
                 assertThat(terms.get(document.getKey()).reads(DocumentSecurityTerms.callerTerms(identities)))
                         .as("mask %d on %s", mask, document.getKey()).isEqualTo(allowed);
                 seen.add(allowed);
-                callers.append(n++ == 0 ? "" : ",").append(json(document.getKey())).append(':').append(allowed);
             }
-            callers.append("}}");
         }
-        callers.append("\n]\n");
         assertThat(seen).containsExactlyInAnyOrder(true, false);
-        Path itemsFile = out.resolve("exhaustive-items.ndjson");
-        Path callersFile = out.resolve("exhaustive-callers.json");
-        Files.writeString(itemsFile, items);
-        Files.writeString(callersFile, callers);
-        assertThat(Files.readAllLines(itemsFile)).hasSize(documents.size());
-        assertThat(Files.readString(callersFile)).contains("\"mask-0\"");
-    }
-
-    private static String json(String value) {
-        StringBuilder out = new StringBuilder("\"");
-        for (char c : value.toCharArray()) {
-            switch (c) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                default -> {
-                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
-                    else out.append(c);
-                }
-            }
-        }
-        return out.append('"').toString();
-    }
-
-    private static String json(List<String> values) {
-        StringBuilder out = new StringBuilder("[");
-        for (int i = 0; i < values.size(); i++) out.append(i == 0 ? "" : ",").append(json(values.get(i)));
-        return out.append(']').toString();
     }
 }

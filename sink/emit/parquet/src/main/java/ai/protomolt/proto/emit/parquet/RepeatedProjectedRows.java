@@ -14,8 +14,8 @@ import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 
@@ -65,7 +65,7 @@ final class RepeatedProjectedRows implements ParquetRowMode {
     }
 
     @Override
-    public List<Message> rows(
+    public Iterable<Message> rows(
             Message input, Set<String> selectedColumns, Cancellation cancellation)
             throws RenderFailure {
         requireRecognizedEnumsInSelectedColumns(input, Set.of(), cancellation);
@@ -73,22 +73,41 @@ final class RepeatedProjectedRows implements ParquetRowMode {
         FieldDescriptor inputRepeatedField =
                 input.getDescriptorForType().findFieldByNumber(repeatedRowsField.getNumber());
         int count = input.getRepeatedFieldCount(inputRepeatedField);
-        List<Message> projectedRows = new ArrayList<>(count);
         ProtoValidator rowValidator = ProtoValidator.forMessageType(rowDescriptor);
-        for (int i = 0; i < count; i++) {
-            cancellation.check();
-            Message element = (Message) input.getRepeatedField(inputRepeatedField, i);
-            Message projectedRow = ProjectedRows.project(projection, element, i);
-            requireNoUnknownWireFields(projectedRow, cancellation);
-            requireRecognizedEnumsInSelectedColumns(projectedRow, selectedColumns, cancellation);
-            ValidationResult rowValidation = evaluateRules(rowValidator, projectedRow);
-            if (!rowValidation.valid()) {
-                throw new RenderFailure(
-                        RenderFailure.Kind.INVALID,
-                        formatValidationFailure(rowDescriptor, i, rowValidation));
+        // Each pull projects and checks exactly one element, so a writer enforcing its budget
+        // row by row never projects (or retains) rows past the one that trips it.
+        return () -> new Iterator<>() {
+            private int nextIndex;
+
+            @Override
+            public boolean hasNext() {
+                return nextIndex < count;
             }
-            projectedRows.add(projectedRow);
-        }
-        return List.copyOf(projectedRows);
+
+            @Override
+            public Message next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                int i = nextIndex++;
+                try {
+                    cancellation.check();
+                    Message element = (Message) input.getRepeatedField(inputRepeatedField, i);
+                    Message projectedRow = ProjectedRows.project(projection, element, i);
+                    requireNoUnknownWireFields(projectedRow, cancellation);
+                    requireRecognizedEnumsInSelectedColumns(
+                            projectedRow, selectedColumns, cancellation);
+                    ValidationResult rowValidation = evaluateRules(rowValidator, projectedRow);
+                    if (!rowValidation.valid()) {
+                        throw new RenderFailure(
+                                RenderFailure.Kind.INVALID,
+                                formatValidationFailure(rowDescriptor, i, rowValidation));
+                    }
+                    return projectedRow;
+                } catch (RenderFailure failure) {
+                    throw new UncheckedRenderFailure(failure);
+                }
+            }
+        };
     }
 }

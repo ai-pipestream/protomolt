@@ -17,6 +17,7 @@ import ai.protomolt.proto.parse.text.TextParserService;
 import ai.protomolt.proto.parse.v1.RoutingRule;
 import ai.protomolt.proto.schema.registry.git.service.RegistryModule;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
+import ai.protomolt.proto.repo.service.ExternalPublicationHostConfig;
 import ai.protomolt.proto.repo.service.RepoServiceModule;
 import ai.protomolt.proto.search.chunk.SentencePackedChunker;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
@@ -233,9 +234,18 @@ public final class DocumentPlatform implements AutoCloseable {
                     + OidcCallerResolver.ENV_INTROSPECTION_URL + " or "
                     + CallerStoreConfig.ENV_JDBC_URL);
         }
+        Path externalProfiles = null;
+        if (config.mounts(RepoServiceModule.ROLE)
+                && ExternalPublicationHostConfig.fromEnvironment(config.environment()).isPresent()) {
+            if (!config.mounts(RegistryModule.ROLE)) {
+                throw new IllegalArgumentException("External publication requires the registry role");
+            }
+            Path registryPath = config.registryGit().toAbsolutePath().normalize();
+            externalProfiles = registryPath.resolveSibling(registryPath.getFileName() + ".external-profiles");
+        }
         this.repo = config.mounts(RepoServiceModule.ROLE)
                 ? new RepoServiceModule(config.repo(), callerResolver,
-                        accountBindings.orElseGet(AccountBindingResolver::none))
+                        accountBindings.orElseGet(AccountBindingResolver::none), externalProfiles)
                 : null;
         this.registry = config.mounts(RegistryModule.ROLE)
                 ? new RegistryModule(
