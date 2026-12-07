@@ -15,6 +15,9 @@ kafka = "4.4.0"
 # layout (8.3.x for the old one), so bumping only one of them breaks the interop tests.
 # Test-scoped interop only.
 confluent = "8.4.1"
+# Container image for the Redpanda broker and registry integration suites and
+# docker-compose.integration.yml.
+redpanda-image = "docker.redpanda.com/redpandadata/redpanda:v26.3.1"
 testcontainers = "2.0.5"
 opensearch-testcontainers = "4.1.1"
 micrometer = "1.18.0"
@@ -40,9 +43,6 @@ apicurio = "3.3.6"
 # build injects both into every Test task as system properties, so the
 # Testcontainers suites track this file instead of hardcoding tags.
 opensearch-image = "3.10.1"
-# Container image for the Redpanda broker and registry integration suites and
-# docker-compose.integration.yml.
-redpanda-image = "docker.redpanda.com/redpandadata/redpanda:v26.3.1"
 # Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
 # 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
 # with the external group consumer kind.

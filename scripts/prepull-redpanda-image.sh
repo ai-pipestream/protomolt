@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pre-pulls the pinned Redpanda fixture image before Gradle or Compose starts
-# concurrent Kafka containers (#1134).
+# concurrent Kafka containers.
 #
 # By default:
 #   1. Verifies that gradle/libs.versions.toml (redpanda-image),
