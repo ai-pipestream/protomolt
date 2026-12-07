@@ -41,6 +41,7 @@ import org.apache.jena.rdf.model.ModelFactory;
 import org.apache.jena.rdf.model.Property;
 import org.apache.jena.rdf.model.Resource;
 import org.apache.jena.rdf.model.ResourceFactory;
+import org.apache.jena.rdf.model.Statement;
 import org.apache.jena.riot.system.StreamRDFLib;
 
 /**
@@ -57,6 +58,8 @@ public final class SnapshotProjector {
     private static final Property REVISION = property("revision");
     private static final Property DELETED = property("deleted");
     private static final Property VERSION = property("mappingVersion");
+    private static final Property RELATION_MAPPING = property("relationMapping");
+    private static final Property PREDICATE = property("predicate");
     private static final Property PRESENT_VIEW = property("view");
     private static final ProtoValidator VALIDATOR = ProtoValidator.create(List.of(new ProtomoltRuleSource()));
     private final Dataset dataset;
@@ -208,7 +211,7 @@ public final class SnapshotProjector {
         var targetResource = context.model().createResource(targetIri);
         context.root().addProperty(context.model().createProperty(predicate), targetResource);
         occurrence.addProperty(property("target"), targetResource)
-                .addProperty(property("predicate"), context.model().createResource(predicate));
+                .addProperty(PREDICATE, context.model().createResource(predicate));
         binary(targetResource, "addressProto", target.getAddress());
         if (target.hasPinnedRevision()) targetResource.addLiteral(REVISION, target.getPinnedRevision());
     }
@@ -458,7 +461,11 @@ public final class SnapshotProjector {
 
     /** One mutable derived graph per full document address and view. Revision is recorded inside it. */
     public static String graphIri(NodeAddress address, View view) {
-        return graphIri(address) + ":" + Objects.requireNonNull(view, "view").kind();
+        return viewGraphIri(graphIri(address), Objects.requireNonNull(view, "view").kind());
+    }
+
+    private static String viewGraphIri(String guardIri, String kind) {
+        return guardIri + ":" + kind;
     }
 
     /** Exact source identity; does not resolve a mutable current revision. */
@@ -504,8 +511,8 @@ public final class SnapshotProjector {
                 .addLiteral(REVISION, source.getRevision()).addLiteral(VERSION, mappingVersion)
                 .addLiteral(property("kind"), view.kind());
         binary(root, "sourceProto", source);
-        relations.forEach((relation, iri) -> root.addProperty(property("relationMapping"),
-                model.createResource(NS + "relation:" + encode(relation)).addProperty(property("predicate"),
+        relations.forEach((relation, iri) -> root.addProperty(RELATION_MAPPING,
+                model.createResource(NS + "relation:" + encode(relation)).addProperty(PREDICATE,
                         model.createResource(iri))));
         return model;
     }
@@ -533,6 +540,12 @@ public final class SnapshotProjector {
                             throw new IllegalStateException("Conflicting snapshot replay or mapping version");
                         return Result.REPLAYED;
                     }
+                    // Every existing view shares its revision's immutable table, so one sibling suffices.
+                    String sibling = viewGraphIri(state.getURI(), state.getRequiredProperty(PRESENT_VIEW).getString());
+                    String rootIri = sourceIri(source);
+                    if (!relationTable(dataset.getNamedModel(sibling).getResource(rootIri))
+                            .equals(relationTable(candidate.getResource(rootIri))))
+                        throw new IllegalStateException("Conflicting relation table for this revision");
                     dataset.addNamedModel(graph, candidate);
                     state.addProperty(PRESENT_VIEW, view.kind());
                     return Result.REPLACED;
@@ -544,6 +557,16 @@ public final class SnapshotProjector {
                     .addLiteral(VERSION, mappingVersion).addProperty(PRESENT_VIEW, view.kind());
             return Result.REPLACED;
         });
+    }
+
+    /** Each predicate statement pairs a relation IRI with its configured target IRI. */
+    private static Set<Statement> relationTable(Resource root) {
+        var mappings = root.listProperties(RELATION_MAPPING);
+        try {
+            return mappings.mapWith(mapping -> mapping.getResource().getRequiredProperty(PREDICATE)).toSet();
+        } finally {
+            mappings.close();
+        }
     }
 
     /** Remove every view at a newer tombstone revision; replay an equal tombstone; refuse a live one. */

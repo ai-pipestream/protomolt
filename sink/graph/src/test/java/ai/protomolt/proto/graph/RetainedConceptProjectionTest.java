@@ -40,6 +40,7 @@ import com.google.protobuf.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -90,6 +91,53 @@ class RetainedConceptProjectionTest {
                         .isEqualTo(SnapshotProjector.Result.REPLAYED);
                 assertGraphEquals(scope.dataset, graph);
             } finally { graph.close(); }
+        }
+    }
+
+    @Test void viewsOfOneRevisionRequireTheSameRelationTable() throws Exception {
+        var fixture = fixture();
+        var relations = new LinkedHashMap<String, String>();
+        relations.put("references", "https://example.org/cites");
+        relations.put("related", "https://example.org/see-also");
+        var swapped = Map.of("references", relations.get("related"), "related", relations.get("references"));
+        var evidence = new SnapshotProjector.Evidence(fixture.validation.getPartSchemas(0), List.of());
+        var links = ListLinksResponse.newBuilder().setRevision(2).build();
+        SnapshotProjector.Authorization authorize = (source, snapshot, retained, occurrence) -> {};
+        try (var scope = new Scope()) {
+            var dataset = scope.dataset;
+            var first = new SnapshotProjector(dataset, "v1", relations, authorize);
+            first.replaceConcepts(source(2), fixture.manifest, fixture.validation, fixture.parts, fixture.reader());
+            var concepts = read(dataset);
+            var guard = ModelFactory.createDefaultModel();
+            try {
+                dataset.begin(ReadWrite.READ);
+                try { guard.add(dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH)); }
+                finally { dataset.end(); }
+                var added = new LinkedHashMap<>(relations);
+                added.put("parent", "https://example.org/parent");
+                for (var changed : List.of(swapped, Map.of("references", relations.get("references")), added)) {
+                    var other = new SnapshotProjector(dataset, "v1", changed, authorize);
+                    assertThatThrownBy(() -> other.replaceLinks(source(2), links, evidence))
+                            .isInstanceOf(IllegalStateException.class).hasMessageContaining("Conflicting");
+                    dataset.begin(ReadWrite.READ);
+                    try {
+                        assertThat(dataset.containsNamedModel(SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.LINKS)))
+                                .isFalse();
+                        assertThat(dataset.getNamedModel(SnapshotProjector.CONTROL_GRAPH).isIsomorphicWith(guard)).isTrue();
+                        assertThat(dataset.getNamedModel(SnapshotProjector.graphIri(ADDRESS, SnapshotProjector.View.CONCEPTS))
+                                .isIsomorphicWith(concepts)).isTrue();
+                    } finally { dataset.end(); }
+                }
+                var reordered = new SnapshotProjector(dataset, "v1", relations.reversed(), authorize);
+                assertThat(reordered.replaceLinks(source(2), links, evidence)).isEqualTo(SnapshotProjector.Result.REPLACED);
+                assertThat(first.replaceLinks(source(2), links, evidence)).isEqualTo(SnapshotProjector.Result.REPLAYED);
+                var newer = new SnapshotProjector(dataset, "v2", swapped, authorize);
+                assertThat(newer.replaceLinks(source(3), links.toBuilder().setRevision(3).build(), evidence))
+                        .isEqualTo(SnapshotProjector.Result.REPLACED);
+            } finally {
+                guard.close();
+                concepts.close();
+            }
         }
     }
 
