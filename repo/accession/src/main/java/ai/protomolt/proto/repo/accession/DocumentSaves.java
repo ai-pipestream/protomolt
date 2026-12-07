@@ -7,6 +7,7 @@ import ai.protomolt.proto.repo.admission.DocumentCandidateAdmission;
 import ai.protomolt.proto.repo.admission.DocumentConcepts;
 import ai.protomolt.proto.repo.admission.DocumentLinks;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.admission.DocumentRetainedDefinitions;
 import ai.protomolt.proto.repo.admission.DocumentSchemaRetention;
 import ai.protomolt.proto.repo.admission.DocumentSchemas;
 import ai.protomolt.proto.repo.admission.DocumentSemanticAdmission;
@@ -1381,11 +1382,8 @@ public final class DocumentSaves {
         var ordered = parts.values().stream()
                 .sorted((left, right) -> CODEC_ORDER.compare(left.getEntry().getSelector(), right.getEntry().getSelector()))
                 .toList();
-        var digest = CandidateDigestInput.newBuilder().setEncodingVersion(1);
         for (var part : ordered) {
             var entry = part.getEntry();
-            digest.addParts(CandidatePart.newBuilder().setSelector(entry.getSelector()).setState(entry.getState())
-                    .setSha256(entry.getSha256()).setLength(entry.getSizeBytes()));
             if (entry.getState() != PartState.PART_STATE_PRESENT) continue;
             // Gap 9: a carried part keeps the binding it was admitted under; written and sourced
             // parts were decoded with the latest registered Document version.
@@ -1398,7 +1396,8 @@ public final class DocumentSaves {
                             .setFragmentSchema(Objects.requireNonNull(fragmentSchema, "admitted part schema")).build();
             validation.addPartSchemas(binding);
         }
-        validation.setCandidateSha256(sha256(digest.build().toByteString()));
+        validation.setCandidateSha256(DocumentRetainedDefinitions.candidateDigest(
+                ordered.stream().map(StoredPartEntry::getEntry).toList(), () -> {}));
         authorized.grant().ifPresent(validation::setWriterGrant);
         authorized.process().ifPresent(validation::setProcessAuthority);
         var committedAt = timestamp(clock.instant());
@@ -1770,6 +1769,7 @@ public final class DocumentSaves {
     private static NodeAddress resolveAddress(SaveDocumentRequest request, Document document) {
         if (request.getTarget().hasAddress()) {
             DocumentReads.requireAddress(request.getTarget().getAddress());
+            ExternalRecordAuthority.requireMutation(request.getTarget().getAddress());
             return request.getTarget().getAddress();
         }
         if (!document.hasOwnership() || document.getOwnership().getAccountId().isBlank())

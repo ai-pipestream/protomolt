@@ -58,9 +58,15 @@ import java.util.function.Supplier;
 public final class UploadHttpHandler implements HttpHandler {
     /** Canonical HTTP path for raw streaming document uploads. */
     public static final String UPLOAD_PATH = "/v1/documents:upload";
+    /**
+     * The challenge every 401 from the documents route carries (RFC 9110 section 15.5.2). It
+     * names the server only: not the presented credential, not the route's methods.
+     */
+    public static final String WWW_AUTHENTICATE = "Bearer realm=\"protomolt-repository\"";
 
     private static final String METHOD_POST = "POST";
     private static final String HEADER_ALLOW = "Allow";
+    private static final String HEADER_WWW_AUTHENTICATE = "WWW-Authenticate";
     private static final String HEADER_API_TOKEN = "api_token";
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
@@ -555,6 +561,13 @@ public final class UploadHttpHandler implements HttpHandler {
         sendJson(exchange, statusCode, "{\"error\":\"" + escapeJson(safeMessage) + "\"}");
     }
 
+    private static void sendHeaders(HttpExchange exchange, int statusCode, int length) throws IOException {
+        if (statusCode == HTTP_UNAUTHORIZED) {
+            exchange.getResponseHeaders().set(HEADER_WWW_AUTHENTICATE, WWW_AUTHENTICATE);
+        }
+        exchange.sendResponseHeaders(statusCode, length);
+    }
+
     private static void sendProtoError(HttpExchange exchange, int statusCode, ItemError error) throws IOException {
         byte[] payload = error.toByteArray();
         var headers = exchange.getResponseHeaders();
@@ -562,7 +575,7 @@ public final class UploadHttpHandler implements HttpHandler {
         headers.set(HEADER_GRPC_STATUS, Integer.toString(error.getCode()));
         headers.set(HEADER_GRPC_MESSAGE, percentEncode(error.getMessage()));
         headers.set(HEADER_CONTENT_TYPE, PROTO_CONTENT_TYPE);
-        exchange.sendResponseHeaders(statusCode, payload.length);
+        sendHeaders(exchange, statusCode, payload.length);
         try (var out = exchange.getResponseBody()) {
             out.write(payload);
         }
@@ -620,7 +633,7 @@ public final class UploadHttpHandler implements HttpHandler {
     private static void sendJson(HttpExchange exchange, int statusCode, String json) throws IOException {
         byte[] payload = json.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set(HEADER_CONTENT_TYPE, JSON_CONTENT_TYPE);
-        exchange.sendResponseHeaders(statusCode, payload.length);
+        sendHeaders(exchange, statusCode, payload.length);
         try (var out = exchange.getResponseBody()) {
             out.write(payload);
         }

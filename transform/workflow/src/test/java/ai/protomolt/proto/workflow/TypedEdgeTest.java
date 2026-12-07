@@ -490,6 +490,30 @@ class TypedEdgeTest {
     }
 
     @Test
+    void fanOutStepClaimingSuccessWithANonOkGrpcStatusFailsReplay(@TempDir Path dir)
+            throws Exception {
+        // #1071: ordinary and single-edge replay refuse a succeeded step whose recorded
+        // gRPC status is not OK; the fan-out path must refuse it the same way instead of
+        // verifying the branches and collecting their output as if the step had run.
+        ArtifactRepository artifacts = new FileSystemArtifactRepository(dir.resolve("a"));
+        RunEvidenceRepository runs = new FileSystemRunEvidenceRepository(dir.resolve("r"));
+        CompiledWorkflow definition = fanOutWorkflow(1,
+                CompiledWorkflow.BranchFailurePolicy.CONTINUE);
+
+        RunEvidence evidence = new WorkflowRunRecorder(runner(), artifacts, runs)
+                .record("run-edge-grpc-status", null, definition, batchOf("one", "two"));
+        assertThat(replay(definition, evidence, artifacts).ok()).isTrue();
+
+        RunEvidence forged = evidence.toBuilder()
+                .setSteps(0, evidence.getSteps(0).toBuilder().setGrpcStatusCode(13).build())
+                .build();
+        WorkflowReplay.ReplayResult result = replay(definition, forged, artifacts);
+        assertThat(result.ok()).isFalse();
+        assertThat(result.failure())
+                .contains("process").contains("succeeded step records gRPC status 13");
+    }
+
+    @Test
     void replayEnforcesThePerStepFanOutItemLimit(@TempDir Path dir) throws Exception {
         // #1069: the live runner refuses a fan-out over its step's max_items cap before
         // execution, so internally consistent evidence above the cap could never have

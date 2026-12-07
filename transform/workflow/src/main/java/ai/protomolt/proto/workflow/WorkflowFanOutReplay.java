@@ -103,6 +103,10 @@ final class WorkflowFanOutReplay {
             replay.addVerifiedStep(name, recorded.getStatus());
             return replay.terminalTail(index);
         }
+        if (recorded.getGrpcStatusCode() != 0) {
+            return replay.failStep(name, recorded.getStatus(),
+                    "succeeded step records gRPC status " + recorded.getGrpcStatusCode());
+        }
         return verifyCollectedOutput(collectType, outputs);
     }
 

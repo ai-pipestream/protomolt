@@ -3,7 +3,7 @@ name: protomolt-authoring-starter
 # A future release bundle supplies digest-pinned image references. Compose builds nothing.
 services:
   bootstrap:
-    image: ${PROTOMOLT_ALPINE_IMAGE:-alpine:3.24}
+    image: ${PROTOMOLT_ALPINE_IMAGE:-alpine:3.25}
     user: "0:0"
     restart: "no"
     entrypoint: ["/bin/sh", "-ec"]

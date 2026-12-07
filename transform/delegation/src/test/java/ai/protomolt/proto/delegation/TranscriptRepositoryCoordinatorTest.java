@@ -15,6 +15,7 @@ import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.UnknownFieldSet;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -28,6 +29,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
@@ -39,6 +44,213 @@ class TranscriptRepositoryCoordinatorTest {
 
     private static final Instant NOW = Instant.parse("2026-08-11T12:00:00Z");
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
+
+    @Test
+    void concurrentCoordinatorsCannotReplaceEachOthersConfirmedMessages() throws Exception {
+        InMemoryTranscriptRepository repository = new InMemoryTranscriptRepository();
+        Transcript initial = candidateAwaitingReview();
+        repository.save(initial);
+        try (var first = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository);
+                var second = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository);
+                var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            var results = List.of(first, second).stream().map(coordinator -> workers.submit(() -> {
+                ready.countDown();
+                // The test thread always releases start, so this wait needs no time bound.
+                start.await();
+                try {
+                    coordinator.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE,
+                            coordinator == first ? "first writer" : "second writer", "", List.of());
+                    return true;
+                } catch (IllegalStateException conflict) {
+                    assertThat(conflict).hasMessage("transcript publication is unavailable")
+                            .hasRootCauseMessage("transcript must preserve confirmed history");
+                    return false;
+                }
+            })).toList();
+            try {
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                start.countDown();
+            }
+            boolean firstWon = results.get(0).get(5, TimeUnit.SECONDS);
+            boolean secondWon = results.get(1).get(5, TimeUnit.SECONDS);
+            assertThat(firstWon).isNotEqualTo(secondWon);
+            var winner = firstWon ? first : second;
+            var loser = firstWon ? second : first;
+            Transcript confirmed = repository.load().orElseThrow();
+            assertThat(confirmed).isEqualTo(winner.transcript());
+            assertThat(confirmed.getEntriesCount()).isEqualTo(initial.getEntriesCount() + 1);
+            assertThat(confirmed.getEntriesList().subList(0, initial.getEntriesCount()))
+                    .containsExactlyElementsOf(initial.getEntriesList());
+            assertThatThrownBy(loser::state).hasMessage("transcript publication is unavailable");
+            assertThatThrownBy(loser::transcript).hasMessage("transcript publication is unavailable");
+            assertThatThrownBy(() -> loser.eventsAfter(TASK, 0))
+                    .hasMessage("transcript publication is unavailable");
+            assertThatThrownBy(() -> loser.sendMessage(WORKER, TASK,
+                    TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "stale retry", "", List.of()))
+                    .hasMessage("transcript publication is unavailable");
+            assertThat(repository.load()).contains(confirmed);
+
+            try (var recovered = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+                recovered.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE,
+                        "after recovery", "", List.of());
+                Transcript continued = repository.load().orElseThrow();
+                assertThat(continued.getEntriesList().subList(0, confirmed.getEntriesCount()))
+                        .containsExactlyElementsOf(confirmed.getEntriesList());
+                assertThat(continued.getEntriesCount()).isEqualTo(confirmed.getEntriesCount() + 1);
+                assertThat(recovered.state().clean()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void staleCoordinatorDoesNotAdmitWorkerOrEraseTheOtherCoordinatorsHandshake() {
+        var repository = new InMemoryTranscriptRepository();
+        try (var first = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository);
+                var stale = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            var admitted = new CapturingResponses();
+            first.delegate(admitted).onNext(helloFrame(1, "winning-hello"));
+            assertThat(admitted.values).hasSize(1);
+            Transcript confirmed = repository.load().orElseThrow();
+            var refused = new CapturingResponses();
+            stale.delegate(refused).onNext(helloFrame(1, "stale-hello"));
+            assertThat(refused.values).isEmpty();
+            assertThat(refused.error).isInstanceOf(StatusRuntimeException.class);
+            assertThat(Status.fromThrowable(refused.error).getCode()).isEqualTo(Status.Code.INTERNAL);
+            assertThat(repository.load()).contains(confirmed);
+            assertThatThrownBy(() -> stale.eventsAfter("", 0))
+                    .hasMessage("transcript publication is unavailable");
+        }
+    }
+
+    @Test
+    void pendingWatchesWakeWhenAnotherCoordinatorWinsPublication() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        var initial = candidateAwaitingReview();
+        repository.save(initial);
+        try (var winner = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository);
+                var stale = new InProcessDelegationCoordinator(
+                    AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            winner.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "committed", "", List.of());
+            var confirmed = winner.transcript();
+            assertWatchersWakeOnFence(stale, initial.getEntriesCount(), () ->
+                    assertThatThrownBy(() -> stale.sendMessage(WORKER, TASK,
+                            TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "divergent", "", List.of()))
+                            .hasRootCauseMessage("transcript must preserve confirmed history"));
+            assertThat(repository.load()).contains(confirmed);
+            assertThat(winner.eventsAfter(TASK, initial.getEntriesCount())).singleElement()
+                    .satisfies(event -> assertThat(event.entry()).isEqualTo(confirmed.getEntriesList().getLast()));
+        }
+    }
+
+    @Test
+    void pendingWatchesWakeWhenPublicationCommitsBeforeAnError() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        var initial = candidateAwaitingReview();
+        repository.save(initial);
+        var lostAcknowledgement = new AssertionError("acknowledgement lost");
+        TranscriptRepository uncertain = new TranscriptRepository() {
+            @Override public Optional<Transcript> load() { return repository.load(); }
+            @Override public void save(Transcript candidate) {
+                repository.save(candidate);
+                throw lostAcknowledgement;
+            }
+        };
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, uncertain)) {
+            assertWatchersWakeOnFence(coordinator, initial.getEntriesCount(), () ->
+                    assertThatThrownBy(() -> coordinator.sendMessage(WORKER, TASK,
+                            TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "committed", "", List.of()))
+                            .isSameAs(lostAcknowledgement));
+        }
+        try (var recovered = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            var persisted = repository.load().orElseThrow();
+            assertThat(persisted.getEntriesCount()).isEqualTo(initial.getEntriesCount() + 1);
+            assertThat(recovered.eventsAfter(TASK, initial.getEntriesCount())).singleElement()
+                    .satisfies(event -> assertThat(event.entry()).isEqualTo(persisted.getEntriesList().getLast()));
+        }
+    }
+
+    private static void assertWatchersWakeOnFence(InProcessDelegationCoordinator coordinator,
+            long cursor, Runnable publish) throws Exception {
+        var watchers = new ArrayList<FutureTask<Void>>();
+        try {
+            for (String filter : List.of("", TASK)) {
+                var watch = new FutureTask<Void>(() -> {
+                    assertThatThrownBy(() -> coordinator.waitForEvent(filter, cursor, Duration.ofHours(1)))
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessage("transcript publication is unavailable");
+                    return null;
+                });
+                watchers.add(watch);
+                Thread thread = Thread.ofPlatform().daemon().start(watch);
+                // The watch's only timed wait is the event condition. Publish after both watches have parked.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (thread.getState() != Thread.State.TIMED_WAITING && !watch.isDone()
+                        && System.nanoTime() < deadline) {
+                    Thread.yield();
+                }
+                assertThat(thread.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+            }
+            publish.run();
+            for (var watch : watchers) watch.get(5, TimeUnit.SECONDS);
+        } finally {
+            watchers.forEach(watch -> watch.cancel(true));
+        }
+    }
+
+    @Test
+    void inMemoryRepositoryRefusesTruncationButAcceptsAnIdenticalSnapshot() {
+        var repository = new InMemoryTranscriptRepository();
+        Transcript confirmed = candidateAwaitingReview();
+        repository.save(confirmed);
+        repository.save(confirmed);
+        assertThatThrownBy(() -> repository.save(Transcript.getDefaultInstance()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("transcript must preserve confirmed history");
+        assertThat(repository.load()).contains(confirmed);
+    }
+
+    @Test
+    void prefixFenceIncludesUnknownFieldsInTheSnapshotAndItsEntries() {
+        var unknown = UnknownFieldSet.newBuilder().addField(999,
+                UnknownFieldSet.Field.newBuilder().addVarint(123).build()).build();
+        Transcript base = candidateAwaitingReview();
+        Transcript confirmed = base.toBuilder().setUnknownFields(unknown)
+                .setEntries(0, base.getEntries(0).toBuilder().setUnknownFields(unknown)).build();
+        var repository = new InMemoryTranscriptRepository();
+        repository.save(confirmed);
+        repository.save(confirmed);
+        assertThatThrownBy(() -> repository.save(confirmed.toBuilder()
+                .setUnknownFields(UnknownFieldSet.getDefaultInstance()).build()))
+                .hasMessage("transcript must preserve confirmed history");
+        assertThatThrownBy(() -> repository.save(confirmed.toBuilder()
+                .setEntries(0, base.getEntries(0)).build()))
+                .hasMessage("transcript must preserve confirmed history");
+        assertThat(repository.load()).contains(confirmed);
+
+        try (var recovered = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), CLOCK, repository)) {
+            Transcript replayed = recovered.transcript();
+            recovered.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE,
+                    "after recovery", "", List.of());
+            Transcript continued = repository.load().orElseThrow();
+            assertThat(replayed).isEqualTo(confirmed);
+            assertThat(continued.getEntriesCount()).isEqualTo(confirmed.getEntriesCount() + 1);
+            assertThat(continued.toBuilder().removeEntries(confirmed.getEntriesCount()).build())
+                    .isEqualTo(confirmed);
+            assertThat(recovered.transcript()).isEqualTo(continued);
+        }
+    }
 
     @Test
     void constructorRestoresTranscriptEventsAndReducedTaskState() {

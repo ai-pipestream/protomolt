@@ -466,7 +466,7 @@ component and view suites. `npm run build` produces the static bundle in
 The dev server also proxies `/connect` to a repository host
 (`PROTOMOLT_REPOSITORY_URL`, default `http://localhost:8080`) for the
 Repository section. Its generated stubs live in `src/gen`; after changing a
-proto the console uses, run `scripts/proto-stubs.sh` (buf 1.75.0, after
+proto the console uses, run `scripts/proto-stubs.sh` (buf 1.76.0, after
 `npm ci`) and commit the result. CI runs `scripts/proto-stubs.sh --check`,
 which fails when the committed stubs drift from the protos. `google.rpc.Status`,
 the archive upload route's error body, is vendored under `apps/console/proto`
