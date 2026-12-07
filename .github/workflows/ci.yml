@@ -53,6 +53,9 @@ jobs:
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
 
+      - name: Pre-pull pinned Redpanda fixture image
+        run: bash scripts/prepull-redpanda-image.sh
+
       - name: Build and test
         env:
           PROTOMOLT_APICURIO_TEST_DIAGNOSTIC_PATH: ${{ runner.temp }}/apicurio-test-diagnostics/registry.log
@@ -347,6 +350,9 @@ jobs:
         run: |
           mkdir -p /tmp/protomolt-iceberg-warehouse/client /tmp/protomolt-gravitino-warehouse/client
           chmod -R 777 /tmp/protomolt-iceberg-warehouse /tmp/protomolt-gravitino-warehouse
+
+      - name: Pre-pull pinned Redpanda fixture image
+        run: bash scripts/prepull-redpanda-image.sh
 
       - name: Start registries
         run: docker compose -f docker-compose.integration.yml up -d --wait

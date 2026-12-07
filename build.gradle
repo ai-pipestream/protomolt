@@ -152,9 +152,20 @@ subprojects {
                     "apicurio/apicurio-registry:${libs.versions.apicurio.get()}"
             systemProperty 'protomolt.test.opensearch.image',
                     "opensearchproject/opensearch:${libs.versions.opensearch.image.get()}"
+            systemProperty 'protomolt.test.redpanda.image', libs.versions.redpanda.image.get()
             systemProperty 'protomolt.test.iggy.server.image', libs.versions.iggy.server.image.get()
             systemProperty 'protomolt.test.iggy.kafka.gateway.image',
                     libs.versions.iggy.kafka.gateway.image.get()
+            // Testcontainers defaults to a 30s layer-pause abort and a 120s total pull
+            // deadline, throwing ConditionTimeoutException without the underlying HTTP cause
+            // when cold pulls stall (#1134). CI pre-pulls Redpanda with HTTP diagnostics
+            // first; raise both bounds for cold local runs unless already set in the environment.
+            if (!System.getenv().containsKey('TESTCONTAINERS_PULL_PAUSE_TIMEOUT')) {
+                environment 'TESTCONTAINERS_PULL_PAUSE_TIMEOUT', '90'
+            }
+            if (!System.getenv().containsKey('TESTCONTAINERS_PULL_TIMEOUT')) {
+                environment 'TESTCONTAINERS_PULL_TIMEOUT', '300'
+            }
         }
 
         // -PtestJdk=NN runs every test JVM on that Java version, proving a runtime

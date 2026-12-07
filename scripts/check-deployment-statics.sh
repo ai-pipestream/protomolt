@@ -458,7 +458,7 @@ paths = []
 for pattern in ["deploy/krick/*", "deploy/portainer/*", "deploy/nano1/*",
                 "deploy/workers/*", "core/codegen/provenance/*",
                 "scripts/agent-host-live.sh", "scripts/check-deployment-statics.sh",
-                "scripts/nano1-worker-build-smoke.sh",
+                "scripts/nano1-worker-build-smoke.sh", "scripts/prepull-redpanda-image.sh",
                 "repo/service/Dockerfile", "apps/agent-host/Dockerfile",
                 "apps/agent-host/Dockerfile.workers"]:
     paths.extend(p for p in glob.glob(pattern) if not p.endswith("/"))
@@ -475,6 +475,9 @@ if bad:
     sys.exit(1)
 print("no em dashes in", len(paths), "files")
 PYEOF
+
+say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
+scripts/prepull-redpanda-image.sh --check-pins
 
 say "environment variables documented"
 scripts/check-env-vars-documented.sh
