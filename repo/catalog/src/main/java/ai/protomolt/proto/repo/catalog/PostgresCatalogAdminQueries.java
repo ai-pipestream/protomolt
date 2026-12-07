@@ -47,11 +47,12 @@ final class PostgresCatalogAdminQueries {
      *
      * @param catalog the catalog executing the read transaction
      * @param accountId non-null, nonblank account scope without NUL characters
-     * @param afterGrantId optional nonblank keyset cursor without NUL characters
+     * @param afterGrantId optional nonempty keyset cursor containing well-formed Unicode without NUL characters
      * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} verified grants in unsigned UTF-8 {@code grant_id} order
      * @throws NullPointerException if {@code catalog}, {@code accountId}, or {@code afterGrantId} is null
-     * @throws IllegalArgumentException if scope/cursor is blank or contains NUL, or {@code limit} is out of bounds
+     * @throws IllegalArgumentException if the scope is blank, a present cursor is empty, either text is malformed or
+     *         contains NUL, or {@code limit} is out of bounds
      * @throws CatalogDataLoss if a grant snapshot fails digest, protobuf decode, or row identity checks
      * @throws CatalogException on database failure
      */
@@ -59,7 +60,7 @@ final class PostgresCatalogAdminQueries {
             PostgresCatalog catalog, String accountId, Optional<String> afterGrantId, int limit) {
         Objects.requireNonNull(catalog, "catalog");
         requireAdminPage(accountId, limit);
-        Objects.requireNonNull(afterGrantId, "afterGrantId").ifPresent(id -> CatalogRecords.requireAdminText(id, "Grant cursor"));
+        Objects.requireNonNull(afterGrantId, "afterGrantId").ifPresent(id -> CatalogRecords.requireAdminKey(id, "Grant cursor"));
         return catalog.inTransaction("Administrative grant listing", connection -> {
             try (var select = connection.prepareStatement("""
                     SELECT grant_id, snapshot, snapshot_sha256, revoked, issuer, credential_id FROM catalog_writer_grants
@@ -106,7 +107,7 @@ final class PostgresCatalogAdminQueries {
      * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} issuer-scoped credential rows without secret material
      * @throws NullPointerException if {@code catalog}, {@code issuer}, or {@code afterCredentialId} is null
-     * @throws IllegalArgumentException if {@code issuer} is blank or contains NUL, or {@code limit} is out of bounds
+     * @throws IllegalArgumentException if {@code issuer} is blank, has malformed UTF-16 or contains NUL, or {@code limit} is out of bounds
      * @throws CatalogException on database failure
      */
     static List<ListedCredential> listCredentials(
@@ -146,7 +147,7 @@ final class PostgresCatalogAdminQueries {
      * @param limit page size in {@code 1..CatalogAdministration.MAX_ADMIN_PAGE_SIZE}
      * @return at most {@code limit} stored outcomes with continuation cursors
      * @throws NullPointerException if {@code catalog}, {@code accountId}, {@code filter}, or {@code after} is null
-     * @throws IllegalArgumentException if {@code accountId} is blank/contains NUL, {@code limit} is out of bounds,
+     * @throws IllegalArgumentException if {@code accountId} is blank, has malformed UTF-16 or contains NUL, {@code limit} is out of bounds,
      *         or a present cursor timestamp exceeds the range or precision of PostgreSQL {@code timestamptz}
      * @throws CatalogDataLoss if a selected outcome fails protobuf decoding, lacks a result,
      *         has a nonfinite timestamp, or disagrees with its stored address or revision
@@ -251,12 +252,12 @@ final class PostgresCatalogAdminQueries {
      * @param accountId non-null, nonblank account scope without NUL characters
      * @return pending count, optional oldest pending timestamp, and database observation time
      * @throws NullPointerException if {@code catalog} or {@code accountId} is null
-     * @throws IllegalArgumentException if {@code accountId} is blank or contains NUL
+     * @throws IllegalArgumentException if {@code accountId} is blank, has malformed UTF-16 or contains NUL
      * @throws CatalogException on database failure
      */
     static OutboxSummary outboxSummary(PostgresCatalog catalog, String accountId) {
         Objects.requireNonNull(catalog, "catalog");
-        CatalogRecords.requireAdminText(accountId, "Administrative scope");
+        requireScope(accountId);
         return catalog.inTransaction("Administrative outbox summary", connection -> {
             try (var select = connection.prepareStatement("""
                     SELECT count(*), min(o.created_at), statement_timestamp()
@@ -275,11 +276,16 @@ final class PostgresCatalogAdminQueries {
     }
 
     private static void requireAdminPage(String scope, int limit) {
-        CatalogRecords.requireAdminText(scope, "Administrative scope");
+        requireScope(scope);
         if (limit < 1 || limit > CatalogAdministration.MAX_ADMIN_PAGE_SIZE) {
             throw new IllegalArgumentException(
                     "Administrative page size must be between 1 and " + CatalogAdministration.MAX_ADMIN_PAGE_SIZE);
         }
+    }
+
+    private static void requireScope(String scope) {
+        CatalogRecords.requireAdminKey(scope, "Administrative scope");
+        if (scope.isBlank()) throw new IllegalArgumentException("Administrative scope must not be blank");
     }
 
     private static String toCursorTimestamp(Instant value) {

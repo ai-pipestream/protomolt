@@ -299,6 +299,30 @@ class CatalogAdminQueriesIT {
         }
     }
 
+    @Test void storedWhitespaceKeysContinueGrantAndOutcomePages() throws Exception {
+        try (var catalog = new PostgresCatalog(database())) {
+            var keys = List.of("\t", "a", "\u2003", "😀");
+            for (String key : keys) {
+                catalog.installGrant(grant("acct", key));
+                reject(catalog, "acct", key, TIME);
+            }
+
+            Optional<String> afterGrant = Optional.empty();
+            Optional<CatalogRecords.OutcomeCursor> afterOutcome = Optional.empty();
+            for (String expected : keys) {
+                var grants = catalog.listGrants("acct", afterGrant, 1);
+                assertThat(grants).extracting(row -> row.grant().getGrantId()).containsExactly(expected);
+                afterGrant = Optional.of(grants.getFirst().grant().getGrantId());
+
+                var outcomes = catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, afterOutcome, 1);
+                assertThat(outcomes).extracting(row -> row.cursor().operationId()).containsExactly(expected);
+                afterOutcome = Optional.of(outcomes.getFirst().cursor());
+            }
+            assertThat(catalog.listGrants("acct", afterGrant, 1)).isEmpty();
+            assertThat(catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, afterOutcome, 1)).isEmpty();
+        }
+    }
+
     @Test void emptyScopesAndUnboundedPageSizesAreRefused() throws Exception {
         try (var catalog = new PostgresCatalog(database())) {
             for (int limit : new int[]{Integer.MIN_VALUE, -1, 0, CatalogAdministration.MAX_ADMIN_PAGE_SIZE + 1, Integer.MAX_VALUE}) {
@@ -309,10 +333,8 @@ class CatalogAdminQueriesIT {
                 assertThatThrownBy(() -> catalog.listRecentOutcomes("acct", OutcomeFilter.ALL, Optional.empty(), limit))
                         .isInstanceOf(IllegalArgumentException.class);
             }
-            for (String blank : new String[]{"", " ", "\t"}) {
+            for (String blank : new String[]{"", " ", "\t", "\u2003"}) {
                 assertThatThrownBy(() -> catalog.listGrants(blank, Optional.empty(), 1))
-                        .isInstanceOf(IllegalArgumentException.class);
-                assertThatThrownBy(() -> catalog.listGrants("acct", Optional.of(blank), 1))
                         .isInstanceOf(IllegalArgumentException.class);
                 assertThatThrownBy(() -> catalog.listCredentials(blank, Optional.empty(), 1))
                         .isInstanceOf(IllegalArgumentException.class);
@@ -320,9 +342,11 @@ class CatalogAdminQueriesIT {
                         .isInstanceOf(IllegalArgumentException.class);
                 assertThatThrownBy(() -> catalog.outboxSummary(blank))
                         .isInstanceOf(IllegalArgumentException.class);
-                assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.now(), blank))
-                        .isInstanceOf(IllegalArgumentException.class);
             }
+            assertThatThrownBy(() -> catalog.listGrants("acct", Optional.of(""), 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new CatalogRecords.OutcomeCursor(Instant.EPOCH, ""))
+                    .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> catalog.listGrants(null, Optional.empty(), 1))
                     .isInstanceOf(NullPointerException.class);
             assertThatThrownBy(() -> catalog.listGrants("acct", null, 1))

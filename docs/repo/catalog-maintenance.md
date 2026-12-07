@@ -43,8 +43,10 @@ An operator host uses the `CatalogAdministration` interface implemented by
   measures the oldest pending event's age, clamped to zero for an empty queue or
   future timestamp. It is not broker consumer lag or proof of downstream delivery.
 
-Text scopes and cursors require nonblank values containing well-formed Unicode and
-no NUL characters. Page sizes range from 1 through 1000
+Account and issuer scopes must be nonblank. Grant and operation cursor IDs must be
+nonempty. All text keys must contain well-formed Unicode and exclude NUL. Pass
+returned IDs verbatim, including tabs or Unicode spaces. An absent cursor starts
+the first page. Page sizes range from 1 through 1000
 (`CatalogAdministration.MAX_ADMIN_PAGE_SIZE`). Null
 arguments fail fast with `NullPointerException`; invalid text scopes or cursors,
 cursor timestamps outside the finite PostgreSQL range or finer than one microsecond,

@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Checks administrative record invariants, row decoding and query arguments. */
 class CatalogAdminQueriesTest {
 
-    @Test void adminRecordsValidateNullsBlanksNulAndSummaryInvariants() {
+    @Test void adminRecordsValidateNullsEmptyKeysNulAndSummaryInvariants() {
         Instant now = Instant.ofEpochSecond(1_800_000_000L, 123_000);
         var cursor = new OutcomeCursor(now, "op-1");
         assertThat(cursor.recordedAt()).isEqualTo(now);
@@ -38,7 +38,8 @@ class CatalogAdminQueriesTest {
 
         assertThatThrownBy(() -> new OutcomeCursor(null, "op")).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new OutcomeCursor(now, null)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> new OutcomeCursor(now, " ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new OutcomeCursor(now, "")).isInstanceOf(IllegalArgumentException.class);
+        assertThat(new OutcomeCursor(now, " ").operationId()).isEqualTo(" ");
         assertThatThrownBy(() -> new OutcomeCursor(now, "op\0")).isInstanceOf(IllegalArgumentException.class);
 
         var cred = new Credential(2L, "svc-writer", false);

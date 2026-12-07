@@ -268,24 +268,24 @@ public final class CatalogRecords {
      * Database-precision timestamp and operation ID of a recent-outcome listing row.
      *
      * @param recordedAt the database-precision outcome timestamp
-     * @param operationId the nonblank, well-formed Unicode operation ID without NUL characters
+     * @param operationId the nonempty, well-formed Unicode operation ID without NUL characters
      */
     public record OutcomeCursor(Instant recordedAt, String operationId) {
         /**
          * Validates the timestamp and the operation ID used for database keyset pagination.
          *
          * @throws NullPointerException if {@code recordedAt} or {@code operationId} is null
-         * @throws IllegalArgumentException if {@code operationId} is blank, contains NUL or has malformed UTF-16
+         * @throws IllegalArgumentException if {@code operationId} is empty, contains NUL or has malformed UTF-16
          */
         public OutcomeCursor {
             Objects.requireNonNull(recordedAt, "recordedAt");
-            requireAdminText(operationId, "Operation ID");
+            requireAdminKey(operationId, "Operation ID");
         }
     }
 
-    static void requireAdminText(String value, String label) {
+    static void requireAdminKey(String value, String label) {
         Objects.requireNonNull(value, label);
-        if (value.isBlank()) throw new IllegalArgumentException(label + " must not be blank");
+        if (value.isEmpty()) throw new IllegalArgumentException(label + " must not be empty");
         if (value.indexOf('\0') >= 0) throw new IllegalArgumentException(label + " must not contain NUL");
         // codePoints combines surrogate pairs. A remaining surrogate has no UTF-8 representation.
         if (value.codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE)) {

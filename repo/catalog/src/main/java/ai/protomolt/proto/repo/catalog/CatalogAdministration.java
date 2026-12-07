@@ -16,8 +16,9 @@ import java.util.UUID;
  * transaction. A page containing exactly the requested number of rows can require an
  * empty follow-up call to finish the listing.
  *
- * <p>Text scopes and cursors must contain well-formed Unicode, must have a nonblank
- * value and cannot contain NUL. Invalid arguments are rejected before database access.
+ * <p>Text scopes and cursors must contain well-formed Unicode and cannot contain NUL.
+ * Account and issuer scopes must be nonblank. A text cursor must be nonempty and is
+ * used verbatim, including any whitespace. Invalid arguments are rejected before database access.
  * Catalog failures propagate as {@link CatalogException}.
  */
 public interface CatalogAdministration {
@@ -28,7 +29,7 @@ public interface CatalogAdministration {
      * Lists active and revoked grants for an account in unsigned UTF-8 grant ID order.
      *
      * @param accountId account that owns the grants
-     * @param afterGrantId exclusive grant ID cursor, empty for the first page
+     * @param afterGrantId exclusive grant ID cursor, absent for the first page
      * @param limit page size between 1 and {@link #MAX_ADMIN_PAGE_SIZE} inclusive
      * @return verified grants with their exact stored snapshots
      * @throws CatalogDataLoss if a selected snapshot fails decoding, digest or row identity checks
