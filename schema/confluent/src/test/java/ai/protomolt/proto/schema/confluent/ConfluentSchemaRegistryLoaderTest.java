@@ -1,6 +1,8 @@
 package ai.protomolt.proto.schema.confluent;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -28,6 +30,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@link ConfluentDescriptorSourceTest}).
  */
 class ConfluentSchemaRegistryLoaderTest {
+
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -77,14 +82,14 @@ class ConfluentSchemaRegistryLoaderTest {
 
     @Test
     void reportsLoaderType() {
-        assertThat(new ConfluentSchemaRegistryLoader(baseUri()).getLoaderType())
+        assertThat(new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).getLoaderType())
                 .contains("Confluent");
     }
 
     @Test
     void loadsSubjectsWithReferencesAndWellKnownImports() throws Exception {
         stubPersonAndTeam();
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
 
         assertThat(loader.isAvailable()).isTrue();
         List<FileDescriptor> descriptors = loader.loadDescriptors();
@@ -120,7 +125,7 @@ class ConfluentSchemaRegistryLoaderTest {
         serveJson("/subjects/json-thing/versions/latest",
                 schemaBody("json-thing", 1, "JSON", "{\"type\":\"object\"}"));
 
-        List<FileDescriptor> descriptors = new ConfluentSchemaRegistryLoader(baseUri()).loadDescriptors();
+        List<FileDescriptor> descriptors = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).loadDescriptors();
         assertThat(descriptors).extracting(FileDescriptor::getName).containsExactly("person.proto");
     }
 
@@ -132,7 +137,7 @@ class ConfluentSchemaRegistryLoaderTest {
         serveJson("/subjects/team/versions/latest", schemaBody("team", 1, "PROTOBUF", TEAM_PROTO,
                 reference("person.proto", "missing-subject", 1)));
 
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
         List<FileDescriptor> descriptors = loader.loadDescriptors();
         assertThat(descriptors).extracting(FileDescriptor::getName).containsExactly("person.proto");
         assertThat(loader.lastSkippedSubjectCount()).isEqualTo(1);
@@ -145,7 +150,7 @@ class ConfluentSchemaRegistryLoaderTest {
             exchange.sendResponseHeaders(401, -1);
             exchange.close();
         });
-        assertThatThrownBy(() -> new ConfluentSchemaRegistryLoader(baseUri()).loadDescriptors())
+        assertThatThrownBy(() -> new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).loadDescriptors())
                 .isInstanceOf(DescriptorLoadException.class)
                 .hasMessageContaining("401");
     }
@@ -157,7 +162,7 @@ class ConfluentSchemaRegistryLoaderTest {
             exchange.sendResponseHeaders(503, -1);
             exchange.close();
         });
-        assertThatThrownBy(() -> new ConfluentSchemaRegistryLoader(baseUri()).loadDescriptors())
+        assertThatThrownBy(() -> new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).loadDescriptors())
                 .isInstanceOf(DescriptorLoadException.class)
                 .hasMessageContaining("503");
     }
@@ -174,7 +179,8 @@ class ConfluentSchemaRegistryLoaderTest {
             exchange.close();
         });
         try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(
-                baseUri(), java.time.Duration.ofSeconds(1), java.time.Duration.ofMillis(250))) {
+                baseUri(), java.time.Duration.ofSeconds(1), java.time.Duration.ofMillis(250),
+                LOOPBACK_POLICY)) {
             assertThatThrownBy(loader::loadDescriptors)
                     .isInstanceOf(DescriptorLoadException.class);
         }
@@ -190,7 +196,7 @@ class ConfluentSchemaRegistryLoaderTest {
         serveJson("/subjects/aaa/versions/latest", schemaBody("aaa", 1, "PROTOBUF", packaged));
         serveJson("/subjects/zzz/versions/latest", schemaBody("zzz", 1, "PROTOBUF", packageless));
 
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
         assertThat(loader.loadDescriptor("Conflict").getName()).isEqualTo("zzz.proto");
         assertThat(loader.loadDescriptor("pkg.Conflict").getName()).isEqualTo("aaa.proto");
     }
@@ -208,7 +214,7 @@ class ConfluentSchemaRegistryLoaderTest {
         });
         serveJson("/subjects/person/versions/latest", schemaBody("person", 1, "PROTOBUF", PERSON_PROTO));
 
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
         assertThat(loader.loadDescriptor("person.proto")).isNotNull();
         assertThat(loader.loadDescriptor("Person")).isNotNull();
         assertThat(subjectsCalls.get()).isEqualTo(1);
@@ -233,13 +239,13 @@ class ConfluentSchemaRegistryLoaderTest {
                 schemaBody("b", 1, "PROTOBUF", protoB, reference("a.proto", "a", 1)));
 
         // Must terminate and skip the cyclic subjects rather than recurse forever.
-        assertThat(new ConfluentSchemaRegistryLoader(baseUri()).loadDescriptors()).isEmpty();
+        assertThat(new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).loadDescriptors()).isEmpty();
     }
 
     @Test
     void loadsDescriptorByFileNameOrMessageName() throws Exception {
         stubPersonAndTeam();
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
 
         assertThat(loader.loadDescriptor("person.proto").getName()).isEqualTo("person.proto");
         assertThat(loader.loadDescriptor("protomolt.unit.Team").getName()).isEqualTo("team.proto");
@@ -253,7 +259,7 @@ class ConfluentSchemaRegistryLoaderTest {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();
         });
-        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri());
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY);
         assertThat(loader.isAvailable()).isFalse();
         assertThatThrownBy(loader::loadDescriptors)
                 .isInstanceOf(DescriptorLoadException.class)
@@ -263,7 +269,7 @@ class ConfluentSchemaRegistryLoaderTest {
     @Test
     void unreachableRegistryIsNotAvailable() {
         server.stop(0);
-        assertThat(new ConfluentSchemaRegistryLoader(baseUri()).isAvailable()).isFalse();
+        assertThat(new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).isAvailable()).isFalse();
     }
 
     @Test
@@ -289,7 +295,7 @@ class ConfluentSchemaRegistryLoaderTest {
             exchange.close();
         });
 
-        List<FileDescriptor> descriptors = new ConfluentSchemaRegistryLoader(baseUri()).loadDescriptors();
+        List<FileDescriptor> descriptors = new ConfluentSchemaRegistryLoader(baseUri(), LOOPBACK_POLICY).loadDescriptors();
 
         assertThat(truncateNext.get()).isFalse();
         assertThat(descriptors).extracting(FileDescriptor::getName)

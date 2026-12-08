@@ -1,6 +1,8 @@
 package ai.protomolt.proto.acquire.gather.git;
 
 import ai.protomolt.proto.acquire.gather.GatherException;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 
 import org.eclipse.jgit.api.CloneCommand;
 import org.eclipse.jgit.api.FetchCommand;
@@ -30,8 +32,10 @@ import java.util.stream.Stream;
  * sibling {@code <cache>.lock} file lock, so parallel builds sharing a cache do not corrupt it.
  *
  * <p>Offline behavior: with {@code offline=true} the cached checkout is used as-is and a cold
- * cache fails; with {@code offline=false} a failed fetch over a warm cache logs a warning and
- * resets to the requested ref from the cached refs, failing when it is not among them.</p>
+ * cache fails; with {@code offline=false} every remote operation passes through
+ * {@link PolicyGitTransport}, refusing policy violations immediately without falling back to
+ * stale cache state, while ordinary transient fetch I/O errors log a warning and reset to the
+ * requested ref from cached refs when already present.</p>
  */
 final class GitCloneCache {
 
@@ -41,9 +45,14 @@ final class GitCloneCache {
     private GitCloneCache() {
     }
 
-    /** Returns the cache directory holding a checkout of {@code ref}. */
-    static Path ensureCheckout(Path cacheDir, String repoUrl, String ref,
-                               CredentialsProvider credentials, boolean offline) throws GatherException {
+    record CheckoutRequest(Path cacheDir, String repoUrl, String ref,
+                           CredentialsProvider credentials, boolean offline,
+                           PolicyGitTransport transport) {
+    }
+
+    /** Returns the cache directory holding a checkout of {@code request.ref()}. */
+    static Path ensureCheckout(CheckoutRequest request) throws GatherException {
+        Path cacheDir = request.cacheDir();
         Path lockFile = cacheDir.toAbsolutePath().normalize()
                 .resolveSibling(cacheDir.getFileName() + ".lock");
         ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(lockFile, path -> new ReentrantLock());
@@ -53,7 +62,7 @@ final class GitCloneCache {
             try (FileChannel channel = FileChannel.open(lockFile,
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                     FileLock ignored = channel.lock()) {
-                return checkoutLocked(cacheDir, repoUrl, ref, credentials, offline);
+                return checkoutLocked(request);
             }
         } catch (IOException e) {
             throw new GatherException("Failed locking git cache " + cacheDir, e);
@@ -62,16 +71,23 @@ final class GitCloneCache {
         }
     }
 
-    private static Path checkoutLocked(Path cacheDir, String repoUrl, String ref,
-                                       CredentialsProvider credentials, boolean offline)
-            throws GatherException {
+    private static Path checkoutLocked(CheckoutRequest request) throws GatherException {
+        Path cacheDir = request.cacheDir();
+        String safeRepo = OutboundHttpClient.sanitizeUriText(request.repoUrl());
         boolean hasGitCheckout = Files.isDirectory(cacheDir.resolve(".git"));
-        if (offline) {
+        if (request.offline()) {
             if (hasGitCheckout) {
                 return cacheDir;
             }
-            throw new GatherException("Offline and no cached checkout for " + repoUrl + "@" + ref
-                    + " (cache: " + cacheDir + ")");
+            throw new GatherException("Offline and no cached checkout for " + safeRepo
+                    + "@" + request.ref() + " (cache: " + cacheDir + ")");
+        }
+
+        try {
+            request.transport().validateRemote(request.repoUrl());
+        } catch (OutboundChannelPolicyException e) {
+            throw new GatherException(
+                    "Outbound policy refused git repository " + safeRepo + ": " + e.getMessage(), e);
         }
 
         if (!hasGitCheckout) {
@@ -82,40 +98,51 @@ final class GitCloneCache {
                     throw new GatherException("Failed cleaning incomplete git cache " + cacheDir, e);
                 }
             }
-            cloneRepo(repoUrl, credentials, cacheDir);
-            resetTo(repoUrl, ref, cacheDir);
+            cloneRepo(request, safeRepo);
+            resetTo(safeRepo, request.ref(), cacheDir);
             return cacheDir;
         }
 
         try {
-            fetch(repoUrl, credentials, cacheDir);
+            fetch(request);
         } catch (Exception e) {
-            // Fall through to the reset regardless: the cached refs may already hold the
-            // requested ref, and if they do not, resetTo fails rather than serving another.
-            LOG.warn("Failed fetching {} — falling back to the refs cached in {}",
-                    repoUrl, cacheDir, e);
+            OutboundChannelPolicyException policyCause = PolicyGitTransport.findPolicyCause(e);
+            if (policyCause != null) {
+                throw new GatherException(
+                        "Outbound policy refused git fetch from " + safeRepo
+                                + ": " + policyCause.getMessage(), e);
+            }
+            // Fall through to the reset for transient network outages: the cached refs may
+            // already hold the requested ref, and if they do not, resetTo fails.
+            LOG.warn("Failed fetching {} - falling back to the refs cached in {}",
+                    safeRepo, cacheDir, e);
         }
-        resetTo(repoUrl, ref, cacheDir);
+        resetTo(safeRepo, request.ref(), cacheDir);
         return cacheDir;
     }
 
-    private static void cloneRepo(String repoUrl, CredentialsProvider credentials, Path cacheDir)
-            throws GatherException {
+    private static void cloneRepo(CheckoutRequest request, String safeRepo) throws GatherException {
         CloneCommand clone = Git.cloneRepository()
-                .setURI(repoUrl)
-                .setDirectory(cacheDir.toFile());
-        if (credentials != null) {
-            clone.setCredentialsProvider(credentials);
+                .setURI(request.repoUrl())
+                .setDirectory(request.cacheDir().toFile());
+        request.transport().configure(clone);
+        if (request.credentials() != null) {
+            clone.setCredentialsProvider(request.credentials());
         }
         try (Git ignored = clone.call()) {
             // Clone succeeded; close the JGit handle via try-with-resources.
         } catch (Exception e) {
             try {
-                deleteRecursively(cacheDir);
+                deleteRecursively(request.cacheDir());
             } catch (IOException cleanupEx) {
                 e.addSuppressed(cleanupEx);
             }
-            throw new GatherException("Failed cloning git repo " + repoUrl, e);
+            OutboundChannelPolicyException policyCause = PolicyGitTransport.findPolicyCause(e);
+            if (policyCause != null) {
+                throw new GatherException("Outbound policy refused git clone from "
+                        + safeRepo + ": " + policyCause.getMessage(), e);
+            }
+            throw new GatherException("Failed cloning git repo " + safeRepo, e);
         }
     }
 
@@ -148,29 +175,32 @@ final class GitCloneCache {
         }
     }
 
-    private static void fetch(String repoUrl, CredentialsProvider credentials, Path cacheDir)
-            throws Exception {
-        try (Git git = Git.open(cacheDir.toFile())) {
-            // Always fetch heads and tags, even for commit-SHA refs: fetch-by-SHA requires
-            // uploadpack.allowReachableSHA1InWant, which the big hosts leave off.
+    private static void fetch(CheckoutRequest request) throws Exception {
+        try (Git git = Git.open(request.cacheDir().toFile())) {
+            String configuredOrigin = git.getRepository().getConfig()
+                    .getString("remote", "origin", "url");
+            if (configuredOrigin != null) {
+                request.transport().validateRemote(configuredOrigin);
+            }
             FetchCommand fetch = git.fetch()
                     .setRemote("origin")
                     .setRefSpecs(
                             new RefSpec("+refs/heads/*:refs/remotes/origin/*"),
                             new RefSpec("+refs/tags/*:refs/tags/*"));
-            if (credentials != null) {
-                fetch.setCredentialsProvider(credentials);
+            request.transport().configure(fetch);
+            if (request.credentials() != null) {
+                fetch.setCredentialsProvider(request.credentials());
             }
             fetch.call();
         }
     }
 
-    /** Hard-resets the checkout to {@code ref} — a branch, a tag, or a commit SHA. */
-    private static void resetTo(String repoUrl, String ref, Path cacheDir) throws GatherException {
+    /** Hard-resets the checkout to {@code ref}: a branch, a tag, or a commit SHA. */
+    private static void resetTo(String safeRepo, String ref, Path cacheDir) throws GatherException {
         try (Git git = Git.open(cacheDir.toFile())) {
             ObjectId commit = resolveCommit(git, ref);
             if (commit == null) {
-                throw new GatherException("Could not resolve ref " + ref + " on " + repoUrl);
+                throw new GatherException("Could not resolve ref " + ref + " on " + safeRepo);
             }
             git.reset()
                     .setMode(ResetCommand.ResetType.HARD)
@@ -179,7 +209,7 @@ final class GitCloneCache {
         } catch (GatherException e) {
             throw e;
         } catch (Exception e) {
-            throw new GatherException("Failed checking out " + repoUrl + "@" + ref, e);
+            throw new GatherException("Failed checking out " + safeRepo + "@" + ref, e);
         }
     }
 

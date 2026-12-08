@@ -344,6 +344,7 @@ class SerdeConfluentInteropIntegrationTest {
         Map<String, Object> config = new HashMap<>();
         config.put(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64);
         config.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl);
+        config.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         if (pinned) {
             config.put(ProtoMoltSerdeConfig.MESSAGE_TYPE, EVENT_TYPE);
         }
@@ -356,6 +357,7 @@ class SerdeConfluentInteropIntegrationTest {
         Map<String, Object> config = new HashMap<>();
         config.put(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64);
         config.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl);
+        config.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         if (pinned) {
             config.put(ProtoMoltSerdeConfig.MESSAGE_TYPE, EVENT_TYPE);
         }

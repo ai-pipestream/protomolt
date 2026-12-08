@@ -24,7 +24,8 @@ dependencies {
     implementation project(':protomolt-protobuf-validation-protovalidate')
     // Structured pipeline steps delegate to the bounded structured-generation coordinator.
     implementation project(':protomolt-inference-structured')
-    implementation project(':protomolt-grpc-invoke')
+    api project(':protomolt-grpc-invoke')
+    api project(':protomolt-grpc-channel-policy')
     implementation libs.protobuf.java.util
 
     // The Confluence ACL mapping test evaluates the mapped DocumentSecurity with the repository policy.
@@ -33,4 +34,6 @@ dependencies {
     // The end-to-end tests compile workflows into workflows with the existing
     // compiler before compiling workflows into pipelines.
     testImplementation project(':protomolt-workflow')
+    testImplementation libs.grpc.inprocess
+    testImplementation libs.grpc.netty.shaded
 }

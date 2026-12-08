@@ -2,6 +2,8 @@ package ai.protomolt.proto.acquire.gather.git;
 
 import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.acquire.gather.ProtoGatherer;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 
 import org.eclipse.jgit.transport.CredentialsProvider;
@@ -50,6 +52,7 @@ public final class GitProtoGatherer implements ProtoGatherer {
     private final CredentialsProvider credentials;
     private final Path cacheDir;
     private final boolean offline;
+    private final PolicyGitTransport transport;
 
     private GitProtoGatherer(Builder builder) {
         this.repo = builder.repo;
@@ -65,6 +68,12 @@ public final class GitProtoGatherer implements ProtoGatherer {
                         : defaultCacheDir(builder.repo);
         this.cacheDir = cacheDir.toAbsolutePath().normalize();
         this.offline = builder.offline;
+        OutboundHttpClient httpClient = builder.outboundHttpClient != null
+                ? builder.outboundHttpClient
+                : new OutboundHttpClient(builder.outboundPolicy != null
+                        ? builder.outboundPolicy
+                        : OutboundChannelPolicy.defaults());
+        this.transport = new PolicyGitTransport(httpClient);
     }
 
     public static Builder builder() {
@@ -101,7 +110,8 @@ public final class GitProtoGatherer implements ProtoGatherer {
 
     @Override
     public ProtoSourceSet gather() throws GatherException {
-        Path checkout = GitCloneCache.ensureCheckout(cacheDir, repo, ref, credentials, offline);
+        Path checkout = GitCloneCache.ensureCheckout(new GitCloneCache.CheckoutRequest(
+                cacheDir, repo, ref, credentials, offline, transport));
         ProtoSourceSet.Builder builder = ProtoSourceSet.builder();
         try {
             if (!modules.isEmpty()) {
@@ -225,6 +235,8 @@ public final class GitProtoGatherer implements ProtoGatherer {
         private Path cacheDir;
         private Path cacheRoot;
         private boolean offline = false;
+        private OutboundChannelPolicy outboundPolicy;
+        private OutboundHttpClient outboundHttpClient;
 
         private Builder() {
         }
@@ -294,6 +306,17 @@ public final class GitProtoGatherer implements ProtoGatherer {
         /** When {@code true}, only the cached checkout is used and a cold cache fails. */
         public Builder offline(boolean offline) {
             this.offline = offline;
+            return this;
+        }
+
+        /** Shared outbound policy enforced on every remote Git transport request. */
+        public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
+            this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        Builder outboundHttpClient(OutboundHttpClient outboundHttpClient) {
+            this.outboundHttpClient = Objects.requireNonNull(outboundHttpClient, "outboundHttpClient");
             return this;
         }
 

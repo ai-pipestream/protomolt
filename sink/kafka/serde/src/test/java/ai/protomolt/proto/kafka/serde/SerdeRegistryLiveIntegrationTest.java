@@ -133,6 +133,7 @@ class SerdeRegistryLiveIntegrationTest {
         config.put(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64);
         config.put(ProtoMoltSerdeConfig.MESSAGE_TYPE, "serde.it.v1.Order");
         config.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl());
+        config.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         config.put(ProtoMoltSerdeConfig.SUBJECT, subject);
         config.put(ProtoMoltSerdeConfig.USE_SCHEMA_ID, 0);
         return config;
@@ -200,6 +201,7 @@ class SerdeRegistryLiveIntegrationTest {
     void readsWithOnlyTheRegistryConfigured() {
         Map<String, Object> registryOnly = new HashMap<>();
         registryOnly.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl());
+        registryOnly.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         try (var serializer = new ProtoMoltProtobufSerializer();
              var deserializer = new ProtoMoltProtobufDeserializer()) {
             serializer.configure(config(), false);

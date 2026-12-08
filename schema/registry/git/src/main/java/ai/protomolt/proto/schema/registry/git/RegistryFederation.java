@@ -1,5 +1,8 @@
 package ai.protomolt.proto.schema.registry.git;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
 import ai.protomolt.proto.registry.RegistrationSupport;
@@ -12,11 +15,13 @@ import ai.protomolt.proto.registry.StoredSchema;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
+import org.eclipse.jgit.api.FetchCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.RemoteConfig;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.eclipse.jgit.treewalk.filter.PathFilterGroup;
@@ -74,16 +79,31 @@ public final class RegistryFederation {
     private static final int MAX_BLOB_BYTES = 32 * 1024 * 1024;
 
     private final GitSchemaRegistryStore store;
+    private final RegistryGitTransport transport;
     private final SchemaRegistryStore.WriteGate syncGate = new CompatibilityWriteGate();
     private final ObjectMapper json = new ObjectMapper();
 
-    private RegistryFederation(GitSchemaRegistryStore store) {
+    private RegistryFederation(GitSchemaRegistryStore store, RegistryGitTransport transport) {
         this.store = store;
+        this.transport = transport;
     }
 
-    /** Federation over the given store's repository. */
+    /** Federation over the given store's repository using {@link OutboundChannelPolicy#defaults()}. */
     public static RegistryFederation over(GitSchemaRegistryStore store) {
-        return new RegistryFederation(Objects.requireNonNull(store, "store"));
+        return over(store, OutboundChannelPolicy.defaults());
+    }
+
+    /** Federation over the given store's repository enforcing {@code outboundPolicy}. */
+    public static RegistryFederation over(GitSchemaRegistryStore store,
+                                          OutboundChannelPolicy outboundPolicy) {
+        return over(store, new OutboundHttpClient(
+                Objects.requireNonNull(outboundPolicy, "outboundPolicy")));
+    }
+
+    static RegistryFederation over(GitSchemaRegistryStore store, OutboundHttpClient httpClient) {
+        return new RegistryFederation(
+                Objects.requireNonNull(store, "store"),
+                new RegistryGitTransport(Objects.requireNonNull(httpClient, "httpClient")));
     }
 
     /** A configured remote: its local name (the origin prefix) and its git URL. */
@@ -127,11 +147,13 @@ public final class RegistryFederation {
         if (remotes().stream().anyMatch(remote -> remote.name().equals(name))) {
             throw new IllegalArgumentException("remote '" + name + "' already exists");
         }
+        transport.validateRemote(url);
         URIish uri;
         try {
             uri = new URIish(url);
         } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("url is not a valid git URL: " + url, e);
+            throw new IllegalArgumentException(
+                    "url is not a valid git URL: " + OutboundHttpClient.sanitizeUriText(url), e);
         }
         try {
             store.git().remoteAdd().setName(name).setUri(uri).call();
@@ -174,13 +196,31 @@ public final class RegistryFederation {
 
     private void fetch(String remoteName) {
         try {
-            store.git().fetch()
+            for (RemoteConfig config : store.git().remoteList().call()) {
+                if (config.getName().equals(remoteName)) {
+                    if (config.getURIs().isEmpty()) {
+                        throw new OutboundChannelPolicyException(
+                                "remote '" + remoteName + "' has no configured URL");
+                    }
+                    for (URIish uri : config.getURIs()) {
+                        transport.validateRemote(uri.toPrivateString());
+                    }
+                }
+            }
+            FetchCommand fetch = store.git().fetch()
                     .setRemote(remoteName)
                     .setRefSpecs(new RefSpec(
                             "+refs/heads/*:refs/remotes/" + remoteName + "/*"))
-                    .setRemoveDeletedRefs(true)
-                    .call();
-        } catch (GitAPIException e) {
+                    .setRemoveDeletedRefs(true);
+            transport.configure(fetch);
+            fetch.call();
+        } catch (OutboundChannelPolicyException e) {
+            throw e;
+        } catch (Exception e) {
+            OutboundChannelPolicyException policyCause = RegistryGitTransport.findPolicyCause(e);
+            if (policyCause != null) {
+                throw policyCause;
+            }
             throw new RegistryStoreException(
                     "Failed fetching registry remote '" + remoteName + "'", e);
         }

@@ -214,7 +214,7 @@ public final class McpMain {
                 .register(new GrpcInvokeAction(effectiveChannels))
                 .register(new ReflectAction(effectiveChannels))
                 .register(new GenerateStubsAction())
-                .register(new GatherGitAction());
+                .register(new GatherGitAction(null, policy));
         ServiceWorkspaceActions.register(
                 catalog, serviceProfiles, registry, effectiveChannels, credentials);
         ReflectedServiceActions.registerStored(

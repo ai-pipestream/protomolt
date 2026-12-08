@@ -83,6 +83,9 @@ public class ProtoMoltProtobufSerializer implements Serializer<Message> {
                 ai.protomolt.proto.quality.QualityScorer.create();
         ai.protomolt.proto.compat.CompatibilityChecker nextCompatChecker =
                 ai.protomolt.proto.compat.CompatibilityChecker.create();
+        String registryUrl = config.getString(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL);
+        ai.protomolt.proto.grpc.policy.OutboundChannelPolicy nextPolicy =
+                SchemaLookup.policyFor(config, SchemaIds.isConfigured(registryUrl));
         close();
         files = nextFiles;
         pinnedType = nextPinnedType;
@@ -93,7 +96,7 @@ public class ProtoMoltProtobufSerializer implements Serializer<Message> {
         validator = nextValidator;
         quality = nextQuality;
         metrics = nextMetrics;
-        schemaIds = SchemaIds.create(config.getString(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL),
+        schemaIds = SchemaIds.create(registryUrl, nextPolicy,
                 config.getLong(ProtoMoltSerdeConfig.REGISTRY_RETRY_BACKOFF_MS), nextMetrics);
         subjectOverride = config.getString(ProtoMoltSerdeConfig.SUBJECT);
         subjectStrategy = config.getString(ProtoMoltSerdeConfig.SUBJECT_NAME_STRATEGY);

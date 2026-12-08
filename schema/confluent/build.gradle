@@ -2,6 +2,7 @@ description = 'Confluent schema registry integration'
 
 dependencies {
     api project(':protomolt-descriptors')
+    api project(':protomolt-grpc-channel-policy')
 
     // Confluent Schema Registry subjects API support: JSON responses + shared .proto compilation.
     implementation project(':protomolt-sources')

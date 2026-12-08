@@ -3,6 +3,7 @@ package ai.protomolt.proto.schema.registry.git.service;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.schema.registry.git.RegistryFederation;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,7 +46,8 @@ class FederationActionsTest {
     void setUp() {
         local = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("local")).build();
         remote = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("remote")).build();
-        RegistryFederation federation = RegistryFederation.over(local);
+        RegistryFederation federation = RegistryFederation.over(
+                local, OutboundChannelPolicy.builder().allowScheme("file").build());
         catalog = ActionCatalog.defaults(ActionContext.create())
                 .register(new RegistryRemotesAction(federation))
                 .register(new RegistrySyncAction(federation));

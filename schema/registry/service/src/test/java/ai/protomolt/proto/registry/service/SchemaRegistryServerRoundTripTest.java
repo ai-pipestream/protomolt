@@ -1,5 +1,7 @@
 package ai.protomolt.proto.registry.service;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.schema.confluent.ConfluentSchemaPublisher;
 import ai.protomolt.proto.schema.confluent.ConfluentSchemaRegistryLoader;
@@ -61,6 +63,9 @@ class SchemaRegistryServerRoundTripTest {
             }
             """;
 
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
     @TempDir
     Path tempDir;
 
@@ -74,7 +79,7 @@ class SchemaRegistryServerRoundTripTest {
             URI base = URI.create("http://127.0.0.1:" + server.start());
 
             // Publish a three-file reference-linked set: everything is CREATED.
-            try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base)) {
+            try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base, LOOPBACK_POLICY)) {
                 PublishResult first = publisher.publish(sourceSet(APP_PROTO), PublishOptions.defaults());
                 first.throwIfFailed();
                 assertThat(first.outcomes())
@@ -95,7 +100,7 @@ class SchemaRegistryServerRoundTripTest {
             assertThat(store.subjects()).containsExactly(APP_PATH, CORE_PATH, USER_PATH);
 
             // Load everything back and resolve the root type across its references.
-            try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base)) {
+            try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base, LOOPBACK_POLICY)) {
                 List<FileDescriptor> descriptors = loader.loadDescriptors();
                 assertThat(descriptors).hasSize(3);
                 assertThat(loader.lastSkippedSubjectCount()).isZero();
@@ -113,7 +118,7 @@ class SchemaRegistryServerRoundTripTest {
 
             // Mutate one file: only it is UPDATED, its imports stay UNCHANGED.
             String changedApp = APP_PROTO.replace("created = 2;", "created = 2;\n  string note = 3;");
-            try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base)) {
+            try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base, LOOPBACK_POLICY)) {
                 PublishResult third = publisher.publish(sourceSet(changedApp), PublishOptions.defaults());
                 third.throwIfFailed();
                 assertThat(third.outcomes())
@@ -128,7 +133,7 @@ class SchemaRegistryServerRoundTripTest {
             assertThat(store.versions(CORE_PATH)).containsExactly(1);
 
             // A fresh loader sees the mutated schema.
-            try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base)) {
+            try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base, LOOPBACK_POLICY)) {
                 FileDescriptor appFile = loader.loadDescriptor("app.v1.App");
                 assertThat(appFile.findMessageTypeByName("App").findFieldByName("note")).isNotNull();
             }

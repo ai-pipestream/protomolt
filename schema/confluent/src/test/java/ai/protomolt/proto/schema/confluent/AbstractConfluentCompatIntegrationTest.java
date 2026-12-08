@@ -1,6 +1,8 @@
 package ai.protomolt.proto.schema.confluent;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
@@ -216,11 +218,14 @@ abstract class AbstractConfluentCompatIntegrationTest {
      * covered by {@link ConfluentSchemaRegistryLoader} (see
      * {@link #loadsRegisteredSchemasDirectlyFromSubjectsApi()}).
      */
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
     @Test
     void descriptorSourceCannotConsumeSubjectsApiResponses() {
         URI schemaEndpoint = URI.create(
                 registryBaseUrl() + "/subjects/" + subject + "/versions/1/schema");
-        ConfluentDescriptorSource source = new ConfluentDescriptorSource(schemaEndpoint);
+        ConfluentDescriptorSource source = new ConfluentDescriptorSource(schemaEndpoint, LOOPBACK_POLICY);
         assertThat(source.isAvailable()).isTrue();
         assertThatThrownBy(source::loadDescriptors)
                 .isInstanceOf(DescriptorLoadException.class);
@@ -244,7 +249,7 @@ abstract class AbstractConfluentCompatIntegrationTest {
         server.start();
         try {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/descriptor-set");
-            ConfluentDescriptorSource source = new ConfluentDescriptorSource(uri);
+            ConfluentDescriptorSource source = new ConfluentDescriptorSource(uri, LOOPBACK_POLICY);
 
             List<FileDescriptor> descriptors = source.loadDescriptors();
             assertThat(descriptors).hasSize(1);
@@ -271,7 +276,7 @@ abstract class AbstractConfluentCompatIntegrationTest {
     @Test
     void loadsRegisteredSchemasDirectlyFromSubjectsApi() throws Exception {
         ConfluentSchemaRegistryLoader loader =
-                new ConfluentSchemaRegistryLoader(URI.create(registryBaseUrl()));
+                new ConfluentSchemaRegistryLoader(URI.create(registryBaseUrl()), LOOPBACK_POLICY);
         assertThat(loader.isAvailable()).isTrue();
 
         List<FileDescriptor> descriptors = loader.loadDescriptors();

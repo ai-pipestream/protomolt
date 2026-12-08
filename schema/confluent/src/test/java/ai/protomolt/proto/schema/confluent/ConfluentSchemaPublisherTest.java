@@ -1,5 +1,7 @@
 package ai.protomolt.proto.schema.confluent;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
 import ai.protomolt.proto.sources.publish.PublishResult;
@@ -93,8 +95,10 @@ class ConfluentSchemaPublisherTest {
         registry = new StubRegistry();
         server.createContext("/", registry::handle);
         server.start();
+        OutboundChannelPolicy loopbackPolicy =
+                OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
         publisher = new ConfluentSchemaPublisher(
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), loopbackPolicy);
     }
 
     @AfterEach

@@ -3,6 +3,9 @@ package ai.protomolt.proto.acquire.gather.maven;
 import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.acquire.gather.JarProtoExtraction;
 import ai.protomolt.proto.acquire.gather.ProtoGatherer;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 
 import org.apache.maven.repository.internal.MavenRepositorySystemUtils;
@@ -17,7 +20,9 @@ import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.resolution.ArtifactRequest;
 import org.eclipse.aether.resolution.ArtifactResult;
 import org.eclipse.aether.resolution.DependencyRequest;
+import org.eclipse.aether.spi.connector.transport.TransporterFactory;
 import org.eclipse.aether.supplier.RepositorySystemSupplier;
+import org.eclipse.aether.transport.http.ChecksumExtractor;
 import org.eclipse.aether.util.artifact.JavaScopes;
 import org.eclipse.aether.util.filter.DependencyFilterUtils;
 
@@ -34,10 +39,11 @@ import java.util.Objects;
  *
  * <p>Artifacts are resolved with the standalone Maven Resolver (no Maven installation needed)
  * against the configured remote repositories (default: Maven Central) through a local
- * repository cache (default: {@code ${user.home}/.m2/repository}). With
- * {@link Builder#transitive(boolean) transitive(true)} the runtime dependency graph of each
- * coordinate is resolved and every resolved jar is scanned; otherwise only the named artifacts
- * are.</p>
+ * repository cache (default: {@code ${user.home}/.m2/repository}), enforcing the configured
+ * {@link OutboundChannelPolicy} on every remote HTTP/HTTPS repository connection with no
+ * unguarded transport fallback. Local {@code file:} repository URLs are admitted only when a
+ * local repository cache is explicitly configured on the builder or when the policy explicitly
+ * allows the {@code file} scheme.</p>
  *
  * <p>Jar entries are extracted exactly like {@link ai.protomolt.proto.acquire.gather.JarProtoGatherer}
  * does it (shared {@link JarProtoExtraction}): in-jar paths become import paths and
@@ -53,19 +59,34 @@ public final class MavenProtoGatherer implements ProtoGatherer {
     private final Path localRepository;
     private final boolean transitive;
     private final JarProtoExtraction.Options extractionOptions;
+    private final OutboundHttpClient httpClient;
+    private final boolean allowLocalFileRepositories;
 
     private MavenProtoGatherer(Builder builder) {
         this.coordinates = List.copyOf(builder.coordinates);
         this.repositories = builder.repositories.isEmpty()
                 ? List.of(MAVEN_CENTRAL)
                 : List.copyOf(builder.repositories);
-        this.localRepository = (builder.localRepository != null
+        boolean explicitLocalRepo = builder.localRepository != null;
+        this.localRepository = (explicitLocalRepo
                 ? builder.localRepository
                 : Path.of(System.getProperty("user.home"), ".m2", "repository"))
                 .toAbsolutePath().normalize();
         this.transitive = builder.transitive;
         this.extractionOptions = new JarProtoExtraction.Options(
                 builder.includeGoogleWellKnownTypes, List.of(), List.of());
+        OutboundChannelPolicy effectivePolicy = builder.outboundPolicy != null
+                ? builder.outboundPolicy
+                : (builder.outboundHttpClient != null
+                        ? builder.outboundHttpClient.policy()
+                        : OutboundChannelPolicy.defaults());
+        this.httpClient = builder.outboundHttpClient != null
+                ? builder.outboundHttpClient
+                : new OutboundHttpClient(effectivePolicy);
+        this.allowLocalFileRepositories =
+                (builder.outboundPolicy == null && builder.outboundHttpClient == null)
+                        ? explicitLocalRepo
+                        : this.httpClient.allowsScheme("file");
     }
 
     public static Builder builder() {
@@ -90,21 +111,27 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         return builder.build();
     }
 
+    private record ResolutionContext(RepositorySystem system,
+                                     DefaultRepositorySystemSession session,
+                                     List<RemoteRepository> remotes) {
+    }
+
     /** Resolved jar per coordinate, insertion-ordered and de-duplicated. */
     private Map<String, Path> resolve() throws GatherException {
-        RepositorySystem system = new RepositorySystemSupplier().get();
+        validateConfiguredRepositories();
+        RepositorySystem system = createPolicyRepositorySystem();
         try {
             DefaultRepositorySystemSession session = MavenRepositorySystemUtils.newSession();
             session.setLocalRepositoryManager(system.newLocalRepositoryManager(
                     session, new LocalRepository(localRepository.toFile())));
-            List<RemoteRepository> remotes = remoteRepositories();
+            ResolutionContext ctx = new ResolutionContext(system, session, remoteRepositories());
             Map<String, Path> resolved = new LinkedHashMap<>();
             for (String coordinate : coordinates) {
                 Artifact artifact = parse(coordinate);
                 if (transitive) {
-                    resolveTransitively(system, session, remotes, artifact, coordinate, resolved);
+                    resolveTransitively(ctx, artifact, coordinate, resolved);
                 } else {
-                    resolveSingle(system, session, remotes, artifact, coordinate, resolved);
+                    resolveSingle(ctx, artifact, coordinate, resolved);
                 }
             }
             return resolved;
@@ -113,33 +140,74 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         }
     }
 
-    private static void resolveSingle(RepositorySystem system, DefaultRepositorySystemSession session,
-                                      List<RemoteRepository> remotes, Artifact artifact,
-                                      String coordinate, Map<String, Path> resolved) throws GatherException {
-        try {
-            ArtifactResult result = system.resolveArtifact(session,
-                    new ArtifactRequest(artifact, remotes, null));
-            resolved.putIfAbsent(coordinate, result.getArtifact().getFile().toPath());
-        } catch (Exception e) {
-            throw new GatherException("Failed resolving Maven artifact " + coordinate, e);
+    private void validateConfiguredRepositories() throws GatherException {
+        for (String repoUrl : repositories) {
+            try {
+                httpClient.validateRepositoryUri(repoUrl, allowLocalFileRepositories);
+            } catch (OutboundChannelPolicyException e) {
+                throw new GatherException(
+                        "Outbound policy refused Maven repository "
+                                + OutboundHttpClient.sanitizeUriText(repoUrl)
+                                + ": " + e.getMessage(),
+                        e);
+            }
         }
     }
 
-    private static void resolveTransitively(RepositorySystem system, DefaultRepositorySystemSession session,
-                                            List<RemoteRepository> remotes, Artifact artifact,
-                                            String coordinate, Map<String, Path> resolved) throws GatherException {
+    private RepositorySystem createPolicyRepositorySystem() {
+        PolicyMavenTransporterFactory factory =
+                new PolicyMavenTransporterFactory(httpClient, allowLocalFileRepositories);
+        return new RepositorySystemSupplier() {
+            @Override
+            protected Map<String, TransporterFactory> getTransporterFactories(
+                    Map<String, ChecksumExtractor> extractors) {
+                return Map.of("protomolt-outbound-policy", factory);
+            }
+        }.get();
+    }
+
+    private static void resolveSingle(ResolutionContext ctx, Artifact artifact,
+                                      String coordinate, Map<String, Path> resolved)
+            throws GatherException {
+        try {
+            ArtifactResult result = ctx.system().resolveArtifact(ctx.session(),
+                    new ArtifactRequest(artifact, ctx.remotes(), null));
+            resolved.putIfAbsent(coordinate, result.getArtifact().getFile().toPath());
+        } catch (Exception e) {
+            OutboundChannelPolicyException policyCause = findPolicyCause(e);
+            String detail = policyCause != null ? ": " + policyCause.getMessage() : "";
+            throw new GatherException("Failed resolving Maven artifact " + coordinate + detail, e);
+        }
+    }
+
+    private static void resolveTransitively(ResolutionContext ctx, Artifact artifact,
+                                            String coordinate, Map<String, Path> resolved)
+            throws GatherException {
         try {
             CollectRequest collect = new CollectRequest(
-                    new Dependency(artifact, JavaScopes.RUNTIME), remotes);
+                    new Dependency(artifact, JavaScopes.RUNTIME), ctx.remotes());
             DependencyRequest request = new DependencyRequest(collect,
                     DependencyFilterUtils.classpathFilter(JavaScopes.RUNTIME));
-            for (ArtifactResult result : system.resolveDependencies(session, request).getArtifactResults()) {
+            for (ArtifactResult result : ctx.system().resolveDependencies(ctx.session(), request)
+                    .getArtifactResults()) {
                 Artifact a = result.getArtifact();
                 resolved.putIfAbsent(coordinateOf(a), a.getFile().toPath());
             }
         } catch (Exception e) {
-            throw new GatherException("Failed resolving Maven dependency graph of " + coordinate, e);
+            OutboundChannelPolicyException policyCause = findPolicyCause(e);
+            String detail = policyCause != null ? ": " + policyCause.getMessage() : "";
+            throw new GatherException(
+                    "Failed resolving Maven dependency graph of " + coordinate + detail, e);
         }
+    }
+
+    private static OutboundChannelPolicyException findPolicyCause(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof OutboundChannelPolicyException policyEx) {
+                return policyEx;
+            }
+        }
+        return null;
     }
 
     private static String coordinateOf(Artifact artifact) {
@@ -204,6 +272,8 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         private Path localRepository;
         private boolean transitive = false;
         private boolean includeGoogleWellKnownTypes = false;
+        private OutboundChannelPolicy outboundPolicy;
+        private OutboundHttpClient outboundHttpClient;
 
         private Builder() {
         }
@@ -241,6 +311,17 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         /** Whether to extract {@code google/protobuf/**} entries; see {@link JarProtoExtraction}. */
         public Builder includeGoogleWellKnownTypes(boolean include) {
             this.includeGoogleWellKnownTypes = include;
+            return this;
+        }
+
+        /** Shared outbound policy enforced on every remote repository request. */
+        public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
+            this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        Builder outboundHttpClient(OutboundHttpClient outboundHttpClient) {
+            this.outboundHttpClient = Objects.requireNonNull(outboundHttpClient, "outboundHttpClient");
             return this;
         }
 

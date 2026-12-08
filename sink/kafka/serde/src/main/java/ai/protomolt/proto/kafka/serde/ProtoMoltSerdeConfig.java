@@ -35,6 +35,8 @@ public final class ProtoMoltSerdeConfig extends AbstractConfig {
     public static final String USE_SCHEMA_ID = "use.schema.id";
     /** A Confluent-compatible registry, if there is one. Without it the descriptor set stands alone. */
     public static final String SCHEMA_REGISTRY_URL = "schema.registry.url";
+    /** Comma-separated special-use CIDRs admitted for outbound registry HTTP connections. */
+    public static final String OUTBOUND_ALLOWED_CIDRS = "protomolt.outbound.allowed.cidrs";
     /** Overrides the default {@code <topic>-value} / {@code <topic>-key} subject. */
     public static final String SUBJECT = "protomolt.subject";
     /** How long a failed registry lookup stands before the registry is asked again. */
@@ -94,6 +96,11 @@ public final class ProtoMoltSerdeConfig extends AbstractConfig {
                             + "When set, the id is looked up by subject on write and the schema "
                             + "is resolved by id on read; when the registry cannot answer, the "
                             + "packaged descriptor set is used instead of failing.")
+            .define(OUTBOUND_ALLOWED_CIDRS, ConfigDef.Type.STRING, null, ConfigDef.Importance.LOW,
+                    "Comma-separated CIDR ranges admitted for special-use registry addresses "
+                            + "(for example 127.0.0.0/8,::1/128). When unset, falls back to "
+                            + "PROTOMOLT_GRPC_ALLOWED_CIDRS, with no special-use allowance by "
+                            + "default.")
             .define(SUBJECT, ConfigDef.Type.STRING, null, ConfigDef.Importance.LOW,
                     "Subject to look the id up under. Defaults to <topic>-value, or <topic>-key "
                             + "for a key serde.")

@@ -12,6 +12,8 @@ import ai.protomolt.proto.actions.ScopeBudgets;
 import ai.protomolt.proto.composer.NodeContext;
 import ai.protomolt.proto.composer.ServiceModule;
 import ai.protomolt.proto.composer.ServiceMount;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.schema.registry.git.RegistryFederation;
 import ai.protomolt.proto.workflow.WorkflowRepository;
@@ -40,6 +42,7 @@ public final class RegistryModule implements ServiceModule {
     private final Path repositoryDir;
     private final SchemaRegistryServerConfig serverConfig;
     private final CallerResolver callers;
+    private final OutboundChannelPolicy outboundPolicy;
     private GitSchemaRegistryStore store;
     private SchemaRegistryServer server;
     private int httpPort = -1;
@@ -51,7 +54,7 @@ public final class RegistryModule implements ServiceModule {
      * @param serverConfig the HTTP server configuration
      */
     public RegistryModule(Path repositoryDir, SchemaRegistryServerConfig serverConfig) {
-        this(repositoryDir, serverConfig, null);
+        this(repositoryDir, serverConfig, null, null);
     }
 
     /**
@@ -66,6 +69,15 @@ public final class RegistryModule implements ServiceModule {
      */
     public RegistryModule(Path repositoryDir, SchemaRegistryServerConfig serverConfig,
             CallerResolver callers) {
+        this(repositoryDir, serverConfig, callers, null);
+    }
+
+    /**
+     * Creates the module with an access-policy resolver and explicit outbound policy for
+     * federation fetches.
+     */
+    public RegistryModule(Path repositoryDir, SchemaRegistryServerConfig serverConfig,
+            CallerResolver callers, OutboundChannelPolicy outboundPolicy) {
         if (repositoryDir == null) {
             throw new IllegalArgumentException("repositoryDir must not be null");
         }
@@ -79,6 +91,7 @@ public final class RegistryModule implements ServiceModule {
         this.repositoryDir = repositoryDir;
         this.serverConfig = serverConfig;
         this.callers = callers;
+        this.outboundPolicy = outboundPolicy;
     }
 
     @Override
@@ -109,7 +122,17 @@ public final class RegistryModule implements ServiceModule {
                 for (ProtoAction action : context.contributions().all(ProtoAction.class)) {
                     catalog = catalog.register(action);
                 }
-                RegistryFederation federation = RegistryFederation.over(store);
+                OutboundChannelPolicy effectivePolicy = outboundPolicy;
+                if (effectivePolicy == null) {
+                    List<OutboundChannelPolicy> contributed =
+                            context.contributions().all(OutboundChannelPolicy.class);
+                    effectivePolicy = !contributed.isEmpty()
+                            ? contributed.getFirst()
+                            : OutboundAllowedCidrs.policy(
+                                    context.environment().get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                                    OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
+                }
+                RegistryFederation federation = RegistryFederation.over(store, effectivePolicy);
                 catalog = catalog.register(new RegistryRemotesAction(federation))
                         .register(new RegistrySyncAction(federation))
                         .register(new PublishConfigAction(store));

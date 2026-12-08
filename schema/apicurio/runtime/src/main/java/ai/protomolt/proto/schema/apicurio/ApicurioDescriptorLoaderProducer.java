@@ -1,11 +1,10 @@
 package ai.protomolt.proto.schema.apicurio;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader;
-import io.apicurio.registry.client.RegistryClientFactory;
-import io.apicurio.registry.client.common.RegistryClientOptions;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import io.apicurio.registry.rest.client.RegistryClient;
-import io.vertx.core.Vertx;
-import io.vertx.core.VertxOptions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Dependent;
 import jakarta.enterprise.inject.Disposes;
@@ -14,6 +13,8 @@ import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.Optional;
 
 /**
  * CDI producers for Apicurio-backed {@link DescriptorLoader}s.
@@ -30,62 +31,54 @@ public class ApicurioDescriptorLoaderProducer {
     private static final Logger LOG = LoggerFactory.getLogger(ApicurioDescriptorLoaderProducer.class);
 
     /**
-     * Application-wide owner of the registry client and the Vert.x instance backing its
-     * HTTP transport. {@code client()} is {@code null} when the loader is disabled or no
-     * registry URL is configured.
+     * Application-wide owner of the policy-backed registry client. {@code client()} is
+     * {@code null} when the loader is disabled or no registry URL is configured.
      */
     public static final class ApicurioRegistryClientHolder implements AutoCloseable {
         private final RegistryClient client;
-        private final Vertx vertx;
 
-        ApicurioRegistryClientHolder(RegistryClient client, Vertx vertx) {
+        ApicurioRegistryClientHolder(RegistryClient client) {
             this.client = client;
-            this.vertx = vertx;
         }
 
         public RegistryClient client() {
             return client;
         }
 
-        /** Closes the owned Vert.x transport (idempotent, safe when nothing was created). */
+        /** Closes any owned transport resources (idempotent, safe when nothing was created). */
         @Override
         public void close() {
-            if (vertx != null) {
-                vertx.close();
-            }
         }
     }
 
     /**
      * {@code @Singleton} (never null): when the loader is disabled or unconfigured the holder
      * simply carries no client. Creating the client here (rather than per injection point)
-     * gives it a single owned transport that the disposer below can close.
+     * gives it a single shared outbound policy transport that the disposer below can close.
      */
     @Produces
     @Singleton
     public ApicurioRegistryClientHolder registryClientHolder(ProtoToolsApicurioConfig config) {
         if (!config.enabled()) {
-            return new ApicurioRegistryClientHolder(null, null);
+            return new ApicurioRegistryClientHolder(null);
         }
 
         String url = config.registryUrl().orElseGet(this::resolveRegistryUrl);
         if (url == null || url.isBlank()) {
             LOG.warn("No Apicurio Registry URL found. Descriptor loading from Apicurio is disabled.");
-            return new ApicurioRegistryClientHolder(null, null);
+            return new ApicurioRegistryClientHolder(null);
         }
 
-        LOG.info("Creating Apicurio Registry client for URL: {}", url);
-        // Own the Vert.x instance so the transport has a deterministic lifecycle (the SDK's
-        // fallback is a shared static instance that is never closed). Daemon threads so an
-        // unclosed instance can never block JVM shutdown.
-        Vertx vertx = Vertx.vertx(new VertxOptions().setUseDaemonThread(true));
-        try {
-            RegistryClient client = RegistryClientFactory.create(RegistryClientOptions.create(url, vertx));
-            return new ApicurioRegistryClientHolder(client, vertx);
-        } catch (RuntimeException e) {
-            vertx.close();
-            throw e;
-        }
+        Optional<String> allowedCidrs = config.allowedCidrs().or(this::resolveAllowedCidrs);
+        OutboundChannelPolicy policy = allowedCidrs.isPresent()
+                ? OutboundAllowedCidrs.policy(
+                        allowedCidrs.get(), "protomolt.apicurio.allowed-cidrs")
+                : OutboundAllowedCidrs.policyFromEnvironment();
+        LOG.info("Creating Apicurio Registry client for URL: {}",
+                OutboundHttpClient.sanitizeUriText(url));
+        RegistryClient client = PolicyKiotaRequestAdapter.createClient(
+                url, new OutboundHttpClient(policy));
+        return new ApicurioRegistryClientHolder(client);
     }
 
     /** Closes the client transport when the application shuts down. */
@@ -130,5 +123,10 @@ public class ApicurioDescriptorLoaderProducer {
                 .getOptionalValue("mp.messaging.connector.smallrye-kafka.apicurio.registry.url", String.class)
                 .or(() -> ConfigProvider.getConfig().getOptionalValue("apicurio.registry.url", String.class))
                 .orElse(null);
+    }
+
+    private Optional<String> resolveAllowedCidrs() {
+        return ConfigProvider.getConfig()
+                .getOptionalValue("protomolt.apicurio.allowed-cidrs", String.class);
     }
 }

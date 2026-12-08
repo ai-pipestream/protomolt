@@ -128,7 +128,8 @@ class SerdeMetricsTest {
             // Nothing listens here, so the lookup fails and the write is refused. The metric
             // still fires: an operator needs the outage visible, not just the refusal.
             serializer.configure(config(Map.of(
-                    ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, "http://127.0.0.1:34998")), false);
+                    ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, "http://127.0.0.1:34998",
+                    ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128")), false);
             assertThatThrownBy(() -> serializer.serialize("events", event("ok")))
                     .isInstanceOf(SerializationException.class);
             assertThat(RecordingMetricsListener.EVENTS).contains("fallback");

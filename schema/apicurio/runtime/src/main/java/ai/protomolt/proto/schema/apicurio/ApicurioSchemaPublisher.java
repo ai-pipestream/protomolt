@@ -1,5 +1,7 @@
 package ai.protomolt.proto.schema.apicurio;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.sources.ProtoImports;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
@@ -10,8 +12,6 @@ import ai.protomolt.proto.sources.publish.SchemaPublishException;
 import ai.protomolt.proto.sources.publish.SchemaPublisher;
 import ai.protomolt.proto.sources.publish.SubjectNamingStrategy;
 import com.microsoft.kiota.ApiException;
-import io.apicurio.registry.client.RegistryClientFactory;
-import io.apicurio.registry.client.common.RegistryClientOptions;
 import io.apicurio.registry.rest.client.RegistryClient;
 import io.apicurio.registry.rest.client.models.ArtifactReference;
 import io.apicurio.registry.rest.client.models.CreateArtifact;
@@ -445,8 +445,10 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
         private String registryUrl;
         private String groupId = "default";
         private RegistryClient registryClient;
+        private OutboundChannelPolicy outboundPolicy = OutboundChannelPolicy.defaults();
+        private OutboundHttpClient outboundHttpClient;
 
-        /** Base registry URL; the SDK appends {@code /apis/registry/v3} when missing. */
+        /** Base registry URL; {@code /apis/registry/v3} is appended when missing. */
         public Builder registryUrl(String registryUrl) {
             this.registryUrl = registryUrl;
             return this;
@@ -457,9 +459,20 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
             return this;
         }
 
+        /** Sets the shared outbound policy enforced when creating an HTTP client from {@code registryUrl}. */
+        public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
+            this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        Builder outboundHttpClient(OutboundHttpClient outboundHttpClient) {
+            this.outboundHttpClient = Objects.requireNonNull(outboundHttpClient, "outboundHttpClient");
+            return this;
+        }
+
         /**
          * Supplies a pre-built client; when unset, {@link #build()} constructs one from
-         * {@link #registryUrl(String)}.
+         * {@link #registryUrl(String)} enforcing {@link #outboundPolicy(OutboundChannelPolicy)}.
          */
         public Builder registryClient(RegistryClient registryClient) {
             this.registryClient = registryClient;
@@ -475,10 +488,14 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
             }
             RegistryClient client = registryClient;
             if (client == null) {
-                client = RegistryClientFactory.create(RegistryClientOptions.create(registryUrl));
+                OutboundHttpClient http = outboundHttpClient != null
+                        ? outboundHttpClient
+                        : new OutboundHttpClient(outboundPolicy);
+                client = PolicyKiotaRequestAdapter.createClient(registryUrl, http);
             }
             return new ApicurioSchemaPublisher(client, groupId,
-                    "apicurio:" + registryUrl + " group=" + groupId);
+                    "apicurio:" + OutboundHttpClient.sanitizeUriText(registryUrl)
+                            + " group=" + groupId);
         }
     }
 }

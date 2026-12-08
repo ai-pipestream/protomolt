@@ -1,10 +1,14 @@
 # Outbound gRPC channel policy
 
 `protomolt-grpc-channel-policy` provides the host-owned guardrail shared by outbound gRPC
-actions. `ChannelFactory.standard(policy)` validates a target before schema or network work,
+actions, pipeline transports, and HTTP(S) schema-gathering and registry clients.
+`ChannelFactory.standard(policy)` validates a gRPC target before schema or network work,
 enforces plaintext/TLS and deadline limits, caps message sizes, checks every address it
-connects to, and leases a bounded channel slot until shutdown. Target validation is syntactic
-and does not perform DNS resolution; the address rule below runs again on every resolution.
+connects to, and leases a bounded channel slot until shutdown. `OutboundHttpClient` applies
+the same `OutboundChannelPolicy` target, resolved-address, redirect, deadline, payload, and
+concurrency rules to Git, Maven, Confluent, and Apicurio outbound traffic. Target validation
+is syntactic and does not perform DNS resolution; the address rule below runs again on every
+resolution.
 
 ## Address rule
 
@@ -116,8 +120,34 @@ read the same `PROTOMOLT_GRPC_ALLOWED_CIDRS` through `OutboundAllowedCidrs`, and
 also take `--grpc-allowed-cidrs`, which replaces the variable. None has a built-in range.
 
 The composer's remote role targets, `DOCUMENT_PLATFORM_REFLECTED_SCHEMA_TARGETS`, the ACP
-`--remote-target`, and the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET` also use this variable. Set it in the dialing process to admit
-the private subnet or loopback address of the configured peer.
+`--remote-target`, the `grpc-invoke` module's `PROTOMOLT_GRPC_TARGET`, registry federation
+(`RegistryModule` / `RegistryFederation`), Kafka serde registry lookups (`ProtoMoltSerdeConfig`,
+overridable per serde via `protomolt.outbound.allowed.cidrs`), and the Apicurio CDI producer
+(`ProtoToolsApicurioConfig`, overridable via `protomolt.apicurio.allowed-cidrs`) also use this
+variable. Set it in the dialing process to admit the private subnet or loopback address of the
+configured peer.
+
+## Pipelines and schema gathering
+
+- **Pipelines:** `DynamicPipelineTransport.policyBacked(...)` and
+  `ServiceProfilePipelineTransport` open every outbound step channel through
+  `OutboundChannelPolicy`, enforcing scheme, host, port, plaintext/TLS toggles, per-resolution
+  address filtering, deadline ceilings, request and response byte caps (`RESOURCE_EXHAUSTED`),
+  and active-channel leases. The `DynamicPipelineTransport(ChannelResolver)` constructor remains
+  available as an explicit in-process/unit-test seam.
+- **Git gathering and federation:** `GitProtoGatherer`, `GatherGitAction` (`gather-git`), and
+  `RegistryFederation` (`registry-remotes` / `registry-sync`) route HTTP(S) remotes through
+  `OutboundHttpClient` and refuse `file://`, `ssh://`, `git://`, and SCP-style remotes by
+  default (`allowScheme("file")` opts in to local filesystem repositories with empty authority).
+- **Maven gathering:** `MavenProtoGatherer` registers only a policy-backed Maven Resolver
+  `TransporterFactory` over `OutboundHttpClient`, refusing unallowed schemes, hosts, ports,
+  private/loopback/link-local resolved addresses, redirects to unadmitted targets, oversized
+  artifacts, and embedded userinfo with no fallback to unguarded HTTP transports.
+- **Confluent and Apicurio registry clients:** `ConfluentSchemaPublisher`,
+  `ConfluentSchemaRegistryLoader`, `ConfluentDescriptorSource`, `ApicurioSchemaPublisher`, and
+  `ApicurioDescriptorLoader` execute HTTP(S) requests over IP-pinned sockets validated by
+  `OutboundHttpClient`, re-validating every redirect hop against the policy and stripping
+  credential headers across origins.
 
 Credential, trust, and client-certificate references are opaque to the policy. The service
 workspace resolves them through host resolvers

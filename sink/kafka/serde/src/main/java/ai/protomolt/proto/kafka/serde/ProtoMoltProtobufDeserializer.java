@@ -97,8 +97,10 @@ public class ProtoMoltProtobufDeserializer implements Deserializer<Message> {
         ProtoValidator nextValidator = ProtoValidator.create();
         ai.protomolt.proto.quality.QualityScorer nextQuality =
                 ai.protomolt.proto.quality.QualityScorer.create();
+        ai.protomolt.proto.grpc.policy.OutboundChannelPolicy nextPolicy =
+                SchemaLookup.policyFor(config, hasRegistry);
         close();
-        schemaIds = SchemaIds.create(registryUrl,
+        schemaIds = SchemaIds.create(registryUrl, nextPolicy,
                 config.getLong(ProtoMoltSerdeConfig.REGISTRY_RETRY_BACKOFF_MS), nextMetrics);
         metrics = nextMetrics;
         pinnedType = nextPinnedType;

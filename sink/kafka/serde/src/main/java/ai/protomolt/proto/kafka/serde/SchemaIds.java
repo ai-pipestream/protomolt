@@ -1,6 +1,7 @@
 package ai.protomolt.proto.kafka.serde;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.kafka.wire.ConfluentWireFormat;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -74,9 +75,15 @@ final class SchemaIds implements AutoCloseable {
     /** @return null when no registry is configured, which is a supported way to run */
     static SchemaIds create(String registryUrl, long retryBackoffMillis,
                             SerdeMetricsListener metrics) {
+        return create(registryUrl, null, retryBackoffMillis, metrics);
+    }
+
+    /** @return null when no registry is configured, which is a supported way to run */
+    static SchemaIds create(String registryUrl, OutboundChannelPolicy policy,
+                            long retryBackoffMillis, SerdeMetricsListener metrics) {
         return !isConfigured(registryUrl)
                 ? null
-                : new SchemaIds(SchemaLookup.over(registryUrl), retryBackoffMillis, metrics,
+                : new SchemaIds(SchemaLookup.over(registryUrl, policy), retryBackoffMillis, metrics,
                         System::nanoTime);
     }
 

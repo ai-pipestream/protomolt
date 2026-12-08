@@ -41,4 +41,13 @@ public interface ProtoToolsApicurioConfig {
      */
     @WithDefault("false")
     boolean autoLoadOnStartup();
+
+    /**
+     * Comma-separated CIDR ranges admitted for special-use Apicurio Registry addresses.
+     * When unset, falls back to {@code protomolt.apicurio.allowed-cidrs} /
+     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS}, with no special-use allowance by default.
+     */
+    default Optional<String> allowedCidrs() {
+        return Optional.empty();
+    }
 }

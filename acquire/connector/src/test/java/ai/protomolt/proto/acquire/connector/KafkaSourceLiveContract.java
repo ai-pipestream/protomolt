@@ -200,7 +200,8 @@ abstract class KafkaSourceLiveContract {
         serializer.configure(Map.of(
                 ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
                 ProtoMoltSerdeConfig.MESSAGE_TYPE, "connector.it.Envelope",
-                ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registry), false);
+                ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registry,
+                ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128"), false);
 
         Properties config = new Properties();
         config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap());
@@ -219,7 +220,9 @@ abstract class KafkaSourceLiveContract {
 
         // Read with only the registry URL: the frame's schema id resolves server-side.
         KafkaSourcePlan plan = new KafkaSourcePlan(bootstrap(), topic, unique("connector-it-group"),
-                MessageParser.confluent(registry),
+                MessageParser.confluent(Map.of(
+                        ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registry,
+                        ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128")),
                 Map.of(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"));
         try (SourcePump pump = new SourcePump(4)) {
             pump.attach(new KafkaSource().open(plan, pump));

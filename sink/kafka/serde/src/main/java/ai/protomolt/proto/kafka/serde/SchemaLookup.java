@@ -1,8 +1,12 @@
 package ai.protomolt.proto.kafka.serde;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.schema.confluent.ConfluentSchemaRegistryLoader;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import org.apache.kafka.common.config.ConfigException;
+
 import java.net.URI;
 import java.util.OptionalInt;
 
@@ -29,12 +33,14 @@ interface SchemaLookup extends AutoCloseable {
     void close();
 
     /**
-     * The production lookup: a Confluent-compatible registry over HTTP. The loader keeps its
-     * own untimed id cache, so a schema resolved once is never fetched again.
+     * The production lookup: a Confluent-compatible registry over HTTP enforcing the shared
+     * outbound policy. The loader keeps its own untimed id cache, so a schema resolved once is
+     * never fetched again.
      */
-    static SchemaLookup over(String registryUrl) {
-        ConfluentSchemaRegistryLoader loader =
-                new ConfluentSchemaRegistryLoader(URI.create(registryUrl.trim()));
+    static SchemaLookup over(String registryUrl, OutboundChannelPolicy policy) {
+        ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(
+                URI.create(registryUrl.trim()),
+                policy == null ? OutboundAllowedCidrs.policyFromEnvironment() : policy);
         return new SchemaLookup() {
             @Override
             public OptionalInt idForSubject(String subject) throws DescriptorLoadException {
@@ -51,5 +57,18 @@ interface SchemaLookup extends AutoCloseable {
                 loader.close();
             }
         };
+    }
+
+    static OutboundChannelPolicy policyFor(ProtoMoltSerdeConfig config, boolean registryConfigured) {
+        String configuredCidrs = config.getString(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+        try {
+            if (configuredCidrs != null) {
+                return OutboundAllowedCidrs.policy(
+                        configuredCidrs, ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+            }
+            return registryConfigured ? OutboundAllowedCidrs.policyFromEnvironment() : null;
+        } catch (IllegalArgumentException e) {
+            throw new ConfigException(e.getMessage());
+        }
     }
 }

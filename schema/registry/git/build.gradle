@@ -4,6 +4,7 @@ dependencies {
     testImplementation(testFixtures(project(':protomolt-registry')))
     api project(':protomolt-registry')
     api project(':protomolt-grpc-workflow')
+    api project(':protomolt-grpc-channel-policy')
     implementation libs.jgit
     implementation libs.jackson.databind
 }

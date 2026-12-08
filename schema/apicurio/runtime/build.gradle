@@ -12,6 +12,7 @@ dependencies {
     implementation platform(libs.quarkus.bom)
 
     api project(':protomolt-descriptors')
+    api project(':protomolt-grpc-channel-policy')
     api project(':protomolt-helpers')
     // Schema publishing SPI (SchemaPublisher, PublishOptions/Result) + ProtoSourceSet model.
     implementation project(':protomolt-sources')
