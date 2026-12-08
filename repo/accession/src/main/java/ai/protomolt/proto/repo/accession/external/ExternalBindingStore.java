@@ -49,6 +49,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import javax.crypto.SecretKey;
 
 /**
  * Account-scoped versioned store for {@link ExternalSystemBinding} configurations,
@@ -81,6 +82,7 @@ public final class ExternalBindingStore {
     private final SaveOwner saveOwner;
     private final DocumentSecurity bindingSecurity;
     private final Clock clock;
+    private final SecretKey cursorKey;
 
     /**
      * Constructs an {@link ExternalBindingStore} with default intake datasource ownership.
@@ -150,6 +152,49 @@ public final class ExternalBindingStore {
         this.saveOwner = Objects.requireNonNull(saveOwner, "saveOwner");
         this.bindingSecurity = ExternalBindingProfileProbe.bindingSecurity(bindingWriters);
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.cursorKey = ExternalPageTokens.generateCursorKey();
+    }
+
+    private ExternalBindingStore(
+            DocumentServiceGrpc.DocumentServiceBlockingStub documents,
+            ExternalBindingProfileProbe profileProbe,
+            ExternalBindingConfigLane configLane,
+            String drive,
+            SaveOwner saveOwner,
+            DocumentSecurity bindingSecurity,
+            Clock clock,
+            SecretKey cursorKey) {
+        this.documents = documents;
+        this.profileProbe = profileProbe;
+        this.configLane = configLane;
+        this.drive = drive;
+        this.saveOwner = saveOwner;
+        this.bindingSecurity = bindingSecurity;
+        this.clock = clock;
+        this.cursorKey = cursorKey;
+    }
+
+    /**
+     * Returns a store sharing all repository state with this instance while sealing and verifying
+     * continuation cursors with the supplied 32-byte AES-256 {@code cursorKey}.
+     *
+     * @param cursorKey shared 32-byte AES-256 key configured across host replicas and restarts
+     * @return store configured with {@code cursorKey}
+     */
+    public ExternalBindingStore withCursorKey(SecretKey cursorKey) {
+        return new ExternalBindingStore(
+                documents,
+                profileProbe,
+                configLane,
+                drive,
+                saveOwner,
+                bindingSecurity,
+                clock,
+                ExternalPageTokens.requireAes256Key(cursorKey));
+    }
+
+    SecretKey cursorKey() {
+        return cursorKey;
     }
 
     static DocumentSecurity bindingSecurity(Set<Principal> bindingWriters) {
@@ -463,7 +508,7 @@ public final class ExternalBindingStore {
                 ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId,
                 ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID);
         ExternalPageTokens.Page<ExternalSystemBinding> page = ExternalPageTokens.scanPage(
-                documents, scope, pageSize, pageToken,
+                documents, scope, pageSize, pageToken, cursorKey,
                 address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
         return new BindingPage(page.items(), page.nextPageToken());
     }
@@ -481,7 +526,7 @@ public final class ExternalBindingStore {
                 ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId,
                 ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID);
         return ExternalPageTokens.scanAll(
-                documents, scope,
+                documents, scope, cursorKey,
                 address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
     }
 

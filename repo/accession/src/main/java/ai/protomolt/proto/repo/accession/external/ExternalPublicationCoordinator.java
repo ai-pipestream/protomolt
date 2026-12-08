@@ -43,6 +43,7 @@ import java.util.Optional;
 public final class ExternalPublicationCoordinator {
 
     private final DocumentServiceGrpc.DocumentServiceBlockingStub documents;
+    private final javax.crypto.SecretKey cursorKey;
     private final ExternalLedgerStore ledgers;
     private final ExternalSourceAccess sources;
     private final ExternalPublishExecution publishExecution;
@@ -108,7 +109,7 @@ public final class ExternalPublicationCoordinator {
             Clock clock) {
         this.documents = DocumentServiceGrpc.newBlockingStub(
                 Objects.requireNonNull(documents, "documents"));
-        Objects.requireNonNull(bindingStore, "bindingStore");
+        this.cursorKey = Objects.requireNonNull(bindingStore, "bindingStore").cursorKey();
         Objects.requireNonNull(gateway, "gateway");
         Objects.requireNonNull(verifier, "verifier");
         ExternalPublicationCoordinates.requireNonBlankCoordinate(drive, "drive");
@@ -492,7 +493,7 @@ public final class ExternalPublicationCoordinator {
         var scope = new ExternalPageTokens.Scope(
                 accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
         var page = ExternalPageTokens.scanPage(
-                documents, scope, pageSize, pageToken, sources::loadVisibleActiveLink);
+                documents, scope, pageSize, pageToken, cursorKey, sources::loadVisibleActiveLink);
         return new ActiveLinksPage(page.items(), page.nextPageToken());
     }
 
@@ -509,6 +510,7 @@ public final class ExternalPublicationCoordinator {
         ExternalPublicationCoordinates.requireBindingId(bindingId);
         var scope = new ExternalPageTokens.Scope(
                 accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
-        return ExternalPageTokens.scanAll(documents, scope, sources::loadVisibleActiveLink);
+        return ExternalPageTokens.scanAll(
+                documents, scope, cursorKey, sources::loadVisibleActiveLink);
     }
 }

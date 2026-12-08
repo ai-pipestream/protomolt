@@ -82,6 +82,7 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
 | `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode: `unsigned` (structural receipt verification; verifies `SignedWorkRecord` envelopes when present if `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` is set) or `signed` (requires `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` and demands a verified Ed25519 `SignedWorkRecord` on every provider receipt; never falls back to `unsigned`) |
 | `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` | required when `PROTOMOLT_EXTERNAL_VERIFIER=signed`; optional under `unsigned` | path to a `.json`, `.binpb`, or `.pb` `TrustSnapshot` file loaded via `TrustSnapshots.load`; blank, missing, unreadable, or invalid files fail startup |
+| `PROTOMOLT_EXTERNAL_CURSOR_KEY` | unset = ephemeral per-instance AES-256 key | optional shared 32-byte AES-256 key (64 ASCII hex digits or 32-byte Base64/Base64url) sealing `ListExternalBindings` and `ListActiveExternalLinks` continuation tokens across restarts and replicas; blank or wrong-length values fail boot without echoing the key |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
 default authoritative streaming store; the bounded Valkey/Redis adapter does not
