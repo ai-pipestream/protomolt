@@ -144,6 +144,8 @@ final class ExternalLedgerCapacity {
                             + " operations and cannot record another")
                     .asRuntimeException();
         }
+        // Every operation still outstanding may add a historical link when it settles, so
+        // their room is spoken for.
         int outstanding = 0;
         for (ExternalPublicationOperationRecord operation : ledger.getOperationsList()) {
             if (!isTerminalOutcome(operation.getOutcome())) {
