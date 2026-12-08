@@ -222,6 +222,19 @@ final class RegistryRouteContracts {
                 authRequired,
                 StabilityTier.STABLE));
         routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_REGISTER_DESCRIPTOR_SET,
+                nativePrefix + "/subjects/{subject}/versions/descriptor-set",
+                List.of(METHOD_POST),
+                List.of("subject"),
+                List.of(),
+                RegistryHttpSupport.PROTOBUF_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "google.protobuf.FileDescriptorSet",
+                "RegisterDescriptorSetResponse",
+                List.of(200, 400, 409, 415, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
                 SchemaRegistryServer.ROUTE_NATIVE_PARQUET_SCHEMA,
                 nativePrefix + "/subjects/{subject}/parquet-schema",
                 List.of(METHOD_GET),

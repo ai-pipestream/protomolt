@@ -10,6 +10,7 @@ import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
+import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoredSchema;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -30,6 +31,7 @@ import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -192,6 +194,79 @@ public final class RegistryFederation {
         int descriptorsImported = importDescriptors(tree.descriptors(), errors);
         List<SubjectSync> subjects = importSubjects(remoteName, tree.subjects());
         return new SyncReport(remoteName, subjects, descriptorsImported, List.copyOf(errors));
+    }
+
+    /**
+     * Fetches {@code remoteName} and pulls only the explicitly selected subjects (plus their
+     * transitive schema references and exact binary {@code FileDescriptorSet} blobs) 1:1 into this
+     * store, leaving unselected subjects in both repositories untouched.
+     *
+     * @param remoteName configured remote name
+     * @param subjects   non-empty explicit set of subject names to pull
+     * @return selective synchronization report
+     */
+    public SelectiveRegistryFederation.SyncReport pullSelected(
+            String remoteName,
+            Collection<String> subjects) {
+        return pullSelected(remoteName, SelectiveRegistryFederation.Options.forSubjects(subjects));
+    }
+
+    /**
+     * Fetches {@code remoteName} and pulls subjects matching {@code options} (plus their transitive
+     * schema references and exact binary {@code FileDescriptorSet} blobs) into this store.
+     *
+     * @param remoteName configured remote name
+     * @param options    selection, mapping, and compatibility options
+     * @return selective synchronization report
+     */
+    public SelectiveRegistryFederation.SyncReport pullSelected(
+            String remoteName,
+            SelectiveRegistryFederation.Options options) {
+        Objects.requireNonNull(options, "options");
+        requireConfiguredRemote(remoteName);
+        fetch(remoteName);
+        return RegistryGitSelectiveSync.pullSelected(store, transport, remoteName, options);
+    }
+
+    /**
+     * Pushes only the explicitly selected local subjects (plus their transitive schema references
+     * and exact binary {@code FileDescriptorSet} blobs) 1:1 to {@code remoteName} as an atomic
+     * fast-forward Git commit without disturbing unselected subjects on the remote tree.
+     *
+     * @param remoteName configured remote name
+     * @param subjects   non-empty explicit set of local subject names to push
+     * @return selective synchronization report
+     */
+    public SelectiveRegistryFederation.SyncReport pushSelected(
+            String remoteName,
+            Collection<String> subjects) {
+        return pushSelected(remoteName, SelectiveRegistryFederation.Options.forSubjects(subjects));
+    }
+
+    /**
+     * Pushes local subjects matching {@code options} (plus their transitive schema references and
+     * exact binary {@code FileDescriptorSet} blobs) to {@code remoteName} as an atomic fast-forward
+     * Git commit without disturbing unselected subjects on the remote tree.
+     *
+     * @param remoteName configured remote name
+     * @param options    selection, mapping, and compatibility options
+     * @return selective synchronization report
+     */
+    public SelectiveRegistryFederation.SyncReport pushSelected(
+            String remoteName,
+            SelectiveRegistryFederation.Options options) {
+        Objects.requireNonNull(options, "options");
+        requireConfiguredRemote(remoteName);
+        fetch(remoteName);
+        return RegistryGitSelectiveSync.pushSelected(store, transport, remoteName, options);
+    }
+
+    private void requireConfiguredRemote(String remoteName) {
+        requireRemoteName(remoteName);
+        if (remotes().stream().noneMatch(remote -> remote.name().equals(remoteName))) {
+            throw new IllegalArgumentException(
+                    "unknown remote '" + remoteName + "'; add it with registry-remotes first");
+        }
     }
 
     private void fetch(String remoteName) {

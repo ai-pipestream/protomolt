@@ -170,6 +170,17 @@ final class RegistryHttpSupport {
     }
 
     /**
+     * Reads a bounded raw binary request body enforcing {@link SchemaRegistryServerConfig#maxRequestBytes()}.
+     *
+     * @param exchange active HTTP exchange
+     * @return raw request payload bytes
+     * @throws IOException if reading the request stream fails
+     */
+    byte[] readBinaryBody(HttpExchange exchange) throws IOException {
+        return readBody(exchange);
+    }
+
+    /**
      * Logs an unexpected backend failure with a generated correlation identifier and writes a
      * sanitized {@code 500} response that never leaks internal exception text.
      *

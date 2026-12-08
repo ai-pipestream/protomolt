@@ -73,6 +73,53 @@ public interface SchemaRegistryStore extends AutoCloseable {
     }
 
     /**
+     * Registers a compiled binary {@code FileDescriptorSet} under the target subject, preserving
+     * exact descriptor bytes, enforcing linkage and compatibility rules, and honoring optional
+     * {@code operationId} idempotency and conflict refusal.
+     *
+     * @param request binary descriptor registration request
+     * @return registration outcome with preserved bytes and fingerprints
+     * @throws OperationConflictException              when {@code operationId} was committed with different intent
+     * @throws IncompatibleRegistrationException       when the write gate reports compatibility violations
+     * @throws InvalidSchemaException                  when the descriptor set fails validation or linkage
+     * @throws ConcurrentRegistrationConflictException when concurrent writes win optimistic compare-and-swap
+     * @throws RegistryStoreException                  on storage failure
+     * @throws UnsupportedOperationException           when binary descriptor registration is unsupported
+     */
+    default DescriptorRegistrationResult registerDescriptorSet(DescriptorRegistrationRequest request)
+            throws RegistryStoreException {
+        throw new UnsupportedOperationException(
+                "binary FileDescriptorSet registration is not supported");
+    }
+
+    /**
+     * Returns the exact preserved binary {@code FileDescriptorSet} artifact for the given subject
+     * version when that version was registered or federated with binary descriptor bytes.
+     *
+     * @param subject subject name
+     * @param version 1-based subject version
+     * @return preserved binary descriptor artifact, or empty for text-only registrations
+     */
+    default Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+            String subject,
+            int version) {
+        return Optional.empty();
+    }
+
+    /**
+     * Returns the exact preserved binary {@code FileDescriptorSet} bytes for the given subject
+     * version when present.
+     *
+     * @param subject subject name
+     * @param version 1-based subject version
+     * @return preserved binary {@code FileDescriptorSet} bytes, or empty
+     */
+    default Optional<ByteString> versionDescriptorSet(String subject, int version) {
+        return versionDescriptorArtifact(subject, version)
+                .map(DescriptorRegistrationResult.Artifact::descriptorSet);
+    }
+
+    /**
      * The subject's version whose content (schema text plus references) is identical to the
      * candidate — the idempotent-lookup counterpart of {@link #register}.
      */

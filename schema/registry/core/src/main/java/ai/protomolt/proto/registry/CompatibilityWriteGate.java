@@ -5,9 +5,15 @@ import ai.protomolt.proto.compat.CompatibilityException;
 import ai.protomolt.proto.compat.CompatibilityMode;
 import ai.protomolt.proto.compat.CompatibilityResult;
 import ai.protomolt.proto.compat.SchemaChange;
+import ai.protomolt.proto.sources.ProtoCompilationException;
+import ai.protomolt.proto.sources.ProtoSourceCompiler;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.InvalidProtocolBufferException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A {@link SchemaRegistryStore.WriteGate} backed by {@code protomolt-compat}: registrations are
@@ -25,6 +31,8 @@ import java.util.List;
  * error; the store's own compile verification then produces the typed failure.</p>
  */
 public final class CompatibilityWriteGate implements SchemaRegistryStore.WriteGate {
+
+    private static final ProtoSourceCompiler COMPILER = new ProtoSourceCompiler();
 
     private final CompatibilityChecker checker;
 
@@ -50,28 +58,97 @@ public final class CompatibilityWriteGate implements SchemaRegistryStore.WriteGa
             case BACKWARD_TRANSITIVE, FORWARD_TRANSITIVE, FULL_TRANSITIVE -> history;
             default -> List.of(history.getLast());
         };
-
         StoredSchemaSources.Resolved candidate;
         try {
             candidate = StoredSchemaSources.resolve(store, subject, schemaText, references);
         } catch (RegistryStoreException e) {
             return List.of("candidate does not resolve: " + e.getMessage());
         }
-
         List<String> violations = new ArrayList<>();
         for (StoredSchema previous : against) {
             try {
-                StoredSchemaSources.Resolved old = StoredSchemaSources.resolve(store, previous);
-                CompatibilityResult result =
-                        checker.check(old.sources(), candidate.sources(), compatMode);
+                Optional<ByteString> binary =
+                        store.versionDescriptorSet(previous.subject(), previous.version());
+                CompatibilityResult result;
+                if (binary.isPresent()) {
+                    FileDescriptorSet candidateSet =
+                            COMPILER.compile(candidate.sources()).descriptorSet();
+                    result = checker.check(
+                            FileDescriptorSet.parseFrom(binary.get()), candidateSet, compatMode);
+                } else {
+                    StoredSchemaSources.Resolved old = StoredSchemaSources.resolve(store, previous);
+                    result = checker.check(old.sources(), candidate.sources(), compatMode);
+                }
                 for (SchemaChange change : result.violations()) {
                     violations.add("v" + previous.version() + ": " + change.ruleId()
                             + " at " + change.path() + ": " + change.message());
                 }
-            } catch (CompatibilityException | RegistryStoreException e) {
+            } catch (CompatibilityException
+                    | RegistryStoreException
+                    | ProtoCompilationException
+                    | InvalidProtocolBufferException e) {
                 violations.add("v" + previous.version() + ": comparison failed: " + e.getMessage());
             }
         }
         return List.copyOf(violations);
+    }
+
+    /**
+     * Validates a binary {@link FileDescriptorSet} candidate directly against the subject's
+     * historical descriptor sets without dropping binary descriptor metadata.
+     *
+     * @param mode         effective compatibility mode (never {@code NONE})
+     * @param history      ascending subject version history
+     * @param candidateSet validated candidate {@link FileDescriptorSet}
+     * @param store        store supplying historical schemas and preserved binary artifacts
+     * @return immutable list of violations (empty when compatible)
+     */
+    public List<String> validateDescriptorSet(
+            String mode,
+            List<StoredSchema> history,
+            FileDescriptorSet candidateSet,
+            SchemaRegistryStore store) {
+        if (history.isEmpty()) {
+            return List.of();
+        }
+        return checkAgainstHistory(mode, history, candidateSet, store);
+    }
+
+    private List<String> checkAgainstHistory(
+            String mode,
+            List<StoredSchema> history,
+            FileDescriptorSet candidateSet,
+            SchemaRegistryStore store) {
+        CompatibilityMode compatMode = CompatibilityMode.valueOf(mode);
+        List<StoredSchema> against = switch (compatMode) {
+            case BACKWARD_TRANSITIVE, FORWARD_TRANSITIVE, FULL_TRANSITIVE -> history;
+            default -> List.of(history.getLast());
+        };
+        List<String> violations = new ArrayList<>();
+        for (StoredSchema previous : against) {
+            try {
+                FileDescriptorSet oldSet = descriptorSetOf(store, previous);
+                CompatibilityResult result = checker.check(oldSet, candidateSet, compatMode);
+                for (SchemaChange change : result.violations()) {
+                    violations.add("v" + previous.version() + ": " + change.ruleId()
+                            + " at " + change.path() + ": " + change.message());
+                }
+            } catch (RegistryStoreException
+                    | ProtoCompilationException
+                    | InvalidProtocolBufferException e) {
+                violations.add("v" + previous.version() + ": comparison failed: " + e.getMessage());
+            }
+        }
+        return List.copyOf(violations);
+    }
+
+    private static FileDescriptorSet descriptorSetOf(SchemaRegistryStore store, StoredSchema schema)
+            throws RegistryStoreException, ProtoCompilationException, InvalidProtocolBufferException {
+        Optional<ByteString> binary = store.versionDescriptorSet(schema.subject(), schema.version());
+        if (binary.isPresent()) {
+            return FileDescriptorSet.parseFrom(binary.get());
+        }
+        StoredSchemaSources.Resolved resolved = StoredSchemaSources.resolve(store, schema);
+        return COMPILER.compile(resolved.sources()).descriptorSet();
     }
 }

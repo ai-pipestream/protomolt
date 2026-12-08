@@ -1,6 +1,7 @@
 package ai.protomolt.proto.registry.service;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
 import ai.protomolt.proto.registry.InvalidSchemaException;
 import ai.protomolt.proto.registry.ReferenceConflictException;
@@ -146,6 +147,8 @@ final class ConfluentRegistryHandler {
             http.writeError(exchange, 409, 409,
                     "Schema being registered is incompatible with an earlier schema: "
                             + String.join("; ", e.violations()));
+        } catch (ConcurrentRegistrationConflictException e) {
+            http.writeError(exchange, 409, 40902, e.getMessage());
         } catch (ReferenceNotFoundException | ReferenceConflictException | InvalidSchemaException e) {
             http.writeError(exchange, 422, 42201, e.getMessage());
         }

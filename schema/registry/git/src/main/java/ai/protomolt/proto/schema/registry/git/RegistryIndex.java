@@ -1,6 +1,7 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
@@ -37,9 +38,13 @@ final class RegistryIndex {
     private final String globalMode;
     private final int nextGlobalId;
 
-    private record SubjectEntry(Map<Integer, StoredSchema> versions, String mode) {
+    private record SubjectEntry(
+            Map<Integer, StoredSchema> versions,
+            Map<Integer, RegistryMetadata.BinaryArtifactRef> binaryArtifacts,
+            String mode) {
         private SubjectEntry {
             versions = Map.copyOf(versions);
+            binaryArtifacts = Map.copyOf(binaryArtifacts);
         }
     }
 
@@ -155,6 +160,52 @@ final class RegistryIndex {
                 .findFirst();
     }
 
+    /** Earliest version of {@code subject} carrying identical binary descriptor sha256 and entryFile. */
+    Optional<StoredSchema> findByBinaryArtifact(
+            String subject,
+            String descriptorSha256,
+            String entryFile) {
+        SubjectEntry entry = subjects.get(subject);
+        if (entry == null) {
+            return Optional.empty();
+        }
+        for (int v : entry.versions().keySet().stream().sorted().toList()) {
+            RegistryMetadata.BinaryArtifactRef ref = entry.binaryArtifacts().get(v);
+            if (ref != null
+                    && ref.descriptorSha256().equals(descriptorSha256)
+                    && ref.entryFile().equals(entryFile)) {
+                return Optional.ofNullable(entry.versions().get(v));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Optional preserved binary descriptor metadata for {@code subject} at {@code version}. */
+    Optional<RegistryMetadata.BinaryArtifactRef> binaryArtifactRef(String subject, int version) {
+        SubjectEntry entry = subjects.get(subject);
+        return entry == null
+                ? Optional.empty()
+                : Optional.ofNullable(entry.binaryArtifacts().get(version));
+    }
+
+    /** Resolves the preserved binary descriptor artifact for {@code subject} at {@code version}. */
+    Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+            String subject,
+            int version,
+            SchemaRegistryStore descriptorSource) {
+        Optional<RegistryMetadata.BinaryArtifactRef> ref = binaryArtifactRef(subject, version);
+        if (ref.isEmpty()) {
+            return Optional.empty();
+        }
+        RegistryMetadata.BinaryArtifactRef meta = ref.get();
+        return descriptorSource.descriptorSet(meta.descriptorSha256())
+                .map(bytes -> new DescriptorRegistrationResult.Artifact(
+                        meta.entryFile(),
+                        meta.descriptorSha256(),
+                        meta.canonicalFingerprint(),
+                        bytes));
+    }
+
     /** Per-subject compatibility mode, or empty when the global mode applies. */
     Optional<String> compatibilityMode(String subject) {
         SubjectEntry entry = subjects.get(subject);
@@ -185,6 +236,7 @@ final class RegistryIndex {
             ObjectMapper json, String subject, String encodedDir, Map<String, byte[]> files)
             throws IOException {
         TreeMap<Integer, StoredSchema> versions = new TreeMap<>();
+        TreeMap<Integer, RegistryMetadata.BinaryArtifactRef> binaryArtifacts = new TreeMap<>();
         String mode = null;
         byte[] config = files.get(RegistryLayout.CONFIG_FILE);
         if (config != null) {
@@ -199,14 +251,18 @@ final class RegistryIndex {
                 continue;
             }
             String schemaText = new String(file.getValue(), StandardCharsets.UTF_8);
-            byte[] metaBytes = files.get("v" + version + ".json");
+            String metaFile = "v" + version + ".json";
+            byte[] metaBytes = files.get(metaFile);
             if (metaBytes == null) {
                 throw new RegistryStoreException("Missing metadata for " + subject + " v" + version);
             }
+            String metaSource = RegistryLayout.SUBJECTS_DIR + "/" + encodedDir + "/" + metaFile;
             JsonNode meta = json.readTree(new String(metaBytes, StandardCharsets.UTF_8));
             versions.put(version, RegistryMetadata.storedSchema(subject, version, schemaText, meta));
+            RegistryMetadata.binaryArtifactRefOf(meta, metaSource)
+                    .ifPresent(ref -> binaryArtifacts.put(version, ref));
         }
-        return new SubjectEntry(versions, mode);
+        return new SubjectEntry(versions, binaryArtifacts, mode);
     }
 
     /**
@@ -270,6 +326,13 @@ final class RegistryIndex {
         @Override
         public Optional<ByteString> descriptorSet(String fingerprint) {
             return descriptorSource.descriptorSet(fingerprint);
+        }
+
+        @Override
+        public Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+                String subject,
+                int version) {
+            return RegistryIndex.this.versionDescriptorArtifact(subject, version, descriptorSource);
         }
 
         @Override

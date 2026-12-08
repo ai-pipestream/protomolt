@@ -362,6 +362,49 @@ final class RegistryGitObjects {
     }
 
     /**
+     * Inserts a detached commit applying {@code changes} onto {@code parentCommit}'s tree without
+     * advancing local {@code HEAD} or modifying {@code DirCache}. Used by selective federation push
+     * to construct a fast-forward commit for a remote branch without mutating local store state.
+     */
+    static ObjectId buildDetachedCommit(
+            Repository repo,
+            ObjectId parentCommit,
+            PersonIdent author,
+            String message,
+            Map<String, Optional<byte[]>> changes) throws IOException {
+        validateChanges(changes);
+        TreeMap<String, Optional<ObjectId>> objectChanges = new TreeMap<>();
+        try (ObjectInserter inserter = repo.newObjectInserter()) {
+            RevTree baseTree = null;
+            if (parentCommit != null) {
+                try (RevWalk walk = new RevWalk(repo)) {
+                    baseTree = walk.parseCommit(parentCommit).getTree();
+                }
+            }
+            for (Map.Entry<String, Optional<byte[]>> change : changes.entrySet()) {
+                if (change.getValue().isPresent()) {
+                    objectChanges.put(
+                            change.getKey(),
+                            Optional.of(
+                                    inserter.insert(Constants.OBJ_BLOB, change.getValue().get())));
+                }
+            }
+            ObjectId newTree = writeTree(repo, inserter, baseTree, objectChanges, "");
+            CommitBuilder builder = new CommitBuilder();
+            builder.setTreeId(newTree);
+            if (parentCommit != null) {
+                builder.setParentIds(parentCommit);
+            }
+            builder.setAuthor(author);
+            builder.setCommitter(author);
+            builder.setMessage(message);
+            ObjectId commitId = inserter.insert(builder);
+            inserter.flush();
+            return commitId;
+        }
+    }
+
+    /**
      * Updates {@code dirCache} for only the paths in {@code changes}, preserving every existing
      * {@link DirCacheEntry} (stage, mode, length, modification timestamp, and {@link ObjectId})
      * outside {@code changes.keySet()} and refusing file/directory boundary collisions before

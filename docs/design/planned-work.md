@@ -25,17 +25,22 @@ correction starter, and `DocumentPlatform` parser-profile TLS
 
 ### Registry federation
 
-Mirror selected subjects between the Git-backed registry, Confluent, and
-Apicurio. Add branch-per-scope workflows, Maven descriptor publication, and a
-binary `FileDescriptorSet` registration endpoint.
+Add branch-per-scope registry workflows and Maven descriptor publication.
 
-What exists is a different, narrower thing: `RegistryFederation` pulls whole
-remotes git-to-git and never pushes, with no subject selection. The Confluent
-and Apicurio publishers push a build-time source set and neither reads from
-nor writes to the Git-backed registry's subjects, so there is no mirror
-between the three. The registry serves a binary descriptor set for reads
-only; registration remains JSON-text. Maven appears solely as a consumer,
-resolving coordinates to extract protos.
+Binary `FileDescriptorSet` registration and bidirectional subject-selective
+federation are implemented, as described in the
+[registry guide](../schema/registry.md): `SchemaRegistryStore` and
+`SchemaRegistryServer` accept binary `application/x-protobuf` descriptor sets
+at `POST /protomolt/subjects/{subject}/versions/descriptor-set` with byte-exact
+storage and readback plus `operationId` idempotency and conflict refusal;
+`SelectiveRegistryFederation` mirrors selected subjects and their transitive
+references in both directions across `StoreFederationPeer`,
+`ConfluentFederationPeer`, and `ApicurioFederationPeer` under shared outbound
+channel policy; and `RegistryFederation` supports selected-subject Git-to-Git
+`pullSelected` and `pushSelected` alongside full-remote `sync`. Still open:
+branch-per-scope registry workflows, and publishing descriptors to Maven
+repositories (Maven currently appears solely as a consumer, resolving
+coordinates to extract protos).
 
 ## Pipeline applications
 

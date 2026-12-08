@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -21,13 +22,29 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
     private final Map<String, Subject> subjects = new TreeMap<>();
     private final Map<Integer, StoredSchema> byGlobalId = new HashMap<>();
     private final Map<String, ByteString> descriptorSets = new HashMap<>();
+    private final Map<String, OperationRecord> operations = new HashMap<>();
     private final WriteGate writeGate;
     private String globalMode = CompatibilityModes.DEFAULT_GLOBAL;
     private int nextGlobalId = 1;
 
     private static final class Subject {
         final List<StoredSchema> versions = new ArrayList<>();
+        final Map<Integer, ArtifactMeta> artifacts = new HashMap<>();
         String mode;
+    }
+
+    private record ArtifactMeta(
+            String entryFile,
+            String descriptorSha256,
+            String canonicalFingerprint) {
+    }
+
+    private record OperationRecord(
+            String operationId,
+            String subject,
+            String entryFile,
+            String descriptorSha256,
+            int version) {
     }
 
     public InMemorySchemaRegistryStore() {
@@ -128,6 +145,162 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
             descriptorSets.putIfAbsent(fingerprint, descriptorSet);
         } finally {
             lock.unlock();
+        }
+    }
+
+    @Override
+    public Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+            String subject,
+            int version) {
+        lock.lock();
+        try {
+            Subject state = subjects.get(subject);
+            if (state == null) {
+                return Optional.empty();
+            }
+            ArtifactMeta meta = state.artifacts.get(version);
+            if (meta == null) {
+                return Optional.empty();
+            }
+            ByteString bytes = descriptorSets.get(meta.descriptorSha256());
+            if (bytes == null) {
+                return Optional.empty();
+            }
+            return Optional.of(new DescriptorRegistrationResult.Artifact(
+                    meta.entryFile(),
+                    meta.descriptorSha256(),
+                    meta.canonicalFingerprint(),
+                    bytes));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public DescriptorRegistrationResult registerDescriptorSet(DescriptorRegistrationRequest request)
+            throws RegistryStoreException {
+        Objects.requireNonNull(request, "request");
+        lock.lock();
+        try {
+            if (!request.operationId().isEmpty()) {
+                OperationRecord existingOp = operations.get(request.operationId());
+                if (existingOp != null) {
+                    return verifyAndReplayOperation(request, existingOp);
+                }
+            }
+            BinaryDescriptorValidator.ValidatedDescriptorSet validated =
+                    BinaryDescriptorValidator.validate(
+                            request.subject(), request.descriptorSet(), request.entryFile());
+            DescriptorRegistrationResult.Artifact artifact = validated.artifact();
+
+            StoredSchema matched = findByBinaryArtifact(request.subject(), artifact);
+            if (matched != null) {
+                recordOperationIfPresent(request.operationId(), request.subject(), artifact, matched);
+                return new DescriptorRegistrationResult(
+                        matched, artifact, request.operationId(), true);
+            }
+
+            List<StoredSchema> history = RegistrationSupport.history(this, request.subject());
+            RegistrationSupport.enforceDescriptorWriteGate(
+                    writeGate, this, request.subject(), history, validated);
+
+            Subject state = subjects.computeIfAbsent(request.subject(), name -> new Subject());
+            int version = state.versions.size() + 1;
+            StoredSchema stored = new StoredSchema(
+                    request.subject(),
+                    version,
+                    nextGlobalId++,
+                    validated.entrySchemaText(),
+                    List.of(),
+                    artifact.descriptorSha256());
+            descriptorSets.putIfAbsent(artifact.descriptorSha256(), artifact.descriptorSet());
+            state.versions.add(stored);
+            state.artifacts.put(
+                    version,
+                    new ArtifactMeta(
+                            artifact.entryFile(),
+                            artifact.descriptorSha256(),
+                            artifact.canonicalFingerprint()));
+            byGlobalId.put(stored.globalId(), stored);
+            recordOperationIfPresent(request.operationId(), request.subject(), artifact, stored);
+            return new DescriptorRegistrationResult(
+                    stored, artifact, request.operationId(), false);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private DescriptorRegistrationResult verifyAndReplayOperation(
+            DescriptorRegistrationRequest request,
+            OperationRecord existingOp) {
+        if (!existingOp.subject().equals(request.subject())) {
+            throw new OperationConflictException(
+                    existingOp.operationId(),
+                    existingOp.subject(),
+                    existingOp.descriptorSha256(),
+                    "target subject '" + request.subject()
+                            + "' differs from '" + existingOp.subject() + "'");
+        }
+        String candidateSha = DescriptorSetArtifacts.sha256(request.descriptorSet());
+        if (!existingOp.descriptorSha256().equals(candidateSha)) {
+            throw new OperationConflictException(
+                    existingOp.operationId(),
+                    existingOp.subject(),
+                    existingOp.descriptorSha256(),
+                    "descriptor payload sha256 '" + candidateSha
+                            + "' differs from recorded payload");
+        }
+        if (!request.entryFile().isEmpty()
+                && !existingOp.entryFile().equals(request.entryFile())) {
+            throw new OperationConflictException(
+                    existingOp.operationId(),
+                    existingOp.subject(),
+                    existingOp.descriptorSha256(),
+                    "entryFile '" + request.entryFile()
+                            + "' differs from '" + existingOp.entryFile() + "'");
+        }
+        StoredSchema stored = version(existingOp.subject(), existingOp.version())
+                .orElseThrow(() -> new RegistryStoreException(
+                        "Recorded operation references missing version " + existingOp.version()));
+        DescriptorRegistrationResult.Artifact artifact =
+                versionDescriptorArtifact(existingOp.subject(), existingOp.version())
+                        .orElseThrow(() -> new RegistryStoreException(
+                                "Recorded operation references missing binary artifact"));
+        return new DescriptorRegistrationResult(stored, artifact, existingOp.operationId(), true);
+    }
+
+    private StoredSchema findByBinaryArtifact(
+            String subject,
+            DescriptorRegistrationResult.Artifact candidate) {
+        Subject state = subjects.get(subject);
+        if (state == null) {
+            return null;
+        }
+        for (StoredSchema stored : state.versions) {
+            ArtifactMeta meta = state.artifacts.get(stored.version());
+            if (meta != null
+                    && meta.descriptorSha256().equals(candidate.descriptorSha256())
+                    && meta.entryFile().equals(candidate.entryFile())) {
+                return stored;
+            }
+        }
+        return null;
+    }
+
+    private void recordOperationIfPresent(
+            String operationId,
+            String subject,
+            DescriptorRegistrationResult.Artifact artifact,
+            StoredSchema stored) {
+        if (!operationId.isEmpty()) {
+            operations.put(
+                    operationId,
+                    new OperationRecord(
+                            operationId,
+                            subject,
+                            artifact.entryFile(),
+                            artifact.descriptorSha256(),
+                            stored.version()));
         }
     }
 

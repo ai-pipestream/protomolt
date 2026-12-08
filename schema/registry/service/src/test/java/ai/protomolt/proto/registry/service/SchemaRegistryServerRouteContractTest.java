@@ -24,8 +24,8 @@ class SchemaRegistryServerRouteContractTest {
         List<HttpRouteContract> withActions =
                 SchemaRegistryServer.routeContracts(SchemaRegistryServerConfig.defaults(), true);
 
-        assertThat(withoutActions).hasSize(14);
-        assertThat(withActions).hasSize(16);
+        assertThat(withoutActions).hasSize(15);
+        assertThat(withActions).hasSize(17);
         assertThat(withActions)
                 .extracting(HttpRouteContract::pathTemplate)
                 .containsExactly(
@@ -38,6 +38,7 @@ class SchemaRegistryServerRouteContractTest {
                         "/config",
                         "/config/{subject}",
                         "/protomolt/subjects/{subject}/descriptor-set",
+                        "/protomolt/subjects/{subject}/versions/descriptor-set",
                         "/protomolt/subjects/{subject}/parquet-schema",
                         "/protomolt/configs",
                         "/protomolt/configs/{name}",

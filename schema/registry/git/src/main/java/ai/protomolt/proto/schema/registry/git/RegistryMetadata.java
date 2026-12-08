@@ -1,6 +1,7 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.StoredSchema;
@@ -12,6 +13,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Package-private metadata JSON transformations for {@link GitSchemaRegistryStore}:
@@ -27,8 +29,32 @@ final class RegistryMetadata {
 
     private RegistryMetadata() {}
 
+    /** Optional binary descriptor-set linkage persisted inside {@code v<N>.json}. */
+    record BinaryArtifactRef(
+            String entryFile,
+            String descriptorSha256,
+            String canonicalFingerprint) {
+    }
+
+    /** Committed operation ledger document under {@code operations/<encoded>.json}. */
+    record CommittedOperation(
+            String operationId,
+            String subject,
+            String entryFile,
+            String descriptorSha256,
+            int version) {
+    }
+
     /** The {@code v<N>.json} metadata document for one stored schema version. */
     static String metadataJson(ObjectMapper json, StoredSchema stored) {
+        return metadataJson(json, stored, null);
+    }
+
+    /** The {@code v<N>.json} metadata document with optional preserved binary descriptor linkage. */
+    static String metadataJson(
+            ObjectMapper json,
+            StoredSchema stored,
+            BinaryArtifactRef binaryRef) {
         ObjectNode node = json.createObjectNode()
                 .put("globalId", stored.globalId())
                 .put("contentHash", stored.contentHash());
@@ -39,7 +65,42 @@ final class RegistryMetadata {
                     .put("subject", reference.subject())
                     .put("version", reference.version());
         }
+        if (binaryRef != null) {
+            node.put("entryFile", binaryRef.entryFile())
+                    .put("descriptorSha256", binaryRef.descriptorSha256())
+                    .put("canonicalFingerprint", binaryRef.canonicalFingerprint());
+        }
         return node.toPrettyString();
+    }
+
+    /** Serializes one committed operation record for {@code operations/<encoded>.json}. */
+    static String operationJson(ObjectMapper json, CommittedOperation op) {
+        ObjectNode node = json.createObjectNode()
+                .put("operationId", op.operationId())
+                .put("subject", op.subject())
+                .put("entryFile", op.entryFile())
+                .put("descriptorSha256", op.descriptorSha256())
+                .put("version", op.version());
+        return node.toPrettyString();
+    }
+
+    /** Reads and validates a committed operation record from {@code operations/<encoded>.json}. */
+    static CommittedOperation readOperation(ObjectMapper json, String source, byte[] bytes) {
+        JsonNode node = readMetadata(json, source, bytes);
+        String operationId = node.path("operationId").asText("");
+        String subject = node.path("subject").asText("");
+        String entryFile = node.path("entryFile").asText("");
+        String sha256 = node.path("descriptorSha256").asText("");
+        int version = node.path("version").asInt(-1);
+        if (operationId.isBlank() || subject.isBlank() || entryFile.isBlank() || version < 1) {
+            throw new RegistryStoreException("Invalid operation metadata in " + source);
+        }
+        try {
+            DescriptorSetArtifacts.requireFingerprint(sha256);
+        } catch (IllegalArgumentException e) {
+            throw new RegistryStoreException("Invalid operation fingerprint in " + source, e);
+        }
+        return new CommittedOperation(operationId, subject, entryFile, sha256, version);
     }
 
     /** The global {@code registry.json} document: compatibility mode plus id counter. */
@@ -89,5 +150,26 @@ final class RegistryMetadata {
         return new StoredSchema(subject, version,
                 meta.path("globalId").asInt(), schemaText, referencesOf(meta),
                 meta.path("contentHash").asText());
+    }
+
+    /** Extracts optional preserved binary descriptor linkage from {@code v<N>.json}. */
+    static Optional<BinaryArtifactRef> binaryArtifactRefOf(JsonNode meta, String source) {
+        JsonNode shaNode = meta.get("descriptorSha256");
+        if (shaNode == null || shaNode.isNull() || shaNode.asText("").isBlank()) {
+            return Optional.empty();
+        }
+        String sha = shaNode.asText();
+        String entryFile = meta.path("entryFile").asText("");
+        String canonical = meta.path("canonicalFingerprint").asText(sha);
+        if (entryFile.isBlank()) {
+            throw new RegistryStoreException("Missing entryFile in binary metadata " + source);
+        }
+        try {
+            DescriptorSetArtifacts.requireFingerprint(sha);
+            DescriptorSetArtifacts.requireFingerprint(canonical);
+        } catch (IllegalArgumentException e) {
+            throw new RegistryStoreException("Invalid binary fingerprint in " + source, e);
+        }
+        return Optional.of(new BinaryArtifactRef(entryFile, sha, canonical));
     }
 }

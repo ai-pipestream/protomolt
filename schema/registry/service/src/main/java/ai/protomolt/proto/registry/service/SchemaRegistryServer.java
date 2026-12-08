@@ -79,6 +79,9 @@ public final class SchemaRegistryServer implements AutoCloseable {
     public static final String ROUTE_CONFIG_SUBJECT = "schema-registry:config.subject";
     /** Canonical route ID for {@code GET {nativePrefix}/subjects/{subject}/descriptor-set}. */
     public static final String ROUTE_NATIVE_DESCRIPTOR_SET = "schema-registry:native.descriptor-set";
+    /** Canonical route ID for {@code POST {nativePrefix}/subjects/{subject}/versions/descriptor-set}. */
+    public static final String ROUTE_NATIVE_REGISTER_DESCRIPTOR_SET =
+            "schema-registry:native.descriptor-set.register";
     /** Canonical route ID for {@code GET {nativePrefix}/subjects/{subject}/parquet-schema}. */
     public static final String ROUTE_NATIVE_PARQUET_SCHEMA = "schema-registry:native.parquet-schema";
     /** Canonical route ID for {@code GET {nativePrefix}/configs}. */
@@ -370,6 +373,8 @@ public final class SchemaRegistryServer implements AutoCloseable {
             }
             case ROUTE_NATIVE_DESCRIPTOR_SET ->
                     artifactHandler.descriptorSet(exchange, segments.get(2));
+            case ROUTE_NATIVE_REGISTER_DESCRIPTOR_SET ->
+                    artifactHandler.registerDescriptorSet(exchange, segments.get(2));
             case ROUTE_NATIVE_PARQUET_SCHEMA ->
                     artifactHandler.parquetSchema(exchange, segments.get(2));
             case ROUTE_NATIVE_CONFIGS_LIST -> documentHandler.listConfigs(exchange);

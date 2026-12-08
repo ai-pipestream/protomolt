@@ -4,6 +4,9 @@ import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.registry.WorkflowDocumentStore;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
+import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
+import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.RegistrationSupport;
 import ai.protomolt.proto.registry.RegistryStoreException;
@@ -192,6 +195,27 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         locked(() -> {
             documents.commitDescriptorSet(fingerprint, descriptorSet, this::commitChanges);
             return null;
+        });
+    }
+
+    @Override
+    public Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+            String subject,
+            int version) {
+        return index().versionDescriptorArtifact(subject, version, this);
+    }
+
+    @Override
+    public DescriptorRegistrationResult registerDescriptorSet(DescriptorRegistrationRequest request)
+            throws RegistryStoreException {
+        Objects.requireNonNull(request, "request");
+        return locked(() -> {
+            RegistryBinaryRegistrations.Context ctx = new RegistryBinaryRegistrations.Context(
+                    repository, layout, json, writeGate, this::commitChanges);
+            RegistryBinaryRegistrations.Outcome outcome =
+                    RegistryBinaryRegistrations.register(ctx, this, request);
+            index = outcome.index();
+            return outcome.result();
         });
     }
 
@@ -477,7 +501,8 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
             throw new RegistryStoreException("Registry tree is corrupt at " + repoDir, e);
         } catch (RegistryGitObjects.HeadChangedException e) {
             index = null; // HEAD moved externally: the next read must reload it
-            throw new RegistryStoreException("Registry write refused at " + repoDir, e);
+            throw new ConcurrentRegistrationConflictException(
+                    "Registry write refused at " + repoDir, e);
         } catch (IOException e) {
             index = null;
             throw new RegistryStoreException("Registry write failed at " + repoDir, e);

@@ -28,6 +28,7 @@ final class RegistryLayout {
     static final String CONFIGS_DIR = "configs";
     static final String WORKFLOW_VERSIONS_DIR = "workflow-versions";
     static final String DESCRIPTORS_DIR = "descriptors/sha256";
+    static final String OPERATIONS_DIR = "operations";
     static final String REGISTRY_FILE = "registry.json";
     static final String LOCK_FILE = "registry.lock";
     static final String CONFIG_FILE = "config.json";
@@ -90,6 +91,23 @@ final class RegistryLayout {
         Path resolved = repoDir.resolve(relative).normalize();
         if (!resolved.startsWith(repoDir.resolve(DESCRIPTORS_DIR).normalize())) {
             throw new IllegalArgumentException("descriptor fingerprint escapes registry storage");
+        }
+        return relative;
+    }
+
+    /**
+     * The repo-relative {@code operations/<encoded>.json} path for a binary registration operation
+     * ledger entry, checked to stay inside {@link #OPERATIONS_DIR}.
+     */
+    String operationRelPath(String operationId) {
+        if (operationId == null || operationId.isBlank()) {
+            throw new IllegalArgumentException("operationId must not be blank");
+        }
+        String relative = OPERATIONS_DIR + "/" + encode(operationId) + ".json";
+        Path base = repoDir.resolve(OPERATIONS_DIR).normalize();
+        Path resolved = repoDir.resolve(relative).normalize();
+        if (!resolved.startsWith(base) || resolved.equals(base)) {
+            throw new IllegalArgumentException("operationId escapes registry storage");
         }
         return relative;
     }

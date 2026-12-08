@@ -84,10 +84,24 @@ including the protocol's quirks (`compatibility` in PUT bodies,
 codes. Four groups of native routes go beyond the protocol, all under the
 configured native path prefix (`/protomolt` by default):
 
-- `GET /protomolt/subjects/{subject}/descriptor-set`: the subject's latest
-  version and its transitive references compiled to a binary
-  `FileDescriptorSet`. This is the gRPC path: build-time consumers, runtime
-  loaders, and reflection all speak descriptor sets, in any language.
+- `GET /protomolt/subjects/{subject}/descriptor-set[?version={n|latest}]`: the
+  subject's pinned or latest version and its transitive references as a binary
+  `FileDescriptorSet` (`application/x-protobuf`). When a version was registered
+  as a binary descriptor set, the exact registered bytes are served verbatim;
+  text-registered versions compile on read. This is the gRPC path: build-time
+  consumers, runtime loaders, and reflection all speak descriptor sets, in any
+  language.
+- `POST /protomolt/subjects/{subject}/versions/descriptor-set[?file={entry}&operation_id={id}]`:
+  registers a binary `google.protobuf.FileDescriptorSet` (`application/x-protobuf`)
+  for `subject`, gated by `schema-write` and caller scope budgets. The store
+  validates wire framing, transitive import closure, `FileDescriptor` linkage,
+  and compatibility against prior versions of the subject, commits the exact
+  `FileDescriptorSet` bytes under `descriptors/sha256/<sha256>.pb`, and records
+  optional operation identity (`X-Operation-Id`, `Idempotency-Key`, or
+  `operation_id`) in the Git tree: replaying the same `operationId` with
+  identical subject, entry file, and bytes returns the recorded registration
+  (`replayed: true`), whereas reusing an `operationId` for a different subject
+  or altered payload fails with HTTP 409.
 - `GET /protomolt/subjects/{subject}/parquet-schema?message={fqn}[&version={n}]`:
   the Parquet schema of one message of the subject as canonical schema
   text (`text/plain`). The schema is a pure function of the descriptor, so
@@ -151,3 +165,27 @@ history diverged from what was already imported is refused at the
 divergence point: local registry history is append-only, federation
 included. The remote's global IDs, compatibility modes, and workflows never
 sync: those are local concerns on both sides.
+
+When a deployment mirrors only an explicit subset of subjects, two selective
+paths avoid touching unselected subjects:
+
+- **Git-to-Git selected subjects.** `RegistryFederation.pullSelected(remote,
+  subjects, preserveSubjectNames)` and `pushSelected(remote, subjects)` fetch
+  or push only the selected subjects and their transitive reference closure
+  between Git-backed registries, preserving exact binary `FileDescriptorSet`
+  bytes and SHA-256 descriptor artifacts while leaving unselected subjects in
+  the destination Git tree untouched.
+- **Cross-registry selective federation.** `SelectiveRegistryFederation.mirror(
+  source, target, options)` (in `protomolt-registry`) synchronizes an explicit
+  subject set or predicate, together with transitive schema references of
+  selected subjects, in either direction across `StoreFederationPeer`
+  (`GitSchemaRegistryStore` or `InMemorySchemaRegistryStore`),
+  `ConfluentFederationPeer` (`protomolt-schema-confluent`), and
+  `ApicurioFederationPeer` (`protomolt-schema-apicurio`). All network peers
+  route through `OutboundChannelPolicy` and sanitize credentials in target
+  identifiers and diagnostics. Re-running synchronization for already-mirrored
+  versions is an idempotent no-op; binary `FileDescriptorSet` payloads transfer
+  byte-for-byte between binary-capable peers and decompose cleanly into
+  topologically ordered `.proto` files with explicit references when targeting
+  text-only registries; and incompatible or diverged target subjects produce
+  per-subject conflict reports without blocking other selected subjects.

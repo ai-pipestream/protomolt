@@ -14,6 +14,7 @@ dependencies {
     api project(':protomolt-descriptors')
     api project(':protomolt-grpc-channel-policy')
     api project(':protomolt-helpers')
+    api project(':protomolt-registry')
     // Schema publishing SPI (SchemaPublisher, PublishOptions/Result) + ProtoSourceSet model.
     implementation project(':protomolt-sources')
     api libs.apicurio.registry.java.sdk
@@ -21,6 +22,10 @@ dependencies {
     implementation libs.quarkus.arc
     implementation libs.slf4j.api
 
+    testImplementation project(':protomolt-schema-confluent')
+    testImplementation project(':protomolt-schema-registry-git')
+    testImplementation project(':protomolt-registry-service')
+    testImplementation libs.testcontainers.redpanda
     testImplementation libs.testcontainers.junit.jupiter
 
     annotationProcessor platform(libs.quarkus.bom)
