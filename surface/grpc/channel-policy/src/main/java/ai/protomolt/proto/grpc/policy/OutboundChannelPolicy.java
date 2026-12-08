@@ -47,6 +47,15 @@ public final class OutboundChannelPolicy {
     /** The gRPC default inbound message limit, used for both directions unless configured. */
     public static final int DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
+    /**
+     * Prefix of the {@code UNAVAILABLE} description the outbound name resolver reports when
+     * policy refuses every resolved address for a target. Callers matching that refusal branch
+     * must use this constant instead of a duplicated literal so a wording change cannot
+     * silently stop matching.
+     */
+    public static final String ALL_ADDRESSES_REFUSED_PREFIX =
+            "outbound policy refused every address resolved for ";
+
     private OutboundChannelPolicy(Builder builder) {
         allowedSchemes = Set.copyOf(builder.allowedSchemes);
         allowedHosts = Set.copyOf(builder.allowedHosts);

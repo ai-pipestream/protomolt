@@ -445,7 +445,9 @@ configured alongside the `registry` role) serve
   `CallCredentials` and custom TLS or mutual-TLS bundles (`PROTOMOLT_PROFILE_TLS_CONFIG`)
   through `ProfileCredentialResolver`, and enforces `OutboundChannelPolicy`
   (`PROTOMOLT_GRPC_ALLOWED_CIDRS`) plus `ServiceProfile` `MethodPolicy`
-  deadlines and approval checks. Upstream error descriptions and trailers on
+  deadlines and approval checks. A `MethodPolicy` deadline above the 15 s
+  gateway bound is clamped to 15 s rather than honored; only shorter
+  configured deadlines take effect. Upstream error descriptions and trailers on
   credentialed calls pass through `UpstreamStatus` so echoed bearer tokens or
   certificates never enter ledgers, error statuses, or logs. When
   `PROTOMOLT_EXTERNAL_VERIFIER=signed` is configured, startup requires

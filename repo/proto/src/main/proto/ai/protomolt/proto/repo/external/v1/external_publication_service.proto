@@ -642,6 +642,8 @@ message PublishExternalDocumentRequest {
   // Optional verified source part, schema, mapping, and stateless NLP processing identities.
   optional ExternalProcessingIdentity processing = 7;
   // Optional non-authoritative http/https display URL without credentials or userinfo.
+  // Any '@' anywhere in the value is refused fail-closed, including path segments such as
+  // 'https://host/@user/page'; strip or percent-encode it before submitting.
   optional string display_url = 8 [
     (ai.protomolt.proto.validate.v1.field).string = {min_len: 8, max_len: 2048, uri: true},
     (buf.validate.field).string = {min_len: 8, max_len: 2048, uri: true}

@@ -51,7 +51,7 @@ final class GrpcExternalProviderGateway implements ExternalProviderGateway {
     private static final String QUERY_STATUS_METHOD_NAME =
             ExternalPublicationProviderServiceGrpc.SERVICE_NAME + "/QueryExternalOperationStatus";
     private static final String OUTBOUND_DNS_REFUSAL_PREFIX =
-            "outbound policy refused every address resolved for ";
+            OutboundChannelPolicy.ALL_ADDRESSES_REFUSED_PREFIX;
 
     private final ChannelFactory channels;
     private final ProfileCredentialResolver credentials;
@@ -282,6 +282,13 @@ final class GrpcExternalProviderGateway implements ExternalProviderGateway {
         return configured;
     }
 
+    /**
+     * Resolves the per-call deadline for a provider method. A configured {@code MethodPolicy}
+     * deadline above {@link #DEFAULT_DEADLINE_MS} is intentionally clamped to that bound so one
+     * slow provider cannot hold a dispatch worker past the gateway budget; only shorter
+     * configured deadlines take effect. Operators needing longer provider calls must raise the
+     * gateway bound itself, not the per-method policy.
+     */
     private static long resolveDeadlineMillis(ServiceProfile profile, String methodFullName)
             throws PreDispatchRefusal {
         for (MethodPolicy candidate : profile.getMethodPoliciesList()) {
