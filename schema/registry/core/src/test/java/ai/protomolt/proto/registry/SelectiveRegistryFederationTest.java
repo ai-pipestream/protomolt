@@ -129,12 +129,62 @@ class SelectiveRegistryFederationTest {
                 .anySatisfy(conflict -> assertThat(conflict).contains("orders"));
     }
 
+    @Test
+    void selectedMissingSubjectIsReportedWithoutDroppingTheOthers() {
+        FakePeer source = new FakePeer("source");
+        source.addVersion("orders", ORDERS_V1);
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("missing", "orders")));
+
+        assertThat(report.hasConflicts()).isTrue();
+        assertThat(report.subjects())
+                .anySatisfy(subject -> {
+                    assertThat(subject.sourceSubject()).isEqualTo("missing");
+                    assertThat(subject.conflicts())
+                            .anySatisfy(conflict -> assertThat(conflict).contains("not found"));
+                });
+        assertThat(report.totalVersionsMirrored()).isEqualTo(1);
+        assertThat(destination.subjects()).containsExactly("orders");
+    }
+
+    @Test
+    void destinationHeadRaceIsIsolatedToTheRacingSubject() {
+        FakePeer source = new FakePeer("source");
+        source.addVersion("orders", ORDERS_V1);
+        source.addVersion("invoices", ORDERS_V1);
+        FakePeer destination = new FakePeer("destination");
+        destination.conflictSubject = "orders";
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("orders", "invoices")));
+
+        assertThat(report.errors()).isEmpty();
+        assertThat(report.subjects())
+                .anySatisfy(subject -> {
+                    assertThat(subject.sourceSubject()).isEqualTo("orders");
+                    assertThat(subject.conflicts())
+                            .anySatisfy(conflict -> assertThat(conflict).contains("raced"));
+                    assertThat(subject.versionsMirrored()).isZero();
+                });
+        assertThat(report.subjects())
+                .anySatisfy(subject -> {
+                    assertThat(subject.sourceSubject()).isEqualTo("invoices");
+                    assertThat(subject.conflicts()).isEmpty();
+                    assertThat(subject.versionsMirrored()).isEqualTo(1);
+                });
+    }
+
     /** Minimal in-memory {@link FederationPeer} with injectable history failures. */
     private static final class FakePeer implements FederationPeer {
 
         private final String target;
         private final Map<String, List<FederatedVersion>> histories = new LinkedHashMap<>();
         private boolean failHistory;
+        private String conflictSubject;
 
         private FakePeer(String target) {
             this.target = target;
@@ -176,6 +226,10 @@ class SelectiveRegistryFederationTest {
         @Override
         public RegisteredVersion registerTextVersion(
                 String subject, String schemaText, List<FederatedReference> references) {
+            if (subject.equals(conflictSubject)) {
+                throw new ConcurrentRegistrationConflictException(
+                        "compare-and-swap lost for " + subject, new IllegalStateException("head moved"));
+            }
             List<FederatedVersion> versions =
                     histories.computeIfAbsent(subject, key -> new ArrayList<>());
             versions.add(new FederatedVersion(

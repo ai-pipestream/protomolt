@@ -317,7 +317,7 @@ public final class ConfluentFederationPeer implements FederationPeer {
             return Optional.empty();
         }
         if (resp.statusCode() / 100 != 2) {
-            return Optional.empty();
+            throw httpFailure(resp.statusCode(), resp.bodyUtf8(), "reading config " + path);
         }
         JsonNode node = tryParseJson(resp.bodyUtf8());
         if (node == null) {

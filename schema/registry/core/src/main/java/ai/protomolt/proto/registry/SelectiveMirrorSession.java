@@ -463,6 +463,10 @@ final class SelectiveMirrorSession {
             state.conflicts.add("v" + candidate.versionLabel()
                     + ": destination rejected schema: " + e.getMessage());
             return false;
+        } catch (ConcurrentRegistrationConflictException e) {
+            state.conflicts.add("v" + candidate.versionLabel()
+                    + ": destination registration raced: " + e.getMessage());
+            return false;
         }
     }
 

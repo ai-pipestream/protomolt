@@ -154,11 +154,7 @@ public final class ApicurioFederationPeer implements FederationPeer {
             }
         } catch (Exception e) {
             if (!isNotFound(e)) {
-                OutboundChannelPolicyException policyEx =
-                        PolicyKiotaRequestAdapter.findPolicyCause(e);
-                if (policyEx != null) {
-                    throw policyEx;
-                }
+                throw compatibilityReadFailure("reading the artifact compatibility rule", e);
             }
         }
         try {
@@ -167,11 +163,10 @@ public final class ApicurioFederationPeer implements FederationPeer {
                     .get();
             return parseRuleMode(globalRule);
         } catch (Exception e) {
-            OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
-            if (policyEx != null) {
-                throw policyEx;
+            if (isNotFound(e)) {
+                return Optional.empty();
             }
-            return Optional.empty();
+            throw compatibilityReadFailure("reading the global compatibility rule", e);
         }
     }
 
@@ -363,6 +358,14 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private static boolean isNotFound(Throwable error) {
         ApiException api = findApiException(error);
         return api != null && statusOf(api) == 404;
+    }
+
+    private RuntimeException compatibilityReadFailure(String operation, Exception error) {
+        OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(error);
+        if (policyEx != null) {
+            return policyEx;
+        }
+        return classifyFailure(operation, error);
     }
 
     private RuntimeException classifyFailure(String operation, Exception error) {
