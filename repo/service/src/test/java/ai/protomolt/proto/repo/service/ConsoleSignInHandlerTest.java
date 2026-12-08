@@ -142,6 +142,31 @@ class ConsoleSignInHandlerTest {
         ConsoleSessionStatus parsed = ConsoleSessionStatus.parseFrom(
                 get(ConsoleSignInHandler.PATH, OidcConsoleSessions.COOKIE + "=" + session).body());
         assertThat(parsed.getIntakeWritersList()).containsExactly(files);
+        assertThat(parsed.getAdminAccountIdsList()).isEmpty();
+        assertThat(parsed.getAdminCredentialIssuersList()).isEmpty();
+    }
+
+    @Test
+    void theStatusNamesAdminAccountsAndIssuersFromRepoCallerBindings() throws Exception {
+        var bindings = ai.protomolt.proto.authz.AccountBindings.newBuilder()
+                .addBindings(ai.protomolt.proto.authz.AccountBinding.newBuilder()
+                        .setPrincipal("alice")
+                        .addAccountIds("acct-a")
+                        .addAccountIds("acct-b")
+                        .addAdminAccountIds("acct-a")
+                        .addAdminCredentialIssuers("fleet-connectors"))
+                .build();
+        var callerBindings = new RepoCallerBindings();
+        callerBindings.use(ai.protomolt.proto.authz.AccountBindingResolver.of(bindings));
+        host.removeContext(ConsoleSignInHandler.PATH);
+        host.createContext(
+                ConsoleSignInHandler.PATH, ConsoleSignInHandler.over(sessions, callerBindings));
+        String session = signIn();
+        ConsoleSessionStatus parsed = ConsoleSessionStatus.parseFrom(
+                get(ConsoleSignInHandler.PATH, OidcConsoleSessions.COOKIE + "=" + session).body());
+        assertThat(parsed.getAccountIdsList()).containsExactly("acct-a", "acct-b");
+        assertThat(parsed.getAdminAccountIdsList()).containsExactly("acct-a");
+        assertThat(parsed.getAdminCredentialIssuersList()).containsExactly("fleet-connectors");
     }
 
     @Test
