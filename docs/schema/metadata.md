@@ -94,10 +94,15 @@ message CustomerRecord {
 ### Propagation classes
 
 - **`TRANSFERABLE`:** travels intact with a 1:1 copied or projected field value
-  (sensitivity, transferable validation rules, indexing hints, masking hints,
-  stability tiers). If a destination declares a weaker sensitivity tier, drops
-  or weakens transferable validation constraints, or enables indexing on a
-  source field that restricts indexing, verification fails closed.
+  (sensitivity, transferable validation rules, indexing hints). Stability tiers
+  and other contextual attributes are stripped, not copied. If a destination
+  declares a weaker sensitivity tier or enables indexing on a source field that
+  restricts indexing, verification fails closed. A destination that drops or
+  weakens transferable validation constraints fails closed only when the source
+  field is explicitly classified `PROPAGATION_CLASS_TRANSFERABLE`; fields that
+  are TRANSFERABLE by default (unclassified fields, or fields governed by a
+  message's `default_field_classification`) pass when the target declares no
+  rules, so classify the field explicitly to get the drop-rejection guarantee.
 - **`CONTEXTUAL`:** bound to the enclosing message context. Contextual option
   attributes (such as `FieldMeta.owner`, metric bindings, LLM prompt hints, and
   custom `json_name`) are stripped when synthesizing derived schemas so target
