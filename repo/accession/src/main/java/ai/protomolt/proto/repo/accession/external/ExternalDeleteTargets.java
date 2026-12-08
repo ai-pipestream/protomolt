@@ -69,6 +69,11 @@ final class ExternalDeleteTargets {
                 operation.getIntent().getExternalObjectId()));
     }
 
+    /**
+     * A caller-named object ID is honored only when the ledger records it. With nothing
+     * recorded, the named ID is refused: there are no access rules to check the caller against,
+     * and deleting whatever ID the caller names would be an external deletion on their word alone.
+     */
     static ResolvedDeleteTarget resolveDeleteTarget(
             String bindingId,
             long explicitBindingRevision,
