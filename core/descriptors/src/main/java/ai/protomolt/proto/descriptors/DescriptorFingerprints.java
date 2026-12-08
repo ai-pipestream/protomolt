@@ -14,6 +14,7 @@ import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -134,8 +135,8 @@ public final class DescriptorFingerprints {
                 throw new IllegalArgumentException("descriptor file name must not be blank");
             }
             byName.put(stripped.getName(), stripped);
+            // getDependencies() already includes public dependencies.
             queue.addAll(current.getDependencies());
-            queue.addAll(current.getPublicDependencies());
         }
         return sortedDescriptorSet(byName.values());
     }
@@ -144,6 +145,9 @@ public final class DescriptorFingerprints {
      * Builds the canonical minimal transitive {@link FileDescriptorSet} closure for
      * {@code serviceFullName} from an unlinked {@link FileDescriptorSet}, stripping
      * {@code source_code_info} and sorting files by UTF-8 name.
+     * Absent {@code weak} imports are skipped, mirroring the linked
+     * {@link #serviceClosure(ServiceDescriptor)} overload where absent weak imports
+     * never appear in {@code getDependencies()}.
      */
     public static FileDescriptorSet serviceClosure(FileDescriptorSet set, String serviceFullName) {
         Objects.requireNonNull(set, "set");
@@ -271,12 +275,18 @@ public final class DescriptorFingerprints {
         queue.add(root);
         while (!queue.isEmpty()) {
             FileDescriptorProto current = queue.removeFirst();
-            for (String depName : current.getDependencyList()) {
+            List<String> dependencies = current.getDependencyList();
+            List<Integer> weakIndexes = current.getWeakDependencyList();
+            for (int i = 0; i < dependencies.size(); i++) {
+                String depName = dependencies.get(i);
                 if (closure.containsKey(depName)) {
                     continue;
                 }
                 FileDescriptorProto dep = indexed.get(depName);
                 if (dep == null) {
+                    if (weakIndexes.contains(i)) {
+                        continue;
+                    }
                     throw new IllegalArgumentException(
                             "missing descriptor import '" + depName + "' required by '"
                                     + current.getName() + "'");
@@ -295,7 +305,7 @@ public final class DescriptorFingerprints {
     }
 
     private static FileDescriptorSet sortedDescriptorSet(Iterable<FileDescriptorProto> files) {
-        List<FileDescriptorProto> sorted = new java.util.ArrayList<>();
+        List<FileDescriptorProto> sorted = new ArrayList<>();
         for (FileDescriptorProto file : files) {
             sorted.add(file);
         }

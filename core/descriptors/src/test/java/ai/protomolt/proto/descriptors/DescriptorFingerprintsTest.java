@@ -169,6 +169,23 @@ class DescriptorFingerprintsTest {
                 .hasMessageContaining("conflicting descriptor file");
     }
 
+    @Test void unlinkedServiceClosureSkipsAbsentWeakImport() {
+        FileDescriptorProto serviceWithWeakImport = orderServiceProto("OrderReply").toBuilder()
+                .addDependency("missing/v1/weak.proto")
+                .addWeakDependency(1)
+                .build();
+        FileDescriptorSet weakOnly = FileDescriptorSet.newBuilder()
+                .addFile(serviceWithWeakImport)
+                .addFile(orderModelProto())
+                .addFile(moneyProto(FieldDescriptorProto.Type.TYPE_INT64, 1))
+                .build();
+        FileDescriptorSet closure =
+                DescriptorFingerprints.serviceClosure(weakOnly, "orders.v1.OrderService");
+        assertThat(closure.getFileList().stream().map(FileDescriptorProto::getName))
+                .containsExactlyInAnyOrder(
+                        "orders/v1/service.proto", "orders/v1/model.proto", "common/v1/money.proto");
+    }
+
     private static ServiceDescriptor findService(List<FileDescriptor> files, String fullName) {
         for (FileDescriptor file : files) {
             for (ServiceDescriptor service : file.getServices()) {
