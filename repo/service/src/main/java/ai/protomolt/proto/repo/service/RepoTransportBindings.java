@@ -358,10 +358,7 @@ final class RepoTransportBindings {
             Optional<OidcConsoleSessions> sessions,
             RepoCallerBindings callerBindings) {
         ConsoleSignInHandler handler = sessions
-                .map(store -> ConsoleSignInHandler.over(
-                        store,
-                        callerBindings::boundAccountIds,
-                        callerBindings::boundIntakeWriters))
+                .map(store -> ConsoleSignInHandler.over(store, callerBindings))
                 .orElseGet(ConsoleSignInHandler::notConfigured);
         return Map.of(ConsoleSignInHandler.PATH, handler);
     }

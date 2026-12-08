@@ -13,6 +13,8 @@ import ai.protomolt.proto.grpc.workspace.v1.ProfileTlsConfig;
 import ai.protomolt.proto.grpc.workspace.v1.TrustBundleMount;
 import com.google.protobuf.util.JsonFormat;
 import io.grpc.ChannelCredentials;
+import io.grpc.InsecureChannelCredentials;
+import io.grpc.TlsChannelCredentials;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -253,6 +255,71 @@ class ProfileTlsConfigsTest {
         assertThatThrownBy(() -> resolver.channelCredentials(wrongProfile, endpoint))
                 .isInstanceOfSatisfying(ActionException.class, refused ->
                         assertThat(refused.code()).isEqualTo("credential-unavailable"));
+    }
+
+    @Test
+    void resolvesEndpointAndCustomChannelCredentialsAcrossPlaintextTlsAndRefRefusals()
+            throws Exception {
+        Files.copy(caCert, dir.resolve("ca.pem"));
+        ServiceProfile profile = ServiceProfile.newBuilder().setName("orders").build();
+        ServiceEndpoint plaintext = ServiceEndpoint.newBuilder()
+                .setName("local")
+                .setHost("127.0.0.1")
+                .setPort(9090)
+                .setTransport(Transport.TRANSPORT_PLAINTEXT)
+                .build();
+        ServiceEndpoint systemTls = ServiceEndpoint.newBuilder()
+                .setName("tls")
+                .setHost("orders.internal")
+                .setPort(8443)
+                .setTransport(Transport.TRANSPORT_TLS)
+                .build();
+        ServiceEndpoint refOnPlaintext = plaintext.toBuilder()
+                .setTrustRef("tls:ca")
+                .build();
+        ServiceEndpoint customTls = systemTls.toBuilder()
+                .setTrustRef("tls:ca")
+                .build();
+
+        assertThat(ProfileTlsConfigs.customChannelCredentials(
+                profile, plaintext, (ProfileTlsResolver) null)).isNull();
+        assertThat(ProfileTlsConfigs.customChannelCredentials(
+                profile, systemTls, (ProfileTlsResolver) null)).isNull();
+        assertThat(ProfileTlsConfigs.endpointChannelCredentials(profile, plaintext, null))
+                .isInstanceOf(InsecureChannelCredentials.class);
+        assertThat(ProfileTlsConfigs.endpointChannelCredentials(profile, systemTls, null))
+                .isInstanceOf(TlsChannelCredentials.class);
+
+        assertThatThrownBy(() -> ProfileTlsConfigs.endpointChannelCredentials(
+                profile, refOnPlaintext, null))
+                .isInstanceOfSatisfying(ActionException.class, refused -> {
+                    assertThat(refused.code()).isEqualTo("unsupported-transport");
+                    assertThat(refused.getMessage())
+                            .isEqualTo("trust and client-certificate references need TLS transport");
+                });
+        assertThatThrownBy(() -> ProfileTlsConfigs.endpointChannelCredentials(
+                profile, customTls, null))
+                .isInstanceOfSatisfying(ActionException.class, refused -> {
+                    assertThat(refused.code()).isEqualTo("unsupported-transport");
+                    assertThat(refused.getMessage()).isEqualTo(
+                            "custom trust and client-certificate references need a configured TLS resolver");
+                });
+
+        FileProfileTlsResolver resolver = ProfileTlsConfigs.toResolver(
+                ProfileTlsConfig.newBuilder()
+                        .addTrustBundles(TrustBundleMount.newBuilder()
+                                .setRef("tls:ca")
+                                .setBundlePath("ca.pem"))
+                        .addBindings(ApprovedTlsEndpoint.newBuilder()
+                                .setProfile("orders")
+                                .setEndpoint("tls")
+                                .setHost("orders.internal")
+                                .setPort(8443)
+                                .setTrustRef("tls:ca"))
+                        .build(),
+                dir);
+        assertThat(ProfileTlsConfigs.endpointChannelCredentials(profile, customTls, resolver))
+                .isInstanceOf(TlsChannelCredentials.class);
     }
 
     private static void keytool(String... args) throws Exception {
