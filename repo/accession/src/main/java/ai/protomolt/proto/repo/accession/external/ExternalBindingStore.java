@@ -347,6 +347,11 @@ public final class ExternalBindingStore {
                         .asRuntimeException());
         ExternalSystemBinding current = existing.binding();
         if (current.getLifecycle() == ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_RETIRED) {
+            // Retired already. Only a repeat of that retirement succeeds: another reason is a
+            // different request. The repeat saves the identical document again, so the
+            // repository authorizes it as a write on the binding (a reader is refused) and
+            // leaves the document unchanged. An earlier call may have saved the revision and
+            // then failed to mirror it, so the mirror is written again before success.
             if (!current.getRetiredReason().equals(retiredReason)) {
                 throw Status.ALREADY_EXISTS
                         .withDescription("External binding '" + bindingId
@@ -533,6 +538,14 @@ public final class ExternalBindingStore {
         return committed;
     }
 
+    /**
+     * Proves the caller may write the binding by saving its current document again, unchanged,
+     * at its current revision, under {@code UNCHANGED_POLICY_RECORD_OUTCOME}: the repository
+     * checks WRITE on the binding, records the outcome and writes no new revision, so binding
+     * revision N stays at repository revision N. A reader is refused with PERMISSION_DENIED.
+     * The save has an operation ID of its own; the caller's operation ID stays bound to the
+     * save it first named, so a retry with it is not a different request.
+     */
     private void requireWriteBySavingUnchanged(NodeAddress address, LoadedBinding current) {
         SaveDocumentRequest request = bindingSaveRequest(address,
                 ExpectedRevision.newBuilder().setRevision(current.documentRevision()).build(),

@@ -177,6 +177,7 @@ final class ExternalDeletionLifecycle {
         return updated.getPurgePreparation();
     }
 
+    /** The intent's digest; an intent that fails validation is the caller's error. */
     private static String intentDigest(ExternalPublicationIntent intent) {
         try {
             return ExternalOperationKeys.intentSha256(intent);

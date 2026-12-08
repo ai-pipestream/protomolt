@@ -85,6 +85,8 @@ final class ExternalPublishAttempts {
                 bindingStore.resolveOutboundAuth(priorOp.getBindingSnapshot());
         ExternalDeletionRegistration.requireEndpointUnmoved(
                 priorOp.getBindingSnapshot(), outboundAuth);
+        // The attempt number is taken inside the ledger update, from the operation as it is
+        // then, so two retries that overlap never share one.
         final int[] attemptHolder = new int[] {priorOp.getAttemptsCount() + 1};
         Timestamp startedAt = timestamp(clock.instant());
 
@@ -109,6 +111,11 @@ final class ExternalPublishAttempts {
                                     latestOp.getBindingSnapshot(),
                                     intent.getExternalObjectId(),
                                     intent.getSourceRevision())) {
+                        // A newer revision, tombstone or purge fences this one, or a newer
+                        // binding revision already holds its object at the same place, so it is not
+                        // sent again. It is not declared failed either: an earlier attempt
+                        // was dispatched and nobody knows what the provider did with it.
+                        // The operation stays as it is for reconciliation to settle.
                         fenced[0] = true;
                         return current;
                     }
@@ -172,6 +179,8 @@ final class ExternalPublishAttempts {
                 context.retainedSecurity(),
                 "ext-fenced:" + context.operationId() + ":" + UUID.randomUUID(),
                 current -> {
+                    // Another request may have registered this operation ID since the caller
+                    // looked. The same intent is a replay; a different one is a conflict.
                     Optional<ExternalPublicationOperationRecord> registered =
                             findOperation(current, context.operationId());
                     if (registered.isPresent()) {
