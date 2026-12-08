@@ -166,6 +166,12 @@ class HostBidRouterProfileTurnsTest {
         ObjectNode closed = enrichedCandidate(router, turns.getFirst(), provider, TASK_0);
         assertThat(closed.has("inputTokens")).isFalse();
         assertThat(closed.has("outputTokens")).isFalse();
+        // A restart loads the persisted sidecar: it must not resurrect the
+        // closed task's counters either.
+        HostBidRouter restarted = new HostBidRouter(routing(), state);
+        ObjectNode reloaded = enrichedCandidate(restarted, turns.getFirst(), provider, TASK_0);
+        assertThat(reloaded.has("inputTokens")).isFalse();
+        assertThat(reloaded.has("outputTokens")).isFalse();
     }
 
     @Test
