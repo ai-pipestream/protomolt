@@ -32,7 +32,9 @@ import java.util.Set;
  * <p>Preserves syntax ({@code proto2}, {@code proto3}, {@code edition}), package declarations,
  * imports (including {@code import public}), standard and custom options resolved from the
  * descriptor universe, messages, nested types, map fields, {@code oneof}s, proto3 {@code optional}
- * fields, reserved ranges and names, extensions, enums, and gRPC services.</p>
+ * fields, reserved ranges and names, extensions, enums, and gRPC services. Proto2 {@code group}
+ * fields are rejected upstream by {@code BinaryDescriptorValidator} (the text toolchain cannot
+ * parse {@code group} syntax back), so the renderer never receives them via supported flows.</p>
  */
 public final class DescriptorProtoPrinter {
 
@@ -188,6 +190,10 @@ public final class DescriptorProtoPrinter {
             ExtensionRegistry registry) {
         if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
                 && field.getType() == FieldDescriptor.Type.GROUP) {
+            // Unreachable via supported flows: BinaryDescriptorValidator rejects proto2 groups
+            // because the text toolchain cannot parse 'group' syntax back. Dropping here would
+            // silently lose fields, so any future caller that bypasses validation must handle
+            // groups explicitly instead of extending this branch.
             return;
         }
         out.append(indent);
@@ -450,11 +456,9 @@ public final class DescriptorProtoPrinter {
     private static Descriptor resolveOptionsDescriptor(
             Descriptor fallback,
             ExtensionRegistry registry) {
-        Set<ExtensionRegistry.ExtensionInfo> extensions =
-                registry.getAllImmutableExtensionsByExtendedType(fallback.getFullName());
-        for (ExtensionRegistry.ExtensionInfo info : extensions) {
-            return info.descriptor.getContainingType();
-        }
+        // {@code FieldDescriptor.getContainingType()} on an extension returns the extended type,
+        // never the lexical scope, so decoding against the options message itself is exact and a
+        // registry lookup cannot yield a different descriptor.
         return fallback;
     }
 

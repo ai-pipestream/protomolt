@@ -296,6 +296,41 @@ class BinaryDescriptorRegistrationTest {
         }
     }
 
+    @Test
+    void proto2GroupFieldsAreRejectedInsteadOfSilentlyDropped() {
+        DescriptorProto groupType = DescriptorProto.newBuilder()
+                .setName("MyGroup")
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("name")
+                        .setNumber(2)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_STRING))
+                .build();
+        DescriptorProto outer = DescriptorProto.newBuilder()
+                .setName("Outer")
+                .addNestedType(groupType)
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("mygroup")
+                        .setNumber(1)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_GROUP)
+                        .setTypeName(".example.groups.Outer.MyGroup"))
+                .build();
+        ByteString grouped = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("groups.proto")
+                        .setPackage("example.groups")
+                        .setSyntax("proto2")
+                        .addMessageType(outer))
+                .build()
+                .toByteString();
+
+        assertThatThrownBy(() -> BinaryDescriptorValidator.validate(
+                "grouped", grouped, "groups.proto"))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasMessageContaining("group");
+    }
+
     private static ByteString compileWithReverseOrderAndSourceInfo(
             String commonProto,
             String accountProto) throws Exception {
