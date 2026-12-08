@@ -419,6 +419,13 @@ the procedures the screens call, listed in `ConsoleProcedures` in
   marks each account read only or names what the session writes as there, and
   the upload form says before sending whether the binding covers the datasource
   and connector entered.
+- **Repository administration.** `RepositoryAdminService` is exposed through
+  `ConsoleProcedures` on `/connect` alongside gRPC for writer grant management,
+  machine-to-machine writer credential lifecycle, recent operation outcome
+  inspection, and per-account outbox relay health. `/console/session` reports
+  the signed-in principal's `admin_account_ids` and `admin_credential_issuers`
+  from `AccountBinding`; callers without explicit administrative authority on
+  the target account or credential issuer receive HTTP 403 (`PERMISSION_DENIED`).
 
 Every failed call shows its gRPC status name and the server's message; a
 response the console refuses (a stream that breaks its contract, a digest that

@@ -1,0 +1,742 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.repo.admin.v1;
+
+import "ai/protomolt/proto/repo/v1/address.proto";
+import "ai/protomolt/proto/repo/v2/document_service.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "RepositoryAdminServiceProto";
+option java_package = "ai.protomolt.proto.repo.admin.v1";
+
+// Administrator-gated repository control plane over catalog writer grants,
+// machine-to-machine writer credential authorities, recent recorded operation
+// outcomes, and per-account event outbox health. Every procedure requires
+// explicit administrative authority (process authority or an AccountBinding
+// naming the target account in admin_account_ids or the target issuer in
+// admin_credential_issuers); standard reader tokens, intake writer tokens,
+// and machine-to-machine writer credentials are refused with PERMISSION_DENIED.
+// Secret material never travels on this contract.
+service RepositoryAdminService {
+  // Lists active and revoked writer grants for one account in unsigned UTF-8
+  // grant ID order.
+  rpc ListWriterGrants(ListWriterGrantsRequest) returns (ListWriterGrantsResponse);
+
+  // Provisions an immutable writer grant in one account. Scope changes issue a
+  // new grant ID rather than mutating an existing grant.
+  rpc InstallWriterGrant(InstallWriterGrantRequest) returns (InstallWriterGrantResponse);
+
+  // Permanently revokes a writer grant within its owning account while
+  // preserving historical revision evidence.
+  rpc RevokeWriterGrant(RevokeWriterGrantRequest) returns (RevokeWriterGrantResponse);
+
+  // Lists registered writer credential authority rows for an issuer in unsigned
+  // 128-bit UUID order without secret material.
+  rpc ListWriterCredentials(ListWriterCredentialsRequest) returns (ListWriterCredentialsResponse);
+
+  // Registers a writer credential authority row at generation 1.
+  rpc RegisterWriterCredential(RegisterWriterCredentialRequest)
+      returns (RegisterWriterCredentialResponse);
+
+  // Advances an active writer credential authority row to its next generation.
+  rpc RotateWriterCredential(RotateWriterCredentialRequest)
+      returns (RotateWriterCredentialResponse);
+
+  // Permanently revokes a writer credential authority row at its current
+  // generation.
+  rpc RevokeWriterCredential(RevokeWriterCredentialRequest)
+      returns (RevokeWriterCredentialResponse);
+
+  // Lists recent terminal operation outcomes (committed accessions, unchanged
+  // matches, and recorded rejections) for one account, ordered newest first by
+  // database recorded timestamp and then ascending unsigned UTF-8 operation ID.
+  rpc ListRecentOperationOutcomes(ListRecentOperationOutcomesRequest)
+      returns (ListRecentOperationOutcomesResponse);
+
+  // Summarizes pending unrelayed event outbox rows and relay lag for one
+  // account in a single catalog read.
+  rpc GetOutboxSummary(GetOutboxSummaryRequest) returns (GetOutboxSummaryResponse);
+}
+
+// Non-secret identity of a machine-to-machine writer credential referenced by a
+// writer grant. Grants bind no generation so they survive credential rotation.
+message WriterCredentialRef {
+  // Credential issuer namespace owning the credential UUID.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Canonical UUID of the credential authority row.
+  string credential_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+}
+
+// Intake datasource and optional connector scope covered by a writer grant.
+message IntakeGrantScope {
+  // Intake datasource identifier the grant authorizes writes for.
+  string datasource_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Optional connector restriction; absent covers every connector of the
+  // datasource.
+  optional string connector_id = 2 [
+    (ai.protomolt.proto.validate.v1.field).string = {
+      min_len: 1
+      max_len: 200
+      pattern: ".*\\S.*"
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 200
+      pattern: ".*\\S.*"
+    }
+  ];
+}
+
+// Processing step module and optional node scope covered by a writer grant.
+message StepGrantScope {
+  // Processing module identifier the grant authorizes step saves for.
+  string module_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Optional node restriction; absent covers every node running the module.
+  optional string node_id = 2 [
+    (ai.protomolt.proto.validate.v1.field).string = {
+      min_len: 1
+      max_len: 200
+      pattern: ".*\\S.*"
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 200
+      pattern: ".*\\S.*"
+    }
+  ];
+}
+
+// Immutable writer grant definition for one account and one credential.
+message WriterGrantSpec {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "repo_admin.grant.scope_required"
+    message: "a writer grant must select an intake or step scope"
+    expression: "has(this.intake) || has(this.step)"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "repo_admin.grant.opaque_step_only"
+    message: "only step writer grants may authorize opaque_type_urls"
+    expression: "size(this.opaque_type_urls) == 0 || has(this.step)"
+  };
+  option (buf.validate.message).cel = {
+    id: "repo_admin.grant.opaque_step_only"
+    message: "only step writer grants may authorize opaque_type_urls"
+    expression: "size(this.opaque_type_urls) == 0 || has(this.step)"
+  };
+
+  // Immutable grant identifier, never reused across grants.
+  string grant_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Tenant account the grant authorizes writes within.
+  string account_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Non-secret credential identity bound to this grant.
+  WriterCredentialRef credential = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Exactly one writer scope authorized by this grant.
+  oneof scope {
+    option (buf.validate.oneof).required = true;
+    // Intake datasource and optional connector scope.
+    IntakeGrantScope intake = 4;
+    // Processing step module and optional node scope.
+    StepGrantScope step = 5;
+  }
+  // Whether the grant permits creating new documents in addition to updating
+  // existing documents.
+  bool allow_create = 6;
+  // Exact Any type URLs a step writer grant may attest in opaque validation
+  // mode; forbidden on intake grants.
+  repeated string opaque_type_urls = 7 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 256
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 4096, pattern: ".*\\S.*"}
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 256
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 4096, pattern: ".*\\S.*"}
+      }
+    }
+  ];
+}
+
+// Stored writer grant row paired with its verified catalog snapshot digest and
+// live revocation state.
+message ListedWriterGrant {
+  // Decoded immutable writer grant definition.
+  WriterGrantSpec grant = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Lowercase hex SHA-256 digest of the stored binary WriterGrant snapshot.
+  string snapshot_sha256 = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+  // Whether the grant has been revoked; revocation is permanent.
+  bool revoked = 3;
+}
+
+// Lists a page of active and revoked writer grants for one account.
+message ListWriterGrantsRequest {
+  // Tenant account owning the writer grants.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Maximum number of grants per page (1..1000; 0 selects the default of 50).
+  int32 page_size = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int32: {gte: 0, lte: 1000}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int32 = {gte: 0, lte: 1000}
+  ];
+  // Opaque continuation token from the previous page; empty for the first page.
+  string page_token = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// One page of writer grants for an account.
+message ListWriterGrantsResponse {
+  // Verified writer grants on this page in unsigned UTF-8 grant ID order.
+  repeated ListedWriterGrant grants = 1;
+  // Continuation token for the next page; empty when no further rows exist.
+  string next_page_token = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// Provisions an immutable writer grant in its target account.
+message InstallWriterGrantRequest {
+  // Writer grant definition to persist.
+  WriterGrantSpec grant = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Newly provisioned writer grant and its stored snapshot digest.
+message InstallWriterGrantResponse {
+  // Persisted active writer grant.
+  ListedWriterGrant grant = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Permanently revokes a writer grant owned by the named account.
+message RevokeWriterGrantRequest {
+  // Tenant account that owns the grant.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Identifier of the writer grant to revoke.
+  string grant_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Revoked writer grant snapshot after permanent revocation.
+message RevokeWriterGrantResponse {
+  // Persisted revoked writer grant.
+  ListedWriterGrant grant = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Non-secret authority row of a registered machine-to-machine writer
+// credential. Contains only catalog authority metadata, never raw secrets or
+// token digests.
+message ListedWriterCredential {
+  // Credential issuer namespace.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Canonical UUID of the credential authority row.
+  string credential_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+  // Active or revoked credential generation counter (starts at 1).
+  int64 generation = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field).int64.gt = 0
+  ];
+  // Non-secret principal label recorded for the credential.
+  string principal = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Whether the current generation is permanently revoked.
+  bool revoked = 5;
+}
+
+// Lists a page of writer credential authority rows for an issuer.
+message ListWriterCredentialsRequest {
+  // Credential issuer namespace to list.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Maximum number of credentials per page (1..1000; 0 selects the default of 50).
+  int32 page_size = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int32: {gte: 0, lte: 1000}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int32 = {gte: 0, lte: 1000}
+  ];
+  // Opaque continuation token from the previous page; empty for the first page.
+  string page_token = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// One page of writer credential authority rows for an issuer.
+message ListWriterCredentialsResponse {
+  // Non-secret credential authority rows in unsigned 128-bit UUID order.
+  repeated ListedWriterCredential credentials = 1;
+  // Continuation token for the next page; empty when no further rows exist.
+  string next_page_token = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// Registers a new writer credential authority row at generation 1.
+message RegisterWriterCredentialRequest {
+  // Credential issuer namespace.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Canonical UUID of the credential to register.
+  string credential_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+  // Non-secret principal name associated with the credential.
+  string principal = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Newly registered writer credential authority row.
+message RegisterWriterCredentialResponse {
+  // Persisted credential authority row at generation 1.
+  ListedWriterCredential credential = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Advances an active writer credential authority row to its next generation.
+message RotateWriterCredentialRequest {
+  // Credential issuer namespace.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Canonical UUID of the credential to rotate.
+  string credential_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+}
+
+// Updated writer credential authority row after advancing its generation.
+message RotateWriterCredentialResponse {
+  // Persisted credential authority row at its new generation.
+  ListedWriterCredential credential = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Permanently revokes a writer credential authority row.
+message RevokeWriterCredentialRequest {
+  // Credential issuer namespace.
+  string issuer = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+    }
+  ];
+  // Canonical UUID of the credential to revoke.
+  string credential_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+}
+
+// Updated writer credential authority row after permanent revocation.
+message RevokeWriterCredentialResponse {
+  // Persisted revoked credential authority row.
+  ListedWriterCredential credential = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Selection filter for recent recorded operation outcomes in an account.
+enum OperationOutcomeFilter {
+  // Defaults to OPERATION_OUTCOME_FILTER_ALL when omitted.
+  OPERATION_OUTCOME_FILTER_UNSPECIFIED = 0;
+  // Returns both succeeded outcomes and recorded rejections.
+  OPERATION_OUTCOME_FILTER_ALL = 1;
+  // Returns only terminal recorded rejections (rows without an accession).
+  OPERATION_OUTCOME_FILTER_REJECTED = 2;
+  // Returns only committed accessions and unchanged-match outcomes.
+  OPERATION_OUTCOME_FILTER_SUCCEEDED = 3;
+}
+
+// Lists a page of recent recorded operation outcomes for one account.
+message ListRecentOperationOutcomesRequest {
+  // Tenant account owning the recorded operation outcomes.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Outcome status filter; UNSPECIFIED selects ALL.
+  OperationOutcomeFilter filter = 2 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Maximum number of outcomes per page (1..1000; 0 selects the default of 50).
+  int32 page_size = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int32: {gte: 0, lte: 1000}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int32 = {gte: 0, lte: 1000}
+  ];
+  // Opaque continuation token from the previous page; empty for the first page.
+  string page_token = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// One recorded terminal operation outcome returned in an administrative listing,
+// carrying both the operation identity for drill-down lookup and the complete
+// typed RecordedOutcome record.
+message ListedOperationOutcome {
+  // Tenant account owning the operation outcome.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Operation ID under which the outcome was durably recorded.
+  string operation_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Lowercase hex SHA-256 digest of the canonical operation intent.
+  string intent_sha256 = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+  // Complete typed terminal outcome (accession, unchanged match, or rejection).
+  ai.protomolt.proto.repo.v2.RecordedOutcome outcome = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Database-precision timestamp at which the catalog row was recorded.
+  google.protobuf.Timestamp recorded_at = 5 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Resolved target document address when known (always present on accessions
+  // and unchanged saves, and present on rejections recorded with target context).
+  optional ai.protomolt.proto.repo.v1.NodeAddress target_address = 6;
+  // Whether the attempted operation was a document create, when recorded.
+  optional bool target_create = 7;
+}
+
+// One page of recent recorded operation outcomes for an account.
+message ListRecentOperationOutcomesResponse {
+  // Recorded outcomes ordered by descending recorded_at, then ascending
+  // unsigned UTF-8 operation_id.
+  repeated ListedOperationOutcome outcomes = 1;
+  // Continuation token for the next page; empty when no further rows exist.
+  string next_page_token = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 8192}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 8192
+  ];
+}
+
+// Requests the pending event outbox health summary for one account.
+message GetOutboxSummaryRequest {
+  // Tenant account whose unrelayed outbox rows are summarized.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Single-statement aggregate over unrelayed event outbox rows for one account,
+// including revision-zero purge events.
+message GetOutboxSummaryResponse {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "repo_admin.outbox.oldest_consistency"
+    message: "oldest_pending_at must be present if and only if pending_count is positive"
+    expression: "(this.pending_count == 0) != has(this.oldest_pending_at)"
+  };
+  option (buf.validate.message).cel = {
+    id: "repo_admin.outbox.oldest_consistency"
+    message: "oldest_pending_at must be present if and only if pending_count is positive"
+    expression: "(this.pending_count == 0) != has(this.oldest_pending_at)"
+  };
+
+  // Tenant account summarized by this observation.
+  string account_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Number of unrelayed outbox events currently pending for the account.
+  int64 pending_count = 2 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Creation timestamp of the oldest unrelayed event; absent when pending_count
+  // is zero.
+  optional google.protobuf.Timestamp oldest_pending_at = 3;
+  // Database statement timestamp at which the summary was observed.
+  google.protobuf.Timestamp observed_at = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Non-negative age of the oldest pending event relative to observed_at (zero
+  // when pending_count is zero or oldest_pending_at is ahead of observed_at).
+  google.protobuf.Duration relay_lag = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      duration: {
+        gte: {seconds: 0}
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      duration: {
+        gte: {seconds: 0}
+      }
+    }
+  ];
+}
