@@ -159,8 +159,8 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   A pipeline targeting one service matches a reflected profile hosting additional
   unrelated services regardless of reflection file discovery order or source comments,
   while any schema change in the target service or its transitive imports is refused
-  before connecting. Legacy stored profiles without `service_closure_fingerprints`
-  fall back to `schema_source.descriptor_fingerprint` verification.
+  before connecting. A profile or pipeline dependency that does not declare
+  `service_closure_fingerprints` for the called service is refused.
 - `pipeline_checkpoints_pb` holds a `PipelineRunCheckpoints`: per step, the
   output message bytes, cardinality (`ONE` or `MANY`), `StepOutcome` counts and
   fan-out `BranchOutcome` evidence. `pipeline_result_pb` holds the

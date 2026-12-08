@@ -47,7 +47,7 @@ import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentit
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.quoteInput;
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.registerViaReflection;
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.runOnce;
-import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.saveLegacyProfile;
+import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.saveProfileWithoutServiceClosureFingerprints;
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.startReflectedServer;
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.withSourceCommentsAndOrder;
 import static ai.protomolt.proto.jobs.service.worker.ServiceProfileSchemaIdentityFixture.workerConfig;
@@ -123,8 +123,8 @@ class ServiceProfileSchemaIdentityTest {
                 submitter.submitPipeline(compiledPipeline, pipelineFiles, input, null);
         assertThat(compiledOutcome.ok()).as(compiledOutcome.error()).isTrue();
 
-        // Path 2: Wire submit-pipeline action with root_files covering ONLY order_service.proto
-        // and no pre-populated service_closure_fingerprints on the authored ServiceDependency.
+        // Path 2: Wire submit-pipeline action with root_files covering ONLY order_service.proto.
+        // The authored ServiceDependency declares the OrderService closure fingerprint.
         FileDescriptor orderRootOnly = findFile(pipelineFiles, "orders/v1/order_service.proto");
         Pipeline rootOnlyPipeline = handAuthoredRootOnlyPipeline(orderRootOnly);
         SubmitPipelineAction submitAction = new SubmitPipelineAction(store, 2);
@@ -262,7 +262,7 @@ class ServiceProfileSchemaIdentityTest {
     }
 
     @Test
-    void legacyProfileWithOnlyDescriptorFingerprintAcceptsMatchAndRefusesMismatch()
+    void profileWithOnlyDescriptorFingerprintIsRefusedBeforeCallingServer()
             throws Exception {
         CompiledProtos protos = compile(Map.of(
                 "common/v1/money.proto", COMMON_MONEY_V1,
@@ -276,20 +276,18 @@ class ServiceProfileSchemaIdentityTest {
         PipelineSubmission submission = new PipelineSubmission(
                 pipeline,
                 pipelineFiles,
-                quoteInput(pipelineFiles, "legacy-sku", "GBP", 900L));
+                quoteInput(pipelineFiles, "sku-whole-set", "GBP", 900L));
         OutboundChannelPolicy policy = loopbackPolicy(server.getPort());
 
-        // 1) Legacy profile with matching whole-set descriptor_fingerprint and empty closure map.
-        FileSystemServiceProfileRepository matchingRepo =
-                new FileSystemServiceProfileRepository(workspaceDir.resolve("legacy-match"));
-        saveLegacyProfile(matchingRepo, server.getPort(), pipeline.getDescriptorFingerprint());
-        WorkflowRunRecord matchedRun = runOnce(matchingRepo, policy, submission);
-        assertThat(matchedRun.status).as(matchedRun.error)
-                .isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
-        assertThat(orderCalls.get()).isEqualTo(1);
+        FileSystemServiceProfileRepository wholeSetRepo =
+                new FileSystemServiceProfileRepository(workspaceDir.resolve("whole-set"));
+        saveProfileWithoutServiceClosureFingerprints(
+                wholeSetRepo, server.getPort(), pipeline.getDescriptorFingerprint());
+        WorkflowRunRecord wholeSetRun = runOnce(wholeSetRepo, policy, submission);
+        assertThat(wholeSetRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
+        assertThat(wholeSetRun.error).contains("does not declare service");
+        assertThat(orderCalls.get()).isZero();
 
-        // 2) Legacy single-service profile whose descriptor_fingerprint is canonical stripped
-        // while pipeline files carry SourceCodeInfo comments.
         FileDescriptorSet commentedSet = withSourceCommentsAndOrder(
                 protos.descriptorSet(),
                 List.of("orders/v1/order_service.proto", "common/v1/money.proto"));
@@ -297,29 +295,62 @@ class ServiceProfileSchemaIdentityTest {
         PipelineSubmission commentedSubmission = new PipelineSubmission(
                 compileOrderPipeline(commentedFiles),
                 commentedFiles,
-                quoteInput(commentedFiles, "legacy-commented", "GBP", 950L));
+                quoteInput(commentedFiles, "sku-stripped", "GBP", 950L));
         String strippedSingleServiceFp =
                 DescriptorFingerprints.canonicalFingerprint(protos.descriptorSet());
         assertThat(strippedSingleServiceFp).isEqualTo(
                 DescriptorFingerprints.serviceClosureFingerprint(
                         findFile(pipelineFiles, "orders/v1/order_service.proto")
                                 .findServiceByName("OrderService")));
-        FileSystemServiceProfileRepository canonicalLegacyRepo =
-                new FileSystemServiceProfileRepository(workspaceDir.resolve("legacy-canonical"));
-        saveLegacyProfile(canonicalLegacyRepo, server.getPort(), strippedSingleServiceFp);
-        WorkflowRunRecord canonicalRun = runOnce(canonicalLegacyRepo, policy, commentedSubmission);
-        assertThat(canonicalRun.status).as(canonicalRun.error)
-                .isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
-        assertThat(orderCalls.get()).isEqualTo(2);
+        FileSystemServiceProfileRepository strippedRepo =
+                new FileSystemServiceProfileRepository(workspaceDir.resolve("stripped-single-service"));
+        saveProfileWithoutServiceClosureFingerprints(
+                strippedRepo, server.getPort(), strippedSingleServiceFp);
+        WorkflowRunRecord strippedRun = runOnce(strippedRepo, policy, commentedSubmission);
+        assertThat(strippedRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
+        assertThat(strippedRun.error).contains("does not declare service");
+        assertThat(orderCalls.get()).isZero();
 
-        // 3) Legacy profile with mismatched descriptor_fingerprint is refused before connecting.
         FileSystemServiceProfileRepository mismatchRepo =
-                new FileSystemServiceProfileRepository(workspaceDir.resolve("legacy-mismatch"));
-        saveLegacyProfile(mismatchRepo, server.getPort(), "f".repeat(64));
-        WorkflowRunRecord refusedRun = runOnce(mismatchRepo, policy, submission);
-        assertThat(refusedRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
-        assertThat(refusedRun.error).contains("does not match pipeline dependency fingerprint");
-        assertThat(orderCalls.get()).isEqualTo(2);
+                new FileSystemServiceProfileRepository(workspaceDir.resolve("mismatched-fingerprint"));
+        saveProfileWithoutServiceClosureFingerprints(
+                mismatchRepo, server.getPort(), "f".repeat(64));
+        WorkflowRunRecord mismatchRun = runOnce(mismatchRepo, policy, submission);
+        assertThat(mismatchRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
+        assertThat(mismatchRun.error).contains("does not declare service");
+        assertThat(orderCalls.get()).isZero();
+    }
+
+    @Test
+    void pipelineDependencyWithoutServiceClosureFingerprintIsRefusedBeforeCallingServer()
+            throws Exception {
+        CompiledProtos protos = compile(Map.of(
+                "common/v1/money.proto", COMMON_MONEY_V1,
+                "orders/v1/order_service.proto", ORDER_SERVICE_V1));
+        AtomicInteger orderCalls = new AtomicInteger();
+        Server server = track(startReflectedServer(
+                protos, List.of(ORDER_SERVICE_FQN), orderCalls, new AtomicInteger()));
+        FileSystemServiceProfileRepository repository =
+                new FileSystemServiceProfileRepository(workspaceDir.resolve("missing-dep-closure"));
+        registerViaReflection(repository, server.getPort());
+
+        List<FileDescriptor> pipelineFiles = protos.fileDescriptors();
+        Pipeline pipeline = compileOrderPipeline(pipelineFiles);
+        Pipeline withoutClosure = pipeline.toBuilder()
+                .setDependencies(0, pipeline.getDependencies(0).toBuilder()
+                        .clearServiceClosureFingerprints()
+                        .build())
+                .build();
+        PipelineSubmission submission = new PipelineSubmission(
+                withoutClosure,
+                pipelineFiles,
+                quoteInput(pipelineFiles, "sku-missing-dep", "USD", 100L));
+
+        WorkflowRunRecord record = runOnce(
+                repository, loopbackPolicy(server.getPort()), submission);
+        assertThat(record.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
+        assertThat(record.error).contains("does not declare a service closure fingerprint");
+        assertThat(orderCalls.get()).isZero();
     }
 
     private void assertRefusedBeforeCallingServer(

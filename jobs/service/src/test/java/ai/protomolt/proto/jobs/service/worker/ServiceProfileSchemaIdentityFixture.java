@@ -2,6 +2,7 @@ package ai.protomolt.proto.jobs.service.worker;
 
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
@@ -156,7 +157,7 @@ final class ServiceProfileSchemaIdentityFixture {
         return store.get(UUID.fromString(submitted.jobId())).orElseThrow();
     }
 
-    static void saveLegacyProfile(
+    static void saveProfileWithoutServiceClosureFingerprints(
             FileSystemServiceProfileRepository repository,
             int port,
             String fingerprint) throws Exception {
@@ -164,7 +165,7 @@ final class ServiceProfileSchemaIdentityFixture {
                 .setName(PROFILE_NAME)
                 .setSchemaSource(SchemaSource.newBuilder()
                         .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
-                        .setSourceRef("legacy-bundle")
+                        .setSourceRef("descriptor-fingerprint-only")
                         .setDescriptorFingerprint(fingerprint)
                         .setDescriptorArtifactRef("sha256:" + fingerprint)
                         .build())
@@ -260,6 +261,8 @@ final class ServiceProfileSchemaIdentityFixture {
                         .addFile(orderRootOnly.toProto())
                         .build()
                         .toByteArray());
+        String serviceClosureFp = DescriptorFingerprints.serviceClosureFingerprint(
+                orderRootOnly.findServiceByName("OrderService"));
         return Pipeline.newBuilder()
                 .setName("wire-quote-order")
                 .setInputType("jobs.schema.orders.v1.QuoteRequest")
@@ -271,6 +274,7 @@ final class ServiceProfileSchemaIdentityFixture {
                         .setServiceProfile(PROFILE_NAME)
                         .setEndpoint("local")
                         .setDescriptorFingerprint(rootFp)
+                        .putServiceClosureFingerprints(ORDER_SERVICE_FQN, serviceClosureFp)
                         .build())
                 .addSteps(PipelineStep.newBuilder()
                         .setName("quote")

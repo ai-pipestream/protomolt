@@ -9,7 +9,6 @@ import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
 import ai.protomolt.proto.grpc.profile.ServiceProfileValidation;
 import ai.protomolt.proto.grpc.profile.v1.MethodPolicy;
 import ai.protomolt.proto.grpc.profile.v1.Operation;
-import ai.protomolt.proto.grpc.profile.v1.SchemaSource;
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
@@ -192,38 +191,30 @@ final class ServiceProfilePipelineTransport implements PipelineTransport, AutoCl
         String derivedServiceFp = DescriptorFingerprints.serviceClosureFingerprint(
                 method.getService());
         String declaredServiceFp = dependency.getServiceClosureFingerprintsMap().get(serviceName);
-        if (declaredServiceFp != null && !declaredServiceFp.equals(derivedServiceFp)) {
+        if (declaredServiceFp == null) {
+            throw new IllegalArgumentException("pipeline dependency '" + dependency.getAlias()
+                    + "' does not declare a service closure fingerprint for service '"
+                    + serviceName + "'");
+        }
+        if (!declaredServiceFp.equals(derivedServiceFp)) {
             throw new IllegalArgumentException("pipeline dependency '" + dependency.getAlias()
                     + "' service closure fingerprint '" + declaredServiceFp
                     + "' for service '" + serviceName
                     + "' does not match linked method descriptor fingerprint '"
                     + derivedServiceFp + "'");
         }
-        SchemaSource schemaSource = profile.getSchemaSource();
-        if (schemaSource.getServiceClosureFingerprintsCount() > 0) {
-            String profileServiceFp = schemaSource.getServiceClosureFingerprintsMap()
-                    .get(serviceName);
-            if (profileServiceFp == null) {
-                throw new IllegalArgumentException("service profile '" + profile.getName()
-                        + "' schema does not declare service '" + serviceName + "'");
-            }
-            if (!profileServiceFp.equals(derivedServiceFp)) {
-                throw new IllegalArgumentException("service profile '" + profile.getName()
-                        + "' service closure fingerprint '" + profileServiceFp
-                        + "' for service '" + serviceName
-                        + "' does not match pipeline service closure fingerprint '"
-                        + derivedServiceFp + "'");
-            }
-            return;
-        }
-        String profileFp = schemaSource.getDescriptorFingerprint();
-        if (!profileFp.isEmpty()
-                && !profileFp.equals(dependency.getDescriptorFingerprint())
-                && !profileFp.equals(derivedServiceFp)) {
+        String profileServiceFp = profile.getSchemaSource().getServiceClosureFingerprintsMap()
+                .get(serviceName);
+        if (profileServiceFp == null) {
             throw new IllegalArgumentException("service profile '" + profile.getName()
-                    + "' descriptor fingerprint '" + profileFp
-                    + "' does not match pipeline dependency fingerprint '"
-                    + dependency.getDescriptorFingerprint() + "'");
+                    + "' schema does not declare service '" + serviceName + "'");
+        }
+        if (!profileServiceFp.equals(derivedServiceFp)) {
+            throw new IllegalArgumentException("service profile '" + profile.getName()
+                    + "' service closure fingerprint '" + profileServiceFp
+                    + "' for service '" + serviceName
+                    + "' does not match pipeline service closure fingerprint '"
+                    + derivedServiceFp + "'");
         }
     }
 
