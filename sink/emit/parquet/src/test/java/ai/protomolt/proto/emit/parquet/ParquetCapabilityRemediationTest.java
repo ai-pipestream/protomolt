@@ -211,6 +211,29 @@ class ParquetCapabilityRemediationTest {
         assertThat(unknownAssessment.compatibleValues()).isEmpty();
     }
 
+    @Test
+    void reportsInvalidSuppliedOptionsWithoutBlamingSchemaColumns() throws Exception {
+        ParquetRendererProvider provider = new ParquetRendererProvider();
+        DynamicMessage record = DynamicMessage.newBuilder(mixedAnyDesc)
+                .setField(mixedAnyDesc.findFieldByName("doc_id"), "doc-31")
+                .setField(mixedAnyDesc.findFieldByName("title"), "Summary")
+                .build();
+
+        // Evaluated options of the wrong message type fail options validation.
+        DynamicMessage wrongOptions = DynamicMessage.newBuilder(mixedAnyDesc)
+                .setField(mixedAnyDesc.findFieldByName("doc_id"), "doc-31")
+                .build();
+        RenderFailure failure = catchRenderFailure(() -> provider.check(record, wrongOptions));
+        IncompatibilityAssessment assessment =
+                provider.assessIncompatibility(record, wrongOptions, failure, () -> false);
+        assertThat(assessment.remediable()).isFalse();
+        assertThat(assessment.compatibleValues()).isEmpty();
+        assertThat(assessment.fieldIncompatibilities()).hasSize(1);
+        FieldIncompatibility incomp = assessment.fieldIncompatibilities().getFirst();
+        assertThat(incomp.fieldPath()).isEqualTo("options");
+        assertThat(incomp.reason()).contains("does not match capability options");
+    }
+
     private static RenderFailure catchRenderFailure(ThrowingRunnable action) {
         try {
             action.run();

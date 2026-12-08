@@ -201,12 +201,16 @@ final class RepositorySinkCapabilities {
         SaveAsOptionRemediation.Builder remediation = SaveAsOptionRemediation.newBuilder();
         if (assessment.remediable()
                 && !assessment.optionField().isBlank()
-                && !assessment.compatibleValues().isEmpty()
-                && assessment.compatibleValues().size() <= MAX_REMEDIATION_ITEMS) {
+                && !assessment.compatibleValues().isEmpty()) {
             remediation
                     .setRemediable(true)
                     .setOptionField(truncate(assessment.optionField(), MAX_OPTION_FIELD_CHARS))
-                    .addAllCompatibleValues(assessment.compatibleValues());
+                    .addAllCompatibleValues(assessment.compatibleValues()
+                            .subList(
+                                    0,
+                                    Math.min(
+                                            assessment.compatibleValues().size(),
+                                            MAX_REMEDIATION_ITEMS)));
         }
         int limit = Math.min(assessment.fieldIncompatibilities().size(), MAX_REMEDIATION_ITEMS);
         for (int i = 0; i < limit; i++) {

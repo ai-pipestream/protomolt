@@ -140,6 +140,55 @@ class RepositorySinkCapabilitiesTest {
     }
 
     @Test
+    void truncatesOversizedCompatibleValuesWhileKeepingFieldDiagnostics() throws Exception {
+        DescriptorProto.Builder wideRecord = DescriptorProto.newBuilder().setName("WideRecord");
+        for (int i = 0; i < 513; i++) {
+            wideRecord.addField(FieldDescriptorProto.newBuilder()
+                    .setName("col_" + i)
+                    .setNumber(i + 1)
+                    .setLabel(Label.LABEL_OPTIONAL)
+                    .setType(Type.TYPE_STRING));
+        }
+        wideRecord.addField(FieldDescriptorProto.newBuilder()
+                .setName("opaque")
+                .setNumber(514)
+                .setLabel(Label.LABEL_OPTIONAL)
+                .setType(Type.TYPE_MESSAGE)
+                .setTypeName(".google.protobuf.Any"));
+        Descriptor wideDesc = FileDescriptor.buildFrom(
+                        FileDescriptorProto.newBuilder()
+                                .setName("test/wide_record.proto")
+                                .setPackage("test.wide.v1")
+                                .setSyntax("proto3")
+                                .addMessageType(wideRecord)
+                                .addDependency("google/protobuf/any.proto")
+                                .build(),
+                        new FileDescriptor[] {Any.getDescriptor().getFile()})
+                .findMessageTypeByName("WideRecord");
+
+        RendererProvider columnarProvider = columnarTestProvider(PROVIDER_ID, optionsDesc);
+        RepositorySinkRenderers renderers =
+                RepositorySinkRenderers.of(List.of(columnarProvider), Set.of(PROVIDER_ID));
+        SinkSource source =
+                processingStateSource("acct-1", DynamicMessage.getDefaultInstance(wideDesc));
+
+        try (RepositorySink sink = newSink(renderers)) {
+            ListSaveAsCapabilitiesResponse resp = sink.listSaveAsCapabilities(
+                    ListSaveAsCapabilitiesRequest.newBuilder().setSource(source).build());
+            SaveAsCapability cap = resp.getCapabilities(0);
+            assertThat(cap.getStatus())
+                    .isEqualTo(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE);
+            assertThat(cap.hasOptionRemediation()).isTrue();
+            assertThat(cap.getOptionRemediation().getRemediable()).isTrue();
+            assertThat(cap.getOptionRemediation().getOptionField()).isEqualTo("columns");
+            assertThat(cap.getOptionRemediation().getCompatibleValuesList()).hasSize(512);
+            assertThat(cap.getOptionRemediation().getFieldIncompatibilitiesList())
+                    .extracting(SaveAsFieldIncompatibility::getTopLevelField)
+                    .containsExactly("opaque");
+        }
+    }
+
+    @Test
     void rejectsInvalidCandidateOptionsEnvelopesWithInvalidArgument() {
         RendererProvider columnarProvider = columnarTestProvider(PROVIDER_ID, optionsDesc);
         RepositorySinkRenderers renderers =

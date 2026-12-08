@@ -326,6 +326,17 @@ public final class ParquetRendererProvider implements RendererProvider {
         if (rowDescriptor.getFields().isEmpty()) {
             return IncompatibilityAssessment.NONE;
         }
+        ParquetRendererOptions baseOptions;
+        try {
+            baseOptions = parseAndValidateOptions(evaluatedOptions);
+        } catch (RenderFailure invalidSuppliedOptions) {
+            String detail = invalidSuppliedOptions.getMessage();
+            if (detail == null || detail.isBlank()) {
+                detail = "invalid options";
+            }
+            return new IncompatibilityAssessment(
+                    false, "", List.of(), List.of(new FieldIncompatibility("", "", "options", detail)));
+        }
 
         List<String> compatibleColumns = new ArrayList<>();
         List<FieldIncompatibility> fieldIncompatibilities = new ArrayList<>();
@@ -350,12 +361,6 @@ public final class ParquetRendererProvider implements RendererProvider {
             return new IncompatibilityAssessment(false, "", List.of(), fieldIncompatibilities);
         }
 
-        ParquetRendererOptions baseOptions;
-        try {
-            baseOptions = parseAndValidateOptions(evaluatedOptions);
-        } catch (RenderFailure invalidSuppliedOptions) {
-            baseOptions = ParquetRendererOptions.getDefaultInstance();
-        }
         ParquetRendererOptions remediatedOptions = baseOptions.toBuilder()
                 .clearColumns()
                 .addAllColumns(compatibleColumns)
