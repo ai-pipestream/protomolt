@@ -55,7 +55,7 @@ class S3LocalStackConditionalIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:4.13"))
+            new LocalStackContainer(DockerImageName.parse("localstack/localstack:4.14"))
                     .withServices("s3");
 
     static S3Client client;
