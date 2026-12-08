@@ -7,7 +7,7 @@ import {
   describePutEntryOutcome,
   type PutEntryForm,
   type PutEntryOutcomeSummary,
-} from '@/repository/archiveCore'
+} from '@/repository/archiveWriteCore'
 import { rpcFailure, type RpcFailure } from '@/repository/rpcErrorCore'
 import { UploadInputError, newOperationId } from '@/repository/uploadCore'
 import { useCallScope } from '@/repository/useCallScope'
