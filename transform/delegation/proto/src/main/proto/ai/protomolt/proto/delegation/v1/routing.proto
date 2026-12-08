@@ -583,6 +583,10 @@ message RoutingPolicy {
 // Execution and token settlement metadata reported by a worker host for an attempt.
 // Carries the concrete model_used when a provider-selected profile such as Cursor's
 // `auto` resolves its underlying model at turn time, plus measured session tokens.
+//
+// Token counters are cumulative attempt totals, not per-frame deltas: a later
+// report supersedes earlier ones for the same attempt, and scorecard projection
+// credits only the increase over previously committed totals.
 message TaskSettlement {
   // Profile identifier under which the worker host executed the attempt.
   string profile_id = 1 [
