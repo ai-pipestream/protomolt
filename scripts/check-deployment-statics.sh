@@ -55,6 +55,7 @@ for path in [
     ".github/workflows/nano1-arm64-smoke.yml",
     ".forgejo/workflows/publish-registry.yml",
     ".forgejo/workflows/tei-integration.yml",
+    ".forgejo/workflows/iggy-integration.yml",
 ]:
     with open(path) as handle:
         yaml.safe_load(handle)
