@@ -170,7 +170,7 @@ When a deployment mirrors only an explicit subset of subjects, two selective
 paths avoid touching unselected subjects:
 
 - **Git-to-Git selected subjects.** `RegistryFederation.pullSelected(remote,
-  subjects, preserveSubjectNames)` and `pushSelected(remote, subjects)` fetch
+  subjects)` and `pushSelected(remote, subjects)` fetch
   or push only the selected subjects and their transitive reference closure
   between Git-backed registries, preserving exact binary `FileDescriptorSet`
   bytes and SHA-256 descriptor artifacts while leaving unselected subjects in
