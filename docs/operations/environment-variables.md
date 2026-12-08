@@ -81,6 +81,7 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external publication ledger saves act as |
 | `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
 | `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode; currently `unsigned` |
+| `PROTOMOLT_EXTERNAL_CURSOR_KEY` | unset = ephemeral per-instance AES-256 key | optional shared 32-byte AES-256 key (64 ASCII hex digits or 32-byte Base64/Base64url) sealing `ListExternalBindings` and `ListActiveExternalLinks` continuation tokens across restarts and replicas; blank or wrong-length values fail boot without echoing the key |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
 default authoritative streaming store; the bounded Valkey/Redis adapter does not
@@ -198,6 +199,7 @@ the variable.
 | `DOCUMENT_PLATFORM_PARSE_PARSERS` | unset = embedded reference parser | comma-separated parser targets |
 | `DOCUMENT_PLATFORM_PARSE_PROFILES` | unset | service-profile store directory for parser discovery |
 | `DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT` | unset | endpoint name each profile must carry; required exactly when the profiles directory is set |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for parser profile `trust_ref` and `client_certificate_ref` bindings; `--profile-tls-config` overrides on `ParseCoordinatorMain` |
 
 ## Document platform launcher (`apps/document-platform`)
 
@@ -227,6 +229,7 @@ both.
 | `DOCUMENT_PLATFORM_PARSE_RULES_JSON` | unset | CEL routing rules as JSON (shared with the parse coordinator) |
 | `DOCUMENT_PLATFORM_PARSE_PROFILES` | unset | profile store directory (shared) |
 | `DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT` | unset | endpoint name (shared) |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for parser profile TLS and mTLS bindings (shared) |
 | `DOCUMENT_PLATFORM_WORKER_COUNT` | jobs worker default | integer |
 | `DOCUMENT_PLATFORM_JOBS_JDBC_URL` | required on a jobs node | JDBC URL |
 | `DOCUMENT_PLATFORM_JOBS_USERNAME` | unset | text |
@@ -302,7 +305,7 @@ naming the variable on a malformed value.
 | `PROTOMOLT_JOBS_WORKERS` | the jobs default worker count | integer |
 | `PROTOMOLT_JOBS_TARGET_CONCURRENCY` | the jobs default | integer |
 | `PROTOMOLT_SERVICE_WORKSPACE` | unset = in-memory profiles | profile store directory |
-| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve` and `protomolt-mcp` |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve`, `protomolt-mcp`, `DocumentPlatform`, and `ParseCoordinatorMain` |
 | `PROTOMOLT_WORKFLOW_WORKSPACE` | unset | workflow workspace directory |
 | `PROTOMOLT_WORKFLOW_AUTHORING_POLICY_SHA256` | unset | hex digest pinning the authoring policy |
 | `PROTOMOLT_WORKFLOW_AUTHORING_AUTHORIZATION_DIR` | unset | directory |
