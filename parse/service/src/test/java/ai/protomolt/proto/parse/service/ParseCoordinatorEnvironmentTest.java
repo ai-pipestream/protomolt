@@ -170,4 +170,16 @@ class ParseCoordinatorEnvironmentTest {
                 .hasMessageContaining(ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG)
                 .hasMessageContaining(missing.toString());
     }
+
+    @Test
+    void malformedProfileTlsConfigFileFailsFastNamingTheEnvironmentVariable(@TempDir Path dir)
+            throws IOException {
+        Path malformed = Files.writeString(dir.resolve("malformed-profile-tls.json"), "not json");
+        assertThatThrownBy(() -> ParseCoordinatorMain.registryFromEnvironment(
+                dir.toString(), "local", null, malformed.toString()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG)
+                .hasMessageContaining(malformed.toString())
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+    }
 }

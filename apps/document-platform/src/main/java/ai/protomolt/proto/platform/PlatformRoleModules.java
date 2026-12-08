@@ -104,7 +104,7 @@ final class PlatformRoleModules {
         if (tlsConfigFile != null) {
             try {
                 tlsResolver = ProfileTlsConfigs.loadResolver(tlsConfigFile);
-            } catch (IOException e) {
+            } catch (IOException | IllegalArgumentException e) {
                 throw new IllegalArgumentException(
                         "could not read " + DocumentPlatformConfig.ENV_PROFILE_TLS_CONFIG
                                 + " at " + tlsConfigFile + ": " + e.getMessage(),

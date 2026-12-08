@@ -164,7 +164,7 @@ public final class ParseCoordinatorMain {
         }
         try {
             return ProfileTlsConfigs.loadResolver(profileTlsConfig);
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "could not read " + ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG
                             + " at " + profileTlsConfig + ": " + e.getMessage(),
