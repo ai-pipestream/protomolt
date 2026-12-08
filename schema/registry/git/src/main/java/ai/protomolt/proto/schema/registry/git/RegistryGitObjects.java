@@ -114,11 +114,37 @@ final class RegistryGitObjects {
         }
     }
 
+    /** Parameters for an atomic compare-and-swap ref advance. */
+    record RefAdvance(
+            String refName,
+            PersonIdent author,
+            String message,
+            ObjectId expectedOld,
+            ObjectId newCommit) {
+    }
+    record CommitSpec(
+            String refName,
+            ObjectId expectedRefTip,
+            ObjectId baseCommit,
+            PersonIdent author,
+            String message,
+            boolean syncDirCache) {
+    }
+
     // ---------------------------------------------------------------- reads
 
     /** The commit HEAD names, or {@code null} while the branch is unborn. */
     static ObjectId headCommit(Repository repo) throws IOException {
         return repo.resolve(Constants.HEAD);
+    }
+
+    /** The commit an explicit ref names, or {@code null} when the ref does not exist. */
+    static ObjectId refCommit(Repository repo, String refName) throws IOException {
+        if (Constants.HEAD.equals(refName)) {
+            return headCommit(repo);
+        }
+        Ref ref = repo.getRefDatabase().exactRef(refName);
+        return ref == null ? null : ref.getObjectId();
     }
 
     /**
@@ -313,52 +339,61 @@ final class RegistryGitObjects {
      */
     static String commit(Repository repo, ObjectId expectedHead, PersonIdent author, String message,
             Map<String, Optional<byte[]>> changes, WriteHook hook) throws IOException {
-        validateChanges(changes);
-        TreeMap<String, Optional<ObjectId>> objectChanges = new TreeMap<>();
-        try (ObjectInserter inserter = repo.newObjectInserter()) {
-            RevTree baseTree = null;
-            if (expectedHead != null) {
-                try (RevWalk walk = new RevWalk(repo)) {
-                    baseTree = walk.parseCommit(expectedHead).getTree();
-                }
+        CommitSpec spec = new CommitSpec(
+                headRefName(repo), expectedHead, expectedHead, author, message, !repo.isBare());
+        return commitToRef(repo, spec, changes, hook);
+    }
+
+    private record CommitObjectRequest(
+            ObjectId parentCommit,
+            PersonIdent author,
+            String message,
+            Map<String, Optional<byte[]>> changes,
+            WriteHook hook) {
+    }
+
+    private record InsertedCommit(
+            ObjectId commitId,
+            TreeMap<String, Optional<ObjectId>> objectChanges) {
+    }
+
+    /**
+     * Applies repo-relative byte changes onto {@code spec.baseCommit()}'s tree as one new commit
+     * and advances {@code spec.refName()} by compare-and-swap against {@code spec.expectedRefTip()}.
+     */
+    static String commitToRef(
+            Repository repo,
+            CommitSpec spec,
+            Map<String, Optional<byte[]>> changes,
+            WriteHook hook) throws IOException {
+        InsertedCommit inserted = insertCommitObjects(
+                repo,
+                new CommitObjectRequest(
+                        spec.baseCommit(), spec.author(), spec.message(), changes, hook));
+        ObjectId newCommit = inserted.commitId();
+        DirCache dirCache = spec.syncDirCache() ? repo.lockDirCache() : null;
+        try {
+            if (dirCache != null) {
+                synchronizeDirCache(dirCache, changes, inserted.objectChanges());
             }
-            for (Map.Entry<String, Optional<byte[]>> change : changes.entrySet()) {
-                if (change.getValue().isPresent()) {
-                    objectChanges.put(change.getKey(),
-                            Optional.of(inserter.insert(Constants.OBJ_BLOB, change.getValue().get())));
-                }
+            updateRefCas(
+                    repo,
+                    new RefAdvance(
+                            spec.refName(),
+                            spec.author(),
+                            spec.message(),
+                            spec.expectedRefTip(),
+                            newCommit));
+            if (dirCache != null && !dirCache.commit()) {
+                throw new IOException("failed to commit git index for " + newCommit.getName());
             }
-            hook.at(WriteStage.AFTER_BLOBS);
-            ObjectId newTree = writeTree(repo, inserter, baseTree, objectChanges, "");
-            hook.at(WriteStage.AFTER_TREES);
-            CommitBuilder builder = new CommitBuilder();
-            builder.setTreeId(newTree);
-            if (expectedHead != null) {
-                builder.setParentIds(expectedHead);
+        } finally {
+            if (dirCache != null) {
+                dirCache.unlock();
             }
-            builder.setAuthor(author);
-            builder.setCommitter(author);
-            builder.setMessage(message);
-            ObjectId newCommit = inserter.insert(builder);
-            inserter.flush();
-            hook.at(WriteStage.AFTER_COMMIT);
-            DirCache dirCache = repo.isBare() ? null : repo.lockDirCache();
-            try {
-                if (dirCache != null) {
-                    synchronizeDirCache(dirCache, changes, objectChanges);
-                }
-                advanceHead(repo, author, message, expectedHead, newCommit);
-                if (dirCache != null && !dirCache.commit()) {
-                    throw new IOException("failed to commit git index for " + newCommit.getName());
-                }
-            } finally {
-                if (dirCache != null) {
-                    dirCache.unlock();
-                }
-            }
-            hook.at(WriteStage.AFTER_REF_UPDATE);
-            return newCommit.getName();
         }
+        hook.at(WriteStage.AFTER_REF_UPDATE);
+        return newCommit.getName();
     }
 
     /**
@@ -372,35 +407,46 @@ final class RegistryGitObjects {
             PersonIdent author,
             String message,
             Map<String, Optional<byte[]>> changes) throws IOException {
-        validateChanges(changes);
+        return insertCommitObjects(
+                repo,
+                new CommitObjectRequest(parentCommit, author, message, changes, WriteHook.NONE))
+                .commitId();
+    }
+
+    private static InsertedCommit insertCommitObjects(
+            Repository repo,
+            CommitObjectRequest req) throws IOException {
+        validateChanges(req.changes());
         TreeMap<String, Optional<ObjectId>> objectChanges = new TreeMap<>();
         try (ObjectInserter inserter = repo.newObjectInserter()) {
             RevTree baseTree = null;
-            if (parentCommit != null) {
+            if (req.parentCommit() != null) {
                 try (RevWalk walk = new RevWalk(repo)) {
-                    baseTree = walk.parseCommit(parentCommit).getTree();
+                    baseTree = walk.parseCommit(req.parentCommit()).getTree();
                 }
             }
-            for (Map.Entry<String, Optional<byte[]>> change : changes.entrySet()) {
+            for (Map.Entry<String, Optional<byte[]>> change : req.changes().entrySet()) {
                 if (change.getValue().isPresent()) {
                     objectChanges.put(
                             change.getKey(),
-                            Optional.of(
-                                    inserter.insert(Constants.OBJ_BLOB, change.getValue().get())));
+                            Optional.of(inserter.insert(Constants.OBJ_BLOB, change.getValue().get())));
                 }
             }
+            req.hook().at(WriteStage.AFTER_BLOBS);
             ObjectId newTree = writeTree(repo, inserter, baseTree, objectChanges, "");
+            req.hook().at(WriteStage.AFTER_TREES);
             CommitBuilder builder = new CommitBuilder();
             builder.setTreeId(newTree);
-            if (parentCommit != null) {
-                builder.setParentIds(parentCommit);
+            if (req.parentCommit() != null) {
+                builder.setParentIds(req.parentCommit());
             }
-            builder.setAuthor(author);
-            builder.setCommitter(author);
-            builder.setMessage(message);
+            builder.setAuthor(req.author());
+            builder.setCommitter(req.author());
+            builder.setMessage(req.message());
             ObjectId commitId = inserter.insert(builder);
             inserter.flush();
-            return commitId;
+            req.hook().at(WriteStage.AFTER_COMMIT);
+            return new InsertedCommit(commitId, objectChanges);
         }
     }
 
@@ -479,20 +525,35 @@ final class RegistryGitObjects {
         }
     }
 
-    private static void advanceHead(Repository repo, PersonIdent author, String message,
-            ObjectId expectedOld, ObjectId newCommit) throws IOException {
-        RefUpdate update = repo.updateRef(headRefName(repo));
-        update.setExpectedOldObjectId(expectedOld == null ? ObjectId.zeroId() : expectedOld);
-        update.setNewObjectId(newCommit);
-        update.setRefLogIdent(author);
-        update.setRefLogMessage(message, false);
+    static void updateRefCas(Repository repo, RefAdvance advance) throws IOException {
+        RefUpdate update = repo.updateRef(advance.refName());
+        update.setExpectedOldObjectId(
+                advance.expectedOld() == null ? ObjectId.zeroId() : advance.expectedOld());
+        update.setNewObjectId(advance.newCommit());
+        update.setRefLogIdent(advance.author());
+        update.setRefLogMessage(advance.message(), false);
         RefUpdate.Result result = update.update();
         switch (result) {
             case NEW, FAST_FORWARD, NO_CHANGE -> {
                 // applied (or already there)
             }
-            default -> throw new HeadChangedException(expectedOld, result);
+            default -> throw new HeadChangedException(advance.expectedOld(), result);
         }
+    }
+
+    static boolean deleteRefCas(Repository repo, String refName, ObjectId expectedOld)
+            throws IOException {
+        if (expectedOld == null) {
+            return false;
+        }
+        RefUpdate update = repo.updateRef(refName);
+        update.setExpectedOldObjectId(expectedOld);
+        update.setForceUpdate(true);
+        RefUpdate.Result result = update.delete();
+        return switch (result) {
+            case FORCED -> true;
+            default -> throw new HeadChangedException(expectedOld, result);
+        };
     }
 
     /** The ref HEAD points at: the symbolic target, or HEAD itself when detached. */

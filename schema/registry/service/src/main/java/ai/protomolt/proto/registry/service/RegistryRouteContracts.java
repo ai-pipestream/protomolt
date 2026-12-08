@@ -20,7 +20,9 @@ final class RegistryRouteContracts {
     private static final String METHOD_GET = "GET";
     private static final String METHOD_POST = "POST";
     private static final String METHOD_PUT = "PUT";
+    private static final String METHOD_DELETE = "DELETE";
     private static final String ACTIONS_SEGMENT = "actions";
+    private static final String SCOPES_SEGMENT = "scopes";
     private static final String SUBJECTS_SEGMENT = "subjects";
 
     private RegistryRouteContracts() {
@@ -88,6 +90,13 @@ final class RegistryRouteContracts {
         if (METHOD_POST.equals(method)
                 && segments.size() == 2
                 && segments.get(0).equals(SUBJECTS_SEGMENT)) {
+            return Scopes.SCHEMA_READ;
+        }
+        if (METHOD_POST.equals(method)
+                && segments.size() == 5
+                && segments.get(0).equals(nativePrefix)
+                && segments.get(1).equals(SCOPES_SEGMENT)
+                && segments.get(3).equals(SUBJECTS_SEGMENT)) {
             return Scopes.SCHEMA_READ;
         }
         return Scopes.SCHEMA_WRITE;
@@ -248,6 +257,169 @@ final class RegistryRouteContracts {
                 authRequired,
                 StabilityTier.STABLE));
         addNativeDocumentRoutes(routes, nativePrefix, authRequired, includeActionRoutes);
+        addNativeScopeAndMavenRoutes(routes, nativePrefix, authRequired);
+    }
+
+    private static void addNativeScopeAndMavenRoutes(
+            List<HttpRouteContract> routes,
+            String nativePrefix,
+            boolean authRequired) {
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPES_LIST,
+                nativePrefix + "/scopes",
+                List.of(METHOD_GET),
+                List.of(),
+                List.of(),
+                "",
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "",
+                "RegistryScopeListResponse",
+                List.of(200, 404),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_ITEM,
+                nativePrefix + "/scopes/{scope}",
+                List.of(METHOD_GET, METHOD_POST, METHOD_DELETE),
+                List.of("scope"),
+                List.of(),
+                "",
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "",
+                "RegistryScopeInfoResponse",
+                List.of(200, 400, 403, 404, 409),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_PROMOTE,
+                nativePrefix + "/scopes/{scope}/promote",
+                List.of(METHOD_POST),
+                List.of("scope"),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "ScopePromotionRequest",
+                "ScopePromotionResponse",
+                List.of(200, 400, 403, 404, 409, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_SUBJECTS_LIST,
+                nativePrefix + "/scopes/{scope}/subjects",
+                List.of(METHOD_GET),
+                List.of("scope"),
+                List.of(),
+                "",
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "",
+                "SubjectList",
+                List.of(200, 400, 403, 404),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_SUBJECT_LOOKUP,
+                nativePrefix + "/scopes/{scope}/subjects/{subject}",
+                List.of(METHOD_POST),
+                List.of("scope", "subject"),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "LookupSchemaRequest",
+                "RegisteredSchemaResponse",
+                List.of(200, 400, 403, 404, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_SUBJECT_VERSIONS,
+                nativePrefix + "/scopes/{scope}/subjects/{subject}/versions",
+                List.of(METHOD_GET, METHOD_POST),
+                List.of("scope", "subject"),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "RegisterSchemaRequest",
+                "SubjectVersionsOrIdResponse",
+                List.of(200, 400, 403, 404, 409, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_REGISTER_DESCRIPTOR_SET,
+                nativePrefix + "/scopes/{scope}/subjects/{subject}/versions/descriptor-set",
+                List.of(METHOD_POST),
+                List.of("scope", "subject"),
+                List.of(),
+                RegistryHttpSupport.PROTOBUF_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "google.protobuf.FileDescriptorSet",
+                "RegisterDescriptorSetResponse",
+                List.of(200, 400, 403, 409, 415, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_SUBJECT_VERSION_GET,
+                nativePrefix + "/scopes/{scope}/subjects/{subject}/versions/{version}",
+                List.of(METHOD_GET),
+                List.of("scope", "subject", "version"),
+                List.of(),
+                "",
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "",
+                "RegisteredSchemaResponse",
+                List.of(200, 400, 403, 404, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_DESCRIPTOR_SET,
+                nativePrefix + "/scopes/{scope}/subjects/{subject}/descriptor-set",
+                List.of(METHOD_GET),
+                List.of("scope", "subject"),
+                List.of(),
+                "",
+                RegistryHttpSupport.PROTOBUF_CONTENT_TYPE,
+                "",
+                "google.protobuf.FileDescriptorSet",
+                List.of(200, 400, 403, 404),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_CONFIG_GLOBAL,
+                nativePrefix + "/scopes/{scope}/config",
+                List.of(METHOD_GET, METHOD_PUT),
+                List.of("scope"),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "CompatibilityConfigRequest",
+                "CompatibilityConfigResponse",
+                List.of(200, 400, 403, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_SCOPE_CONFIG_SUBJECT,
+                nativePrefix + "/scopes/{scope}/config/{subject}",
+                List.of(METHOD_GET, METHOD_PUT),
+                List.of("scope", "subject"),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "CompatibilityConfigRequest",
+                "CompatibilityConfigResponse",
+                List.of(200, 400, 403, 404, 422),
+                authRequired,
+                StabilityTier.STABLE));
+        routes.add(new HttpRouteContract(
+                SchemaRegistryServer.ROUTE_NATIVE_MAVEN_PUBLISH,
+                nativePrefix + "/maven/publish",
+                List.of(METHOD_POST),
+                List.of(),
+                List.of(),
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                RegistryHttpSupport.JSON_CONTENT_TYPE,
+                "MavenDescriptorPublishRequest",
+                "MavenDescriptorPublishResponse",
+                List.of(200, 400, 403, 404, 409, 422),
+                authRequired,
+                StabilityTier.STABLE));
     }
 
     private static void addNativeDocumentRoutes(

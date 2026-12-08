@@ -6,4 +6,8 @@ dependencies {
 
     implementation libs.maven.resolver.supplier
     implementation libs.maven.resolver.provider
+
+    testImplementation project(':protomolt-registry')
+    testImplementation project(':protomolt-schema-registry-git')
+    testImplementation project(':protomolt-registry-service')
 }

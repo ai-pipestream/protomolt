@@ -23,25 +23,6 @@ general launcher configuration for arbitrary `env:` bearer bindings outside the
 correction starter, and `DocumentPlatform` parser-profile TLS
 (`ParserRegistry.fromProfiles` still requires plaintext parser endpoints).
 
-### Registry federation
-
-Add branch-per-scope registry workflows and Maven descriptor publication.
-
-Binary `FileDescriptorSet` registration and bidirectional subject-selective
-federation are implemented, as described in the
-[registry guide](../schema/registry.md): `SchemaRegistryStore` and
-`SchemaRegistryServer` accept binary `application/x-protobuf` descriptor sets
-at `POST /protomolt/subjects/{subject}/versions/descriptor-set` with byte-exact
-storage and readback plus `operationId` idempotency and conflict refusal;
-`SelectiveRegistryFederation` mirrors selected subjects and their transitive
-references in both directions across `StoreFederationPeer`,
-`ConfluentFederationPeer`, and `ApicurioFederationPeer` under shared outbound
-channel policy; and `RegistryFederation` supports selected-subject Git-to-Git
-`pullSelected` and `pushSelected` alongside full-remote `sync`. Still open:
-branch-per-scope registry workflows, and publishing descriptors to Maven
-repositories (Maven currently appears solely as a consumer, resolving
-coordinates to extract protos).
-
 ## Pipeline applications
 
 ### Durable execution

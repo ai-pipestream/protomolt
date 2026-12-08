@@ -24,8 +24,8 @@ class SchemaRegistryServerRouteContractTest {
         List<HttpRouteContract> withActions =
                 SchemaRegistryServer.routeContracts(SchemaRegistryServerConfig.defaults(), true);
 
-        assertThat(withoutActions).hasSize(15);
-        assertThat(withActions).hasSize(17);
+        assertThat(withoutActions).hasSize(27);
+        assertThat(withActions).hasSize(29);
         assertThat(withActions)
                 .extracting(HttpRouteContract::pathTemplate)
                 .containsExactly(
@@ -45,7 +45,19 @@ class SchemaRegistryServerRouteContractTest {
                         "/protomolt/workflows",
                         "/protomolt/workflows/{name}",
                         "/protomolt/actions",
-                        "/protomolt/actions/{name}");
+                        "/protomolt/actions/{name}",
+                        "/protomolt/scopes",
+                        "/protomolt/scopes/{scope}",
+                        "/protomolt/scopes/{scope}/promote",
+                        "/protomolt/scopes/{scope}/subjects",
+                        "/protomolt/scopes/{scope}/subjects/{subject}",
+                        "/protomolt/scopes/{scope}/subjects/{subject}/versions",
+                        "/protomolt/scopes/{scope}/subjects/{subject}/versions/descriptor-set",
+                        "/protomolt/scopes/{scope}/subjects/{subject}/versions/{version}",
+                        "/protomolt/scopes/{scope}/subjects/{subject}/descriptor-set",
+                        "/protomolt/scopes/{scope}/config",
+                        "/protomolt/scopes/{scope}/config/{subject}",
+                        "/protomolt/maven/publish");
         assertThat(withActions)
                 .allMatch(r -> r.stability() == StabilityTier.STABLE);
 
