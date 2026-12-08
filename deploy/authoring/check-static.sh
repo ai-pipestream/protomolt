@@ -43,4 +43,30 @@ PROTOMOLT_REPO_IMAGE=example/repo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
     (.services.author.depends_on.serve.condition == "service_healthy")
   ' >/dev/null
 
+docker compose -f deploy/authoring/compose.yml config --no-interpolate --format json | jq -e '
+  .services
+  | (.bootstrap.image | test("^\\$\\{PROTOMOLT_ALPINE_IMAGE:-alpine:[^:$}@ ]+\\}$"))
+  and (.rustfs.image | test("^\\$\\{PROTOMOLT_RUSTFS_IMAGE:-rustfs/rustfs:[^:$}@ ]+\\}$"))
+  and (.["rustfs-init"].image | test("^\\$\\{PROTOMOLT_CURL_IMAGE:-curlimages/curl:[^:$}@ ]+\\}$"))
+  and (.["repo-postgres"].image | test("^\\$\\{PROTOMOLT_POSTGRES_IMAGE:-postgres:[^:$}@ ]+\\}$"))
+  and (.["repo-postgres"].image == .["jobs-postgres"].image)
+  and (.["repo-init"].image | test("^\\$\\{PROTOMOLT_GRPCURL_IMAGE:-fullstorydev/grpcurl:[^:$}@ ]+\\}$"))
+' >/dev/null
+
+PROTOMOLT_AUTHORING_IMAGE=example/authoring@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+PROTOMOLT_REPO_IMAGE=example/repo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+PROTOMOLT_ALPINE_IMAGE=alpine@sha256:1111111111111111111111111111111111111111111111111111111111111111 \
+PROTOMOLT_RUSTFS_IMAGE=rustfs/rustfs@sha256:2222222222222222222222222222222222222222222222222222222222222222 \
+PROTOMOLT_CURL_IMAGE=curlimages/curl@sha256:3333333333333333333333333333333333333333333333333333333333333333 \
+PROTOMOLT_POSTGRES_IMAGE=postgres@sha256:4444444444444444444444444444444444444444444444444444444444444444 \
+PROTOMOLT_GRPCURL_IMAGE=fullstorydev/grpcurl@sha256:5555555555555555555555555555555555555555555555555555555555555555 \
+  docker compose -f deploy/authoring/compose.yml config --format json | jq -e '
+    .services.bootstrap.image == "alpine@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    and .services.rustfs.image == "rustfs/rustfs@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    and .services["rustfs-init"].image == "curlimages/curl@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    and .services["repo-postgres"].image == "postgres@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    and .services["jobs-postgres"].image == "postgres@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    and .services["repo-init"].image == "fullstorydev/grpcurl@sha256:5555555555555555555555555555555555555555555555555555555555555555"
+  ' >/dev/null
+
 echo 'authoring starter Compose static checks passed'

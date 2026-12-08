@@ -550,7 +550,8 @@ import {
   type Drive,
 } from '@/gen/ai/protomolt/proto/repo/v1/drive_pb'
 import { DocumentSortField } from '@/gen/ai/protomolt/proto/repo/v2/document_service_pb'
-import { buildCreateArchiveRequest, describeDriveDetails, type DriveDetailsView } from '@/repository/archiveCore'
+import { describeDriveDetails, type DriveDetailsView } from '@/repository/archiveCore'
+import { buildCreateArchiveRequest } from '@/repository/archiveWriteCore'
 import { useRepositoryClients, useRepositorySession } from '@/repository/clients'
 import { enumLabel } from '@/repository/formatCore'
 import { evidenceView, type EvidenceView } from '@/repository/linksCore'
