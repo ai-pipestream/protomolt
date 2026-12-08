@@ -1,8 +1,5 @@
-package ai.protomolt.proto.schema.registry.git;
+package ai.protomolt.proto.grpc.policy;
 
-import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
-import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
-import ai.protomolt.proto.grpc.policy.OutboundHttpUrlConnection;
 import org.eclipse.jgit.api.TransportCommand;
 import org.eclipse.jgit.transport.Transport;
 import org.eclipse.jgit.transport.TransportHttp;
@@ -28,25 +25,34 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Package-private JGit federation transport guard routing HTTP(S) remotes through
- * {@link OutboundHttpUrlConnection} and refusing non-HTTP transports unless {@code file} is
- * explicitly permitted by policy.
+ * Shared JGit {@link TransportCommand} guard that routes HTTP(S) remotes through
+ * {@link OutboundHttpUrlConnection} (including CIDR-gated HTTP {@code CONNECT} proxy tunneling
+ * when a proxy is selected) and refuses non-HTTP transports unless {@code file} is explicitly
+ * permitted by {@link OutboundChannelPolicy}.
  */
-final class RegistryGitTransport {
+public final class OutboundJGitTransport {
+
+    private static final String FILE_SCHEME = "file";
+    private static final String LOCAL_TRANSPORT_CLASS = "TransportLocal";
 
     private final OutboundHttpClient httpClient;
 
-    RegistryGitTransport(OutboundHttpClient httpClient) {
+    /** Creates a JGit transport guard backed by {@code httpClient}. */
+    public OutboundJGitTransport(OutboundHttpClient httpClient) {
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
     }
 
-    void validateRemote(String remoteUrl) {
-        httpClient.validateRepositoryUri(remoteUrl, false);
+    /** Validates a Git remote URI against the client's outbound repository policy. */
+    public void validateRemote(String remoteUri) {
+        httpClient.validateRepositoryUri(remoteUri, false);
     }
 
-    void configure(TransportCommand<?, ?> command) {
+    /** Attaches the policy-enforcing HTTP connection factory and timeout ceiling to {@code command}. */
+    public void configure(TransportCommand<?, ?> command) {
+        Objects.requireNonNull(command, "command");
         long deadlineMillis = httpClient.maxDeadlineMillis();
-        int timeoutSeconds = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, (deadlineMillis + 999L) / 1000L));
+        int timeoutSeconds = (int) Math.max(
+                1L, Math.min(Integer.MAX_VALUE, (deadlineMillis + 999L) / 1000L));
         command.setTimeout(timeoutSeconds);
         HttpConnectionFactory factory = new Factory(httpClient);
         command.setTransportConfigCallback(transport -> {
@@ -55,29 +61,20 @@ final class RegistryGitTransport {
                 return;
             }
             if (isLocalFileTransport(transport)) {
-                if (!httpClient.allowsScheme("file")) {
+                if (!httpClient.allowsScheme(FILE_SCHEME)) {
                     throw new OutboundChannelPolicyException(
                             "outbound target scheme is not allowed: file");
                 }
                 return;
             }
             throw new OutboundChannelPolicyException(
-                    "outbound Git transport is not allowed: " + transport.getClass().getSimpleName());
+                    "outbound Git transport is not allowed: "
+                            + transport.getClass().getSimpleName());
         });
     }
 
-    private static boolean isLocalFileTransport(Transport transport) {
-        if (!"TransportLocal".equals(transport.getClass().getSimpleName())) {
-            return false;
-        }
-        URIish uri = transport.getURI();
-        return uri != null
-                && "file".equalsIgnoreCase(uri.getScheme())
-                && uri.getHost() == null
-                && uri.getUser() == null;
-    }
-
-    static OutboundChannelPolicyException findPolicyCause(Throwable error) {
+    /** Unwraps an {@link OutboundChannelPolicyException} from a JGit transport exception chain. */
+    public static OutboundChannelPolicyException findPolicyCause(Throwable error) {
         for (Throwable cur = error; cur != null; cur = cur.getCause()) {
             if (cur instanceof OutboundChannelPolicyException policyEx) {
                 return policyEx;
@@ -91,6 +88,17 @@ final class RegistryGitTransport {
         return null;
     }
 
+    private static boolean isLocalFileTransport(Transport transport) {
+        if (!LOCAL_TRANSPORT_CLASS.equals(transport.getClass().getSimpleName())) {
+            return false;
+        }
+        URIish uri = transport.getURI();
+        return uri != null
+                && FILE_SCHEME.equalsIgnoreCase(uri.getScheme())
+                && uri.getHost() == null
+                && uri.getUser() == null;
+    }
+
     private record Factory(OutboundHttpClient client) implements HttpConnectionFactory {
         @Override
         public HttpConnection create(URL url) {
@@ -99,7 +107,7 @@ final class RegistryGitTransport {
 
         @Override
         public HttpConnection create(URL url, Proxy proxy) {
-            return new JGitConnection(new OutboundHttpUrlConnection(client, url));
+            return new JGitConnection(new OutboundHttpUrlConnection(client, url, proxy));
         }
     }
 
@@ -127,7 +135,7 @@ final class RegistryGitTransport {
         @Override public OutputStream getOutputStream() { return delegate.getOutputStream(); }
         @Override public void setChunkedStreamingMode(int l) { delegate.setChunkedStreamingMode(l); }
         @Override public String getRequestMethod() { return delegate.getRequestMethod(); }
-        @Override public boolean usingProxy() { return false; }
+        @Override public boolean usingProxy() { return delegate.usingProxy(); }
         @Override public void connect() throws IOException { delegate.connect(); }
         @Override
         public void configure(KeyManager[] km, TrustManager[] tm, SecureRandom random)

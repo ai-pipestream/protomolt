@@ -4,6 +4,7 @@ import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.acquire.gather.ProtoGatherer;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 
 import org.eclipse.jgit.transport.CredentialsProvider;
@@ -52,7 +53,7 @@ public final class GitProtoGatherer implements ProtoGatherer {
     private final CredentialsProvider credentials;
     private final Path cacheDir;
     private final boolean offline;
-    private final PolicyGitTransport transport;
+    private final OutboundJGitTransport transport;
 
     private GitProtoGatherer(Builder builder) {
         this.repo = builder.repo;
@@ -73,7 +74,7 @@ public final class GitProtoGatherer implements ProtoGatherer {
                 : new OutboundHttpClient(builder.outboundPolicy != null
                         ? builder.outboundPolicy
                         : OutboundChannelPolicy.defaults());
-        this.transport = new PolicyGitTransport(httpClient);
+        this.transport = new OutboundJGitTransport(httpClient);
     }
 
     public static Builder builder() {

@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -19,7 +20,6 @@ import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Policy-enforcing outbound HTTP/1.1 and repository-URI guard backed by an
@@ -47,8 +48,6 @@ public final class OutboundHttpClient {
     public static final int MAX_REDIRECTS = 5;
 
     private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
-    private static final Set<String> SENSITIVE_REDIRECT_HEADERS = Set.of(
-            "authorization", "proxy-authorization", "cookie", "api_token", "x-api-key");
 
     /** Resolves DNS hostnames to IP addresses before pre-connect address-rule filtering. */
     @FunctionalInterface
@@ -60,6 +59,7 @@ public final class OutboundHttpClient {
     private final AddressResolver addressResolver;
     private final SSLSocketFactory sslSocketFactory;
     private final HostnameVerifier hostnameVerifier;
+    private final Supplier<ProxySelector> proxySelector;
 
     /** Creates an HTTP transport enforcing {@code policy} with system DNS and TLS defaults. */
     public OutboundHttpClient(OutboundChannelPolicy policy) {
@@ -74,10 +74,17 @@ public final class OutboundHttpClient {
     /** Creates an HTTP transport with explicit TLS socket factory and optional hostname verifier. */
     public OutboundHttpClient(OutboundChannelPolicy policy, AddressResolver addressResolver,
                               SSLSocketFactory sslSocketFactory, HostnameVerifier hostnameVerifier) {
+        this(policy, addressResolver, sslSocketFactory, hostnameVerifier, ProxySelector::getDefault);
+    }
+
+    private OutboundHttpClient(OutboundChannelPolicy policy, AddressResolver addressResolver,
+                               SSLSocketFactory sslSocketFactory, HostnameVerifier hostnameVerifier,
+                               Supplier<ProxySelector> proxySelector) {
         this.policy = Objects.requireNonNull(policy, "policy");
         this.addressResolver = Objects.requireNonNull(addressResolver, "addressResolver");
         this.sslSocketFactory = Objects.requireNonNull(sslSocketFactory, "sslSocketFactory");
         this.hostnameVerifier = hostnameVerifier;
+        this.proxySelector = Objects.requireNonNull(proxySelector, "proxySelector");
     }
 
     public OutboundChannelPolicy policy() {
@@ -92,14 +99,24 @@ public final class OutboundHttpClient {
         return policy.maxDeadlineMillis();
     }
 
-    /** Returns a copy sharing this policy and DNS resolver with custom TLS settings. */
+    /** Returns a copy sharing this policy, DNS resolver, and proxy selector with custom TLS settings. */
     public OutboundHttpClient withTls(SSLSocketFactory customSslFactory,
                                       HostnameVerifier customVerifier) {
         return new OutboundHttpClient(
-                policy,
-                addressResolver,
+                policy, addressResolver,
                 customSslFactory != null ? customSslFactory : sslSocketFactory,
-                customVerifier != null ? customVerifier : hostnameVerifier);
+                customVerifier != null ? customVerifier : hostnameVerifier,
+                proxySelector);
+    }
+
+    /** Returns a copy using {@code customSelector} (or direct-only when {@code null}) instead of {@link ProxySelector#getDefault()}. */
+    public OutboundHttpClient withProxySelector(ProxySelector customSelector) {
+        return new OutboundHttpClient(
+                policy, addressResolver, sslSocketFactory, hostnameVerifier, () -> customSelector);
+    }
+
+    boolean selectsProxy(URI uri) {
+        return OutboundHttpProxy.selectProxy(uri, null, proxySelector).type() != Proxy.Type.DIRECT;
     }
 
     /**
@@ -138,7 +155,7 @@ public final class OutboundHttpClient {
             port = tls ? 443 : 80;
         } else if (port < 1 || port > 65535) {
             throw new OutboundChannelPolicyException(
-                    "gRPC target port must be between 1 and 65535");
+                    "outbound HTTP target port must be between 1 and 65535");
         }
         return policy.validateTarget(formatHostPort(host, port), tls);
     }
@@ -250,44 +267,52 @@ public final class OutboundHttpClient {
             String currentMethod = request.method();
             byte[] currentBody = initialBody;
             Map<String, List<String>> currentHeaders = request.headers();
+            boolean usedProxy = false;
 
             for (int hop = 0; ; hop++) {
                 OutboundChannelPolicy.ValidatedTarget target = validateHttpUri(currentUri);
-                List<InetAddress> admitted = resolveAdmittedAddresses(target);
+                Proxy selectedProxy = OutboundHttpProxy.selectProxy(
+                        currentUri, request.proxy(), proxySelector);
+                OutboundHttpProxy.Route route = OutboundHttpProxy.resolveRoute(
+                        target, selectedProxy, policy, addressResolver);
+                usedProxy |= route.proxied();
                 OutboundHttpWire.WireRequest wireRequest = new OutboundHttpWire.WireRequest(
                         currentMethod,
-                        requestTarget(currentUri),
-                        hostHeaderValue(target),
+                        OutboundHttpWire.requestTarget(currentUri),
+                        OutboundHttpWire.hostHeaderValue(target),
                         currentHeaders,
                         currentBody);
-                OutboundHttpWire.RawResponse raw = sendOverPinnedSocket(
-                        target, admitted, wireRequest, request.connectTimeout(), deadlineNanos);
+                OutboundHttpWire.RawResponse raw = route.proxied()
+                        ? sendOverProxyTunnel(target, route, wireRequest,
+                                request.connectTimeout(), deadlineNanos)
+                        : sendOverPinnedSocket(target, resolveAdmittedAddresses(target),
+                                wireRequest, request.connectTimeout(), deadlineNanos);
 
                 if (!isRedirectStatus(raw.statusCode())) {
                     return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body());
+                            currentUri, raw.headers(), raw.body(), usedProxy);
                 }
                 String location = firstHeader(raw.headers(), "Location");
                 if (location == null || location.isBlank()) {
                     return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body());
+                            currentUri, raw.headers(), raw.body(), usedProxy);
                 }
                 URI nextUri = resolveRedirectTarget(currentUri, target.tls(), location);
                 if (!request.followRedirects()) {
                     return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body());
+                            currentUri, raw.headers(), raw.body(), usedProxy);
                 }
                 if (hop >= MAX_REDIRECTS) {
                     throw new OutboundChannelPolicyException(
                             "outbound HTTP redirect limit (" + MAX_REDIRECTS + ") exceeded");
                 }
-                if (!sameOrigin(currentUri, nextUri)) {
-                    currentHeaders = stripSensitiveHeaders(currentHeaders);
+                if (!OutboundHttpWire.sameOrigin(currentUri, nextUri)) {
+                    currentHeaders = OutboundHttpWire.stripSensitiveHeaders(currentHeaders);
                 }
                 if (rewritesRedirectToGet(raw.statusCode(), currentMethod)) {
                     currentMethod = "GET";
                     currentBody = new byte[0];
-                    currentHeaders = stripHeader(currentHeaders, "content-type");
+                    currentHeaders = OutboundHttpWire.stripHeader(currentHeaders, "content-type");
                 }
                 currentUri = nextUri;
             }
@@ -347,6 +372,21 @@ public final class OutboundHttpClient {
                     + " (" + classes + "); " + policy.addressRule().uncovered("them"));
         }
         return admitted;
+    }
+
+    private OutboundHttpWire.RawResponse sendOverProxyTunnel(
+            OutboundChannelPolicy.ValidatedTarget target, OutboundHttpProxy.Route route,
+            OutboundHttpWire.WireRequest wireRequest, Duration connectTimeout, long deadlineNanos)
+            throws IOException {
+        int connectMs = (int) Math.min(
+                toPositiveMillis(connectTimeout, "HTTP connect timeout"),
+                OutboundHttpWire.remainingMillis(deadlineNanos));
+        try (Socket raw = OutboundHttpProxy.openTunnel(
+                route, formatHostPort(target.host(), target.port()), connectMs, deadlineNanos);
+             Socket active = target.tls() ? upgradeToTls(raw, target, deadlineNanos) : raw) {
+            return OutboundHttpWire.exchange(
+                    active, wireRequest, deadlineNanos, policy.maxInboundMessageBytes());
+        }
     }
 
     private OutboundHttpWire.RawResponse sendOverPinnedSocket(
@@ -428,55 +468,7 @@ public final class OutboundHttpClient {
         return (status == 301 || status == 302) && method.equalsIgnoreCase("POST");
     }
 
-    private static boolean sameOrigin(URI a, URI b) {
-        boolean aTls = "https".equalsIgnoreCase(a.getScheme());
-        boolean bTls = "https".equalsIgnoreCase(b.getScheme());
-        int aPort = a.getPort() > 0 ? a.getPort() : (aTls ? 443 : 80);
-        int bPort = b.getPort() > 0 ? b.getPort() : (bTls ? 443 : 80);
-        return aTls == bTls
-                && aPort == bPort
-                && a.getHost() != null
-                && a.getHost().equalsIgnoreCase(b.getHost());
-    }
-
-    private static Map<String, List<String>> stripSensitiveHeaders(
-            Map<String, List<String>> headers) {
-        Map<String, List<String>> kept = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-            if (!SENSITIVE_REDIRECT_HEADERS.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
-                kept.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return Collections.unmodifiableMap(kept);
-    }
-
-    private static Map<String, List<String>> stripHeader(
-            Map<String, List<String>> headers, String excludedLower) {
-        Map<String, List<String>> kept = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-            if (!entry.getKey().equalsIgnoreCase(excludedLower)) {
-                kept.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return Collections.unmodifiableMap(kept);
-    }
-
-    private static String requestTarget(URI uri) {
-        String path = uri.getRawPath();
-        if (path == null || path.isEmpty()) {
-            path = "/";
-        }
-        String query = uri.getRawQuery();
-        return query == null ? path : path + "?" + query;
-    }
-
-    private static String hostHeaderValue(OutboundChannelPolicy.ValidatedTarget target) {
-        String host = target.scheme().equals("ipv6") ? "[" + target.host() + "]" : target.host();
-        int defaultPort = target.tls() ? 443 : 80;
-        return target.port() == defaultPort ? host : host + ":" + target.port();
-    }
-
-    private static String formatHostPort(String host, int port) {
+    static String formatHostPort(String host, int port) {
         String trimmed = host.startsWith("[") && host.endsWith("]")
                 ? host.substring(1, host.length() - 1) : host;
         return (trimmed.indexOf(':') >= 0 ? "[" + trimmed + "]" : trimmed) + ":" + port;
@@ -487,7 +479,7 @@ public final class OutboundHttpClient {
         return values == null || values.isEmpty() ? null : values.getFirst();
     }
 
-    private static void closeQuietly(Socket socket) {
+    static void closeQuietly(Socket socket) {
         try {
             socket.close();
         } catch (IOException ignored) {
@@ -532,6 +524,7 @@ public final class OutboundHttpClient {
         private final Duration requestTimeout;
         private final boolean explicitTimeout;
         private final boolean followRedirects;
+        private final Proxy proxy;
 
         private Request(Builder builder) {
             this.method = builder.method;
@@ -542,6 +535,7 @@ public final class OutboundHttpClient {
             this.requestTimeout = builder.requestTimeout;
             this.explicitTimeout = builder.explicitTimeout;
             this.followRedirects = builder.followRedirects;
+            this.proxy = builder.proxy;
         }
 
         public static Builder builder(String method, URI uri) {
@@ -556,6 +550,7 @@ public final class OutboundHttpClient {
         public Duration requestTimeout() { return requestTimeout; }
         boolean explicitTimeout() { return explicitTimeout; }
         public boolean followRedirects() { return followRedirects; }
+        public Proxy proxy() { return proxy; }
 
         /** Builder for {@link Request}. */
         public static final class Builder {
@@ -567,6 +562,7 @@ public final class OutboundHttpClient {
             private Duration requestTimeout = Duration.ofSeconds(30);
             private boolean explicitTimeout;
             private boolean followRedirects = true;
+            private Proxy proxy;
 
             private Builder(String method, URI uri) {
                 this.method = Objects.requireNonNull(method, "method");
@@ -624,6 +620,12 @@ public final class OutboundHttpClient {
                 return this;
             }
 
+            /** Pins an explicit {@link Proxy} (or {@link Proxy#NO_PROXY}) instead of {@link ProxySelector}. */
+            public Builder proxy(Proxy proxy) {
+                this.proxy = proxy;
+                return this;
+            }
+
             public Request build() {
                 return new Request(this);
             }
@@ -637,14 +639,16 @@ public final class OutboundHttpClient {
         private final URI uri;
         private final Map<String, List<String>> headers;
         private final byte[] body;
+        private final boolean proxied;
 
         Response(int statusCode, String reasonPhrase, URI uri,
-                 Map<String, List<String>> headers, byte[] body) {
+                 Map<String, List<String>> headers, byte[] body, boolean proxied) {
             this.statusCode = statusCode;
             this.reasonPhrase = Objects.requireNonNull(reasonPhrase, "reasonPhrase");
             this.uri = Objects.requireNonNull(uri, "uri");
             this.headers = headers;
             this.body = body.clone();
+            this.proxied = proxied;
         }
 
         public int statusCode() { return statusCode; }
@@ -652,6 +656,7 @@ public final class OutboundHttpClient {
         public URI uri() { return uri; }
         public Map<String, List<String>> headers() { return headers; }
         public byte[] body() { return body.clone(); }
+        public boolean proxied() { return proxied; }
 
         public String firstHeader(String name) {
             List<String> values = headers.get(name);

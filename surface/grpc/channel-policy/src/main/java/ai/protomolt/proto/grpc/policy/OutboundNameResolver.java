@@ -27,13 +27,16 @@ import java.util.TreeSet;
  * channel never connects to them. When nothing survives, the channel receives
  * {@code UNAVAILABLE} naming the target and the refused address classes, and gRPC retries the
  * resolution with backoff; there is no fallback to another resolver or address. An HTTP CONNECT
- * proxied resolution ({@link HttpConnectProxiedSocketAddress}) is admitted when the proxy's own
- * resolved IP address passes the address rule and the target is either an unambiguous DNS host
- * name (delegating name resolution to the admitted proxy) or a resolved/literal IP address that
- * also passes the address rule. Any address the rule still cannot inspect, such as an unresolved
- * direct address, a non-IP socket address, or an opaque {@link ProxiedSocketAddress} without a
- * resolved IP proxy endpoint, is refused whatever CIDRs are allowed. A resolution error from DNS
- * passes through unchanged.</p>
+ * proxied resolution ({@link HttpConnectProxiedSocketAddress}) stays fail-closed by default and is
+ * admitted only when the proxy's own resolved IP address is explicitly covered by a configured
+ * operator CIDR in {@link OutboundAddressRule} (even when the proxy IP is public), any resolved or
+ * literal IP address on the target also passes the address rule, and any RFC 6761
+ * {@code localhost} / {@code *.localhost} target name is accompanied by loopback CIDR allowances
+ * for both {@code 127.0.0.1} and {@code ::1}. Unambiguous non-loopback DNS target host names then
+ * delegate name resolution to the operator-admitted proxy. Any address the rule still cannot
+ * inspect, such as an unresolved direct address, a non-IP socket address, or an opaque
+ * {@link ProxiedSocketAddress} without a resolved IP proxy endpoint, is refused whatever CIDRs are
+ * allowed. A resolution error from DNS passes through unchanged.</p>
  */
 final class OutboundNameResolver extends NameResolver {
 
@@ -41,13 +44,16 @@ final class OutboundNameResolver extends NameResolver {
     private static final String NON_IP = "non-IP";
     private static final String UNRESOLVED = "unresolved";
     private static final String PROXY_PREFIX = "proxy ";
+    private static final String PROXY_NOT_IN_ALLOWED_CIDRS =
+            "proxy address not in allowed outbound CIDRs";
     private static final String PROXIED_TARGET_PREFIX = "proxied target ";
     private static final String TARGET_IP_LITERAL_PREFIX = "target IP literal ";
+    private static final String LOCALHOST_LABEL = "localhost";
 
     /** Refusals of addresses the rule cannot judge; no CIDR admits them. */
     private static final Set<String> UNJUDGED = Set.of(PROXIED, NON_IP, UNRESOLVED);
 
-    private static final String NOT_CHECKABLE = "the policy checks only resolved IP addresses and"
+    static final String NOT_CHECKABLE = "the policy checks only resolved IP addresses and"
             + " HTTP CONNECT proxies with resolved IP endpoints, so no CIDR allows these";
 
     private final NameResolver delegate;
@@ -151,17 +157,23 @@ final class OutboundNameResolver extends NameResolver {
 
     /**
      * Checks an HTTP CONNECT proxied resolution: the proxy endpoint must be a resolved IP address
-     * admitted by the rule, and any resolved IP or canonical IP literal on the target must pass
-     * the rule as well before DNS resolution is delegated to the proxy.
+     * explicitly covered by an operator CIDR in the rule (even when public), any resolved IP or
+     * canonical IP literal on the target must pass the rule, and RFC 6761 {@code localhost} /
+     * {@code *.localhost} target names require loopback CIDR coverage before DNS resolution is
+     * delegated to the admitted proxy.
      */
     private String httpConnectRefusal(HttpConnectProxiedSocketAddress proxied) {
         if (!(proxied.getProxyAddress() instanceof InetSocketAddress proxy)
                 || proxy.isUnresolved()) {
             return PROXIED;
         }
-        OutboundAddressRule.AddressClass proxyRefused = rule.refusedClass(proxy.getAddress());
+        InetAddress proxyAddress = proxy.getAddress();
+        OutboundAddressRule.AddressClass proxyRefused = rule.refusedClass(proxyAddress);
         if (proxyRefused != null) {
             return PROXY_PREFIX + proxyRefused.label();
+        }
+        if (!rule.isCoveredByAllowedCidr(proxyAddress)) {
+            return PROXY_NOT_IN_ALLOWED_CIDRS;
         }
         InetSocketAddress targetAddress = proxied.getTargetAddress();
         if (targetAddress == null) {
@@ -190,10 +202,33 @@ final class OutboundNameResolver extends NameResolver {
                     rule.refusedClass(InetAddress.ofLiteral(literal));
             return refused == null ? null : TARGET_IP_LITERAL_PREFIX + refused.label();
         }
-        return Hostnames.isHostname(host) && !hasHexRightmostLabel(host) ? null : UNRESOLVED;
+        if (!Hostnames.isHostname(host) || hasHexRightmostLabel(host)) {
+            return UNRESOLVED;
+        }
+        if (isLocalhostDomain(host) && !rule.admitsLoopbackHostnames()) {
+            return PROXIED_TARGET_PREFIX + OutboundAddressRule.AddressClass.LOOPBACK.label();
+        }
+        return null;
     }
 
-    private static String canonicalIpLiteral(String host) {
+    /**
+     * True for RFC 6761 {@code localhost} and {@code *.localhost} domain names (ASCII
+     * case-insensitive, with or without a trailing root dot).
+     */
+    static boolean isLocalhostDomain(String host) {
+        int end = host.endsWith(".") ? host.length() - 1 : host.length();
+        int labelLen = LOCALHOST_LABEL.length();
+        if (end < labelLen) {
+            return false;
+        }
+        int labelStart = end - labelLen;
+        if (!host.regionMatches(true, labelStart, LOCALHOST_LABEL, 0, labelLen)) {
+            return false;
+        }
+        return labelStart == 0 || host.charAt(labelStart - 1) == '.';
+    }
+
+    static String canonicalIpLiteral(String host) {
         if (host.charAt(0) == '[') {
             if (host.length() <= 2 || host.charAt(host.length() - 1) != ']') {
                 return null;
@@ -209,7 +244,7 @@ final class OutboundNameResolver extends NameResolver {
      * ASCII hex digits, which {@code inet_aton} and {@code getaddrinfo} on HTTP proxies parse as
      * a numeric IPv4 component without querying DNS.
      */
-    private static boolean hasHexRightmostLabel(String host) {
+    static boolean hasHexRightmostLabel(String host) {
         String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
         int start = name.lastIndexOf('.') + 1;
         if (name.length() - start < 2 || name.charAt(start) != '0') {
