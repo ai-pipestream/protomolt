@@ -5,7 +5,7 @@ The guides below follow the repository's module layout.
 
 ## Protobuf toolkit overview
 
-The [library catalog](../README.md#1-libraries) lists individual modules and
+The [library catalog](COMPONENTS.md#modules-by-directory) lists individual modules and
 entry points. These are the reusable layers to check before adding another helper:
 
 - **Descriptors and schemas:** [descriptor loading](core/descriptor-sources.md),
