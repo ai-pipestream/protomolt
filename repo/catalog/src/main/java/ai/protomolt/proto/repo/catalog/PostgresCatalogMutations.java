@@ -413,7 +413,7 @@ final class PostgresCatalogMutations {
 
     private List<String> insertSchemaArtifacts(Connection connection, Map<String, ByteString> artifacts)
             throws SQLException {
-        // Only artifacts this process has not seen committed are sent.
+        // Only artifacts this process has not seen committed are sent (#327).
         var sent = new ArrayList<String>();
         try (var insert = connection.prepareStatement(
                 "INSERT INTO catalog_schema_artifacts (sha256, content) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
