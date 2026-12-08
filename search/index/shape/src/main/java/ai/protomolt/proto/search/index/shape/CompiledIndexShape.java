@@ -177,6 +177,7 @@ public final class CompiledIndexShape {
                     "parent_id",
                     "Evaluated parent_id is missing or blank");
         }
+        requireSeparatorFree(definition.getShapeId(), "parent_id", parentId, "parent_id");
         return parentId;
     }
 
@@ -185,8 +186,9 @@ public final class CompiledIndexShape {
      *
      * @param source root source protobuf message
      * @return immutable list of carved and filtered projected index records in deterministic order
-     * @throws IndexShapeException on type mismatch, blank parent/sub ID, duplicate derived record
-     *         IDs, empty split under {@code REJECT} policy, CEL evaluation failure, or coercion error
+     * @throws IndexShapeException on type mismatch, blank parent/sub ID, a parent or sub id
+     *         containing {@code '#'}, duplicate derived record IDs, empty split under
+     *         {@code REJECT} policy, CEL evaluation failure, or coercion error
      */
     public List<ProjectedIndexRecord> project(Message source) {
         String parentId = resolveParentId(source);
@@ -286,6 +288,8 @@ public final class CompiledIndexShape {
                         "Default map key for split '" + split.binding()
                                 + "' is blank; declare an explicit non-blank sub_id");
             }
+            requireSeparatorFree(
+                    definition.getShapeId(), split.binding(), defaultSubKey, "sub_id");
             return defaultSubKey;
         }
         Object raw = split.subIdEvaluator().evaluate(childScope);
@@ -296,7 +300,18 @@ public final class CompiledIndexShape {
                     split.binding(),
                     "Evaluated sub_id for split '" + split.binding() + "' is missing or blank");
         }
+        requireSeparatorFree(definition.getShapeId(), split.binding(), subKey, "sub_id");
         return subKey;
+    }
+
+    private static void requireSeparatorFree(
+            String shapeId, String path, String value, String label) {
+        if (value.indexOf('#') >= 0) {
+            throw new IndexShapeException(
+                    shapeId,
+                    path,
+                    label + " must not contain '#': " + value);
+        }
     }
 
     private void emitCandidateRecord(

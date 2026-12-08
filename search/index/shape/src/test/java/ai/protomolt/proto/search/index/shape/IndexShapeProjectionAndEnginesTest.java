@@ -334,6 +334,71 @@ class IndexShapeProjectionAndEnginesTest {
                 .hasMessageContaining("Duplicate derived child document ID");
     }
 
+    @Test
+    void parentIdAndSubKeyRejectTheRecordIdSeparator() {
+        IndexShape shape = IndexShape.newBuilder()
+                .setShapeId("kw-shape")
+                .setTargetIndex("keywords")
+                .setSourceType(articleType.getFullName())
+                .setParentId(IndexValueSource.newBuilder().setFieldPath("article_id"))
+                .addSplits(IndexSplitRule.newBuilder()
+                        .setBinding("kw")
+                        .setPath("keywords")
+                        .setSubId(IndexValueSource.newBuilder().setFieldPath("kw")))
+                .addFields(IndexShapeField.newBuilder()
+                        .setName("kw")
+                        .setValue(IndexValueSource.newBuilder().setFieldPath("kw")))
+                .build();
+        CompiledIndexShape compiled = IndexShapeCompiler.compile(shape, articleType);
+
+        DynamicMessage hashedParent = DynamicMessage.newBuilder(articleType)
+                .setField(articleType.findFieldByName("article_id"), "art#1")
+                .addRepeatedField(articleType.findFieldByName("keywords"), "alpha")
+                .build();
+        assertThatThrownBy(() -> compiled.project(hashedParent))
+                .isInstanceOf(IndexShapeException.class)
+                .hasMessageContaining("must not contain '#'");
+
+        DynamicMessage hashedKey = DynamicMessage.newBuilder(articleType)
+                .setField(articleType.findFieldByName("article_id"), "art-1")
+                .addRepeatedField(articleType.findFieldByName("keywords"), "al#pha")
+                .build();
+        assertThatThrownBy(() -> compiled.project(hashedKey))
+                .isInstanceOf(IndexShapeException.class)
+                .hasMessageContaining("must not contain '#'");
+
+        IndexShape mapShape = IndexShape.newBuilder()
+                .setShapeId("facet-shape")
+                .setTargetIndex("facets")
+                .setSourceType(articleType.getFullName())
+                .setParentId(IndexValueSource.newBuilder().setFieldPath("article_id"))
+                .addSplits(IndexSplitRule.newBuilder()
+                        .setBinding("ch")
+                        .setPath("chapters")
+                        .setSubId(IndexValueSource.newBuilder().setFieldPath("ch.slug")))
+                .addSplits(IndexSplitRule.newBuilder()
+                        .setBinding("fc")
+                        .setPath("ch.facets")
+                        .setKind(IndexSplitKind.INDEX_SPLIT_KIND_MAP))
+                .addFields(IndexShapeField.newBuilder()
+                        .setName("facet_key")
+                        .setValue(IndexValueSource.newBuilder().setFieldPath("fc_key")))
+                .build();
+        CompiledIndexShape mapCompiled = IndexShapeCompiler.compile(mapShape, articleType);
+        DynamicMessage hashedFacet = DynamicMessage.newBuilder(articleType)
+                .setField(articleType.findFieldByName("article_id"), "art-1")
+                .addRepeatedField(articleType.findFieldByName("chapters"),
+                        DynamicMessage.newBuilder(chapterType)
+                                .setField(chapterType.findFieldByName("slug"), "intro")
+                                .addRepeatedField(chapterType.findFieldByName("facets"),
+                                        facet("a#b", "value"))
+                                .build())
+                .build();
+        assertThatThrownBy(() -> mapCompiled.project(hashedFacet))
+                .isInstanceOf(IndexShapeException.class)
+                .hasMessageContaining("must not contain '#'");
+    }
+
     private static DynamicMessage facet(String key, String value) {
         return DynamicMessage.newBuilder(facetsEntryType)
                 .setField(facetsEntryType.findFieldByName("key"), key)
