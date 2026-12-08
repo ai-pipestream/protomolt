@@ -138,7 +138,7 @@ public final class OutboundHttpClient {
             port = tls ? 443 : 80;
         } else if (port < 1 || port > 65535) {
             throw new OutboundChannelPolicyException(
-                    "gRPC target port must be between 1 and 65535");
+                    "outbound HTTP target port must be between 1 and 65535");
         }
         return policy.validateTarget(formatHostPort(host, port), tls);
     }
