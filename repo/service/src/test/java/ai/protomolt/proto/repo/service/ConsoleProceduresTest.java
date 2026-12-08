@@ -1,5 +1,6 @@
 package ai.protomolt.proto.repo.service;
 
+import ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveMutationServiceGrpc;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkServiceGrpc;
@@ -50,7 +51,16 @@ class ConsoleProceduresTest {
                 "ai.protomolt.proto.repo.sink.v1.RepositorySinkService/PublishRepositorySink",
                 "ai.protomolt.proto.repo.sink.v1.RepositorySinkService/GetRepositorySinkJob",
                 "ai.protomolt.proto.repo.sink.v1.RepositorySinkService/CancelRepositorySinkJob",
-                "ai.protomolt.proto.repo.sink.v1.RepositorySinkService/ListRenditionProvenance");
+                "ai.protomolt.proto.repo.sink.v1.RepositorySinkService/ListRenditionProvenance",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/ListWriterGrants",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/InstallWriterGrant",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RevokeWriterGrant",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/ListWriterCredentials",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RegisterWriterCredential",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RotateWriterCredential",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RevokeWriterCredential",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/ListRecentOperationOutcomes",
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/GetOutboxSummary");
     }
 
     @Test
@@ -59,7 +69,8 @@ class ConsoleProceduresTest {
         for (ServiceDescriptor service : List.of(DocumentServiceGrpc.getServiceDescriptor(),
                 DriveServiceGrpc.getServiceDescriptor(), ArchiveServiceGrpc.getServiceDescriptor(),
                 ArchiveMutationServiceGrpc.getServiceDescriptor(),
-                RepositorySinkServiceGrpc.getServiceDescriptor())) {
+                RepositorySinkServiceGrpc.getServiceDescriptor(),
+                RepositoryAdminServiceGrpc.getServiceDescriptor())) {
             for (MethodDescriptor<?, ?> method : service.getMethods()) {
                 types.put(method.getFullMethodName(), method.getType());
             }

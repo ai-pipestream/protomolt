@@ -3,7 +3,9 @@ package ai.protomolt.proto.repo.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -81,5 +83,61 @@ class ExternalPublicationHostConfigTest {
                 "bucket", 0, null, null, 0, 0L);
         assertThat(new RepoServiceModule(repoConfig).requires())
                 .containsExactly("registry");
+    }
+
+    @Test
+    void parsesHexAndBase64SharedCursorKeyAndRejectsMalformedKeysWithoutLeakingSecrets() {
+        byte[] rawKey = new byte[32];
+        for (int i = 0; i < rawKey.length; i++) {
+            rawKey[i] = (byte) (0x50 + i);
+        }
+        String hexKey = HexFormat.of().formatHex(rawKey);
+        String b64Key = Base64.getEncoder().encodeToString(rawKey);
+        String b64UrlKey = Base64.getUrlEncoder().withoutPadding().encodeToString(rawKey);
+
+        Map<String, String> hexEnv = complete();
+        hexEnv.put(ExternalPublicationHostConfig.ENV_CURSOR_KEY, "  " + hexKey + "  ");
+        ExternalPublicationHostConfig fromHex =
+                ExternalPublicationHostConfig.fromEnvironment(hexEnv).orElseThrow();
+
+        Map<String, String> b64Env = complete();
+        b64Env.put(ExternalPublicationHostConfig.ENV_CURSOR_KEY, b64Key);
+        ExternalPublicationHostConfig fromB64 =
+                ExternalPublicationHostConfig.fromEnvironment(b64Env).orElseThrow();
+
+        Map<String, String> b64UrlEnv = complete();
+        b64UrlEnv.put(ExternalPublicationHostConfig.ENV_CURSOR_KEY, b64UrlKey);
+        ExternalPublicationHostConfig fromB64Url =
+                ExternalPublicationHostConfig.fromEnvironment(b64UrlEnv).orElseThrow();
+
+        assertThat(fromHex.cursorKey().getEncoded()).isEqualTo(rawKey);
+        assertThat(fromB64.cursorKey()).isEqualTo(fromHex.cursorKey());
+        assertThat(fromB64Url.cursorKey()).isEqualTo(fromHex.cursorKey());
+        assertThat(fromHex.toString())
+                .contains("cursorKey=REDACTED")
+                .doesNotContain(hexKey)
+                .doesNotContain(b64Key);
+
+        // Standalone PROTOMOLT_EXTERNAL_CURSOR_KEY without the five required base keys fails fast.
+        assertThatThrownBy(() -> ExternalPublicationHostConfig.fromEnvironment(
+                        Map.of(ExternalPublicationHostConfig.ENV_CURSOR_KEY, hexKey)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ExternalPublicationHostConfig.ENV_DRIVE);
+
+        // Blank, wrong-length, and malformed encodings fail fast without echoing secret values.
+        String wrongLenSecret = Base64.getEncoder().encodeToString("short-secret-key".getBytes());
+        String badCharsSecret = "not-valid-key-material-secret-value!!!";
+        for (String invalid : new String[] {"", "   ", wrongLenSecret, badCharsSecret}) {
+            Map<String, String> badEnv = complete();
+            badEnv.put(ExternalPublicationHostConfig.ENV_CURSOR_KEY, invalid);
+            assertThatThrownBy(() -> ExternalPublicationHostConfig.fromEnvironment(badEnv))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(ExternalPublicationHostConfig.ENV_CURSOR_KEY)
+                    .satisfies(err -> {
+                        if (!invalid.isBlank()) {
+                            assertThat(err.getMessage()).doesNotContain(invalid);
+                        }
+                    });
+        }
     }
 }
