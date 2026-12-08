@@ -71,9 +71,14 @@ silently dropped.
 ## Checkpointing, retries, verdicts, poison
 
 **Step checkpointing is the whole game.** Each step's response is persisted
-to the job row (same transaction as its STEP_CHECKPOINT event) before the
+as canonical protobuf wire (`responseBase64`) on the job row (same transaction
+as its STEP_CHECKPOINT event) before the
 next step runs, so a worker crash — or a lost lease swept back to QUEUED —
-resumes at the first missing checkpoint instead of at step zero. The
+resumes at the first missing checkpoint instead of at step zero. Non-skipped
+checkpoint entries without `responseBase64` (including pre-upgrade external step
+completions recorded as JSON-only `response`) are refused on resume with
+`CorruptCheckpointException`; before upgrading, operators should allow runs with
+completed external steps to finish or cancel them. The
 in-flight step that never checkpointed re-executes: **side-effecting steps
 must be idempotent on `job_id + step_name`**. Likewise, a store failure
 inside the checkpoint observer requeues the job (the response may not have
