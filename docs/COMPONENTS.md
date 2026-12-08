@@ -48,7 +48,7 @@ Descriptor lookup, `.proto` compilation, string formats, code generation, compat
 | `protomolt-sources` | `core/sources` | The `.proto` source-set model and its compiler: Square Wire's schema library on an in-memory filesystem, no protoc binary. Also the publisher SPI and subject naming strategies. | `core/sources/src/main/java/ai/protomolt/proto/sources/ProtoSourceCompiler.java` |
 | `protomolt-formats` | `core/formats` | RFC-accurate string format parsers behind the validation string rules: email, hostname, IP and CIDR, RFC 3986 URI, dates, media types, hex and base64, slug, GTIN check digit, postal masks, link relations (`link_relation`). Zero runtime dependencies and no `java.util.regex` anywhere. | `core/formats/src/main/java/ai/protomolt/proto/formats/Formats.java` |
 | `protomolt-codegen` | `core/codegen` | Runs protoc's own generators as one bundled WebAssembly module: java, kotlin, grpc-java, python, cpp, csharp, ruby, php, objc. No native toolchain. Provides the `generate-stubs` verb. | `core/codegen/src/main/java/ai/protomolt/proto/codegen/WasmProtoc.java` |
-| `protomolt-compat` | `core/compat` | Breaking-change detection: `SchemaDiff` observes typed differences with 33 stable rule ids and five impact classes; `CompatibilityChecker` applies the seven Confluent policies over them. | `core/compat/src/main/java/ai/protomolt/proto/compat/CompatibilityChecker.java` |
+| `protomolt-compat` | `core/compat` | Breaking-change detection: `SchemaDiff` observes typed differences with 35 stable rule ids and five impact classes; `CompatibilityChecker` applies the seven Confluent policies over them. | `core/compat/src/main/java/ai/protomolt/proto/compat/CompatibilityChecker.java` |
 | `protomolt-acp` | `core/acp` | Agent Client Protocol core: newline-delimited JSON-RPC 2.0 on virtual threads, a blocking client, and an agent runtime, with no reactive runtime. | `core/acp/src/main/java/ai/protomolt/proto/acp/AcpAgent.java` |
 | `protomolt-cel` | `core/cel` | Shared CEL environments, compilation and evaluation without mapping dependencies. | `core/cel/src/main/java/ai/protomolt/proto/cel/CelEvaluator.java` |
 
@@ -263,8 +263,8 @@ The parts-based document repository: contracts, codec, byte storage, admission, 
 
 | Gradle module | Directory | What it does | Entry point |
 |---|---|---|---|
-| `protomolt-repo-proto` | `repo/proto` | The parts-based document store contract: `NodeAddress`, the `Document` model, the part manifest, `DocumentService` (`repo.v2`) with 13 RPCs, `DriveService` with 3, `ArchiveService`, and the document event envelopes. | `repo/proto/src/main/proto/ai/protomolt/proto/repo/v2/document_service.proto` |
-| `protomolt-repo-container` | `repo/container` | The claim-check storage engine: composes the separate document codec and byte SPI with virtual-thread part fan-out and the Postgres ledger. The service selects S3 or Redis/cache provider modules. | `repo/codec/src/main/java/ai/protomolt/proto/repo/codec/DocumentPartCodec.java` |
+| `protomolt-repo-proto` | `repo/proto` | The parts-based document store contract: `NodeAddress`, the `Document` model, the part manifest, `DocumentService` (`repo.v2`) with 17 RPCs, `DriveService` with 3, `ArchiveService`, and the document event envelopes. | `repo/proto/src/main/proto/ai/protomolt/proto/repo/v2/document_service.proto` |
+| `protomolt-repo-container` | `repo/container` | The claim-check ledger and archive storage over the provider-neutral byte SPI. | `repo/container/src/main/java/ai/protomolt/proto/repo/container/ledger/DriveLedger.java` |
 | `protomolt-repo-codec` | `repo/codec` | Splits protobuf documents into descriptor-driven parts (CORE, BLOBS, CHUNKS, PARSED) and reassembles them without storage provider dependencies. | `repo/codec/src/main/java/ai/protomolt/proto/repo/codec/DocumentPartCodec.java` |
 | `protomolt-repo-blob-spi` | `repo/blob/spi` | Defines provider-neutral byte storage, capability, namespace provisioning, and reclamation contracts without SDK dependencies. | `repo/blob/spi/src/main/java/ai/protomolt/proto/repo/blob/spi/BlobStore.java` |
 | `protomolt-repo-blob-s3` | `repo/blob/s3` | Implements the repository BlobStore SPI over S3-compatible object storage with verified writes, bounded reads, and exact-version reclamation. | `repo/blob/s3/src/main/java/ai/protomolt/proto/repo/blob/s3/S3BlobStore.java` |
@@ -369,7 +369,7 @@ Version alignment, samples and system tests.
 
 A `ProtoAction`
 (`surface/actions/src/main/java/ai/protomolt/proto/actions/ProtoAction.java`)
-is a JSON-in, JSON-out verb with a JSON Schema and a required authorization
+is a typed verb: it accepts and returns protobuf messages and requires an authorization
 scope. Every verb declares its scope from the 12-scope vocabulary in
 `surface/actions/src/main/java/ai/protomolt/proto/actions/Scopes.java`, and the
 same scope check runs at catalog dispatch, the gRPC interceptor, the REST

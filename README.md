@@ -26,13 +26,13 @@ Version 0.1.0-SNAPSHOT. Apache License 2.0.
 
 The libraries operate on descriptors (`Descriptor` and `FileDescriptor`). They work with `DynamicMessage` values resolved from a registry at runtime and with generated protobuf messages, without application-specific types in the library code. You can depend on individual libraries from a Java application, or run the platform.
 
-On top of the libraries sits one integration primitive. `ProtoAction` (`surface/actions/src/main/java/ai/protomolt/proto/actions/ProtoAction.java`) is a JSON-in, JSON-out verb with a JSON Schema and a required authorization scope. Hosts assemble catalogs of verbs and expose them through the fronts listed above. Around the catalog sit the services: document intake, a claim-check document store, a parsing coordinator, a Lucene search service, a metric service, a git-backed schema registry, a jobs worker and an inference service, plus Kafka Connect connectors and serdes.
+On top of the libraries sits one integration primitive. `ProtoAction` (`surface/actions/src/main/java/ai/protomolt/proto/actions/ProtoAction.java`) is a typed verb: it accepts and returns protobuf messages, requires an authorization scope, and lets each front derive a JSON Schema at its own edge. Hosts assemble catalogs of verbs and expose them through the fronts listed above. Around the catalog sit the services: document intake, a claim-check document store, a parsing coordinator, a Lucene search service, a metric service, a git-backed schema registry, a jobs worker and an inference service, plus Kafka Connect connectors and serdes.
 
 ## Capabilities
 
 - **Validation:** `validate.v1` rules with CEL, the `buf.validate` vocabulary through a rule source on the classpath, and a conformance runner against buf's protovalidate suite. Enforced by gRPC interceptors, the Kafka serde and Connect transforms.
 - **Mapping and projection:** a three-form text rule language, CEL filters and selectors, projections declared as target options, and shape synthesis for joins, unions and envelopes.
-- **Schema management:** in-memory protoc-free compilation of `.proto` sources, a diff with 33 stable rule ids, the git-backed registry, and code generation for Java, Kotlin, Python, C++, C#, Ruby, PHP and Objective-C through protoc compiled to WebAssembly.
+- **Schema management:** in-memory protoc-free compilation of `.proto` sources, a diff with 35 stable rule ids, the git-backed registry, and code generation for Java, Kotlin, Python, C++, C#, Ruby, PHP and Objective-C through protoc compiled to WebAssembly.
 - **Surfaces:** gRPC with reflection, JSON/REST, OpenAPI 3, Swagger UI, MCP, ACP, a command line, the Connect protocol and a task console. See [Surfaces](docs/COMPONENTS.md#surfaces).
 - **Authorization:** a closed scope vocabulary checked at every front, access-policy documents, OIDC token introspection and PostgreSQL-backed principals.
 - **Search and metrics:** chunking with versioned boundary rules, embedding providers (Model2Vec, Text Embeddings Inference, OpenVINO Model Server), rerank providers, hybrid fusion, and a Lucene executor and an Iceberg executor for metrics.
@@ -124,11 +124,9 @@ both the MCP and ACP surfaces answer. See [Running in Docker](docs/apps/docker.m
 Prefer a process over a container? Build runnable `protomolt-serve` and
 `protomolt-mcp` distribution zips with
 `./gradlew :protomolt-serve:distZip :protomolt-mcp:distZip --max-workers=2`
-(JRE 25+ is the only prerequisite to run them), or run straight from a clone:
+(JRE 25+ is the only prerequisite to run them), or run straight from this checkout:
 
 ```shell
-git clone https://github.com/ai-pipestream/protomolt.git
-cd protomolt
 ./gradlew :protomolt-serve:installDist
 apps/serve/build/install/protomolt-serve/bin/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
@@ -216,7 +214,7 @@ strings, so a renamed role renames them with it.
 | `search` | `search/service` `SearchServiceModule` | 9094 gRPC | `SearchService`, `SearchIndexService` |
 | `metric` | `metric/lucene` `MetricServiceModule` | 9095 gRPC | `MetricService` |
 | `registry` | `schema/registry/service` `RegistryModule` | 8081 HTTP | Confluent subjects protocol plus `/protomolt/actions` |
-| `jobs` | `jobs/service` `JobsModule` | in-process plus Kafka and Postgres | The durable workflow worker and outbox relay; the four job verbs |
+| `jobs` | `jobs/service` `JobsModule` | in-process plus Kafka and Postgres | The durable workflow worker and outbox relay; the five job verbs |
 | `playground` | `parse/playground` `PlaygroundModule` | 8095 HTTP | The streaming parser playground |
 | `search-console` | `search/console` `SearchConsoleModule` | 8096 HTTP | The search console |
 | `acquire-s3` | `acquire/s3` `S3PullModule` | none | Contributes `pull-s3` |
