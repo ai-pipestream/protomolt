@@ -709,7 +709,7 @@ describe('Drive inspection navigation', () => {
     }
     AbortSignal.prototype.addEventListener = function (
       type: string,
-      listener: EventListenerOrEventListenerObject | null,
+      listener: EventListenerOrEventListenerObject,
       options?: boolean | AddEventListenerOptions,
     ) {
       if (type === 'abort' && this instanceof AbortSignal) {
@@ -760,8 +760,8 @@ describe('Drive inspection navigation', () => {
       releaseDrives()
       releaseArchives()
       await settle()
-      expect(wrapper!.get('[data-testid="no-drives"]').exists()).toBe(true)
-      expect(wrapper!.get('[data-testid="no-archives"]').exists()).toBe(true)
+      expect(wrapper!.find('[data-testid="no-drives"]').exists()).toBe(true)
+      expect(wrapper!.find('[data-testid="no-archives"]').exists()).toBe(true)
       expect(wrapper!.text()).not.toContain('should-not-appear')
     } finally {
       globalThis.AbortController = RealAbortController
