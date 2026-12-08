@@ -181,14 +181,15 @@ final class HostBidRouter {
                 tasksInTurn.add(taskId);
             }
         }
-        if (tasksInTurn.isEmpty()) {
+        // A provider call reports one measured total. A turn that names several tasks
+        // does not say how that total splits, so those tokens stay unattributed.
+        if (tasksInTurn.size() != 1) {
             return;
         }
-        for (String taskId : tasksInTurn) {
-            AgentProvider.Usage prev = accumulatedUsage.getOrDefault(
-                    taskId, new AgentProvider.Usage(0, 0));
-            accumulatedUsage.put(taskId, prev.plus(deltaInput, deltaOutput));
-        }
+        String taskId = tasksInTurn.iterator().next();
+        AgentProvider.Usage prev = accumulatedUsage.getOrDefault(
+                taskId, new AgentProvider.Usage(0, 0));
+        accumulatedUsage.put(taskId, prev.plus(deltaInput, deltaOutput));
         saveSidecar();
     }
 
