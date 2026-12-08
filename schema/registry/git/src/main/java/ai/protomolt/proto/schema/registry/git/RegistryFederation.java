@@ -3,6 +3,7 @@ package ai.protomolt.proto.schema.registry.git;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
 import ai.protomolt.proto.registry.RegistrationSupport;
@@ -79,11 +80,11 @@ public final class RegistryFederation {
     private static final int MAX_BLOB_BYTES = 32 * 1024 * 1024;
 
     private final GitSchemaRegistryStore store;
-    private final RegistryGitTransport transport;
+    private final OutboundJGitTransport transport;
     private final SchemaRegistryStore.WriteGate syncGate = new CompatibilityWriteGate();
     private final ObjectMapper json = new ObjectMapper();
 
-    private RegistryFederation(GitSchemaRegistryStore store, RegistryGitTransport transport) {
+    private RegistryFederation(GitSchemaRegistryStore store, OutboundJGitTransport transport) {
         this.store = store;
         this.transport = transport;
     }
@@ -103,7 +104,7 @@ public final class RegistryFederation {
     static RegistryFederation over(GitSchemaRegistryStore store, OutboundHttpClient httpClient) {
         return new RegistryFederation(
                 Objects.requireNonNull(store, "store"),
-                new RegistryGitTransport(Objects.requireNonNull(httpClient, "httpClient")));
+                new OutboundJGitTransport(Objects.requireNonNull(httpClient, "httpClient")));
     }
 
     /** A configured remote: its local name (the origin prefix) and its git URL. */
@@ -217,7 +218,7 @@ public final class RegistryFederation {
         } catch (OutboundChannelPolicyException e) {
             throw e;
         } catch (Exception e) {
-            OutboundChannelPolicyException policyCause = RegistryGitTransport.findPolicyCause(e);
+            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
             if (policyCause != null) {
                 throw policyCause;
             }

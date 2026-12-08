@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +34,8 @@ final class OutboundHttpWire {
     private static final int MAX_HEADER_BLOCK_BYTES = 64 * 1024;
     private static final int READ_BUFFER_BYTES = 8 * 1024;
     private static final String DEFAULT_USER_AGENT = "ProtoMolt-OutboundHttp/1.0";
+    private static final Set<String> SENSITIVE_REDIRECT_HEADERS = Set.of(
+            "authorization", "proxy-authorization", "cookie", "api_token", "x-api-key");
 
     private OutboundHttpWire() {
     }
@@ -79,6 +83,42 @@ final class OutboundHttpWire {
         byte[] responseBody = readResponseBody(socket, in, request.method(),
                 new ResponseMeta(status.code(), responseHeaders, limits));
         return new RawResponse(status.code(), status.reason(), responseHeaders, responseBody);
+    }
+
+    /**
+     * Performs an HTTP/1.1 {@code CONNECT} handshake over {@code socket} and verifies a 2xx
+     * response without over-reading beyond the terminating header CRLF.
+     */
+    static void establishConnectTunnel(Socket socket, String authority, long deadlineNanos)
+            throws IOException {
+        requireNoCrLf(authority, "HTTP CONNECT authority");
+        socket.setSoTimeout(remainingMillis(deadlineNanos));
+        String request = "CONNECT " + authority + " HTTP/1.1\r\n"
+                + "Host: " + authority + "\r\n"
+                + "User-Agent: " + DEFAULT_USER_AGENT + "\r\n\r\n";
+        OutputStream out = socket.getOutputStream();
+        out.write(request.getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+
+        InputStream in = socket.getInputStream();
+        HeaderCounter headerBudget = new HeaderCounter(MAX_HEADER_BLOCK_BYTES);
+        while (true) {
+            socket.setSoTimeout(remainingMillis(deadlineNanos));
+            String statusLineText = readLine(in, headerBudget);
+            if (statusLineText == null) {
+                throw new EOFException("HTTP proxy closed connection before CONNECT status line");
+            }
+            StatusLine status = parseStatusLine(statusLineText);
+            readHeaders(in, headerBudget);
+            if (status.code() >= 100 && status.code() < 200 && status.code() != 101) {
+                continue;
+            }
+            if (status.code() < 200 || status.code() >= 300) {
+                throw new IOException(
+                        "HTTP CONNECT tunnel refused by proxy with status " + status.code());
+            }
+            return;
+        }
     }
 
     private static void writeHeaders(OutputStream out, WireRequest request) throws IOException {
@@ -407,6 +447,53 @@ final class OutboundHttpWire {
             copy.put(entry.getKey().toLowerCase(Locale.ROOT), List.copyOf(entry.getValue()));
         }
         return Collections.unmodifiableMap(copy);
+    }
+
+    static boolean sameOrigin(URI a, URI b) {
+        boolean aTls = "https".equalsIgnoreCase(a.getScheme());
+        boolean bTls = "https".equalsIgnoreCase(b.getScheme());
+        int aPort = a.getPort() > 0 ? a.getPort() : (aTls ? 443 : 80);
+        int bPort = b.getPort() > 0 ? b.getPort() : (bTls ? 443 : 80);
+        return aTls == bTls
+                && aPort == bPort
+                && a.getHost() != null
+                && a.getHost().equalsIgnoreCase(b.getHost());
+    }
+
+    static Map<String, List<String>> stripSensitiveHeaders(Map<String, List<String>> headers) {
+        Map<String, List<String>> kept = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (!SENSITIVE_REDIRECT_HEADERS.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+                kept.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return Collections.unmodifiableMap(kept);
+    }
+
+    static Map<String, List<String>> stripHeader(
+            Map<String, List<String>> headers, String excludedLower) {
+        Map<String, List<String>> kept = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (!entry.getKey().equalsIgnoreCase(excludedLower)) {
+                kept.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return Collections.unmodifiableMap(kept);
+    }
+
+    static String requestTarget(URI uri) {
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty()) {
+            path = "/";
+        }
+        String query = uri.getRawQuery();
+        return query == null ? path : path + "?" + query;
+    }
+
+    static String hostHeaderValue(OutboundChannelPolicy.ValidatedTarget target) {
+        String host = target.scheme().equals("ipv6") ? "[" + target.host() + "]" : target.host();
+        int defaultPort = target.tls() ? 443 : 80;
+        return target.port() == defaultPort ? host : host + ":" + target.port();
     }
 
     private record StatusLine(int code, String reason) {

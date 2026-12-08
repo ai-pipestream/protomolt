@@ -3,6 +3,7 @@ package ai.protomolt.proto.acquire.gather.git;
 import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 
 import org.eclipse.jgit.api.CloneCommand;
 import org.eclipse.jgit.api.FetchCommand;
@@ -33,7 +34,7 @@ import java.util.stream.Stream;
  *
  * <p>Offline behavior: with {@code offline=true} the cached checkout is used as-is and a cold
  * cache fails; with {@code offline=false} every remote operation passes through
- * {@link PolicyGitTransport}, refusing policy violations immediately without falling back to
+ * {@link OutboundJGitTransport}, refusing policy violations immediately without falling back to
  * stale cache state, while ordinary transient fetch I/O errors log a warning and reset to the
  * requested ref from cached refs when already present.</p>
  */
@@ -47,7 +48,7 @@ final class GitCloneCache {
 
     record CheckoutRequest(Path cacheDir, String repoUrl, String ref,
                            CredentialsProvider credentials, boolean offline,
-                           PolicyGitTransport transport) {
+                           OutboundJGitTransport transport) {
     }
 
     /** Returns the cache directory holding a checkout of {@code request.ref()}. */
@@ -106,7 +107,7 @@ final class GitCloneCache {
         try {
             fetch(request);
         } catch (Exception e) {
-            OutboundChannelPolicyException policyCause = PolicyGitTransport.findPolicyCause(e);
+            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
             if (policyCause != null) {
                 throw new GatherException(
                         "Outbound policy refused git fetch from " + safeRepo
@@ -137,7 +138,7 @@ final class GitCloneCache {
             } catch (IOException cleanupEx) {
                 e.addSuppressed(cleanupEx);
             }
-            OutboundChannelPolicyException policyCause = PolicyGitTransport.findPolicyCause(e);
+            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
             if (policyCause != null) {
                 throw new GatherException("Outbound policy refused git clone from "
                         + safeRepo + ": " + policyCause.getMessage(), e);
