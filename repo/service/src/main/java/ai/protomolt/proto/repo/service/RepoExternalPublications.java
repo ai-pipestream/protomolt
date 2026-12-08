@@ -146,7 +146,8 @@ final class RepoExternalPublications {
                 externalConfig.drive(),
                 bindingsSaveOwner,
                 externalConfig.bindingWriters(),
-                Clock.systemUTC());
+                Clock.systemUTC())
+                .withCursorKey(externalConfig.cursorKey());
         ExternalProviderVerifier verifier = externalConfig.createVerifier();
         ExternalProviderGateway gateway = new GrpcExternalProviderGateway(
                 externalConfig.outboundPolicy(), spec.credentials());

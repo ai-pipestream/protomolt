@@ -242,6 +242,7 @@ class ExternalPageTokensTest {
 
     @Test
     void cursorPaddingQuantizesLengthAndRejectsScopeReplayTamperingAndForgedCatalogTokens() {
+        SecretKey key = ExternalPageTokens.generateCursorKey();
         var scope = new ExternalPageTokens.Scope(
                 ACCOUNT,
                 ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + ACCOUNT,
@@ -263,21 +264,19 @@ class ExternalPageTokensTest {
         NodeAddress longerLedger =
                 ExternalPublicationCoordinates.ledgerAddress(ACCOUNT, BINDING_ID, longerSecret);
 
-        String shortCursor = ExternalPageTokens.encodeCursor(scope, shortLedger);
-        String mediumCursor = ExternalPageTokens.encodeCursor(scope, mediumLedger);
-        String longCursor = ExternalPageTokens.encodeCursor(scope, longLedger);
-        String longerCursor = ExternalPageTokens.encodeCursor(scope, longerLedger);
-        String shortCursorRepeat = ExternalPageTokens.encodeCursor(scope, shortLedger);
+        String shortCursor = ExternalPageTokens.encodeCursor(scope, shortLedger, key);
+        String mediumCursor = ExternalPageTokens.encodeCursor(scope, mediumLedger, key);
+        String longCursor = ExternalPageTokens.encodeCursor(scope, longLedger, key);
+        String longerCursor = ExternalPageTokens.encodeCursor(scope, longerLedger, key);
+        String shortCursorRepeat = ExternalPageTokens.encodeCursor(scope, shortLedger, key);
 
         assertThat(shortCursor).hasSameSizeAs(mediumCursor);
         assertThat(longCursor).hasSameSizeAs(longerCursor);
         assertThat(shortCursor).isNotEqualTo(shortCursorRepeat);
 
-        // Valid round-trip yields the inner catalog cursor accepted by DocumentService.
-        String innerCatalogCursor = ExternalPageTokens.decodeCatalogCursor(longCursor, scope);
+        String innerCatalogCursor = ExternalPageTokens.decodeCatalogCursor(longCursor, scope, key);
         assertThat(innerCatalogCursor).isNotEmpty();
 
-        // Cross-account, cross-binding, and cross-surface (bindings vs publications) replay fail.
         var otherAccountScope = new ExternalPageTokens.Scope(
                 "tenant-other",
                 ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + "tenant-other",
@@ -297,18 +296,21 @@ class ExternalPageTokensTest {
         NodeAddress ledgerInBindingsNamedBinding = ExternalPublicationCoordinates.ledgerAddress(
                 ACCOUNT, ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID, shortSecret);
         String pubTokenForBindingsName = ExternalPageTokens.encodeCursor(
-                publicationsNamedBindingsScope, ledgerInBindingsNamedBinding);
+                publicationsNamedBindingsScope, ledgerInBindingsNamedBinding, key);
 
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, otherAccountScope));
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, otherBindingScope));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, otherAccountScope, key));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, otherBindingScope, key));
         assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(
-                pubTokenForBindingsName, bindingsSurfaceScope));
+                pubTokenForBindingsName, bindingsSurfaceScope, key));
 
-        // Wrong AES-256 key fails authentication.
         SecretKey otherKey = ExternalPageTokens.generateCursorKey();
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, scope, otherKey));
+        assertThatThrownBy(() -> ExternalPageTokens.decodeCatalogCursor(longCursor, scope, otherKey))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, err -> {
+                    assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+                    assertThat(err.getStatus().getDescription())
+                            .isEqualTo(ExternalPageTokens.EXPIRED_OR_ROTATED_TOKEN_MESSAGE);
+                });
 
-        // Forged raw Base64url CatalogPageToken (unsealed) is rejected.
         CatalogPageToken forgedRaw = CatalogPageToken.newBuilder()
                 .setVersion(2)
                 .setAccountId(scope.accountId())
@@ -320,22 +322,20 @@ class ExternalPageTokensTest {
                 .build();
         String forgedRawEncoded =
                 Base64.getUrlEncoder().withoutPadding().encodeToString(forgedRaw.toByteArray());
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(forgedRawEncoded, scope));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(forgedRawEncoded, scope, key));
 
-        // Bit-flip tampering at version byte, nonce, ciphertext payload, and GCM tag all fail.
         byte[] rawEnvelope = Base64.getUrlDecoder().decode(longCursor);
-        for (int pos : List.of(0, 1, 14, rawEnvelope.length / 2, rawEnvelope.length - 1)) {
+        for (int pos : List.of(0, 1, 6, 18, rawEnvelope.length / 2, rawEnvelope.length - 1)) {
             byte[] mutated = rawEnvelope.clone();
             mutated[pos] ^= (byte) 0x01;
             String tampered = Base64.getUrlEncoder().withoutPadding().encodeToString(mutated);
-            assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(tampered, scope));
+            assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(tampered, scope, key));
         }
 
-        // Trailing '=' padding, malformed Base64, truncated envelope, and oversized tokens fail.
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor + "=", scope));
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("not!base64", scope));
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("AAAA", scope));
-        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("a".repeat(8193), scope));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor(longCursor + "=", scope, key));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("not!base64", scope, key));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("AAAA", scope, key));
+        assertInvalidToken(() -> ExternalPageTokens.decodeCatalogCursor("a".repeat(8193), scope, key));
     }
 
     private static void assertCursorHidesEveryForbiddenIdentity(
@@ -449,42 +449,25 @@ class ExternalPageTokensTest {
         }
 
         void putLedger(
-                String bindingId,
-                NodeAddress source,
-                boolean activeCurrentLink,
-                boolean callerCanReadSource) {
-            NodeAddress ledgerAddr = ExternalPublicationCoordinates.ledgerAddress(
-                    source.getAccountId(), bindingId, source);
+                String bindingId, NodeAddress source, boolean activeCurrentLink, boolean callerCanReadSource) {
+            NodeAddress ledgerAddr =
+                    ExternalPublicationCoordinates.ledgerAddress(source.getAccountId(), bindingId, source);
             ExternalSystemBinding bindingSnapshot = ExternalSystemBinding.newBuilder()
-                    .setAccountId(source.getAccountId())
-                    .setBindingId(bindingId)
-                    .setBindingRevision(1L)
-                    .setProvider("managed-search")
-                    .setServiceProfileId("profile-1")
-                    .setServiceEndpointId("ingest")
-                    .setDataset("corpus")
-                    .setNamespace("ns")
-                    .setContractVersion("v1")
-                    .setRetentionPolicy(
-                            ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY)
-                    .setRequiredIdentityProof(
-                            ExternalIdentityProof.EXTERNAL_IDENTITY_PROOF_RECEIPT)
-                    .setCreatedAt(TIMESTAMP)
-                    .build();
+                    .setAccountId(source.getAccountId()).setBindingId(bindingId).setBindingRevision(1L)
+                    .setProvider("managed-search").setServiceProfileId("profile-1").setServiceEndpointId("ingest")
+                    .setDataset("corpus").setNamespace("ns").setContractVersion("v1")
+                    .setRetentionPolicy(ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY)
+                    .setRequiredIdentityProof(ExternalIdentityProof.EXTERNAL_IDENTITY_PROOF_RECEIPT)
+                    .setCreatedAt(TIMESTAMP).build();
             String extObjId = "obj:" + source.getDocId();
             ExternalProviderEvidence publishEvidence = ExternalProviderEvidence.newBuilder()
-                    .setProvider("managed-search")
-                    .setContractVersion("v1")
-                    .setVerifiedServiceProfileId("profile-1")
-                    .setVerifiedServiceEndpointId("ingest")
-                    .setCredentialBindingSha256(SHA_CRED)
-                    .setExternalObjectId(extObjId)
-                    .setRequestIntentSha256(SHA_INTENT)
-                    .setReceiptSha256(SHA_RECEIPT)
+                    .setProvider("managed-search").setContractVersion("v1")
+                    .setVerifiedServiceProfileId("profile-1").setVerifiedServiceEndpointId("ingest")
+                    .setCredentialBindingSha256(SHA_CRED).setExternalObjectId(extObjId)
+                    .setRequestIntentSha256(SHA_INTENT).setReceiptSha256(SHA_RECEIPT)
                     .setProviderReceiptId("rcpt-" + source.getDocId())
                     .setSettlement(ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_PUBLISHED)
-                    .setVerifiedAt(TIMESTAMP)
-                    .build();
+                    .setVerifiedAt(TIMESTAMP).build();
             ExternalProviderEvidence opEvidence = activeCurrentLink
                     ? publishEvidence
                     : publishEvidence.toBuilder()
