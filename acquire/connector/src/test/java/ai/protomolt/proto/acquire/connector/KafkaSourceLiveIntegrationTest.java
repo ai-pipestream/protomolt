@@ -13,7 +13,9 @@ class KafkaSourceLiveIntegrationTest extends KafkaSourceLiveContract {
     // image its own test suite pins (also its minimum supported version).
     @Container
     static final RedpandaContainer KAFKA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
 
     @Override
     String bootstrap() {

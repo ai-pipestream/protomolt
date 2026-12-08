@@ -46,7 +46,8 @@ public final class IggyKafkaGateway implements Startable {
 
         // The settings the gateway's own docker-compose.yml gives the server: SYS_NICE and an
         // unlimited memlock for its io_uring runtime, seccomp off so io_uring is not filtered,
-        // and every listener on the wildcard address so the gateway can dial it by alias.
+        // and the TCP listener on the wildcard address so the gateway can dial it by alias
+        // (HTTP, QUIC, and WebSocket remain on their 127.0.0.1 loopback defaults).
         server = new GenericContainer<>(serverImage)
                 .withNetwork(network)
                 .withNetworkAliases(SERVER_ALIAS)
@@ -54,9 +55,6 @@ public final class IggyKafkaGateway implements Startable {
                 .withEnv("IGGY_ROOT_PASSWORD", ROOT_PASSWORD)
                 .withEnv("IGGY_NODE_ADVERTISED_ADDRESS", SERVER_ALIAS)
                 .withEnv("IGGY_TCP_ADDRESS", "0.0.0.0:" + SERVER_TCP_PORT)
-                .withEnv("IGGY_HTTP_ADDRESS", "0.0.0.0:3000")
-                .withEnv("IGGY_QUIC_ADDRESS", "0.0.0.0:8080")
-                .withEnv("IGGY_WEBSOCKET_ADDRESS", "0.0.0.0:8092")
                 .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig()
                         .withCapAdd(Capability.SYS_NICE)
                         .withSecurityOpts(List.of("seccomp=unconfined"))

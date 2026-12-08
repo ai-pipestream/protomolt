@@ -36,6 +36,10 @@ except ImportError:
     print("SKIP: pyyaml not installed")
     sys.exit(0)
 for path in [
+    "deploy/agents/compose.yml",
+    "deploy/agents/compose.kimi.yml",
+    "deploy/authoring/compose.yml",
+    "deploy/starter/compose.yml",
     "deploy/document-platform/compose.yml",
     "deploy/document-platform/compose-roles.yml",
     "deploy/portainer/compose.yml",
@@ -43,11 +47,15 @@ for path in [
     "deploy/nano1/compose.yml",
     "docker-compose.yml",
     ".github/workflows/ci.yml",
+    ".github/workflows/agents-starter-publish.yml",
+    ".github/workflows/authoring-starter-publish.yml",
+    ".github/workflows/starter-publish.yml",
     ".github/workflows/docker-publish.yml",
     ".github/workflows/docker-hub-publish.yml",
     ".github/workflows/nano1-arm64-smoke.yml",
     ".forgejo/workflows/publish-registry.yml",
     ".forgejo/workflows/tei-integration.yml",
+    ".forgejo/workflows/iggy-integration.yml",
 ]:
     with open(path) as handle:
         yaml.safe_load(handle)
@@ -272,8 +280,19 @@ def image_major(tag):
     return int(digits) if digits else None
 
 
+def postgres_tag(image):
+    if image.startswith("postgres:"):
+        return image.split(":", 1)[1]
+    prefix = "${PROTOMOLT_POSTGRES_IMAGE:-postgres:"
+    if image.startswith(prefix) and image.endswith("}"):
+        return image[len(prefix):-1]
+    return None
+
+
 checked = 0
 for path in [
+    "deploy/agents/compose.yml",
+    "deploy/authoring/compose.yml",
     "deploy/document-platform/compose.yml",
     "deploy/document-platform/compose-roles.yml",
     "deploy/portainer/compose.yml",
@@ -285,7 +304,8 @@ for path in [
         document = yaml.safe_load(handle) or {}
     for name, service in (document.get("services") or {}).items():
         image = (service or {}).get("image") or ""
-        if not image.startswith("postgres:"):
+        tag = postgres_tag(image)
+        if tag is None:
             continue
         if service.get("entrypoint") is not None:
             # The image is also the psql client: jobs-init runs one command and
@@ -293,7 +313,7 @@ for path in [
             # is what separates those from a server, so they are skipped rather
             # than made to carry a volume they never write.
             continue
-        major = image_major(image.split(":", 1)[1])
+        major = image_major(tag)
         if major is None:
             print(f"{path}: {name} pins a postgres tag with no readable major: {image}")
             sys.exit(1)
@@ -451,14 +471,135 @@ for label, fixture_manifest, fixture_lock, fixture_pinned in fixtures:
 print(f"mcp-inspector {pinned_ver} and lane manifests agree on engines.node: {inspector_node}")
 PYEOF
 
+say "starter publish workflows: external images derive from Compose defaults and assert rendered digests"
+python3 - <<'PYEOF'
+import re, sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(0)
+
+SPECS = [
+    (
+        ".github/workflows/agents-starter-publish.yml",
+        ["deploy/agents/compose.yml", "deploy/agents/compose.kimi.yml"],
+        [
+            ("bootstrap", "PROTOMOLT_ALPINE_IMAGE", "alpine", "ALPINE_TAG", "ALPINE_DIGEST", "alpine"),
+            ("kimi-init", "PROTOMOLT_ALPINE_IMAGE", "alpine", "ALPINE_TAG", "ALPINE_DIGEST", "alpine"),
+            ("rustfs", "PROTOMOLT_RUSTFS_IMAGE", "rustfs/rustfs", "RUSTFS_TAG", "RUSTFS_DIGEST", "rustfs"),
+            ("rustfs-init", "PROTOMOLT_CURL_IMAGE", "curlimages/curl", "CURL_TAG", "CURL_DIGEST", "curl"),
+            ("repo-postgres", "PROTOMOLT_POSTGRES_IMAGE", "postgres", "POSTGRES_TAG", "POSTGRES_DIGEST", "postgres"),
+            ("repo-init", "PROTOMOLT_GRPCURL_IMAGE", "fullstorydev/grpcurl", "GRPCURL_TAG", "GRPCURL_DIGEST", "grpcurl"),
+        ],
+    ),
+    (
+        ".github/workflows/authoring-starter-publish.yml",
+        ["deploy/authoring/compose.yml"],
+        [
+            ("bootstrap", "PROTOMOLT_ALPINE_IMAGE", "alpine", "ALPINE_TAG", "ALPINE_DIGEST", "alpine"),
+            ("rustfs", "PROTOMOLT_RUSTFS_IMAGE", "rustfs/rustfs", "RUSTFS_TAG", "RUSTFS_DIGEST", "rustfs"),
+            ("rustfs-init", "PROTOMOLT_CURL_IMAGE", "curlimages/curl", "CURL_TAG", "CURL_DIGEST", "curl"),
+            ("repo-postgres", "PROTOMOLT_POSTGRES_IMAGE", "postgres", "POSTGRES_TAG", "POSTGRES_DIGEST", "postgres"),
+            ("jobs-postgres", "PROTOMOLT_POSTGRES_IMAGE", "postgres", "POSTGRES_TAG", "POSTGRES_DIGEST", "postgres"),
+            ("repo-init", "PROTOMOLT_GRPCURL_IMAGE", "fullstorydev/grpcurl", "GRPCURL_TAG", "GRPCURL_DIGEST", "grpcurl"),
+        ],
+    ),
+]
+
+
+def jq_service_expr(service):
+    return f".{service}.image" if "-" not in service else f'.["{service}"].image'
+
+
+def starter_publish_gap(assemble_script, services_map, bindings):
+    for match in re.finditer(r"(?m)^\s*[A-Z_]+_DIGEST=\$\(multiarch_digest\s+([^\)]+)\)", assemble_script):
+        arg = match.group(1).strip()
+        if not re.fullmatch(r'"\$[A-Z_]+_TAG"', arg):
+            return f"multiarch_digest must take a derived $_TAG variable, got {arg}"
+    seen_defaults = {}
+    for service, env_var, repo, tag_var, digest_var, jq_arg in bindings:
+        image = (services_map.get(service) or {}).get("image") or ""
+        prefix = f"${{{env_var}:-{repo}:"
+        if not (image.startswith(prefix) and image.endswith("}")):
+            return f"service {service} image {image!r} does not declare {prefix}<tag>}}"
+        default_ref = image[len(f"${{{env_var}:-"):-1]
+        tag_part = default_ref[len(repo) + 1:]
+        if not tag_part or any(ch in default_ref for ch in "$}@ "):
+            return f"service {service} default image ref is malformed: {default_ref!r}"
+        if env_var in seen_defaults and seen_defaults[env_var] != default_ref:
+            return f"shared {env_var} default differs across services: {seen_defaults[env_var]} != {default_ref}"
+        seen_defaults[env_var] = default_ref
+        call = f"compose_default_tag {service} {env_var} {repo}"
+        if call not in assemble_script:
+            return f"missing Compose tag derivation: {call}"
+        digest_call = f'{digest_var}=$(multiarch_digest "${tag_var}")'
+        if digest_call not in assemble_script:
+            return f"missing derived multiarch_digest call: {digest_call}"
+        arg_bind = f'--arg {jq_arg} "{repo}@${digest_var}"'
+        if arg_bind not in assemble_script:
+            return f"missing rendered-bundle jq arg binding: {arg_bind}"
+        service_assert = f"{jq_service_expr(service)} == ${jq_arg}"
+        if service_assert not in assemble_script:
+            return f"missing rendered-bundle jq service assertion: {service_assert}"
+    return None
+
+
+for workflow_path, compose_paths, bindings in SPECS:
+    with open(workflow_path, encoding="utf-8") as handle:
+        workflow = yaml.safe_load(handle)
+    steps = (((workflow.get("jobs") or {}).get("bundle") or {}).get("steps") or [])
+    assemble = next((step.get("run") for step in steps if step.get("id") == "assemble"), None)
+    if not assemble:
+        print(f"{workflow_path}: missing bundle.steps[id=assemble].run")
+        sys.exit(1)
+    merged_services = {}
+    for compose_path in compose_paths:
+        with open(compose_path, encoding="utf-8") as handle:
+            doc = yaml.safe_load(handle) or {}
+        merged_services.update(doc.get("services") or {})
+    gap = starter_publish_gap(assemble, merged_services, bindings)
+    if gap:
+        print(f"{workflow_path}: {gap}")
+        sys.exit(1)
+
+    # Negative self-tests: literal multiarch_digest pin, missing rendered-digest check,
+    # and diverging shared defaults must all be refused.
+    literal_pin = assemble.replace('multiarch_digest "$POSTGRES_TAG"', "multiarch_digest postgres:18.6-alpine")
+    if literal_pin == assemble or starter_publish_gap(literal_pin, merged_services, bindings) is None:
+        print(f"{workflow_path}: negative fixture accepted literal multiarch_digest tag")
+        sys.exit(1)
+    missing_assert = assemble.replace('.["repo-postgres"].image == $postgres', ".bootstrap.image == $alpine")
+    if missing_assert == assemble or starter_publish_gap(missing_assert, merged_services, bindings) is None:
+        print(f"{workflow_path}: negative fixture accepted missing repo-postgres digest assertion")
+        sys.exit(1)
+    print("starter publish parity OK", workflow_path)
+
+authoring_services = {}
+with open("deploy/authoring/compose.yml", encoding="utf-8") as handle:
+    authoring_services.update((yaml.safe_load(handle) or {}).get("services") or {})
+diverged = {k: dict(v) for k, v in authoring_services.items()}
+diverged["jobs-postgres"]["image"] = "${PROTOMOLT_POSTGRES_IMAGE:-postgres:18.6-alpine}"
+with open(".github/workflows/authoring-starter-publish.yml", encoding="utf-8") as handle:
+    authoring_assemble = next(
+        s["run"] for s in yaml.safe_load(handle)["jobs"]["bundle"]["steps"] if s.get("id") == "assemble"
+    )
+if starter_publish_gap(authoring_assemble, diverged, SPECS[1][2]) is None:
+    print("negative fixture accepted diverging repo-postgres and jobs-postgres defaults")
+    sys.exit(1)
+PYEOF
+
 say "no em dashes in authored deployment files"
 python3 - <<'PYEOF'
 import glob, sys
 paths = []
 for pattern in ["deploy/krick/*", "deploy/portainer/*", "deploy/nano1/*",
-                "deploy/workers/*", "core/codegen/provenance/*",
+                "deploy/workers/*", "deploy/agents/*", "deploy/authoring/*",
+                "core/codegen/provenance/*",
+                ".github/workflows/agents-starter-publish.yml",
+                ".github/workflows/authoring-starter-publish.yml",
                 "scripts/agent-host-live.sh", "scripts/check-deployment-statics.sh",
-                "scripts/nano1-worker-build-smoke.sh",
+                "scripts/nano1-worker-build-smoke.sh", "scripts/prepull-redpanda-image.sh",
                 "repo/service/Dockerfile", "apps/agent-host/Dockerfile",
                 "apps/agent-host/Dockerfile.workers"]:
     paths.extend(p for p in glob.glob(pattern) if not p.endswith("/"))
@@ -475,6 +616,9 @@ if bad:
     sys.exit(1)
 print("no em dashes in", len(paths), "files")
 PYEOF
+
+say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
+scripts/prepull-redpanda-image.sh --check-pins
 
 say "environment variables documented"
 scripts/check-env-vars-documented.sh

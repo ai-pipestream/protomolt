@@ -99,7 +99,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.redpanda.RedpandaContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -137,7 +137,7 @@ class AuthoringRemoteProcessIT {
     void installedCoordinatorFixtureAndWorkerPrepareReviewLaunchAndPersistDistinctOperations(
             boolean failFirstReview)
             throws Exception {
-        var postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:19-alpine"))
+        var postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:19-alpine"))
                 .withDatabaseName("protomolt").withUsername("protomolt").withPassword("test-password");
         Process coordinator = null;
         Process fixture = null;
@@ -347,8 +347,9 @@ class AuthoringRemoteProcessIT {
                         prepared.getCompleted().getAuthored().getDeliverable().getWorkflow().getName(),
                         "{\"name\":\"rotated-untrusted-workflow\",\"steps\":[]}");
             }
-            broker = new RedpandaContainer(DockerImageName.parse(
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            broker = new RedpandaContainer(DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
             broker.start();
             String bootstrap = broker.getBootstrapServers();
             String topic = "accepted-launch-" + UUID.randomUUID().toString().substring(0, 8);
@@ -489,7 +490,7 @@ class AuthoringRemoteProcessIT {
         throw new AssertionError("fixture did not start:\n" + Files.readString(log));
     }
 
-    private static Process startCoordinator(int grpcPort, int httpPort, PostgreSQLContainer<?> postgres,
+    private static Process startCoordinator(int grpcPort, int httpPort, PostgreSQLContainer postgres,
             Path registry, Path workspace, Path authorization, Path preparations, String policySha,
             Path trustFile, Path signingKey, Path accessPolicy, String repositoryEndpoint, Path log)
             throws Exception {

@@ -1,0 +1,61 @@
+name: Iggy integration
+
+# Forgejo-only opt-in lane: GitHub ignores .forgejo/. Runs OutboxIggyGatewayIT and
+# KafkaSourceIggyGatewayIT against Apache Iggy behind its Kafka gateway alongside
+# their Redpanda regression pair (OutboxKafkaIT and KafkaSourceLiveIntegrationTest).
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  iggy-integration:
+    # Repository variable selects a Docker-capable runner (falls back to the TEI runner label or ubuntu-latest).
+    runs-on: ${{ vars.PROTOMOLT_IGGY_RUNNER || vars.PROTOMOLT_TEI_RUNNER || 'ubuntu-latest' }}
+    env:
+      PROTOMOLT_PUBLIC_MAVEN_URL: ${{ vars.PROTOMOLT_PUBLIC_MAVEN_URL || 'https://maven.rokkon.com/releases' }}
+      PROTOMOLT_INTEGRATION_IGGY: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      # --no-parallel runs the two module suites sequentially so only one Iggy server
+      # (16 io_uring shards, memlock=-1) and one custom Docker bridge network exist at a time.
+      - name: Run the Iggy Kafka-gateway lane and Redpanda regression pair
+        run: >-
+          ./gradlew -I gradle/public-maven.init.gradle
+          :protomolt-repo-accession:integrationTest
+          --tests ai.protomolt.proto.repo.accession.OutboxIggyGatewayIT
+          --tests ai.protomolt.proto.repo.accession.OutboxKafkaIT
+          :protomolt-acquire-connector:integrationTest
+          --tests ai.protomolt.proto.acquire.connector.KafkaSourceIggyGatewayIT
+          --tests ai.protomolt.proto.acquire.connector.KafkaSourceLiveIntegrationTest
+          --no-daemon --no-parallel --max-workers=2 --rerun-tasks --console=plain
+
+      - name: Save integration test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: iggy-integration-test-results-${{ github.run_attempt }}
+          path: |
+            repo/accession/build/test-results/integrationTest/*.xml
+            acquire/connector/build/test-results/integrationTest/*.xml
+          if-no-files-found: warn
+          retention-days: 7

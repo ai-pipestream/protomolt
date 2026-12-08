@@ -53,6 +53,9 @@ jobs:
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
 
+      - name: Pre-pull pinned Redpanda fixture image
+        run: bash scripts/prepull-redpanda-image.sh
+
       - name: Build and test
         env:
           PROTOMOLT_APICURIO_TEST_DIAGNOSTIC_PATH: ${{ runner.temp }}/apicurio-test-diagnostics/registry.log
@@ -217,9 +220,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+      - uses: ./.github/actions/public-maven-cache
 
       - uses: actions/setup-go@v7
         with:
@@ -230,7 +231,9 @@ jobs:
         run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
 
       - name: Build the conformance executor
-        run: ./gradlew :protomolt-protobuf-validation-conformance:installDist --max-workers=2 --console=plain
+        run: >-
+          ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/conformance-m2"
+          :protomolt-protobuf-validation-conformance:installDist --no-daemon --max-workers=2 --console=plain
 
       # All three comparison modes gate: default structure, exact violation
       # prose, and compile-time vs runtime error classification. No case
@@ -262,6 +265,21 @@ jobs:
           protovalidate-conformance --timeout "${CONFORMANCE_SUITE_TIMEOUT}" --strict_error \
             "${CONFORMANCE_EXECUTOR}" 2>&1 | tee conformance-strict-error.log
           grep -qF "${CONFORMANCE_SUMMARY}" conformance-strict-error.log
+
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
+
+      - name: Save conformance diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-diagnostics-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/public-maven/server.log
+            conformance-*.log
+          if-no-files-found: warn
+          retention-days: 3
 
   # Drives the stdio and streamable-HTTP MCP servers with the official MCP
   # Inspector CLI, pinned with its whole tree in tests/mcp-inspector's lockfile.
@@ -347,6 +365,9 @@ jobs:
         run: |
           mkdir -p /tmp/protomolt-iceberg-warehouse/client /tmp/protomolt-gravitino-warehouse/client
           chmod -R 777 /tmp/protomolt-iceberg-warehouse /tmp/protomolt-gravitino-warehouse
+
+      - name: Pre-pull pinned Redpanda fixture image
+        run: bash scripts/prepull-redpanda-image.sh
 
       - name: Start registries
         run: docker compose -f docker-compose.integration.yml up -d --wait

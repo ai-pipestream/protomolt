@@ -7,7 +7,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * {@link OutboxKafkaContract} on Apache Iggy through its Kafka gateway: the relay's
  * idempotent producer and the validating consumer speak Kafka to the gateway, and Iggy stores
- * the records. Opt-in with {@code PROTOMOLT_INTEGRATION_IGGY=true}.
+ * the records. Opt-in with {@code PROTOMOLT_INTEGRATION_IGGY=true}
+ * ({@code .forgejo/workflows/iggy-integration.yml}).
  */
 @Testcontainers
 class OutboxIggyGatewayIT extends OutboxKafkaContract {

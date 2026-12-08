@@ -175,7 +175,9 @@ class RepoServiceEndToEndEval {
     // Same broker image as the service's own Kafka lane.
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
 
     private static final String OPERATOR = "eval-operator-token-" + UUID.randomUUID();
     private static final String READER_CREDENTIAL = "eval-reader-credential-" + UUID.randomUUID();

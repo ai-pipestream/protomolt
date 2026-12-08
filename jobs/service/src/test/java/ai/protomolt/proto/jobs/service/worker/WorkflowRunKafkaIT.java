@@ -67,7 +67,9 @@ class WorkflowRunKafkaIT {
     // Same baseline image as the serde lane (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
 
     static TestWorkflows workflows;
     static String target;

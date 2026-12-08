@@ -65,7 +65,12 @@ loopback, private, link-local, shared (`100.64.0.0/10`, tailnets included),
 unique-local, multicast, reserved and unspecified addresses unless an allowed
 CIDR covers them, both when the endpoint host is an
 IP literal and for every address a host name resolves to, on the first connect
-and on every later re-resolution. The example endpoint is loopback, so start
+and on every later re-resolution. When outbound gRPC routes through an HTTP
+CONNECT proxy, the proxy's resolved IP address must be explicitly covered by an
+allowed CIDR (even when public), any resolved or IP-literal target must pass the
+same CIDR rule, and `localhost`/`*.localhost` target names require both IPv4 and
+IPv6 loopback CIDRs before general DNS resolution is delegated to the admitted
+proxy. The example endpoint is loopback, so start
 `protomolt-serve` with `--grpc-allowed-cidrs 127.0.0.0/8,::1/128` (or
 `PROTOMOLT_GRPC_ALLOWED_CIDRS`) to register it; without that the call fails
 with an error that names the endpoint, the refused address class and the
