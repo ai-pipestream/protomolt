@@ -5,6 +5,8 @@ import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.jdbc.JdbcCallerResolver;
 import ai.protomolt.proto.delegation.DelegationBridge;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
+import ai.protomolt.proto.delegation.receipt.WorkRecordLogSink;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
@@ -26,6 +28,7 @@ import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.server.ProtoToolsServerConfig;
 import ai.protomolt.proto.server.jdk.JdkProtoRestServer;
+import ai.protomolt.proto.workflow.RecordSigning;
 import ai.protomolt.proto.workflow.WorkflowRepository;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
 import org.slf4j.Logger;
@@ -136,8 +139,15 @@ final class ProtoMoltServeBootstrap {
             }
             delegation = DelegationMount.open(options.delegation(), authoring);
             DelegationBridge bridge = delegation.bridge();
+            RecordSigning receiptSigning = RecordSigning.fromEnvironment();
+            WorkRecordLogSink receiptLogSink = store == null
+                    ? null : new RegistryWorkRecordLogSink(store);
+            DelegationReceiptPipeline receiptPipeline = receiptSigning == null
+                    ? null : new DelegationReceiptPipeline(delegation.transcripts(),
+                            receiptSigning.issuer(), receiptSigning.signer(), receiptLogSink);
             Map<String, Map<String, String>> authorTaskBindings =
-                    DelegationMount.registerAll(catalog, delegation, authoring, preparation, store);
+                    DelegationMount.registerAll(catalog, delegation, authoring, preparation,
+                            store, receiptPipeline);
             meshCluster = MeshClusterRuntime.open(options.meshCluster(), options.delegation());
             if (meshCluster != null) {
                 ClusterActions.register(catalog, meshCluster.directory());
@@ -168,7 +178,8 @@ final class ProtoMoltServeBootstrap {
                     options.apiToken(), callers, version);
             int[] selfPort = {-1};
             http = buildHttpServer(options, gateway, mcpHandler, version, callers, bridge,
-                    starter, catalog, authoring, registryPort, selfPort);
+                    starter, catalog, authoring, receiptSigning, receiptPipeline,
+                    registryPort, selfPort);
             int httpPort = http.start();
             selfPort[0] = httpPort;
             return new ProtoMoltServe(grpc, http, mcpHandler, httpPort, store, registry,
@@ -197,7 +208,8 @@ final class ProtoMoltServeBootstrap {
             ProtoMoltServe.Options options, ProtoRestGateway gateway, McpHttpHandler mcpHandler,
             String version, CallerResolver callers, DelegationBridge bridge,
             CorrectionStarter starter, ActionCatalog catalog,
-            WorkflowAuthoringMount.Prepared authoring, int boundRegistryPort, int[] selfPort) {
+            WorkflowAuthoringMount.Prepared authoring, RecordSigning receiptSigning,
+            DelegationReceiptPipeline receiptPipeline, int boundRegistryPort, int[] selfPort) {
         ProtoToolsServerConfig config = ProtoToolsServerConfig.defaults()
                 .withHost(options.host())
                 .withPort(options.httpPort());
@@ -206,7 +218,8 @@ final class ProtoMoltServeBootstrap {
                 .withContext("/docs", new SwaggerUiHandler("/docs", config.openApiPath()))
                 .withContext("/mcp", mcpHandler);
         ConsoleMount.mount(http, options.apiToken(), options.taskConsole(), callers, bridge,
-                starter, catalog, authoring, () -> boundRegistryPort, () -> selfPort[0]);
+                starter, catalog, authoring, receiptSigning, receiptPipeline,
+                () -> boundRegistryPort, () -> selfPort[0]);
         return http;
     }
 

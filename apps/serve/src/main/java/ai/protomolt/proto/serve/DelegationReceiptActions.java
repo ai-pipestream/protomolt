@@ -42,11 +42,29 @@ public final class DelegationReceiptActions {
                                          TranscriptRepository transcripts,
                                          RecordSigning signing,
                                          WorkRecordLogSink transparencyLog) {
-        Objects.requireNonNull(catalog, "catalog");
         DelegationReceiptPipeline pipeline = transcripts != null && signing != null
                 ? new DelegationReceiptPipeline(
                         transcripts, signing.issuer(), signing.signer(), transparencyLog)
                 : null;
+        return register(catalog, transcripts, signing, pipeline);
+    }
+
+    /**
+     * Registers {@code export-delegation-work-record} over a shared receipt pipeline, so
+     * every export surface publishes through the same idempotent transparency-log
+     * publication and anti-equivocation gate.
+     *
+     * @param catalog destination action catalog
+     * @param transcripts authoritative delegation transcript repository
+     * @param signing operator record-signing identity, or null when signing is unconfigured
+     * @param pipeline shared receipt pipeline, or null when export is unavailable
+     * @return {@code catalog} for chaining
+     */
+    public static ActionCatalog register(ActionCatalog catalog,
+                                         TranscriptRepository transcripts,
+                                         RecordSigning signing,
+                                         DelegationReceiptPipeline pipeline) {
+        Objects.requireNonNull(catalog, "catalog");
         return catalog.register(new ExportAction(transcripts, signing, pipeline));
     }
 

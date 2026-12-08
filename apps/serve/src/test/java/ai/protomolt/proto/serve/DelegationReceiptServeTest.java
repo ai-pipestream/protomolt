@@ -14,6 +14,7 @@ import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
 import ai.protomolt.proto.delegation.receipt.v1.DelegationReceiptServiceGrpc;
 import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordRequest;
 import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordResponse;
@@ -118,7 +119,10 @@ class DelegationReceiptServeTest {
                     null, null, gitStore, () -> trust());
             DelegationActions.register(catalog, bridge);
             RegistryWorkRecordLogSink logSink = new RegistryWorkRecordLogSink(gitStore);
-            DelegationReceiptActions.register(catalog, transcripts, signing, logSink);
+            DelegationReceiptPipeline receiptPipeline = new DelegationReceiptPipeline(
+                    transcripts, ISSUER, new RecordSigner(KEY_ID, RecordKeys.privateKey(SEED)),
+                    logSink);
+            DelegationReceiptActions.register(catalog, transcripts, signing, receiptPipeline);
 
             CallerResolver callers = credential -> WORKFLOW_ONLY_TOKEN.equals(credential)
                     ? Optional.of(Caller.scoped("workflow-runner", Set.of(Scopes.WORKFLOW_RUN)))
@@ -128,7 +132,7 @@ class DelegationReceiptServeTest {
             try (ProtoMoltGrpcServer grpc = ProtoMoltGrpcServer.start(
                          "127.0.0.1", 0, catalog, OPERATOR_TOKEN, callers, contributed);
                  JdkProtoRestServer http = startHttp(catalog, callers, contributed,
-                         bridge, signing)) {
+                         bridge, signing, receiptPipeline)) {
                 ManagedChannel channel = ManagedChannelBuilder
                         .forAddress("127.0.0.1", grpc.port())
                         .usePlaintext()
@@ -263,13 +267,39 @@ class DelegationReceiptServeTest {
                 trust().toByteArray(),
                 Map.of(WorkRecords.sha256Hex(disclosedTranscript), disclosedTranscript));
         assertThat(disclosedVerdict.verified()).as(disclosedVerdict.checks().toString()).isTrue();
+
+        // 6. The console disclosure publishes through the shared pipeline: the log holds
+        // both the full record and the disclosure.
+        WorkRecordLog afterConsole = logSink.load().orElseThrow();
+        assertThat(afterConsole.getEntriesCount()).isEqualTo(2);
+        assertThat(afterConsole.getEntries(1).getRecordId())
+                .isEqualTo("record-" + taskId + "-disclosed");
+        assertThat(afterConsole.getEntries(1).getManifestSha256())
+                .isEqualTo(disclosedJson.path("manifestDigest").asText());
+
+        // 7. A console disclosure reusing the full record's id for a different digest is
+        // refused as a conflict and appends nothing (anti-equivocation).
+        ObjectNode consoleEquivocation = JSON.createObjectNode()
+                .put("recordId", "record-" + taskId)
+                .put("discloseOf", grpcExport.getManifestDigest());
+        consoleEquivocation.putArray("maskClasses").add("internal");
+        HttpResponse<String> consoleConflict = httpClient.send(
+                HttpRequest.newBuilder(URI.create(
+                                "http://127.0.0.1:" + httpPort + "/api/tasks/" + taskId + "/record"))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(consoleEquivocation.toString()))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(consoleConflict.statusCode()).isEqualTo(409);
+        assertThat(logSink.load().orElseThrow().getEntriesCount()).isEqualTo(2);
     }
 
     @Test
     void unconfiguredSigningAnswersUnavailableWithRemediation() {
         ActionCatalog catalog = ActionCatalog.defaults(ActionContext.create());
         DelegationReceiptActions.register(
-                catalog, new InMemoryTranscriptRepository(), null, null);
+                catalog, new InMemoryTranscriptRepository(), null,
+                (DelegationReceiptPipeline) null);
         ActionException unavailable = catchThrowableOfType(
                 () -> catalog.execute(
                         DelegationReceiptActions.EXPORT_ACTION_NAME,
@@ -282,7 +312,8 @@ class DelegationReceiptServeTest {
     private static JdkProtoRestServer startHttp(
             ActionCatalog catalog, CallerResolver callers,
             java.util.List<com.google.protobuf.Descriptors.ServiceDescriptor> contributed,
-            DelegationBridge bridge, RecordSigning signing) {
+            DelegationBridge bridge, RecordSigning signing,
+            DelegationReceiptPipeline receiptPipeline) {
         ProtoRestGateway gateway = RestGatewayMount.mount(
                 ActionContext.create(), catalog, OPERATOR_TOKEN, callers, contributed, Map.of());
         ProtoToolsServerConfig config = ProtoToolsServerConfig.defaults()
@@ -290,7 +321,7 @@ class DelegationReceiptServeTest {
                 .withPort(0);
         return new JdkProtoRestServer(config, gateway)
                 .withContext("/api/tasks", new TaskConsoleApiHandler(
-                        bridge, TaskConsoleSessions.open(), signing));
+                        bridge, TaskConsoleSessions.open(), signing, receiptPipeline));
     }
 
     private static DelegationReceiptServiceGrpc.DelegationReceiptServiceBlockingStub stub(

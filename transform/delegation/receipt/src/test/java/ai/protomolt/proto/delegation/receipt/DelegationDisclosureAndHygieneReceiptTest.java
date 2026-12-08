@@ -403,6 +403,17 @@ class DelegationDisclosureAndHygieneReceiptTest {
                 .hasMessageContaining("unresolved payload paths");
     }
 
+    @Test
+    void benignSkPrefixedProseSurvivesHygieneScrub() {
+        // A short "sk-" mention with fewer than 10 token characters is ordinary prose,
+        // not a credential, and must survive the scrubber unchanged.
+        assertThat(ReceiptSecretHygiene.scrub("notes mention an sk-etch of the design"))
+                .isEqualTo("notes mention an sk-etch of the design");
+        // Control: a full-length token-shaped value after the prefix is still redacted.
+        assertThat(ReceiptSecretHygiene.scrub("leaked sk-abcdefghij1234 in passing"))
+                .isEqualTo("leaked [REDACTED] in passing");
+    }
+
     private static RecordSigner signer() {
         return new RecordSigner(KEY_ID, RecordKeys.privateKey(SEED));
     }

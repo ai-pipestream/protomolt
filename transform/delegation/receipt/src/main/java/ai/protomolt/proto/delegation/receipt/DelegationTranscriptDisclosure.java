@@ -246,7 +246,7 @@ final class DelegationTranscriptDisclosure {
             case EXPIRED -> {
                 LeaseExpired expired = frame.getExpired();
                 if (!expired.getReason().isEmpty()) {
-                    out.setExpired(expired.toBuilder().clearReason());
+                    out.setExpired(expired.toBuilder().setReason(MASKED_PROSE_TOKEN));
                     maskedPaths.add(prefix + ".expired.reason");
                 }
             }

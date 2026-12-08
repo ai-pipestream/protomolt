@@ -7,15 +7,15 @@ import ai.protomolt.proto.delegation.CandidateReviewer;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
-import ai.protomolt.proto.delegation.receipt.DelegationRecordProjector;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
+import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordRequest;
+import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordResponse;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
-import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
-import ai.protomolt.proto.receipt.WorkRecords;
 import ai.protomolt.proto.workflow.RecordSigning;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -58,16 +58,23 @@ final class TaskConsoleApiHandler implements HttpHandler {
     private final DelegationBridge bridge;
     private final ConsoleSessions sessions;
     private final RecordSigning signing;
+    private final DelegationReceiptPipeline receiptPipeline;
 
     TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions) {
-        this(bridge, sessions, null);
+        this(bridge, sessions, null, null);
     }
 
     TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions,
                           RecordSigning signing) {
+        this(bridge, sessions, signing, null);
+    }
+
+    TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions,
+                          RecordSigning signing, DelegationReceiptPipeline receiptPipeline) {
         this.bridge = java.util.Objects.requireNonNull(bridge, "delegation bridge");
         this.sessions = java.util.Objects.requireNonNull(sessions, "task console sessions");
         this.signing = signing;
+        this.receiptPipeline = receiptPipeline;
     }
 
     @Override
@@ -356,11 +363,14 @@ final class TaskConsoleApiHandler implements HttpHandler {
 
     /**
      * Projects the task's reduced transcript into a signed work record: the receipt a
-     * delegation hands over. The projector refuses a task still in flight, and
+     * delegation hands over. Export runs through the shared {@link DelegationReceiptPipeline}
+     * every other surface uses, so console-issued records publish to the
+     * {@code work-records} transparency log and reuse the same idempotent-replay and
+     * anti-equivocation gate. The pipeline refuses a task still in flight, and
      * an unsigned server refuses by naming what signing needs.
      */
     private void exportRecord(HttpExchange exchange, String taskId) throws IOException {
-        if (signing == null) {
+        if (signing == null || receiptPipeline == null) {
             respondError(exchange, 503, "work-record signing is not configured; set "
                     + RecordSigning.ENV_KEY_FILE + ", " + RecordSigning.ENV_KEY_ID
                     + ", and " + RecordSigning.ENV_ISSUER);
@@ -381,16 +391,15 @@ final class TaskConsoleApiHandler implements HttpHandler {
             throw new IllegalArgumentException(
                     "a disclosure names both 'maskClasses' and 'discloseOf'");
         }
-        Transcript fullTranscript = bridge.coordinator().transcript();
-        DelegationRecordProjector.Projection projection;
+        ExportDelegationWorkRecordResponse exported;
         try {
-            var issuedAt = DelegationRecordProjector.deterministicIssuedAt(fullTranscript, taskId);
-            var issuance = new DelegationRecordProjector.Issuance(
-                    recordId, signing.issuer(), signing.signer().keyId(), issuedAt, prior);
-            projection = maskClasses.isEmpty()
-                    ? DelegationRecordProjector.projectDetailed(fullTranscript, taskId, issuance)
-                    : DelegationRecordProjector.disclose(
-                            fullTranscript, taskId, issuance, maskClasses, discloseOf);
+            exported = receiptPipeline.export(ExportDelegationWorkRecordRequest.newBuilder()
+                    .setTaskId(taskId)
+                    .setRecordId(recordId)
+                    .setPriorManifestSha256(prior)
+                    .addAllMaskClasses(maskClasses)
+                    .setDiscloseOf(discloseOf)
+                    .build());
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && (e.getMessage().contains("still in flight")
                     || e.getMessage().contains("no recorded offer"))) {
@@ -398,18 +407,14 @@ final class TaskConsoleApiHandler implements HttpHandler {
             }
             throw e;
         }
-        var signed = signing.signer().sign(projection.manifest());
-        byte[] record = signed.toByteArray();
-        byte[] transcript = WorkRecords.deterministicBytes(projection.taskTranscript());
         ObjectNode response = JSON.createObjectNode();
-        response.put("recordBase64", java.util.Base64.getEncoder().encodeToString(record));
-        response.put("transcriptBase64", java.util.Base64.getEncoder().encodeToString(transcript));
-        response.put("manifestDigest",
-                WorkRecords.sha256Hex(signed.getManifest().toByteArray()));
-        response.put("recordId", recordId);
-        if (!projection.maskedPaths().isEmpty()) {
+        response.put("recordBase64", exported.getRecordBase64());
+        response.put("transcriptBase64", exported.getTranscriptBase64());
+        response.put("manifestDigest", exported.getManifestDigest());
+        response.put("recordId", exported.getRecordId());
+        if (!exported.getMaskedPathsList().isEmpty()) {
             ArrayNode masked = response.putArray("maskedPaths");
-            projection.maskedPaths().forEach(masked::add);
+            exported.getMaskedPathsList().forEach(masked::add);
         }
         respondJson(exchange, 200, response);
     }

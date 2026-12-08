@@ -3,7 +3,7 @@ package ai.protomolt.proto.serve;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
-import ai.protomolt.proto.delegation.receipt.WorkRecordLogSink;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
 import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.workflow.RecordSigning;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthorTaskActions;
@@ -39,21 +39,24 @@ final class DelegationMount {
     }
 
     /**
-     * Registers the delegation and receipt verbs, then the authoring verbs, then the preparation
-     * verbs, in that order, and returns the explicit REST bindings of the author-task service
+     * Registers the delegation and receipt verbs over a shared receipt pipeline, then the
+     * authoring verbs, then the preparation verbs, in that order. The shared pipeline is
+     * the same instance the task console exports through, so every surface publishes
+     * through one idempotent transparency-log publication and anti-equivocation gate,
+     * and returns the explicit REST bindings of the author-task service
      * (empty when preparation is not mounted).
      */
     static Map<String, Map<String, String>> registerAll(ActionCatalog catalog,
                                                         DelegationRuntime delegation,
                                                         WorkflowAuthoringMount.Prepared authoring,
                                                         WorkflowPreparationMount.Prepared preparation,
-                                                        ConfigDocumentStore configStore) {
+                                                        ConfigDocumentStore configStore,
+                                                        DelegationReceiptPipeline receiptPipeline) {
         DelegationBridge bridge = delegation.bridge();
         DelegationActions.register(catalog, bridge);
-        WorkRecordLogSink logSink = configStore == null
-                ? null : new RegistryWorkRecordLogSink(configStore);
         DelegationReceiptActions.register(
-                catalog, delegation.transcripts(), RecordSigning.fromEnvironment(), logSink);
+                catalog, delegation.transcripts(), RecordSigning.fromEnvironment(),
+                receiptPipeline);
         if (authoring != null) {
             WorkflowAuthoringActions.register(catalog,
                     authoring.operations(delegation.transcripts()));
