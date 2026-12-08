@@ -351,7 +351,19 @@ Ordering invariants:
    identity it forwards to `DocumentService`). Reading the source is not enough
    to publish it, as in search engines that tie indexing to write access on the
    index; a separate publish right can be added later without changing the
-   ledger.
+   ledger. `ListActiveExternalLinks` bounds the candidate ledger rows examined
+   per request (`max(64, page_size)`, up to `200`) and may return fewer than
+   `page_size` links (including zero) with a non-empty `next_page_token` until
+   the binding graph is exhausted; continuation tokens (as well as
+   `ListExternalBindings` continuation tokens) are AES-256-GCM encrypted,
+   padded to 256-byte blocks, and AAD-bound to `(account_id, graph_id,
+   graph_address_id)` so sparse or empty scans never expose unreadable source
+   coordinates or replay across scopes. Configure a shared 32-byte
+   `PROTOMOLT_EXTERNAL_CURSOR_KEY` (64 hex characters or 32-byte Base64/Base64url)
+   across replicas so tokens survive restarts and multi-instance load balancing;
+   when unset, each host instance uses an ephemeral key and tokens from an older
+   or rotated key return `INVALID_ARGUMENT` (`Expired or rotated page token;
+   restart listing from an empty page_token`).
 
 ## Canonical storage layout and avoiding circular publication updates
 

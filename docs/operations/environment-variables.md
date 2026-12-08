@@ -81,6 +81,7 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external publication ledger saves act as |
 | `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
 | `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode; currently `unsigned` |
+| `PROTOMOLT_EXTERNAL_CURSOR_KEY` | unset = ephemeral per-instance AES-256 key | optional shared 32-byte AES-256 key (64 ASCII hex digits or 32-byte Base64/Base64url) sealing `ListExternalBindings` and `ListActiveExternalLinks` continuation tokens across restarts and replicas; blank or wrong-length values fail boot without echoing the key |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
 default authoritative streaming store; the bounded Valkey/Redis adapter does not
@@ -311,7 +312,7 @@ naming the variable on a malformed value.
 | `PROTOMOLT_GRPC_ALLOWED_SCHEMES` | policy default | comma-separated schemes |
 | `PROTOMOLT_GRPC_ALLOWED_HOSTS` | policy default | comma-separated hosts |
 | `PROTOMOLT_GRPC_ALLOWED_PORTS` | policy default | comma-separated ports |
-| `PROTOMOLT_GRPC_ALLOWED_CIDRS` | unset = no special-use range allowed | comma-separated CIDRs such as `127.0.0.0/8,::1/128`; outbound gRPC reaches loopback, private, link-local, shared (`100.64.0.0/10`), unique-local, multicast, reserved or unspecified addresses only inside one of them; `--grpc-allowed-cidrs` replaces it. Also read by `protomolt-mcp`, the local and remote ACP agent, `protomolt-cli`, the jobs worker, Composer remote roles, reflected schema sources and the `grpc-invoke` module |
+| `PROTOMOLT_GRPC_ALLOWED_CIDRS` | unset = no special-use range or HTTP CONNECT proxy allowed | comma-separated CIDRs such as `127.0.0.0/8,::1/128`; outbound gRPC reaches loopback, private, link-local, shared (`100.64.0.0/10`), unique-local, multicast, reserved or unspecified addresses (including resolved or IP-literal proxied targets and `localhost`/`*.localhost` proxied names) only inside one of them, and HTTP CONNECT proxy endpoints (even on public IPs) are admitted only when explicitly covered by one of them; `--grpc-allowed-cidrs` replaces it. Also read by `protomolt-mcp`, the local and remote ACP agent, `protomolt-cli`, the jobs worker, Composer remote roles, reflected schema sources and the `grpc-invoke` module |
 | `PROTOMOLT_GRPC_ALLOW_PLAINTEXT` | `true` | boolean, fails fast otherwise |
 | `PROTOMOLT_GRPC_ALLOW_TLS` | `true` | boolean |
 | `PROTOMOLT_GRPC_MAX_DEADLINE_MS` | `60000` | integer |

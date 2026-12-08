@@ -2,11 +2,8 @@ package ai.protomolt.proto.search.service;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
-import ai.protomolt.proto.search.embedding.EmbeddingProvider;
-import ai.protomolt.proto.search.embedding.EmbeddingProviders;
 import ai.protomolt.proto.search.embedding.VectorizationPolicy;
 import ai.protomolt.proto.search.index.lucene.ProtoLuceneMapper;
-import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.search.v1.SearchHit;
 import ai.protomolt.proto.search.v1.SearchRequest;
 import ai.protomolt.proto.search.v1.SubjectInfo;
@@ -14,12 +11,10 @@ import com.google.protobuf.Message;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,33 +23,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
-import org.apache.lucene.index.DirectoryReader;
-import org.apache.lucene.index.IndexWriter;
-import org.apache.lucene.index.IndexWriterConfig;
-import org.apache.lucene.index.KeepOnlyLastCommitDeletionPolicy;
-import org.apache.lucene.index.LeafReaderContext;
-import org.apache.lucene.index.PostingsEnum;
-import org.apache.lucene.index.SnapshotDeletionPolicy;
-import org.apache.lucene.index.Term;
-import org.apache.lucene.index.Terms;
-import org.apache.lucene.index.TermsEnum;
-import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.document.Document;
 import org.apache.lucene.search.IndexSearcher;
-import org.apache.lucene.search.PrefixQuery;
-import org.apache.lucene.search.Query;
-import org.apache.lucene.search.ScoreDoc;
-import org.apache.lucene.search.SearcherManager;
-import org.apache.lucene.store.ByteBuffersDirectory;
-import org.apache.lucene.store.Directory;
-import org.apache.lucene.store.FSDirectory;
-import org.apache.lucene.util.Bits;
-import org.apache.lucene.util.BytesRef;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * The service's Lucene state: one index per served mapping subject, written by
- * the indexing RPC and read by the query RPC. Indexing is idempotent — a
+ * the indexing RPC and read by the query RPC. Indexing is idempotent: a
  * document's whole block (chunk children first, parent last) atomically
  * replaces its previous state by identity term. Chunk-lane embedding
  * providers resolve when the store is built, so a subject naming an absent
@@ -82,57 +56,17 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     /** The longest a pending write waits for its durability commit. */
     private static final Duration COMMIT_INTERVAL = Duration.ofSeconds(2);
 
-    private static final Logger LOG = LoggerFactory.getLogger(LuceneSearchStore.class);
+    /** Maximum wait for an in-flight background commit tick during store shutdown. */
+    private static final long COMMITTER_SHUTDOWN_TIMEOUT_SECONDS = 5L;
+
+    /** Background thread name used by the periodic durability committer. */
+    private static final String COMMITTER_THREAD_NAME = "search-service-committer";
 
     /** Index field name of chunk identity on chunk children: {@value}. */
     public static final String CHUNK_ID_FIELD = "chunk_id";
 
     /** Index field name of stored chunk text on chunk children: {@value}. */
     public static final String CHUNK_TEXT_FIELD = "chunk_text";
-
-    /** One subject's mounted state plus its durability-commit bookkeeping. */
-    private static final class Subject {
-
-        final ServedMapping served;
-        final EmbeddingProvider embedder;
-        final IndexWriter writer;
-        final SnapshotDeletionPolicy snapshotPolicy;
-        // A reader's searcher manager swaps on refresh (placeholder to real
-        // index); readers of these fields capture the manager once per read.
-        volatile SearcherManager searchers;
-        volatile Directory searcherDir;
-        volatile boolean placeholder;
-        int pendingWrites;
-
-        Subject(ServedMapping served, EmbeddingProvider embedder,
-                IndexWriter writer, SearcherManager searchers,
-                SnapshotDeletionPolicy snapshotPolicy,
-                Directory searcherDir, boolean placeholder) {
-            this.served = served;
-            this.embedder = embedder;
-            this.writer = writer;
-            this.searchers = searchers;
-            this.snapshotPolicy = snapshotPolicy;
-            this.searcherDir = searcherDir;
-            this.placeholder = placeholder;
-        }
-
-        ServedMapping served() {
-            return served;
-        }
-
-        EmbeddingProvider embedder() {
-            return embedder;
-        }
-
-        IndexWriter writer() {
-            return writer;
-        }
-
-        SearcherManager searchers() {
-            return searchers;
-        }
-    }
 
     /**
      * What one index call landed.
@@ -145,8 +79,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     public record IndexResult(String docId, int chunksIndexed, String policyDigest) {
     }
 
-    private final Map<String, Subject> subjects = new LinkedHashMap<>();
-    private final Path indexDir;
+    private final Map<String, LuceneSubject> subjects = new LinkedHashMap<>();
     private final IndexSnapshots snapshots;
     private final boolean readOnly;
     private final ProtoFieldMapperImpl fieldMapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
@@ -184,7 +117,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
 
     /**
      * As {@link #LuceneSearchStore(Path, Map, IndexSnapshots)}, optionally
-     * read-only: a reader opens no {@link IndexWriter} (no write lock, no
+     * read-only: a reader opens no {@code IndexWriter} (no write lock, no
      * commits, no uploads), serves whatever its directory restores, and
      * pulls newer snapshots through {@link #refreshFromSnapshots()}. Until
      * a first snapshot exists a reader serves an empty in-memory index,
@@ -235,53 +168,19 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
             throw new IllegalArgumentException("a read-only store must not write snapshots:"
                     + " construct its IndexSnapshots read-only");
         }
-        this.indexDir = indexDir;
         this.snapshots = snapshots;
         this.readOnly = readOnly;
-        committer = Executors.newSingleThreadScheduledExecutor(runnable -> {
-            Thread thread = new Thread(runnable, "search-service-committer");
+        this.committer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, COMMITTER_THREAD_NAME);
             thread.setDaemon(true);
             return thread;
         });
+        LuceneSubject.OpenContext openContext =
+                new LuceneSubject.OpenContext(indexDir, analyzer, snapshots, vectorization);
         try {
-            for (Map.Entry<String, ServedMapping> subject : served.entrySet()) {
-                requireVectorizable(subject.getKey(), subject.getValue(), vectorization);
-                EmbeddingProvider embedder = subject.getValue().chunkLane() == null
-                        ? null
-                        : EmbeddingProviders.forSpec(
-                                subject.getValue().chunkLane().policy().embedding());
-                Path subjectDir = indexDir.resolve(subject.getKey());
-                if (readOnly) {
-                    if (snapshots != null) {
-                        snapshots.restoreInto(subjectDir, subject.getKey(), subject.getValue());
-                    }
-                    subjects.put(subject.getKey(),
-                            openReader(subject.getValue(), embedder, subjectDir));
-                    continue;
-                }
-                SnapshotDeletionPolicy snapshotPolicy = null;
-                IndexWriterConfig config = new IndexWriterConfig(analyzer);
-                if (snapshots != null) {
-                    snapshots.restoreInto(subjectDir, subject.getKey(), subject.getValue());
-                    snapshotPolicy = new SnapshotDeletionPolicy(
-                            new KeepOnlyLastCommitDeletionPolicy());
-                    config.setIndexDeletionPolicy(snapshotPolicy);
-                }
-                Directory writerDir = FSDirectory.open(subjectDir);
-                IndexWriter writer = null;
-                SearcherManager searchers = null;
-                try {
-                    writer = new IndexWriter(writerDir, config);
-                    searchers = new SearcherManager(writer, null);
-                    subjects.put(subject.getKey(), new Subject(
-                            subject.getValue(), embedder, writer,
-                            searchers, snapshotPolicy, writerDir, false));
-                } catch (IOException | RuntimeException e) {
-                    closeQuietly(searchers, e);
-                    closeQuietly(writer, e);
-                    closeQuietly(writerDir, e);
-                    throw e;
-                }
+            for (Map.Entry<String, ServedMapping> entry : served.entrySet()) {
+                subjects.put(entry.getKey(),
+                        LuceneSubject.open(entry.getKey(), entry.getValue(), openContext, readOnly));
             }
         } catch (IOException e) {
             close();
@@ -297,65 +196,6 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
             committer.scheduleWithFixedDelay(this::commitPending,
                     COMMIT_INTERVAL.toMillis(), COMMIT_INTERVAL.toMillis(),
                     TimeUnit.MILLISECONDS);
-        }
-    }
-
-    /**
-     * Refuses a subject whose chunk lane would vectorize content the deployment has not
-     * cleared. The lane's source field is an index field name, so the check reads the
-     * mapping's declared sensitivity for that name; a lane reading a field the mapping
-     * does not declare is left to the mount's own wiring errors.
-     */
-    private static void requireVectorizable(String subjectName, ServedMapping served,
-            VectorizationPolicy vectorization) {
-        ServedMapping.ChunkLane lane = served.chunkLane();
-        if (lane == null) {
-            return;
-        }
-        served.mapping().fields().stream()
-                .filter(field -> field.fieldName().equals(lane.sourceField()))
-                .filter(field -> !vectorization.permits(field.sensitivity()))
-                .findFirst()
-                .ifPresent(field -> {
-                    throw new IllegalArgumentException("subject '" + subjectName
-                            + "' chunks '" + field.fieldName() + "', which the schema"
-                            + " classifies '" + field.sensitivity() + "', into an"
-                            + " embedding provider; permit that class explicitly for this"
-                            + " node, drop the subject's chunk lane, or mask the field"
-                            + " before it is served");
-                });
-    }
-
-    /**
-     * Opens a reader-mode subject: a searcher manager over the restored
-     * directory when it holds a commit, an empty in-memory placeholder
-     * otherwise (a snapshot may not exist yet; {@link #refreshFromSnapshots()}
-     * swaps the real index in when one lands).
-     */
-    private Subject openReader(ServedMapping served, EmbeddingProvider embedder,
-            Path subjectDir) throws IOException {
-        Files.createDirectories(subjectDir);
-        Directory directory = FSDirectory.open(subjectDir);
-        try {
-            if (DirectoryReader.indexExists(directory)) {
-                return new Subject(served, embedder, null,
-                        new SearcherManager(directory, null), null, directory, false);
-            }
-        } catch (IOException | RuntimeException e) {
-            closeQuietly(directory, e);
-            throw e;
-        }
-        directory.close();
-        Directory placeholder = new ByteBuffersDirectory();
-        try {
-            // An empty commit, so the manager has something to open: a reader
-            // with no snapshot yet answers empty instead of failing to mount.
-            new IndexWriter(placeholder, new IndexWriterConfig(analyzer)).close();
-            return new Subject(served, embedder, null,
-                    new SearcherManager(placeholder, null), null, placeholder, true);
-        } catch (IOException | RuntimeException e) {
-            closeQuietly(placeholder, e);
-            throw e;
         }
     }
 
@@ -376,43 +216,9 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                             + " on its commit cadence");
         }
         boolean advanced = false;
-        for (Map.Entry<String, Subject> entry : subjects.entrySet()) {
-            String subjectName = entry.getKey();
-            Subject subject = entry.getValue();
-            Path subjectDir = indexDir.resolve(subjectName);
-            try {
-                if (subject.placeholder) {
-                    snapshots.restoreInto(subjectDir, subjectName, subject.served());
-                    Directory directory = FSDirectory.open(subjectDir);
-                    SearcherManager fresh;
-                    try {
-                        if (!DirectoryReader.indexExists(directory)) {
-                            directory.close();
-                            continue;
-                        }
-                        fresh = new SearcherManager(directory, null);
-                    } catch (IOException | RuntimeException e) {
-                        closeQuietly(directory, e);
-                        throw e;
-                    }
-                    SearcherManager retired = subject.searchers;
-                    Directory retiredDir = subject.searcherDir;
-                    subject.searchers = fresh;
-                    subject.searcherDir = directory;
-                    subject.placeholder = false;
-                    try {
-                        retired.close();
-                    } finally {
-                        retiredDir.close();
-                    }
-                    advanced = true;
-                } else if (snapshots.refreshInto(subjectDir, subjectName, subject.served())) {
-                    subject.searchers().maybeRefresh();
-                    advanced = true;
-                }
-            } catch (IOException | RuntimeException e) {
-                LOG.warn("cannot refresh '{}'; the previous state keeps serving",
-                        subjectName, e);
+        for (LuceneSubject subject : subjects.values()) {
+            if (subject.refreshFromSnapshot(snapshots)) {
+                advanced = true;
             }
         }
         return advanced;
@@ -424,9 +230,10 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     }
 
     /** The served surface described for callers, in configuration order. */
+    @Override
     public List<SubjectInfo> describeSubjects() {
         List<SubjectInfo> described = new ArrayList<>();
-        for (Map.Entry<String, Subject> entry : subjects.entrySet()) {
+        for (Map.Entry<String, LuceneSubject> entry : subjects.entrySet()) {
             ServedMapping served = entry.getValue().served();
             SubjectInfo.Builder info = SubjectInfo.newBuilder()
                     .setSubject(entry.getKey())
@@ -451,7 +258,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @return what landed
      */
     public IndexResult index(String subjectName, Message document) {
-        Subject subject = writable(subjectName);
+        LuceneSubject subject = writable(subjectName);
         ServedMapping served = subject.served();
         String docId = served.docId().apply(document);
         if (docId == null || docId.isBlank()) {
@@ -459,7 +266,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                     "the document carries a blank identity; cannot index it under '"
                             + subjectName + "'");
         }
-        List<org.apache.lucene.document.Document> block = new ArrayList<>();
+        List<Document> block = new ArrayList<>();
         String digest = ChunkEvidenceProjection.appendChunkChildren(
                 served, docId, document, subject.embedder(), fieldMapper, block);
         int chunks = block.size();
@@ -471,72 +278,18 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
             throw new IllegalArgumentException("cannot map '" + docId + "' under '"
                     + subjectName + "': " + e.getMessage(), e);
         }
-        try {
-            // Children first, parent last: Lucene's block contract. The
-            // update deletes every previous block member carrying the
-            // identity term and adds the new block in one atomic step.
-            subject.writer().updateDocuments(
-                    new Term(served.docIdField(), docId), block);
-            afterWrite(subject);
-        } catch (IOException e) {
-            throw new UncheckedIOException(
-                    "cannot index '" + docId + "' under '" + subjectName + "'", e);
-        }
+        // Children first, parent last: Lucene's block contract. The update
+        // deletes every previous block member carrying the identity term and
+        // adds the new block in one atomic step.
+        subject.replaceBlock(docId, block, COMMIT_MAX_PENDING);
         return new IndexResult(docId, chunks, digest);
-    }
-
-    /**
-     * Post-write bookkeeping. Visibility is near-real-time and needs no
-     * commit, so the searcher refreshes per write; durability commits
-     * (fsyncs) once per {@link #COMMIT_MAX_PENDING}-write batch, with the
-     * periodic committer flushing partial batches every
-     * {@link #COMMIT_INTERVAL} and close committing whatever remains. A
-     * crash therefore loses at most the last interval's writes — replay
-     * re-derives them — while a busy subject fsyncs per batch instead of
-     * per document.
-     */
-    private void afterWrite(Subject subject) throws IOException {
-        subject.searchers().maybeRefresh();
-        boolean commit = false;
-        synchronized (subject) {
-            subject.pendingWrites++;
-            if (subject.pendingWrites >= COMMIT_MAX_PENDING) {
-                subject.pendingWrites = 0;
-                commit = true;
-            }
-        }
-        if (commit) {
-            subject.writer().commit();
-        }
     }
 
     /** The periodic committer's tick: fsync every subject left dirty. */
     private void commitPending() {
-        for (Map.Entry<String, Subject> entry : subjects.entrySet()) {
-            Subject subject = entry.getValue();
-            try {
-                if (subject.writer().hasUncommittedChanges()) {
-                    subject.writer().commit();
-                    synchronized (subject) {
-                        subject.pendingWrites = 0;
-                    }
-                    snapshotIfConfigured(entry.getKey(), subject);
-                }
-            } catch (IOException | RuntimeException e) {
-                // The next tick retries; writes keep accumulating in the
-                // writer either way, and close still commits.
-                LOG.warn("periodic commit of '{}' failed", entry.getKey(), e);
-            }
+        for (LuceneSubject subject : subjects.values()) {
+            subject.commitPending(snapshots);
         }
-    }
-
-    /** Uploads the latest commit when snapshots are configured; never throws. */
-    private void snapshotIfConfigured(String subjectName, Subject subject) {
-        if (snapshots == null || subject.snapshotPolicy == null) {
-            return;
-        }
-        snapshots.snapshot(subjectName, subject.served(), subject.snapshotPolicy,
-                indexDir.resolve(subjectName));
     }
 
     /**
@@ -548,49 +301,13 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      */
     @Override
     public Set<String> indexedDocIds(String subjectName) {
-        Subject subject = subject(subjectName);
-        SearcherManager searchers = subject.searchers();
-        try {
-            IndexSearcher searcher = searchers.acquire();
-            try {
-                Set<String> ids = new LinkedHashSet<>();
-                for (LeafReaderContext leaf : searcher.getIndexReader().leaves()) {
-                    Terms terms = leaf.reader().terms(subject.served().docIdField());
-                    if (terms == null) {
-                        continue;
-                    }
-                    // The term dictionary still lists deleted blocks until a
-                    // merge reclaims them; only a term with a live posting
-                    // counts as indexed.
-                    Bits live = leaf.reader().getLiveDocs();
-                    TermsEnum iterator = terms.iterator();
-                    PostingsEnum postings = null;
-                    BytesRef term;
-                    while ((term = iterator.next()) != null) {
-                        postings = iterator.postings(postings, PostingsEnum.NONE);
-                        int doc;
-                        while ((doc = postings.nextDoc()) != DocIdSetIterator.NO_MORE_DOCS) {
-                            if (live == null || live.get(doc)) {
-                                ids.add(term.utf8ToString());
-                                break;
-                            }
-                        }
-                    }
-                }
-                return ids;
-            } finally {
-                searchers.release(searcher);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(
-                    "cannot enumerate '" + subjectName + "'", e);
-        }
+        return subject(subjectName).liveDocIds();
     }
 
     /**
      * Removes one document's block (parent and chunk children) from a
      * subject's index. Idempotent: deleting an id the index does not hold
-     * succeeds — the id is not searchable either way.
+     * succeeds; the id is not searchable either way.
      *
      * @param subjectName the mapping subject
      * @param docId the document identity to remove
@@ -600,32 +317,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      */
     @Override
     public int delete(String subjectName, String docId) {
-        Subject subject = writable(subjectName);
-        if (docId == null || docId.isBlank()) {
-            throw new IllegalArgumentException(
-                    "doc_id is required; cannot delete from '" + subjectName + "'");
-        }
-        SearcherManager searchers = subject.searchers();
-        IndexSearcher searcher = null;
-        try {
-            // Chunk identity is <doc_id>#<digest12>#<ordinal>: the prefix
-            // counts this document's chunk children whatever digest they
-            // were derived under.
-            searcher = searchers.acquire();
-            int chunks = searcher.count(
-                    new PrefixQuery(new Term(CHUNK_ID_FIELD, docId + "#")));
-            // The parent and its chunk children all carry the identity
-            // term, so one term delete removes the whole block.
-            subject.writer().deleteDocuments(
-                    new Term(subject.served().docIdField(), docId));
-            afterWrite(subject);
-            return chunks;
-        } catch (IOException e) {
-            throw new UncheckedIOException(
-                    "cannot delete '" + docId + "' from '" + subjectName + "'", e);
-        } finally {
-            release(searchers, searcher);
-        }
+        return writable(subjectName).deleteBlock(docId, COMMIT_MAX_PENDING);
     }
 
     /**
@@ -636,8 +328,9 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @return hits, best first
      * @throws UncheckedIOException if reading hits or decoding stored chunk evidence fails
      */
+    @Override
     public List<SearchHit> search(String subjectName, SearchRequest request) {
-        Subject subject = subject(subjectName);
+        LuceneSubject subject = subject(subjectName);
         if (request.getQuery().isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
@@ -649,17 +342,17 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                     "k must be at most " + MAX_K + ", got " + request.getK());
         }
         return switch (request.getLane()) {
-            case SEARCH_LANE_LEXICAL -> hits(subject,
+            case SEARCH_LANE_LEXICAL -> subject.searchHits(
                     SearchQueries.lexical(subject.served().mapping(), analyzer, request),
                     request.getK());
-            case SEARCH_LANE_VECTOR -> hits(subject,
+            case SEARCH_LANE_VECTOR -> subject.searchHits(
                     SearchQueries.vector(subject.served(), subject.embedder(), request),
                     request.getK());
             case SEARCH_LANE_HYBRID -> SearchQueries.fuse(
-                    hits(subject,
+                    subject.searchHits(
                             SearchQueries.lexical(subject.served().mapping(), analyzer, request),
                             request.getK()),
-                    hits(subject,
+                    subject.searchHits(
                             SearchQueries.vector(subject.served(), subject.embedder(), request),
                             request.getK()),
                     request.getK());
@@ -669,47 +362,11 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         };
     }
 
-    private List<SearchHit> hits(Subject subject, Query query, int k) {
-        SearcherManager searchers = subject.searchers();
-        IndexSearcher searcher = null;
-        try {
-            searcher = searchers.acquire();
-            Map<String, ResolvedFieldHint> hints =
-                    StoredHintDecoding.storedHints(subject.served().mapping());
-            List<SearchHit> hits = new ArrayList<>();
-            for (ScoreDoc scored : searcher.search(query, k).scoreDocs) {
-                hits.add(SearchHitDecoding.fromDocument(
-                        searcher.storedFields().document(scored.doc),
-                        scored.score,
-                        subject.served().docIdField(),
-                        hints));
-            }
-            return hits;
-        } catch (IOException e) {
-            throw new UncheckedIOException("search failed", e);
-        } finally {
-            release(searchers, searcher);
-        }
-    }
-
     /** The subject as a write target; a reader-mode subject refuses. */
-    private Subject writable(String subjectName) {
-        Subject subject = subject(subjectName);
-        if (subject.writer() == null) {
-            throw new IllegalStateException("subject '" + subjectName + "' is read-only"
-                    + " on this node: the writer indexes, a reader only refreshes");
-        }
+    private LuceneSubject writable(String subjectName) {
+        LuceneSubject subject = subject(subjectName);
+        subject.requireWritable();
         return subject;
-    }
-
-    private void release(SearcherManager searchers, IndexSearcher searcher) {
-        if (searcher != null) {
-            try {
-                searchers.release(searcher);
-            } catch (IOException e) {
-                throw new UncheckedIOException("cannot release the searcher", e);
-            }
-        }
     }
 
     /**
@@ -725,21 +382,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @return what {@code read} returned
      */
     public <T> T withSearcher(String subjectName, SearcherRead<T> read) {
-        Subject subject = subject(subjectName);
-        SearcherManager searchers = subject.searchers();
-        IndexSearcher searcher;
-        try {
-            searcher = searchers.acquire();
-        } catch (IOException e) {
-            throw new UncheckedIOException("cannot acquire a searcher", e);
-        }
-        try {
-            return read.apply(searcher);
-        } catch (IOException e) {
-            throw new UncheckedIOException("searcher read failed", e);
-        } finally {
-            release(searchers, searcher);
-        }
+        return subject(subjectName).withSearcher(read);
     }
 
     /** One read over a borrowed {@link IndexSearcher}. */
@@ -748,8 +391,8 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         T apply(IndexSearcher searcher) throws IOException;
     }
 
-    private Subject subject(String subjectName) {
-        Subject subject = subjects.get(subjectName);
+    private LuceneSubject subject(String subjectName) {
+        LuceneSubject subject = subjects.get(subjectName);
         if (subject == null) {
             throw new IllegalArgumentException("unknown mapping subject '" + subjectName
                     + "'; served subjects: " + String.join(", ", subjects.keySet()));
@@ -766,76 +409,20 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         // under us, and the closes below then throw AlreadyClosed.
         committer.shutdown();
         try {
-            committer.awaitTermination(5, TimeUnit.SECONDS);
+            committer.awaitTermination(COMMITTER_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        UncheckedIOException failure = null;
-        for (Map.Entry<String, Subject> entry : subjects.entrySet()) {
-            Subject subject = entry.getValue();
-            if (subject.writer() == null) {
-                continue;
-            }
-            try {
-                if (subject.writer().isOpen() && subject.writer().hasUncommittedChanges()) {
-                    subject.writer().commit();
-                }
-            } catch (IOException | RuntimeException e) {
-                // The writer close below still commits what it can.
-                LOG.warn("final commit of '{}' failed", entry.getKey(), e);
-            }
-            snapshotIfConfigured(entry.getKey(), subject);
+        for (LuceneSubject subject : subjects.values()) {
+            subject.flushBeforeClose(snapshots);
         }
-        for (Subject subject : subjects.values()) {
-            try {
-                subject.searchers().close();
-            } catch (IOException e) {
-                // Closing continues; the writer close below is the one that
-                // persists.
-                LOG.warn("cannot close the searcher manager", e);
-            }
-            if (subject.writer() != null) {
-                try {
-                    subject.writer().close();
-                } catch (IOException e) {
-                    failure = recordCloseFailure(failure, e);
-                }
-            }
-            if (subject.searcherDir != null) {
-                try {
-                    subject.searcherDir.close();
-                } catch (IOException e) {
-                    failure = recordCloseFailure(failure, e);
-                }
-            }
+        UncheckedIOException failure = null;
+        for (LuceneSubject subject : subjects.values()) {
+            failure = subject.closeResources(failure);
         }
         analyzer.close();
         if (failure != null) {
             throw failure;
         }
-    }
-
-    private static void closeQuietly(Closeable resource, Throwable primary) {
-        if (resource == null) {
-            return;
-        }
-        try {
-            resource.close();
-        } catch (IOException suppressed) {
-            primary.addSuppressed(suppressed);
-        }
-    }
-
-    private static UncheckedIOException recordCloseFailure(
-            UncheckedIOException existing, IOException e) {
-        // Every subject still gets its close; the first failure is
-        // reported after the loop with the rest suppressed.
-        UncheckedIOException wrapped =
-                new UncheckedIOException("cannot close the search index", e);
-        if (existing == null) {
-            return wrapped;
-        }
-        existing.addSuppressed(wrapped);
-        return existing;
     }
 }

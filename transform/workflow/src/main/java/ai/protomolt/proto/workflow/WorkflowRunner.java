@@ -1,53 +1,21 @@
 package ai.protomolt.proto.workflow;
 
-import ai.protomolt.proto.cel.CelEvaluator;
-import ai.protomolt.proto.descriptors.DescriptorRegistry;
-import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
-import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
-import ai.protomolt.proto.inference.structured.StructuredGenerationException;
 import ai.protomolt.proto.inference.structured.StructuredGenerator;
 import ai.protomolt.proto.inference.v1.GenerateStructuredRequest;
 import ai.protomolt.proto.inference.v1.GenerateStructuredResponse;
-import ai.protomolt.proto.shapes.ScopedProtoMapper;
-import ai.protomolt.proto.validate.ProtoValidator;
-import ai.protomolt.proto.validate.ValidationResult;
-import ai.protomolt.proto.workflow.FanOutBranches.BranchFailure;
-import ai.protomolt.proto.workflow.FanOutBranches.BranchOutcome;
-import com.google.protobuf.Any;
-import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
-import io.grpc.CallOptions;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
-import io.grpc.Metadata;
-import io.grpc.StatusRuntimeException;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
-import static ai.protomolt.proto.workflow.StepMessages.buildMessage;
 import static ai.protomolt.proto.workflow.StepMessages.contractValue;
-import static ai.protomolt.proto.workflow.StepMessages.outputTypeOf;
-import static ai.protomolt.proto.workflow.StepMessages.projectValue;
-import static ai.protomolt.proto.workflow.StepMessages.structuredRequest;
-import static ai.protomolt.proto.workflow.StepMessages.summary;
-import static ai.protomolt.proto.workflow.StepMessages.unpackStructured;
-import static ai.protomolt.proto.workflow.StepMessages.validateContractMessage;
-import static ai.protomolt.proto.workflow.StepMessages.validateResponse;
 
 /**
  * Executes a workflow: serial, fail-fast, deadline-bounded. Each step's request is built from
@@ -189,6 +157,7 @@ public final class WorkflowRunner {
     }
 
     /** A step failed: gRPC status, gate/mapping evaluation, or response validation. */
+    @SuppressWarnings("serial")
     public static final class WorkflowExecutionException extends Exception {
         private final String step;
         private final FailureKind kind;
@@ -223,7 +192,7 @@ public final class WorkflowRunner {
     // testable without racing the wall clock (a parallel build's scheduler
     // noise once flaked a 200ms-budget test); production always ticks real
     // nanoTime.
-    private final java.util.function.LongSupplier nanoClock;
+    private final LongSupplier nanoClock;
 
     public WorkflowRunner() {
         this(OutboundChannelPolicy.defaults());
@@ -231,37 +200,13 @@ public final class WorkflowRunner {
 
     /** Creates a runner using a host-configured shared outbound channel policy. */
     public WorkflowRunner(OutboundChannelPolicy policy) {
-        this(policyFactory(Objects.requireNonNull(policy, "channel policy")));
+        this(StepInvoker.policyFactory(Objects.requireNonNull(policy, "channel policy")));
     }
 
     /** Creates a policy-backed runner that can execute structured steps. */
     public WorkflowRunner(OutboundChannelPolicy policy, StructuredGenerator generator) {
-        this(policyFactory(Objects.requireNonNull(policy, "channel policy")), generator);
-    }
-
-    private static ChannelFactory policyFactory(OutboundChannelPolicy policy) {
-        return new ChannelFactory() {
-            @Override
-            public ManagedChannel open(CompiledWorkflow.Step step) {
-                return policy.open(step.target(), step.tls(), canonical -> {
-                    ManagedChannelBuilder<?> builder = ManagedChannelBuilder.forTarget(canonical);
-                    if (!step.tls()) {
-                        builder.usePlaintext();
-                    }
-                    return builder.build();
-                });
-            }
-
-            @Override
-            public void validateTarget(CompiledWorkflow.Step step) {
-                policy.validateTarget(step.target(), step.tls());
-            }
-
-            @Override
-            public void validateDeadline(long deadlineMillis) {
-                policy.validateDeadline(deadlineMillis);
-            }
-        };
+        this(StepInvoker.policyFactory(Objects.requireNonNull(policy, "channel policy")),
+                generator);
     }
 
     public WorkflowRunner(ChannelFactory channels) {
@@ -279,7 +224,7 @@ public final class WorkflowRunner {
 
     /** Visible for tests: a runner whose workflow budget ticks {@code nanoClock}. */
     WorkflowRunner(ChannelFactory channels, StructuredGenerator generator,
-            java.util.function.LongSupplier nanoClock) {
+                   LongSupplier nanoClock) {
         this.channels = channels;
         this.generator = generator;
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
@@ -348,517 +293,17 @@ public final class WorkflowRunner {
                               ExecutionObserver observer)
             throws WorkflowExecutionException {
         Objects.requireNonNull(observer, "observer");
-        if (workflow.validateContract()) {
-            input = contractValue(input, workflow.inputType(), "input");
-        }
+        DynamicMessage verifiedInput = workflow.validateContract()
+                ? contractValue(input, workflow.inputType(), "input")
+                : input;
         long deadlineNanos = nanoClock.getAsLong()
                 + TimeUnit.MILLISECONDS.toNanos(workflow.deadlineMs());
-        DescriptorRegistry registry = DescriptorRegistry.create();
-        for (FileDescriptor file : workflow.files()) {
-            registry.registerFile(file);
-        }
-        ScopedProtoMapper mapper = new ScopedProtoMapper(registry);
-
-        Map<String, Message> values = new LinkedHashMap<>();
-        values.put("input", input);
-        List<StepOutcome> outcomes = new ArrayList<>();
-        List<Checkpoint> checkpoints = new ArrayList<>(prior);
-        Map<String, ManagedChannel> open = new LinkedHashMap<>();
+        StepInvoker invoker = new StepInvoker(channels, generator, nanoClock, deadlineNanos);
         try {
-            Message last = input;
-            int index = 0;
-            for (CompiledWorkflow.Step step : workflow.steps()) {
-                if (index < prior.size()) {
-                    Checkpoint done = prior.get(index);
-                    if (!done.name().equals(step.name())) {
-                        throw new WorkflowExecutionException(step.name(), FailureKind.WORKFLOW, null,
-                                "checkpoint " + index + " belongs to step '" + done.name()
-                                        + "' but the workflow's step " + index + " is '"
-                                        + step.name() + "'; the workflow definition changed "
-                                        + "under the job", null);
-                    }
-                    Message replayed = done.skipped()
-                            ? DynamicMessage.getDefaultInstance(outputTypeOf(step))
-                            : done.response();
-                    if (workflow.validateContract() && !done.skipped()) {
-                        replayed = contractValue(replayed, outputTypeOf(step), step.name());
-                    }
-                    values.put(step.name(), replayed);
-                    outcomes.add(new StepOutcome(step.name(), done.skipped()));
-                    if (!done.skipped()) last = replayed;
-                    index++;
-                    continue;
-                }
-                if (step.external()) {
-                    if (step.edge() != null) {
-                        throw new WorkflowExecutionException(step.name(), FailureKind.WORKFLOW,
-                                null, "external-completion steps do not carry edges; "
-                                        + "the completion lane owns their request", null);
-                    }
-                    return new Segment.Parked(step.name(), List.copyOf(checkpoints));
-                }
-                if (step.structured() == null && step.when() != null
-                        && !step.when().isBlank()) {
-                    CelEvaluator gateEvaluator = ScopedMapping.evaluator(values,
-                            step.method().getInputType());
-                    boolean go;
-                    try {
-                        go = gateEvaluator.evaluateBooleanOrFail(step.when(),
-                                Map.copyOf(values));
-                    } catch (Exception e) {
-                        throw new WorkflowExecutionException(step.name(), FailureKind.GATE, null,
-                                "gate failed: " + e.getMessage(), e);
-                    }
-                    if (!go) {
-                        // A skipped step still binds its name: the well-defined default
-                        // instance of its output type. Later rules, gates, and the output
-                        // mapping see deterministic empty values - the same scope the
-                        // verifier checked - instead of an undeclared reference.
-                        values.put(step.name(), DynamicMessage
-                                .getDefaultInstance(outputTypeOf(step)));
-                        outcomes.add(new StepOutcome(step.name(), true));
-                        Instant skippedAt = Instant.now();
-                        observer.stepCompleted(step, null, null, true, skippedAt, skippedAt);
-                        record(checkpoints, new Checkpoint(step.name(), true, null),
-                                onCheckpoint, step.name());
-                        index++;
-                        continue;
-                    }
-                }
-                if (step.edge() != null) {
-                    last = runEdgeStep(step, values, mapper, registry, open, outcomes,
-                            checkpoints, onCheckpoint, observer, deadlineNanos, workflow.validateContract());
-                    index++;
-                    continue;
-                }
-                if (step.structured() != null) {
-                    Message generated = runStructured(step, null, values, outcomes,
-                            checkpoints, onCheckpoint, observer, deadlineNanos);
-                    last = generated;
-                    index++;
-                    continue;
-                }
-                DynamicMessage request = buildMessage(mapper,
-                        ScopedMapping.evaluator(values, step.method().getInputType()), values,
-                        step.method().getInputType(), step.rules(), step.celRules(),
-                        step.name());
-                if (workflow.validateContract()) validateContractMessage(request, step.name());
-                long callMs = remainingMs(step, deadlineNanos);
-                ManagedChannel channel = openChannel(step, open, callMs);
-                Instant stepStarted = Instant.now();
-                observer.stepStarted(step, request, stepStarted);
-                DynamicMessage response = call(step, channel, request, callMs);
-                validateResponse(step, response, workflow.validateContract());
-                values.put(step.name(), response);
-                outcomes.add(new StepOutcome(step.name(), false));
-                observer.stepCompleted(step, request, response, false, stepStarted, Instant.now());
-                record(checkpoints, new Checkpoint(step.name(), false, response),
-                        onCheckpoint, step.name());
-                last = response;
-                index++;
-            }
-            Message output = workflow.output() == null
-                    ? last
-                    : buildMessage(mapper,
-                            ScopedMapping.evaluator(values, workflow.output().type()), values,
-                            workflow.output().type(), workflow.output().rules(),
-                            workflow.output().celRules(), "output");
-            if (workflow.validateContract()) validateContractMessage(output, "output");
-            return new Segment.Completed(new Result(output, List.copyOf(outcomes)),
-                    List.copyOf(checkpoints));
+            return new WorkflowSegmentRun(workflow, invoker, onCheckpoint, observer)
+                    .execute(verifiedInput, prior);
         } finally {
-            for (ManagedChannel channel : open.values()) {
-                channel.shutdown();
-            }
-        }
-    }
-
-    /**
-     * Executes one structured-generation step: the coordinator fills the step's target
-     * type with the step's model, and the unpacked, validated message binds into the
-     * scope exactly like a gRPC step's response. A coordinator failure fails the workflow
-     * with the step named, like a gRPC failure.
-     *
-     * @param grounding the edge-delivered value packed as the request's grounding, or
-     *        null for a step without an edge
-     * @return the unpacked typed output, bound as the step's scope response
-     */
-    private Message runStructured(CompiledWorkflow.Step step, Any grounding,
-                                  Map<String, Message> values,
-                                  List<StepOutcome> outcomes, List<Checkpoint> checkpoints,
-                                  Consumer<Checkpoint> onCheckpoint,
-                                  ExecutionObserver observer, long deadlineNanos)
-            throws WorkflowExecutionException {
-        GenerateStructuredRequest request = structuredRequest(step, grounding);
-        Instant stepStarted = Instant.now();
-        observer.structuredStepStarted(step, request, stepStarted);
-        GenerateStructuredResponse generated = invokeCoordinator(step, request,
-                deadlineNanos);
-        Message output = unpackStructured(step, generated);
-        values.put(step.name(), output);
-        outcomes.add(new StepOutcome(step.name(), false));
-        observer.structuredStepCompleted(step, request, output, generated, stepStarted,
-                Instant.now());
-        record(checkpoints, new Checkpoint(step.name(), false, output), onCheckpoint,
-                step.name());
-        return output;
-    }
-
-    /** Runs the coordinator for one structured request, failing the workflow on rejection. */
-    private GenerateStructuredResponse invokeCoordinator(CompiledWorkflow.Step step,
-                                                         GenerateStructuredRequest request,
-                                                         long deadlineNanos)
-            throws WorkflowExecutionException {
-        if (generator == null) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.STRUCTURED, null,
-                    "structured step '" + step.name() + "' needs a StructuredGenerator; "
-                            + "this runner was built without one", null);
-        }
-        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanoClock.getAsLong());
-        if (remainingMs <= 0) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.DEADLINE, null,
-                    "workflow deadline exhausted before the step ran", null);
-        }
-        try {
-            return generator.generate(request, step.structured().targetType());
-        } catch (StructuredGenerationException e) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.STRUCTURED, null,
-                    "structured generation failed: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * Executes one edge-carrying step: map the edge's declared sources into the
-     * produced type, then either deliver the (projected, validated) value to one
-     * invocation or fan out over its items. The produced message and the verdict are
-     * reported to the observer before anything executes, so a pre-invocation
-     * rejection still leaves complete evidence.
-     *
-     * @return the message bound into the scope under the step's name
-     */
-    private Message runEdgeStep(CompiledWorkflow.Step step, Map<String, Message> values,
-                                ScopedProtoMapper mapper, DescriptorRegistry registry,
-                                Map<String, ManagedChannel> open,
-                                List<StepOutcome> outcomes, List<Checkpoint> checkpoints,
-                                Consumer<Checkpoint> onCheckpoint,
-                                ExecutionObserver observer, long deadlineNanos, boolean validateContract)
-            throws WorkflowExecutionException {
-        CompiledWorkflow.EdgeSpec edge = step.edge();
-        Map<String, Message> restricted = new LinkedHashMap<>();
-        for (String source : edge.sources()) {
-            Message value = values.get(source);
-            if (value == null) {
-                throw new WorkflowExecutionException(step.name(), FailureKind.EDGE, null,
-                        "edge source '" + source + "' is not 'input' or a prior step",
-                        null);
-            }
-            restricted.put(source, value);
-        }
-        DynamicMessage produced = buildMessage(mapper,
-                ScopedMapping.evaluator(restricted, edge.produceType()), restricted,
-                edge.produceType(), edge.rules(), edge.celRules(), step.name());
-        if (step.fanOut() != null) {
-            return runFanOut(step, produced, restricted.size(), values, registry, open,
-                    outcomes, checkpoints, onCheckpoint, observer, deadlineNanos, validateContract);
-        }
-
-        Message delivered = produced;
-        if (edge.projectTo() != null) {
-            delivered = projectValue(step, edge.projectTo(), produced, registry);
-        }
-        if (edge.validate() || validateContract) {
-            ValidationResult result = ProtoValidator
-                    .forMessageType(delivered.getDescriptorForType()).validate(delivered);
-            if (!result.valid()) {
-                observer.edgeEvaluated(step, produced, false, restricted.size(), 0);
-                throw new WorkflowExecutionException(step.name(), FailureKind.VALIDATION, null,
-                        "edge value failed validation before the step executed: "
-                                + summary(result), null);
-            }
-        }
-        observer.edgeEvaluated(step, produced, true, restricted.size(), 0);
-
-        if (step.structured() != null) {
-            return runStructured(step, Any.pack(delivered), values, outcomes, checkpoints,
-                    onCheckpoint, observer, deadlineNanos);
-        }
-
-        long callMs = remainingMs(step, deadlineNanos);
-        ManagedChannel channel = openChannel(step, open, callMs);
-        DynamicMessage request = (DynamicMessage) delivered;
-        Instant stepStarted = Instant.now();
-        observer.stepStarted(step, request, stepStarted);
-        DynamicMessage response = call(step, channel, request, callMs);
-        validateResponse(step, response, validateContract);
-        values.put(step.name(), response);
-        outcomes.add(new StepOutcome(step.name(), false));
-        observer.stepCompleted(step, request, response, false, stepStarted, Instant.now());
-        record(checkpoints, new Checkpoint(step.name(), false, response), onCheckpoint,
-                step.name());
-        return response;
-    }
-
-    /**
-     * Executes one fanned-out step: every item of the produced message's items field
-     * runs one branch on a virtual thread, bounded by the semaphore; outcomes land in
-     * index-addressed slots, so evidence and the collect are deterministic regardless
-     * of completion order. FAIL_FAST cancels remaining branches at the first failure
-     * and fails the step; CONTINUE collects the survivors.
-     *
-     * @return the collected message bound into the scope under the step's name
-     */
-    private Message runFanOut(CompiledWorkflow.Step step, DynamicMessage produced,
-                              int sourceCount, Map<String, Message> values,
-                              DescriptorRegistry registry,
-                              Map<String, ManagedChannel> open,
-                              List<StepOutcome> outcomes, List<Checkpoint> checkpoints,
-                              Consumer<Checkpoint> onCheckpoint,
-                              ExecutionObserver observer, long deadlineNanos, boolean validateContract)
-            throws WorkflowExecutionException {
-        CompiledWorkflow.FanOutSpec fanOut = step.fanOut();
-        List<Message> items = FanOutBranches.items(step, produced);
-        FanOutBranches.Prepared prepared =
-                FanOutBranches.prepare(step, items, registry, validateContract);
-        BranchOutcome[] slots = prepared.slots();
-        Message[] branchValues = prepared.values();
-        boolean allValid = prepared.allValid();
-        observer.edgeEvaluated(step, produced, allValid, sourceCount, items.size());
-        if (validateContract && !allValid
-                && fanOut.failurePolicy() == CompiledWorkflow.BranchFailurePolicy.FAIL_FAST) {
-            BranchOutcome rejected = null;
-            for (int i = 0; i < slots.length; i++) {
-                var outcome = slots[i];
-                observer.branchCompleted(step, FanOutBranches.branchId(step.name(), i), i, null,
-                        outcome == null ? "abandoned after input validation failed" : outcome.summary());
-                if (rejected == null && outcome != null) rejected = outcome;
-            }
-            throw new WorkflowExecutionException(step.name(), rejected.kind(), rejected.grpcCode(),
-                    "fan-out input failed before any invocation: " + rejected.summary(), null);
-        }
-
-        // gRPC branches share one channel, opened before any task starts: the channel
-        // map is confined to this thread.
-        ManagedChannel channel = null;
-        long callMs = -1;
-        if (step.structured() == null) {
-            callMs = remainingMs(step, deadlineNanos);
-            channel = openChannel(step, open, callMs);
-        }
-        final long branchCallMs = callMs;
-        Instant stepStarted = Instant.now();
-        if (step.structured() == null) {
-            observer.stepStarted(step, produced, stepStarted);
-        }
-
-        Semaphore permits = new Semaphore(fanOut.maxConcurrency());
-        AtomicBoolean abandoned = new AtomicBoolean();
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<?>> futures = new ArrayList<>(items.size());
-            for (int i = 0; i < items.size(); i++) {
-                int index = i;
-                if (slots[index] != null) {
-                    // The item never reached an invocation: rejected up front. Under
-                    // FAIL_FAST every later branch is abandoned.
-                    if (fanOut.failurePolicy()
-                            == CompiledWorkflow.BranchFailurePolicy.FAIL_FAST) {
-                        break;
-                    }
-                    continue;
-                }
-                ManagedChannel branchChannel = channel;
-                futures.add(executor.submit(() -> {
-                    if (abandoned.get()) {
-                        return;
-                    }
-                    try {
-                        permits.acquire();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                    try {
-                        if (abandoned.get()) {
-                            return;
-                        }
-                        slots[index] = executeBranch(step, branchValues[index], index,
-                                branchChannel, branchCallMs, deadlineNanos, validateContract);
-                    } catch (BranchFailure failure) {
-                        slots[index] = failure.outcome();
-                        if (fanOut.failurePolicy()
-                                == CompiledWorkflow.BranchFailurePolicy.FAIL_FAST) {
-                            abandoned.set(true);
-                        }
-                    } finally {
-                        permits.release();
-                    }
-                }));
-            }
-            for (Future<?> future : futures) {
-                try {
-                    if (abandoned.get()) {
-                        future.cancel(true);
-                    } else {
-                        future.get();
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new WorkflowExecutionException(step.name(), FailureKind.WORKFLOW, null,
-                            "interrupted while fanning out", e);
-                } catch (ExecutionException | CancellationException e) {
-                    // Branch bodies record their own outcomes; a cancelled branch was
-                    // abandoned and keeps its null slot.
-                }
-            }
-        }
-
-        List<Message> outputs = new ArrayList<>(items.size());
-        BranchOutcome firstFailure = null;
-        int firstFailureIndex = -1;
-        for (int i = 0; i < slots.length; i++) {
-            String branchId = FanOutBranches.branchId(step.name(), i);
-            BranchOutcome outcome = slots[i];
-            if (outcome == null) {
-                observer.branchCompleted(step, branchId, i, null,
-                        "abandoned after the first branch failure");
-                continue;
-            }
-            observer.branchCompleted(step, branchId, i, outcome.response(),
-                    outcome.summary());
-            if (outcome.response() != null) {
-                outputs.add(outcome.response());
-            } else if (firstFailure == null) {
-                firstFailure = outcome;
-                firstFailureIndex = i;
-            }
-        }
-        if (firstFailure != null && fanOut.failurePolicy()
-                == CompiledWorkflow.BranchFailurePolicy.FAIL_FAST) {
-            throw new WorkflowExecutionException(step.name(), firstFailure.kind(),
-                    firstFailure.grpcCode(),
-                    "branch '" + FanOutBranches.branchId(step.name(), firstFailureIndex)
-                            + "' failed: " + firstFailure.summary(), null);
-        }
-
-        DynamicMessage collected = FanOutBranches.collect(step, outputs);
-        if (validateContract) validateContractMessage(collected, step.name());
-        values.put(step.name(), collected);
-        outcomes.add(new StepOutcome(step.name(), false));
-        observer.stepCompleted(step, produced, collected, false, stepStarted,
-                Instant.now());
-        record(checkpoints, new Checkpoint(step.name(), false, collected), onCheckpoint,
-                step.name());
-        return collected;
-    }
-
-    /**
-     * Executes one fan-out branch on its prepared (projected, validated) value. Every
-     * failure is a {@link BranchFailure}; the failure policy decides what it does to
-     * the step.
-     */
-    private BranchOutcome executeBranch(CompiledWorkflow.Step step, Message value,
-                                        int index, ManagedChannel channel, long callMs,
-                                        long deadlineNanos, boolean validateContract) throws BranchFailure {
-        if (step.structured() != null) {
-            GenerateStructuredRequest request = structuredRequest(step, Any.pack(value));
-            GenerateStructuredResponse generated;
-            try {
-                generated = invokeCoordinator(step, request, deadlineNanos);
-            } catch (WorkflowExecutionException e) {
-                throw new BranchFailure(new BranchOutcome(null,
-                        e.kind() == FailureKind.STRUCTURED
-                                ? "structured generation failed at branch '"
-                                        + FanOutBranches.branchId(step.name(), index) + "'"
-                                : e.getMessage(),
-                        e.kind(), e.grpcCode()));
-            }
-            try {
-                return BranchOutcome.success(unpackStructured(step, generated));
-            } catch (WorkflowExecutionException e) {
-                throw new BranchFailure(new BranchOutcome(null, e.getMessage(),
-                        FailureKind.WORKFLOW, null));
-            }
-        }
-        DynamicMessage response;
-        try {
-            response = call(step, channel, (DynamicMessage) value, callMs);
-        } catch (WorkflowExecutionException e) {
-            throw new BranchFailure(new BranchOutcome(null, e.getMessage(), e.kind(),
-                    e.grpcCode()));
-        }
-        if (step.validate() || validateContract) {
-            ValidationResult result = ProtoValidator
-                    .forMessageType(step.method().getOutputType()).validate(response);
-            if (!result.valid()) {
-                throw new BranchFailure(new BranchOutcome(null,
-                        "branch response failed validation: " + summary(result),
-                        FailureKind.VALIDATION, null));
-            }
-        }
-        return BranchOutcome.success(response);
-    }
-
-    /** The per-call budget: the step's own deadline nested in the remaining workflow budget. */
-    private long remainingMs(CompiledWorkflow.Step step, long deadlineNanos)
-            throws WorkflowExecutionException {
-        long remainingMs = TimeUnit.NANOSECONDS.toMillis(
-                deadlineNanos - nanoClock.getAsLong());
-        if (remainingMs <= 0) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.DEADLINE, null,
-                    "workflow deadline exhausted before the step ran", null);
-        }
-        return step.deadlineMs() > 0
-                ? Math.min(step.deadlineMs(), remainingMs)
-                : remainingMs;
-    }
-
-    /** Opens (or reuses) the step's channel after the outbound policy accepts the call. */
-    private ManagedChannel openChannel(CompiledWorkflow.Step step,
-                                       Map<String, ManagedChannel> open, long callMs)
-            throws WorkflowExecutionException {
-        try {
-            channels.validateTarget(step);
-            channels.validateDeadline(callMs);
-        } catch (IllegalArgumentException e) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.WORKFLOW, null,
-                    "outbound channel policy rejected step: " + e.getMessage(), e);
-        }
-        try {
-            return open.computeIfAbsent(step.target() + (step.tls() ? "+tls" : ""),
-                    key -> channels.open(step));
-        } catch (OutboundChannelPolicyException e) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.GRPC,
-                    io.grpc.Status.Code.RESOURCE_EXHAUSTED,
-                    "outbound channel policy rejected step: " + e.getMessage(), e);
-        }
-    }
-
-    /** One unary call with the step's budget. */
-    private static DynamicMessage call(CompiledWorkflow.Step step, ManagedChannel channel,
-                                       DynamicMessage request, long callMs)
-            throws WorkflowExecutionException {
-        try {
-            return DynamicGrpcCalls.call(channel, step.method(), request,
-                    CallOptions.DEFAULT.withDeadlineAfter(callMs, TimeUnit.MILLISECONDS),
-                    new Metadata(), 1).getFirst();
-        } catch (StatusRuntimeException e) {
-            throw new WorkflowExecutionException(step.name(), FailureKind.GRPC,
-                    e.getStatus().getCode(),
-                    "gRPC " + e.getStatus().getCode() + " from " + step.target()
-                            + ": " + e.getStatus().getDescription(), e);
-        }
-    }
-
-    /** Appends a checkpoint and notifies the observer; an observer failure fails the segment. */
-    private static void record(List<Checkpoint> checkpoints, Checkpoint checkpoint,
-                               Consumer<Checkpoint> onCheckpoint, String step)
-            throws WorkflowExecutionException {
-        checkpoints.add(checkpoint);
-        try {
-            onCheckpoint.accept(checkpoint);
-        } catch (RuntimeException e) {
-            throw new WorkflowExecutionException(step, FailureKind.WORKFLOW, null,
-                    "checkpoint observer failed; the step's response may not have "
-                            + "persisted: " + e.getMessage(), e);
+            invoker.close();
         }
     }
 }
