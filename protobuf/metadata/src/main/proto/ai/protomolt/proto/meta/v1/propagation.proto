@@ -23,8 +23,9 @@ enum PropagationClass {
   PROPAGATION_CLASS_UNSPECIFIED = 0;
   // Travels intact with a one-to-one copied or projected field value. A target
   // that weakens declared sensitivity or indexing policy is rejected
-  // fail-closed, as is a target that drops validation rules declared on a
-  // source field explicitly classified TRANSFERABLE. Validation drops on
+  // fail-closed, as is a target that keeps validation rules but weakens them.
+  // A target that drops validation rules entirely is rejected only when the
+  // source field is explicitly classified TRANSFERABLE. Validation drops on
   // fields that are TRANSFERABLE only by default are not rejected.
   PROPAGATION_CLASS_TRANSFERABLE = 1;
   // Bound to the declaring message context. Cross-context projection, merge,
