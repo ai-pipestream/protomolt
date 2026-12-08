@@ -371,6 +371,7 @@ final class DocumentArchiveSupport {
         }
         Optional<Recorded> winner;
         try {
+            // Two attempts of one operation raced: the winner has just committed.
             winner = recordedOutcome(new OperationIntent(
                     intent.address(), intent.operationId(), intent.contentSha256(), false));
         } catch (StatusRuntimeException lookupFailure) {

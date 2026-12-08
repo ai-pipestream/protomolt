@@ -382,6 +382,7 @@ final class DocumentArchiveUploads {
             Pending pending, SaveDocumentResponse saved, String sentSha256, long sentBytes) {
         OperationIntent operation = pending.operation();
         if (saved.getReplayed() && operation.derivedLastWriteWins()) {
+            // v2 replayed another attempt of this operation that committed after our lookup.
             support.requireStillCurrent(
                     operation.address(), operation.operationId(), saved.getAccession().getRevision());
         }

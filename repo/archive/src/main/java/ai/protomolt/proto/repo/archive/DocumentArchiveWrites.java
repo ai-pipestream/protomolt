@@ -117,6 +117,7 @@ final class DocumentArchiveWrites {
             return putResponse(winner.revision(), operationId, winner.unchanged(), true);
         }
         if (saved.getReplayed() && derivedLastWriteWins) {
+            // v2 replayed another attempt of this operation that committed after our lookup.
             support.requireStillCurrent(address, operationId, saved.getAccession().getRevision());
         }
         GetDocumentResponse committed = support.read(
