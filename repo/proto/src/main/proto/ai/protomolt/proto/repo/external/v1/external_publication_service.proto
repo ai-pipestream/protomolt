@@ -713,7 +713,7 @@ message ExternalPurgeSettlement {
     (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"},
     (buf.validate.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
   ];
-  // Repository purge correlation ID previously prepared on this ledger.
+  // Purge correlation ID recorded by prepare_purge on this ledger.
   string purge_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true

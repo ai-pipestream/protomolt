@@ -146,8 +146,9 @@ public record ExternalPublicationHostConfig(
     }
 
     /**
-     * Creates an unsigned external publication host configuration using the process
-     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS} outbound channel policy and an ephemeral cursor key.
+     * Creates a host configuration with no trust snapshot, the process
+     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS} outbound channel policy, and an ephemeral cursor key.
+     * Signed verifier mode is refused here because that mode requires a trust snapshot.
      *
      * @param drive named repository drive for binding and ledger saves
      * @param bindingsDatasourceId intake datasource ID binding saves act as
