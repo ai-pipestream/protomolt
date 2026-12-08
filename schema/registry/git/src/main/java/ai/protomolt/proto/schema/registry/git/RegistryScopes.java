@@ -296,6 +296,7 @@ final class RegistryScopes {
         private final SchemaRegistryStore.WriteGate effectiveGate;
         private final String globalMode;
         private final Map<String, List<StoredSchema>> histories = new TreeMap<>();
+        private final Map<Integer, StoredSchema> schemasByGlobalId = new HashMap<>();
         private final Map<String, String> subjectModes = new HashMap<>();
         private final Map<VersionKey, RegistryMetadata.BinaryArtifactRef> binaryRefs =
                 new HashMap<>();
@@ -327,7 +328,9 @@ final class RegistryScopes {
             for (String subject : mainIndex.subjects()) {
                 List<StoredSchema> list = new ArrayList<>();
                 for (int v : mainIndex.versions(subject)) {
-                    list.add(mainIndex.version(subject, v).orElseThrow());
+                    StoredSchema mainSchema = mainIndex.version(subject, v).orElseThrow();
+                    list.add(mainSchema);
+                    schemasByGlobalId.put(mainSchema.globalId(), mainSchema);
                     mainIndex.binaryArtifactRef(subject, v)
                             .ifPresent(ref -> binaryRefs.put(new VersionKey(subject, v), ref));
                 }
@@ -388,6 +391,7 @@ final class RegistryScopes {
                     List.of(),
                     ref.descriptorSha256());
             histories.computeIfAbsent(subject, ignored -> new ArrayList<>()).add(stored);
+            schemasByGlobalId.put(globalId, stored);
             binaryRefs.put(new VersionKey(subject, targetVersion), ref);
             descriptors.putIfAbsent(ref.descriptorSha256(), rawBytes);
             stageDescriptorIfAbsentOnMain(ref.descriptorSha256(), rawBytes);
@@ -426,6 +430,7 @@ final class RegistryScopes {
                     remapped,
                     SchemaContents.contentHash(sourceSchema.schemaText(), remapped));
             histories.computeIfAbsent(subject, ignored -> new ArrayList<>()).add(stored);
+            schemasByGlobalId.put(globalId, stored);
             stageSubjectVersion(subject, stored, null);
             mappedVersions.put(new VersionKey(subject, scopeVersion), targetVersion);
             promoted.add(
@@ -567,7 +572,7 @@ final class RegistryScopes {
 
         @Override
         public Optional<StoredSchema> byGlobalId(int globalId) {
-            return Optional.empty();
+            return Optional.ofNullable(schemasByGlobalId.get(globalId));
         }
 
         @Override

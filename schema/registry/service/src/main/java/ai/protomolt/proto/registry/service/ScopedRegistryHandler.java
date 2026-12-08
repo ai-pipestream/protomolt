@@ -403,7 +403,15 @@ final class ScopedRegistryHandler {
     private SchemaRegistryStore branchStore(HttpExchange exchange, String scope)
             throws IOException {
         ScopedSchemaRegistryStore scoped = requireValidScopeAndStore(exchange, scope);
-        return scoped == null ? null : scoped.forScope(scope);
+        if (scoped == null) {
+            return null;
+        }
+        if (scoped.scopeInfo(scope).isEmpty()) {
+            http.writeError(exchange, 404, 40401,
+                    "Registry scope '" + scope + "' not found");
+            return null;
+        }
+        return scoped.forScope(scope);
     }
 
     private ScopedSchemaRegistryStore requireValidScopeAndStore(

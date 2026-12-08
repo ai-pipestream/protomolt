@@ -29,6 +29,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -354,5 +357,91 @@ class MavenDescriptorPublisherTest {
                 URI.create("http://127.0.0.1:" + port + "/maven2/"), artifact))
                 .isInstanceOf(OutboundChannelPolicyException.class)
                 .hasMessageContaining("outbound HTTP payload");
+    }
+
+    @Test
+    void serializesConcurrentDirectoryPublishesEnforcingConflictDetectionAndMetadataMerge()
+            throws Exception {
+        ByteString binaryV1 = COMPILER.compile(ProtoSourceSet.builder()
+                        .add("shop/common/v1/money.proto", COMMON_PROTO, "test")
+                        .add("shop/orders/v1/order.proto", ORDER_PROTO_V1, "test")
+                        .build())
+                .descriptorSet()
+                .toByteString();
+        ByteString binaryV2 = COMPILER.compile(ProtoSourceSet.builder()
+                        .add("shop/common/v1/money.proto", COMMON_PROTO, "test")
+                        .add("shop/orders/v1/order.proto", ORDER_PROTO_V2, "test")
+                        .build())
+                .descriptorSet()
+                .toByteString();
+
+        MavenCoordinate sameCoord = new MavenCoordinate("com.example", "concurrent-desc", "1.0.0");
+        MavenDescriptorArtifact first = MavenDescriptorArtifact.fromDescriptorSet(
+                sameCoord, "shop/orders/v1/order.proto", binaryV1, "shop/orders/v1/order.proto");
+        MavenDescriptorArtifact divergent = MavenDescriptorArtifact.fromDescriptorSet(
+                sameCoord, "shop/orders/v1/order.proto", binaryV2, "shop/orders/v1/order.proto");
+
+        Path dirRepo = tempDir.resolve("concurrent-dir-repo");
+        MavenDescriptorPublisher pubA = MavenDescriptorPublisher.builder().build();
+        MavenDescriptorPublisher pubB = MavenDescriptorPublisher.builder().build();
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<Throwable> f1 = pool.submit(() -> {
+                start.await();
+                try {
+                    pubA.publishToDirectory(dirRepo, first);
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            Future<Throwable> f2 = pool.submit(() -> {
+                start.await();
+                try {
+                    pubB.publishToDirectory(dirRepo, divergent);
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            start.countDown();
+            List<Throwable> outcomes = new java.util.ArrayList<>();
+            if (f1.get() != null) {
+                outcomes.add(f1.get());
+            }
+            if (f2.get() != null) {
+                outcomes.add(f2.get());
+            }
+            assertThat(outcomes)
+                    .hasSize(1)
+                    .first()
+                    .isInstanceOf(MavenPublicationConflictException.class);
+        }
+
+        MavenCoordinate v19 = new MavenCoordinate("com.example", "concurrent-desc", "1.9");
+        MavenCoordinate v110 = new MavenCoordinate("com.example", "concurrent-desc", "1.10");
+        MavenDescriptorArtifact a19 = MavenDescriptorArtifact.fromDescriptorSet(
+                v19, "shop/orders/v1/order.proto", binaryV1, "shop/orders/v1/order.proto");
+        MavenDescriptorArtifact a110 = MavenDescriptorArtifact.fromDescriptorSet(
+                v110, "shop/orders/v1/order.proto", binaryV2, "shop/orders/v1/order.proto");
+        CountDownLatch metaStart = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<?> m1 = pool.submit(() -> {
+                metaStart.await();
+                return pubA.publishToDirectory(dirRepo, a19);
+            });
+            Future<?> m2 = pool.submit(() -> {
+                metaStart.await();
+                return pubB.publishToDirectory(dirRepo, a110);
+            });
+            metaStart.countDown();
+            m1.get();
+            m2.get();
+        }
+        String metadataXml = Files.readString(dirRepo.resolve(sameCoord.metadataRelativePath()));
+        assertThat(metadataXml)
+                .contains("<version>1.0.0</version>")
+                .contains("<version>1.9</version>")
+                .contains("<version>1.10</version>");
     }
 }

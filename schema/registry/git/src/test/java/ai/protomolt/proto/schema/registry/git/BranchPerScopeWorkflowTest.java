@@ -318,4 +318,48 @@ class BranchPerScopeWorkflowTest {
             assertThat(store.versions("scoped/orders/v1/order.proto")).containsExactly(1, 2);
         }
     }
+
+    @Test
+    void exposesMainAndStagedGlobalIdsToCustomWriteGateDuringPromotion() {
+        java.util.List<String> observedSubjectsAtGate = new java.util.ArrayList<>();
+        SchemaRegistryStore.WriteGate inspectingGate =
+                (subject, mode, existingHistory, candidateText, references, stagingStore) -> {
+                    for (int id = 1; id <= 6; id++) {
+                        stagingStore.byGlobalId(id)
+                                .ifPresent(s -> observedSubjectsAtGate.add(
+                                        s.globalId() + ":" + s.subject()));
+                    }
+                    return List.of();
+                };
+        try (GitSchemaRegistryStore store = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("scoped-global-id-gate"))
+                .bareInit(true)
+                .writeGate(inspectingGate)
+                .build()) {
+            store.register("scoped/common/v1/id.proto", BASE_ID_PROTO, List.of());
+            store.register(
+                    "scoped/orders/v1/order.proto",
+                    ORDER_V1_PROTO,
+                    List.of(new SchemaReference(
+                            "scoped/common/v1/id.proto", "scoped/common/v1/id.proto", 1)));
+            store.createScope("team-gate");
+            SchemaRegistryStore scoped = store.forScope("team-gate");
+            scoped.register("scoped/a/v1/a.proto", BASE_ID_PROTO, List.of());
+            scoped.register(
+                    "scoped/orders/v1/order.proto",
+                    ORDER_V2_COMPATIBLE,
+                    List.of(new SchemaReference(
+                            "scoped/common/v1/id.proto", "scoped/common/v1/id.proto", 1)));
+            observedSubjectsAtGate.clear();
+
+            ScopePromotionResult res =
+                    store.promoteScope(ScopePromotionRequest.allSubjects("team-gate"));
+            assertThat(res.promoted()).hasSize(2);
+            assertThat(observedSubjectsAtGate)
+                    .contains(
+                            "1:scoped/common/v1/id.proto",
+                            "2:scoped/orders/v1/order.proto",
+                            "3:scoped/a/v1/a.proto");
+        }
+    }
 }

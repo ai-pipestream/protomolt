@@ -233,6 +233,12 @@ class ScopedRegistryAndMavenEndpointTest {
                 .contains("team-b")
                 .doesNotContain(TEAM_A_TOKEN);
 
+        // Reading an uncreated scope returns 404 rather than silently serving main subjects
+        HttpResponse<String> missingScopeSubjects =
+                sendJson("GET", "/protomolt/scopes/team-a/subjects", null, TEAM_A_TOKEN);
+        assertThat(missingScopeSubjects.statusCode()).isEqualTo(404);
+        assertThat(missingScopeSubjects.body()).contains("team-a");
+
         // 3. alice-team-a forks team-a, registers binary FileDescriptorSet for invoice.proto + text draft
         assertThat(sendJson("POST", "/protomolt/scopes/team-a", null, TEAM_A_TOKEN).statusCode())
                 .isEqualTo(200);

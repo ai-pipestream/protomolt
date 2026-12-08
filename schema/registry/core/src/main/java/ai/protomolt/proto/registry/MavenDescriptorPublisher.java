@@ -6,14 +6,20 @@ import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Publishes {@link MavenDescriptorArtifact}s to either a local Maven directory layout or a remote
@@ -34,6 +40,9 @@ public final class MavenDescriptorPublisher {
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String HEADER_CONTENT_TYPE = "Content-Type";
     private static final String DETERMINISTIC_LAST_UPDATED = "20200101000000";
+    private static final String PUBLISH_LOCK_FILE = ".publish.lock";
+    private static final ConcurrentMap<Path, ReentrantLock> DIRECTORY_LOCKS =
+            new ConcurrentHashMap<>();
 
     /**
      * Outcome of publishing one {@link MavenDescriptorArtifact}.
@@ -110,66 +119,86 @@ public final class MavenDescriptorPublisher {
         Path jarPath = resolveInsideRoot(root, coord.jarRelativePath());
         Path pomPath = resolveInsideRoot(root, coord.pomRelativePath());
         Path metadataPath = resolveInsideRoot(root, coord.metadataRelativePath());
+        Path lockPath = metadataPath.getParent().resolve(PUBLISH_LOCK_FILE);
         String targetLabel = root.toUri().toString();
-
+        ReentrantLock jvmLock =
+                DIRECTORY_LOCKS.computeIfAbsent(lockPath, ignored -> new ReentrantLock());
+        jvmLock.lock();
         try {
-            Files.createDirectories(root);
-            if (Files.exists(jarPath)) {
-                String existingJarSha = MavenDescriptorArtifact.sha256(Files.readAllBytes(jarPath));
-                if (!existingJarSha.equals(artifact.jarSha256())) {
-                    throw new MavenPublicationConflictException(
-                            coord, existingJarSha, artifact.jarSha256(), "local directory repository");
-                }
-                if (coord.classifier().isEmpty() && Files.exists(pomPath)) {
-                    String existingPomSha =
-                            MavenDescriptorArtifact.sha256(Files.readAllBytes(pomPath));
-                    if (!existingPomSha.equals(artifact.pomSha256())) {
-                        throw new MavenPublicationConflictException(
-                                coord,
-                                existingPomSha,
-                                artifact.pomSha256(),
-                                "local directory POM mismatch");
-                    }
-                }
-                return toResult(artifact, targetLabel, true);
+            Files.createDirectories(lockPath.getParent());
+            try (FileChannel channel = FileChannel.open(
+                    lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 FileLock ignored = channel.lock()) {
+                return publishToDirectoryLocked(
+                        coord, jarPath, pomPath, metadataPath, artifact, targetLabel);
             }
-
-            if (coord.classifier().isEmpty() || !Files.exists(pomPath)) {
-                byte[] pomBytes = artifact.pomXml().getBytes(StandardCharsets.UTF_8);
-                writeFileWithChecksums(
-                        pomPath,
-                        pomBytes,
-                        artifact.pomSha256(),
-                        artifact.pomSha1(),
-                        artifact.pomMd5());
-            }
-            writeFileWithChecksums(
-                    jarPath,
-                    artifact.jarBytes().toByteArray(),
-                    artifact.jarSha256(),
-                    artifact.jarSha1(),
-                    artifact.jarMd5());
-
-            String existingMetadata = Files.exists(metadataPath)
-                    ? Files.readString(metadataPath, StandardCharsets.UTF_8)
-                    : "";
-            byte[] mergedMetadata = buildMavenMetadataXml(coord, existingMetadata)
-                    .getBytes(StandardCharsets.UTF_8);
-            writeFileWithChecksums(
-                    metadataPath,
-                    mergedMetadata,
-                    MavenDescriptorArtifact.sha256(mergedMetadata),
-                    MavenDescriptorArtifact.digest("SHA-1", mergedMetadata),
-                    MavenDescriptorArtifact.digest("MD5", mergedMetadata));
-
-            return toResult(artifact, targetLabel, false);
         } catch (MavenPublicationConflictException e) {
             throw e;
         } catch (IOException e) {
             throw new RegistryStoreException(
                     "Failed writing Maven artifact '" + coord.toCanonicalString() + "' to directory",
                     e);
+        } finally {
+            jvmLock.unlock();
         }
+    }
+
+    private PublicationResult publishToDirectoryLocked(
+            MavenCoordinate coord,
+            Path jarPath,
+            Path pomPath,
+            Path metadataPath,
+            MavenDescriptorArtifact artifact,
+            String targetLabel) throws IOException {
+        if (Files.exists(jarPath)) {
+            String existingJarSha = MavenDescriptorArtifact.sha256(Files.readAllBytes(jarPath));
+            if (!existingJarSha.equals(artifact.jarSha256())) {
+                throw new MavenPublicationConflictException(
+                        coord, existingJarSha, artifact.jarSha256(), "local directory repository");
+            }
+            if (coord.classifier().isEmpty() && Files.exists(pomPath)) {
+                String existingPomSha =
+                        MavenDescriptorArtifact.sha256(Files.readAllBytes(pomPath));
+                if (!existingPomSha.equals(artifact.pomSha256())) {
+                    throw new MavenPublicationConflictException(
+                            coord,
+                            existingPomSha,
+                            artifact.pomSha256(),
+                            "local directory POM mismatch");
+                }
+            }
+            return toResult(artifact, targetLabel, true);
+        }
+
+        if (coord.classifier().isEmpty() || !Files.exists(pomPath)) {
+            byte[] pomBytes = artifact.pomXml().getBytes(StandardCharsets.UTF_8);
+            writeFileWithChecksums(
+                    pomPath,
+                    pomBytes,
+                    artifact.pomSha256(),
+                    artifact.pomSha1(),
+                    artifact.pomMd5());
+        }
+        writeFileWithChecksums(
+                jarPath,
+                artifact.jarBytes().toByteArray(),
+                artifact.jarSha256(),
+                artifact.jarSha1(),
+                artifact.jarMd5());
+
+        String existingMetadata = Files.exists(metadataPath)
+                ? Files.readString(metadataPath, StandardCharsets.UTF_8)
+                : "";
+        byte[] mergedMetadata = buildMavenMetadataXml(coord, existingMetadata)
+                .getBytes(StandardCharsets.UTF_8);
+        writeFileWithChecksums(
+                metadataPath,
+                mergedMetadata,
+                MavenDescriptorArtifact.sha256(mergedMetadata),
+                MavenDescriptorArtifact.digest("SHA-1", mergedMetadata),
+                MavenDescriptorArtifact.digest("MD5", mergedMetadata));
+
+        return toResult(artifact, targetLabel, false);
     }
 
     /**
