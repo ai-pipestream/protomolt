@@ -160,7 +160,11 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   unrelated services regardless of reflection file discovery order or source comments,
   while any schema change in the target service or its transitive imports is refused
   before connecting. A profile or pipeline dependency that does not declare
-  `service_closure_fingerprints` for the called service is refused.
+  `service_closure_fingerprints` for the called service is refused at submit and
+  dispatch time. Stored profiles registered before `service_closure_fingerprints`
+  was introduced must be refreshed with `service-refresh`, and pipelines compiled
+  before this requirement must be recompiled so each called service dependency
+  carries its closure fingerprint.
 - `pipeline_checkpoints_pb` holds a `PipelineRunCheckpoints`: per step, the
   output message bytes, cardinality (`ONE` or `MANY`), `StepOutcome` counts and
   fan-out `BranchOutcome` evidence. `pipeline_result_pb` holds the

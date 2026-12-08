@@ -95,11 +95,15 @@ public final class PipelineChecker {
             return findings;
         }
 
+        Map<String, ServiceDependency> dependenciesByAlias = new LinkedHashMap<>();
+        for (ServiceDependency dependency : pipeline.getDependenciesList()) {
+            dependenciesByAlias.put(dependency.getAlias(), dependency);
+        }
         Map<String, Binding> scope = new LinkedHashMap<>();
         scope.put("input", new Binding(input, EdgeCardinality.EDGE_CARDINALITY_ONE));
         RuleChecker checker = new RuleChecker();
         for (PipelineStep step : pipeline.getStepsList()) {
-            verifyStep(step, files, registry, checker, scope, findings);
+            verifyStep(step, files, dependenciesByAlias, registry, checker, scope, findings);
         }
 
         if (pipeline.hasOutput()) {
@@ -159,6 +163,7 @@ public final class PipelineChecker {
     }
 
     private static void verifyStep(PipelineStep step, List<FileDescriptor> files,
+                                   Map<String, ServiceDependency> dependenciesByAlias,
                                    DescriptorRegistry registry, RuleChecker checker,
                                    Map<String, Binding> scope, List<Finding> findings) {
         if (!Formats.isIdentifier(step.getName())
@@ -172,7 +177,7 @@ public final class PipelineChecker {
             return;
         }
         if (step.hasGrpcCall()) {
-            verifyGrpcCall(step, files, registry, checker, scope, findings);
+            verifyGrpcCall(step, files, dependenciesByAlias, registry, checker, scope, findings);
         } else if (step.hasStructured()) {
             verifyStructured(step, registry, checker, scope, findings);
         } else if (step.hasUnnest()) {
@@ -183,6 +188,7 @@ public final class PipelineChecker {
     }
 
     private static void verifyGrpcCall(PipelineStep step, List<FileDescriptor> files,
+                                       Map<String, ServiceDependency> dependenciesByAlias,
                                        DescriptorRegistry registry, RuleChecker checker,
                                        Map<String, Binding> scope, List<Finding> findings) {
         GrpcCallStep call = step.getGrpcCall();
@@ -202,6 +208,17 @@ public final class PipelineChecker {
                     "method '" + call.getMethod() + "' not found in the descriptor set"
                             + " (files: " + DescriptorSets.fileNames(files) + ")"));
             return;
+        }
+        if (!step.getDependency().isEmpty()) {
+            ServiceDependency dependency = dependenciesByAlias.get(step.getDependency());
+            String serviceName = method.getService().getFullName();
+            if (dependency != null
+                    && !dependency.getServiceClosureFingerprintsMap().containsKey(serviceName)) {
+                findings.add(new Finding(step.getName(), "dependency",
+                        "dependency '" + dependency.getAlias()
+                                + "' does not declare a service closure fingerprint for service '"
+                                + serviceName + "' in service_closure_fingerprints"));
+            }
         }
         MethodShape derived = WorkflowPipelineCompiler.shapeOf(method);
         if (call.getMethodShape() != derived) {

@@ -285,7 +285,9 @@ class ServiceProfileSchemaIdentityTest {
                 wholeSetRepo, server.getPort(), pipeline.getDescriptorFingerprint());
         WorkflowRunRecord wholeSetRun = runOnce(wholeSetRepo, policy, submission);
         assertThat(wholeSetRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
-        assertThat(wholeSetRun.error).contains("does not declare service");
+        assertThat(wholeSetRun.error)
+                .contains("has no service closure fingerprints")
+                .contains("service-refresh");
         assertThat(orderCalls.get()).isZero();
 
         FileDescriptorSet commentedSet = withSourceCommentsAndOrder(
@@ -308,7 +310,9 @@ class ServiceProfileSchemaIdentityTest {
                 strippedRepo, server.getPort(), strippedSingleServiceFp);
         WorkflowRunRecord strippedRun = runOnce(strippedRepo, policy, commentedSubmission);
         assertThat(strippedRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
-        assertThat(strippedRun.error).contains("does not declare service");
+        assertThat(strippedRun.error)
+                .contains("has no service closure fingerprints")
+                .contains("service-refresh");
         assertThat(orderCalls.get()).isZero();
 
         FileSystemServiceProfileRepository mismatchRepo =
@@ -317,7 +321,9 @@ class ServiceProfileSchemaIdentityTest {
                 mismatchRepo, server.getPort(), "f".repeat(64));
         WorkflowRunRecord mismatchRun = runOnce(mismatchRepo, policy, submission);
         assertThat(mismatchRun.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
-        assertThat(mismatchRun.error).contains("does not declare service");
+        assertThat(mismatchRun.error)
+                .contains("has no service closure fingerprints")
+                .contains("service-refresh");
         assertThat(orderCalls.get()).isZero();
     }
 
@@ -341,15 +347,48 @@ class ServiceProfileSchemaIdentityTest {
                         .clearServiceClosureFingerprints()
                         .build())
                 .build();
-        PipelineSubmission submission = new PipelineSubmission(
-                withoutClosure,
-                pipelineFiles,
-                quoteInput(pipelineFiles, "sku-missing-dep", "USD", 100L));
+        DynamicMessage input = quoteInput(pipelineFiles, "sku-missing-dep", "USD", 100L);
 
-        WorkflowRunRecord record = runOnce(
-                repository, loopbackPolicy(server.getPort()), submission);
-        assertThat(record.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
-        assertThat(record.error).contains("does not declare a service closure fingerprint");
+        InMemoryWorkflowRunStore store = new InMemoryWorkflowRunStore();
+        WorkflowRunSubmitter submitter = new WorkflowRunSubmitter(store, null, 2);
+        WorkflowRunSubmitter.Outcome submitOutcome =
+                submitter.submitPipeline(withoutClosure, pipelineFiles, input, null);
+        assertThat(submitOutcome.ok()).isFalse();
+        assertThat(submitOutcome.error()).contains("does not declare a service closure fingerprint");
+
+        SubmitPipelineAction submitAction = new SubmitPipelineAction(store, 2);
+        Message wireReply = submitAction.execute(
+                buildSubmitPipelineRequest(
+                        submitAction.requestType(),
+                        withoutClosure,
+                        protos.descriptorSet(),
+                        List.of("orders/v1/order_service.proto", "common/v1/money.proto"),
+                        input.toByteString()),
+                actionContext(pipelineFiles));
+        assertThat((Boolean) wireReply.getField(
+                wireReply.getDescriptorForType().findFieldByName("ok"))).isFalse();
+        assertThat((String) wireReply.getField(
+                wireReply.getDescriptorForType().findFieldByName("error")))
+                .contains("does not declare a service closure fingerprint");
+
+        var quoteMethod = findFile(pipelineFiles, "orders/v1/order_service.proto")
+                .findServiceByName("OrderService")
+                .findMethodByName("Quote");
+        try (ServiceProfilePipelineTransport transport = new ServiceProfilePipelineTransport(
+                ai.protomolt.proto.grpc.invoke.ChannelFactory.standard(
+                        loopbackPolicy(server.getPort())),
+                repository,
+                WorkflowRunWorker.EndpointCredentials.NONE,
+                new TargetPermits(2))) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> transport.invoke(
+                            withoutClosure.getDependencies(0),
+                            quoteMethod,
+                            List.of(input),
+                            5_000L,
+                            1))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("does not declare a service closure fingerprint");
+        }
         assertThat(orderCalls.get()).isZero();
     }
 

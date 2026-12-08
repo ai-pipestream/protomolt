@@ -28,6 +28,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -203,8 +204,14 @@ final class ServiceProfilePipelineTransport implements PipelineTransport, AutoCl
                     + "' does not match linked method descriptor fingerprint '"
                     + derivedServiceFp + "'");
         }
-        String profileServiceFp = profile.getSchemaSource().getServiceClosureFingerprintsMap()
-                .get(serviceName);
+        Map<String, String> profileClosures =
+                profile.getSchemaSource().getServiceClosureFingerprintsMap();
+        if (profileClosures.isEmpty()) {
+            throw new IllegalArgumentException("service profile '" + profile.getName()
+                    + "' has no service closure fingerprints; re-register or refresh it with"
+                    + " service-refresh");
+        }
+        String profileServiceFp = profileClosures.get(serviceName);
         if (profileServiceFp == null) {
             throw new IllegalArgumentException("service profile '" + profile.getName()
                     + "' schema does not declare service '" + serviceName + "'");

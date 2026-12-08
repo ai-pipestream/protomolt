@@ -782,12 +782,10 @@ class PipelineJobCoordinationTest {
     }
 
     private static ServiceDependency dependency(String alias, String endpoint) {
-        return ServiceDependency.newBuilder()
-                .setAlias(alias)
-                .setServiceProfile(alias)
-                .setEndpoint(endpoint)
-                .setDescriptorFingerprint(descriptorFp)
-                .build();
+        return ServiceDependency.newBuilder().setAlias(alias).setServiceProfile(alias)
+                .setEndpoint(endpoint).setDescriptorFingerprint(descriptorFp)
+                .putAllServiceClosureFingerprints(ai.protomolt.proto.descriptors.DescriptorFingerprints
+                        .serviceClosureFingerprints(files)).build();
     }
 
     private static DynamicMessage buildInput(String orderId, ByteString digest, long seq,
