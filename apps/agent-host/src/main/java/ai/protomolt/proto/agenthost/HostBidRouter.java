@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,7 +45,8 @@ final class HostBidRouter {
     }
 
     record BatchRoutingPlan(ArrayNode promptEvents, List<Long> promptCursors,
-                            Map<Long, AgentTurn.Command> autoRejectedByCursor) {
+                            Map<Long, AgentTurn.Command> autoRejectedByCursor,
+                            ModelProfile activeProfile) {
     }
 
     private final HostRoutingConfig config;
@@ -96,8 +98,20 @@ final class HostBidRouter {
         }
     }
 
-    BatchRoutingPlan planBatch(AgentRole role, ArrayNode relevantEvents,
-                               AgentProvider provider) {
+    /**
+     * Plans one provider turn per executing profile for a watch batch. A batch can carry
+     * offers for several tasks with different winning profiles, or an offer plus traffic
+     * for a task already running on another profile; running all of that through a single
+     * {@code selectProfile} would execute some tasks' work on another profile's model
+     * while stamping their own {@code profileId} on the accept. Grouping keeps the model
+     * that does the work and the profile recorded for it on the same task.
+     *
+     * @return one turn plan per distinct executing profile, in first-appearance order.
+     *         Events that name no executing profile ride with the first turn. The batch's
+     *         auto-rejections travel with the first turn so they are emitted exactly once.
+     */
+    List<BatchRoutingPlan> planBatch(AgentRole role, ArrayNode relevantEvents,
+                                     AgentProvider provider) {
         ArrayNode promptEvents = MAPPER.createArrayNode();
         List<Long> promptCursors = new ArrayList<>();
         Map<Long, AgentTurn.Command> autoRejected = new LinkedHashMap<>();
@@ -106,11 +120,13 @@ final class HostBidRouter {
                 promptEvents.add(event);
                 promptCursors.add(event.path("cursor").asLong());
             }
-            return new BatchRoutingPlan(promptEvents, promptCursors, autoRejected);
+            return List.of(new BatchRoutingPlan(promptEvents, promptCursors, autoRejected,
+                    null));
         }
         List<ModelProfile> hostProfiles = servableProfiles(provider.name());
-        ModelProfile offerProfile = null;
-        ModelProfile continuingProfile = null;
+        record IncludedEvent(JsonNode event, long cursor, String profileId) {
+        }
+        List<IncludedEvent> included = new ArrayList<>();
         boolean dirty = false;
         for (JsonNode event : relevantEvents) {
             long cursor = event.path("cursor").asLong();
@@ -136,32 +152,66 @@ final class HostBidRouter {
                 }
                 selectedProfiles.put(taskId, winner.get().getProfileId());
                 dirty = true;
-                if (offerProfile == null) {
-                    offerProfile = winner.get();
-                }
+                included.add(new IncludedEvent(event, cursor, winner.get().getProfileId()));
             } else if (!taskId.isEmpty()) {
                 if (frame.has("accepted") || frame.has("cancellation") || frame.has("expired")) {
                     selectedProfiles.remove(taskId);
                     accumulatedUsage.remove(taskId);
                     dirty = true;
+                    included.add(new IncludedEvent(event, cursor, null));
                 } else {
-                    String savedId = selectedProfiles.get(taskId);
-                    if (savedId != null && continuingProfile == null) {
-                        continuingProfile = config.profilesById().get(savedId);
-                    }
+                    ModelProfile continuing = config.profilesById()
+                            .get(selectedProfiles.get(taskId));
+                    included.add(new IncludedEvent(event, cursor,
+                            continuing == null ? null : continuing.getProfileId()));
                 }
+            } else {
+                included.add(new IncludedEvent(event, cursor, null));
             }
-            promptEvents.add(event);
-            promptCursors.add(cursor);
         }
         if (dirty) {
             saveSidecar();
         }
-        ModelProfile activeForPrompt = offerProfile != null ? offerProfile : continuingProfile;
-        if (activeForPrompt != null) {
-            provider.selectProfile(activeForPrompt);
+        Map<String, ModelProfile> byId = config.profilesById();
+        LinkedHashMap<String, List<IncludedEvent>> groups = new LinkedHashMap<>();
+        List<IncludedEvent> ungrouped = new ArrayList<>();
+        for (IncludedEvent in : included) {
+            if (in.profileId() == null || !byId.containsKey(in.profileId())) {
+                ungrouped.add(in);
+                continue;
+            }
+            groups.computeIfAbsent(in.profileId(), key -> new ArrayList<>()).add(in);
         }
-        return new BatchRoutingPlan(promptEvents, promptCursors, autoRejected);
+        List<BatchRoutingPlan> turns = new ArrayList<>();
+        List<Map.Entry<String, List<IncludedEvent>>> ordered =
+                new ArrayList<>(groups.entrySet());
+        for (int index = 0; index < ordered.size(); index++) {
+            List<IncludedEvent> pairs = new ArrayList<>(ordered.get(index).getValue());
+            Map<Long, AgentTurn.Command> rejects = new LinkedHashMap<>();
+            if (index == 0) {
+                pairs.addAll(ungrouped);
+                pairs.sort(Comparator.comparingLong(IncludedEvent::cursor));
+                rejects = autoRejected;
+            }
+            ArrayNode turnEvents = MAPPER.createArrayNode();
+            List<Long> turnCursors = new ArrayList<>();
+            for (IncludedEvent pair : pairs) {
+                turnEvents.add(pair.event());
+                turnCursors.add(pair.cursor());
+            }
+            turns.add(new BatchRoutingPlan(turnEvents, turnCursors, rejects,
+                    byId.get(ordered.get(index).getKey())));
+        }
+        if (turns.isEmpty()) {
+            ArrayNode turnEvents = MAPPER.createArrayNode();
+            List<Long> turnCursors = new ArrayList<>();
+            for (IncludedEvent pair : ungrouped) {
+                turnEvents.add(pair.event());
+                turnCursors.add(pair.cursor());
+            }
+            turns.add(new BatchRoutingPlan(turnEvents, turnCursors, autoRejected, null));
+        }
+        return List.copyOf(turns);
     }
 
     void recordTurnUsage(ArrayNode promptEvents, AgentProvider.Usage before,

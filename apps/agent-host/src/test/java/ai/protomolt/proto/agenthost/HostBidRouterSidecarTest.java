@@ -63,7 +63,7 @@ class HostBidRouterSidecarTest {
                                             AgentProvider provider, String taskId) {
         ObjectNode arguments = new ObjectMapper().createObjectNode().put("taskId", taskId);
         HostBidRouter.BatchRoutingPlan plan = new HostBidRouter.BatchRoutingPlan(
-                events, List.of(1L), Map.of());
+                events, List.of(1L), Map.of(), null);
         List<AgentTurn.Command> enriched = router.assembleAndEnrich(
                 AgentRole.WORKER,
                 events,
