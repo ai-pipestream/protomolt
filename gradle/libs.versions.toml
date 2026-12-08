@@ -43,6 +43,11 @@ apicurio = "3.3.6"
 # build injects both into every Test task as system properties, so the
 # Testcontainers suites track this file instead of hardcoding tags.
 opensearch-image = "3.10.1"
+iggy = "0.10.0"
+# Pinned 0.10.0 server image matching org.apache.iggy:iggy:0.10.0 on Maven Central (VSR
+# protocol 0x3002). The 0.10.1-edge.1 server below bumped VSR protocol ahead of the next
+# Maven Central SDK release and rejects 0.10.0 TCP logins with 14003.
+iggy-sdk-server-image = "apache/iggy@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3"
 # Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
 # 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
 # with the external group consumer kind.
@@ -99,6 +104,7 @@ slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 kafka-connect-api = { module = "org.apache.kafka:connect-api", version.ref = "kafka" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients", version.ref = "kafka" }
+apache-iggy = { module = "org.apache.iggy:iggy", version.ref = "iggy" }
 # The reference implementation our wire format and registry protocol are pinned against;
 # resolves from https://packages.confluent.io/maven/ and is test-scoped everywhere it appears.
 confluent-kafka-protobuf-serializer = { module = "io.confluent:kafka-protobuf-serializer", version.ref = "confluent" }

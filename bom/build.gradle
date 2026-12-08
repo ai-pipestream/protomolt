@@ -62,6 +62,7 @@ def supportedModules = [
         'protomolt-kafka-wire',
         'protomolt-kafka-serde',
         'protomolt-kafka-serde-micrometer',
+        'protomolt-iggy',
         'protomolt-codegen',
         'protomolt-registry-service',
         'protomolt-schema-registry-composer',

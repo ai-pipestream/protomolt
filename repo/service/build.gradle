@@ -49,9 +49,10 @@ dependencies {
     // without one still serves the RPCs the workflow calls.
     implementation project(':protomolt-registry')
     implementation libs.slf4j.api
-    // Kafka eventing: the v2 outbox publisher configures its producer and serde itself.
+    // Kafka and Apache Iggy eventing: the v2 outbox publishers configure their transports directly.
     implementation libs.kafka.clients
     implementation project(':protomolt-kafka-serde')
+    api project(':protomolt-iggy')
     // Parts-based v2 accession: the outbox relay's publisher port and the
     // streaming HTTP upload handler this host mounts.
     implementation project(':protomolt-repo-accession')
@@ -73,6 +74,7 @@ dependencies {
     // The console sign-in tests drive a fake OpenID provider before the Keycloak one.
     testImplementation testFixtures(project(':protomolt-authz'))
     testImplementation testFixtures(project(':protomolt-repo-blob-redis'))
+    testImplementation testFixtures(project(':protomolt-iggy'))
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
     testImplementation libs.testcontainers.redpanda
@@ -141,6 +143,8 @@ tasks.register('checkRuntimeBoundaries') {
 
 tasks.named('check') { dependsOn tasks.named('checkRuntimeBoundaries') }
 tasks.named('test') { dependsOn tasks.named('checkRuntimeBoundaries') }
+
+optInSuite('**/*Iggy*IT*', ['PROTOMOLT_INTEGRATION_IGGY=true'])
 
 // The release evaluation: the production entry point (RepoServiceMain) booted
 // in a child JVM from environment variables against Postgres, RustFS (the
