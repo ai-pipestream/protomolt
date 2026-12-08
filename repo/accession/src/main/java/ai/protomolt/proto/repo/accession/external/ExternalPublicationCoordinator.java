@@ -971,7 +971,8 @@ public final class ExternalPublicationCoordinator {
         ExternalPublicationCoordinates.requireBindingId(bindingId);
         var scope = new ExternalPageTokens.Scope(
                 accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
-        var page = ExternalPageTokens.scanPage(documents, scope, pageSize, pageToken, sources::loadVisibleActiveLink);
+        var page = ExternalPageTokens.scanPage(
+                documents, scope, pageSize, pageToken, bindingStore.cursorKey(), sources::loadVisibleActiveLink);
         return new ActiveLinksPage(page.items(), page.nextPageToken());
     }
 
@@ -988,6 +989,7 @@ public final class ExternalPublicationCoordinator {
         ExternalPublicationCoordinates.requireBindingId(bindingId);
         var scope = new ExternalPageTokens.Scope(
                 accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
-        return ExternalPageTokens.scanAll(documents, scope, sources::loadVisibleActiveLink);
+        return ExternalPageTokens.scanAll(
+                documents, scope, bindingStore.cursorKey(), sources::loadVisibleActiveLink);
     }
 }

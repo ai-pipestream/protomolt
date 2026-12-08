@@ -50,9 +50,17 @@ final class ExternalPageTokens {
     /** Minimum candidate rows examined per request before returning a partial page. */
     static final int MIN_SCAN_BUDGET = 64;
 
+    /** Required AES-256 key size in bytes for sealing external pagination cursors. */
+    static final int CURSOR_KEY_BYTES = 32;
+
+    /** Status description returned when a well-formed cursor carries an unrecognized key ID. */
+    static final String EXPIRED_OR_ROTATED_TOKEN_MESSAGE =
+            "Expired or rotated page token; restart listing from an empty page_token";
+
     private static final int MAX_LIST_BATCH_SIZE = MAX_PAGE_SIZE + 1;
     private static final int CATALOG_TOKEN_VERSION = 2;
     private static final byte SEALED_CURSOR_VERSION = 1;
+    private static final int KEY_ID_BYTES = 4;
     private static final int GCM_NONCE_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
     private static final int GCM_TAG_BYTES = GCM_TAG_BITS / Byte.SIZE;
@@ -61,9 +69,10 @@ final class ExternalPageTokens {
     private static final int MAX_PAGE_TOKEN_LENGTH = 8192;
     private static final byte[] CURSOR_AAD_DOMAIN =
             "protomolt-external-page-cursor-v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] KEY_ID_DOMAIN =
+            "protomolt-external-page-cursor-kid-v1".getBytes(StandardCharsets.UTF_8);
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final SecretKey PROCESS_CURSOR_KEY = generateCursorKey();
 
     record Scope(String accountId, String graphId, String graphAddressId) {
         Scope {
@@ -103,9 +112,49 @@ final class ExternalPageTokens {
     }
 
     static SecretKey generateCursorKey() {
-        byte[] keyBytes = new byte[32];
+        byte[] keyBytes = new byte[CURSOR_KEY_BYTES];
         SECURE_RANDOM.nextBytes(keyBytes);
-        return new SecretKeySpec(keyBytes, "AES");
+        try {
+            return new SecretKeySpec(keyBytes, "AES");
+        } finally {
+            Arrays.fill(keyBytes, (byte) 0);
+        }
+    }
+
+    static SecretKey requireAes256Key(SecretKey cursorKey) {
+        Objects.requireNonNull(cursorKey, "cursorKey");
+        byte[] encoded = cursorKey.getEncoded();
+        if (encoded == null || encoded.length != CURSOR_KEY_BYTES) {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            throw new IllegalArgumentException(
+                    "cursorKey must encode " + CURSOR_KEY_BYTES + " AES-256 bytes");
+        }
+        try {
+            return new SecretKeySpec(encoded, "AES");
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
+    }
+
+    private static byte[] deriveKeyId(SecretKey cursorKey) {
+        byte[] encoded = cursorKey.getEncoded();
+        if (encoded == null || encoded.length != CURSOR_KEY_BYTES) {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            throw new IllegalArgumentException(
+                    "cursorKey must encode " + CURSOR_KEY_BYTES + " AES-256 bytes");
+        }
+        try {
+            MessageDigest digest = sha256();
+            digest.update(KEY_ID_DOMAIN);
+            digest.update(encoded);
+            return Arrays.copyOf(digest.digest(), KEY_ID_BYTES);
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
     }
 
     static <T> Page<T> scanPage(
@@ -113,11 +162,13 @@ final class ExternalPageTokens {
             Scope scope,
             int requestedPageSize,
             String requestedPageToken,
+            SecretKey cursorKey,
             Function<NodeAddress, Optional<T>> itemLoader) {
         return scanPage(
                 documents,
                 scope,
                 PageRequest.of(requestedPageSize, requestedPageToken),
+                cursorKey,
                 itemLoader);
     }
 
@@ -125,15 +176,16 @@ final class ExternalPageTokens {
             DocumentServiceGrpc.DocumentServiceBlockingStub documents,
             Scope scope,
             PageRequest request,
+            SecretKey cursorKey,
             Function<NodeAddress, Optional<T>> itemLoader) {
         Objects.requireNonNull(documents, "documents");
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(cursorKey, "cursorKey");
         Objects.requireNonNull(itemLoader, "itemLoader");
         int pageSize = request.pageSize();
         int maxExaminedRows = request.maxExaminedRows();
-        String catalogCursor = decodeCatalogCursor(
-                request.pageToken(), scope, PROCESS_CURSOR_KEY);
+        String catalogCursor = decodeCatalogCursor(request.pageToken(), scope, cursorKey);
         List<T> items = new ArrayList<>(pageSize);
         int examinedRows = 0;
         do {
@@ -164,7 +216,7 @@ final class ExternalPageTokens {
                     boolean moreRowsRemain =
                             (i + 1 < docs.size()) || !page.getNextPageToken().isEmpty();
                     String nextToken = moreRowsRemain
-                            ? encodeCursor(scope, candidateAddress, PROCESS_CURSOR_KEY)
+                            ? encodeCursor(scope, candidateAddress, cursorKey)
                             : "";
                     return new Page<>(items, nextToken);
                 }
@@ -177,12 +229,13 @@ final class ExternalPageTokens {
     static <T> List<T> scanAll(
             DocumentServiceGrpc.DocumentServiceBlockingStub documents,
             Scope scope,
+            SecretKey cursorKey,
             Function<NodeAddress, Optional<T>> itemLoader) {
         List<T> all = new ArrayList<>();
         String pageToken = "";
         do {
             Page<T> page = scanPage(
-                    documents, scope, MAX_PAGE_SIZE, pageToken, itemLoader);
+                    documents, scope, MAX_PAGE_SIZE, pageToken, cursorKey, itemLoader);
             all.addAll(page.items());
             pageToken = page.nextPageToken();
         } while (!pageToken.isEmpty());
@@ -201,14 +254,11 @@ final class ExternalPageTokens {
         return requestedPageSize;
     }
 
-    static String encodeCursor(Scope scope, NodeAddress after) {
-        return encodeCursor(scope, after, PROCESS_CURSOR_KEY);
-    }
-
     static String encodeCursor(Scope scope, NodeAddress after, SecretKey cursorKey) {
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(after, "after");
         Objects.requireNonNull(cursorKey, "cursorKey");
+        byte[] keyId = deriveKeyId(cursorKey);
         CatalogPageToken token = CatalogPageToken.newBuilder()
                 .setVersion(CATALOG_TOKEN_VERSION)
                 .setAccountId(scope.accountId())
@@ -240,7 +290,7 @@ final class ExternalPageTokens {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, cursorKey, new GCMParameterSpec(GCM_TAG_BITS, nonce));
-            cipher.updateAAD(cursorAad(scope));
+            cipher.updateAAD(cursorAad(scope, keyId));
             ciphertext = cipher.doFinal(padded);
         } catch (GeneralSecurityException cryptoFailure) {
             throw Status.INTERNAL
@@ -248,21 +298,20 @@ final class ExternalPageTokens {
                     .withCause(cryptoFailure)
                     .asRuntimeException();
         }
-        byte[] envelope = new byte[1 + GCM_NONCE_BYTES + ciphertext.length];
+        int headerBytes = 1 + KEY_ID_BYTES + GCM_NONCE_BYTES;
+        byte[] envelope = new byte[headerBytes + ciphertext.length];
         envelope[0] = SEALED_CURSOR_VERSION;
-        System.arraycopy(nonce, 0, envelope, 1, GCM_NONCE_BYTES);
-        System.arraycopy(ciphertext, 0, envelope, 1 + GCM_NONCE_BYTES, ciphertext.length);
+        System.arraycopy(keyId, 0, envelope, 1, KEY_ID_BYTES);
+        System.arraycopy(nonce, 0, envelope, 1 + KEY_ID_BYTES, GCM_NONCE_BYTES);
+        System.arraycopy(ciphertext, 0, envelope, headerBytes, ciphertext.length);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(envelope);
-    }
-
-    static String decodeCatalogCursor(String pageToken, Scope expectedScope) {
-        return decodeCatalogCursor(pageToken, expectedScope, PROCESS_CURSOR_KEY);
     }
 
     static String decodeCatalogCursor(
             String pageToken, Scope expectedScope, SecretKey cursorKey) {
         Objects.requireNonNull(expectedScope, "expectedScope");
         Objects.requireNonNull(cursorKey, "cursorKey");
+        byte[] expectedKeyId = deriveKeyId(cursorKey);
         if (pageToken == null || pageToken.isEmpty()) {
             return "";
         }
@@ -275,23 +324,29 @@ final class ExternalPageTokens {
         } catch (IllegalArgumentException malformedBase64) {
             throw invalidPageToken(malformedBase64);
         }
-        int minEnvelopeBytes =
-                1 + GCM_NONCE_BYTES + CURSOR_PADDING_BLOCK_BYTES + GCM_TAG_BYTES;
+        int headerBytes = 1 + KEY_ID_BYTES + GCM_NONCE_BYTES;
+        int minEnvelopeBytes = headerBytes + CURSOR_PADDING_BLOCK_BYTES + GCM_TAG_BYTES;
         if (envelope.length < minEnvelopeBytes || envelope[0] != SEALED_CURSOR_VERSION) {
             throw invalidPageToken(null);
         }
-        int ciphertextLen = envelope.length - 1 - GCM_NONCE_BYTES;
+        int ciphertextLen = envelope.length - headerBytes;
         if ((ciphertextLen - GCM_TAG_BYTES) % CURSOR_PADDING_BLOCK_BYTES != 0) {
             throw invalidPageToken(null);
+        }
+        byte[] tokenKeyId = Arrays.copyOfRange(envelope, 1, 1 + KEY_ID_BYTES);
+        if (!MessageDigest.isEqual(tokenKeyId, expectedKeyId)) {
+            throw Status.INVALID_ARGUMENT
+                    .withDescription(EXPIRED_OR_ROTATED_TOKEN_MESSAGE)
+                    .asRuntimeException();
         }
         byte[] padded;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             GCMParameterSpec gcmSpec =
-                    new GCMParameterSpec(GCM_TAG_BITS, envelope, 1, GCM_NONCE_BYTES);
+                    new GCMParameterSpec(GCM_TAG_BITS, envelope, 1 + KEY_ID_BYTES, GCM_NONCE_BYTES);
             cipher.init(Cipher.DECRYPT_MODE, cursorKey, gcmSpec);
-            cipher.updateAAD(cursorAad(expectedScope));
-            padded = cipher.doFinal(envelope, 1 + GCM_NONCE_BYTES, ciphertextLen);
+            cipher.updateAAD(cursorAad(expectedScope, expectedKeyId));
+            padded = cipher.doFinal(envelope, headerBytes, ciphertextLen);
         } catch (GeneralSecurityException authOrDecryptFailure) {
             throw invalidPageToken(authOrDecryptFailure);
         }
@@ -339,9 +394,10 @@ final class ExternalPageTokens {
         }
     }
 
-    private static byte[] cursorAad(Scope scope) {
+    private static byte[] cursorAad(Scope scope, byte[] keyId) {
         MessageDigest digest = sha256();
         digest.update(CURSOR_AAD_DOMAIN);
+        digest.update(keyId);
         updateLengthPrefixed(digest, scope.accountId());
         updateLengthPrefixed(digest, scope.graphId());
         updateLengthPrefixed(digest, scope.graphAddressId());

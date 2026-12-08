@@ -128,7 +128,8 @@ final class RepoExternalPublications {
                 externalConfig.drive(),
                 bindingsSaveOwner,
                 externalConfig.bindingWriters(),
-                Clock.systemUTC());
+                Clock.systemUTC())
+                .withCursorKey(externalConfig.cursorKey());
         ExternalProviderVerifier verifier = new ExternalProviderVerifier(null, false);
         ExternalPublicationCoordinator coordinator = new ExternalPublicationCoordinator(
                 callerPreservingDocuments,
