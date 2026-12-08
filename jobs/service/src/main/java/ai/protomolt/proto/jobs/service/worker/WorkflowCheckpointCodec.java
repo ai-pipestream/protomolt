@@ -1,6 +1,7 @@
 package ai.protomolt.proto.jobs.service.worker;
 
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.http.json.MalformedProtobufJsonException;
 import ai.protomolt.proto.http.json.ProtobufJsonException;
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -15,10 +16,13 @@ import java.util.Base64;
  * Binary-faithful encoding and decoding for persisted {@link WorkflowRunner.Checkpoint} entries.
  *
  * <p>Persists canonical protobuf wire bytes in {@code responseBase64} alongside a human-inspectable
- * proto3 JSON preview in {@code response}. Checkpoint reconstruction decodes exclusively from
- * {@code responseBase64} so step outputs retain unknown fields, raw {@code bytes}, full-range
- * {@code uint64}/{@code fixed64} values, and {@code google.protobuf.Any} payloads across worker
- * restarts and retries without lossy JSON round-tripping.
+ * proto3 JSON preview in {@code response}. Checkpoint reconstruction decodes authoritatively from
+ * {@code responseBase64} whenever that field is present (failing closed if it is null, non-textual,
+ * invalid Base64, or malformed protobuf wire) so step outputs retain unknown fields, raw
+ * {@code bytes}, full-range {@code uint64}/{@code fixed64} values, and {@code google.protobuf.Any}
+ * payloads without lossy JSON round-tripping. Stored entries where {@code responseBase64} is absent
+ * fall back to read-only proto3 JSON decoding from {@code response} for rolling-upgrade
+ * compatibility with in-flight runs.
  */
 final class WorkflowCheckpointCodec {
     static final String RESPONSE_FIELD = "response";
@@ -60,19 +64,42 @@ final class WorkflowCheckpointCodec {
             String name,
             boolean skipped,
             JsonNode entry,
-            Descriptors.Descriptor outputType)
+            Descriptors.Descriptor outputType,
+            ActionContext context)
             throws CorruptCheckpointException {
         if (skipped) {
             return new WorkflowRunner.Checkpoint(name, true, null);
         }
-        JsonNode base64Node = entry.get(RESPONSE_BASE64_FIELD);
-        if (base64Node == null || base64Node.isNull()) {
+        if (entry.has(RESPONSE_BASE64_FIELD)) {
+            return readBinaryCheckpoint(name, entry.get(RESPONSE_BASE64_FIELD), outputType);
+        }
+        JsonNode response = entry.get(RESPONSE_FIELD);
+        if (response == null || response.isNull()) {
+            throw new CorruptCheckpointException(
+                    "checkpoint '" + name + "' is missing response payload");
+        }
+        try {
+            return new WorkflowRunner.Checkpoint(
+                    name,
+                    false,
+                    context.transcoder().fromJsonDynamic(response.toString(), outputType));
+        } catch (MalformedProtobufJsonException e) {
             throw new CorruptCheckpointException(
                     "checkpoint '"
                             + name
-                            + "' is missing binary protobuf field '"
-                            + RESPONSE_BASE64_FIELD
-                            + "'");
+                            + "' response is not valid proto3 JSON for "
+                            + outputType.getFullName()
+                            + ": "
+                            + e.getMessage());
+        }
+    }
+
+    private static WorkflowRunner.Checkpoint readBinaryCheckpoint(
+            String name, JsonNode base64Node, Descriptors.Descriptor outputType)
+            throws CorruptCheckpointException {
+        if (base64Node == null || base64Node.isNull()) {
+            throw new CorruptCheckpointException(
+                    "checkpoint '" + name + "' responseBase64 is null");
         }
         if (!base64Node.isTextual()) {
             throw new CorruptCheckpointException(

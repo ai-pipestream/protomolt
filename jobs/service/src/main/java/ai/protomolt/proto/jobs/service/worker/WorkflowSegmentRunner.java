@@ -174,7 +174,7 @@ final class WorkflowSegmentRunner {
             boolean skipped = entry.path("skipped").asBoolean(false);
             try {
                 prior.add(WorkflowCheckpointCodec.readCheckpoint(
-                        name, skipped, entry, step.method().getOutputType()));
+                        name, skipped, entry, step.method().getOutputType(), context));
             } catch (WorkflowCheckpointCodec.CorruptCheckpointException e) {
                 throw new CorruptJobException(e.getMessage());
             }

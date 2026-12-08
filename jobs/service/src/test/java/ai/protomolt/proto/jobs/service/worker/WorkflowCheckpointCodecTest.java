@@ -25,8 +25,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Verifies binary-faithful checkpoint round-tripping for step responses carrying unknown fields,
- * raw bytes, unsigned 64-bit values, and unregistered {@code google.protobuf.Any} payloads, and
- * verifies clean rejection of malformed or JSON-only checkpoint payloads.
+ * raw bytes, unsigned 64-bit values, and unregistered {@code google.protobuf.Any} payloads,
+ * upgrade-transition proto3 JSON fallback when {@code responseBase64} is absent, and fail-closed
+ * rejection whenever {@code responseBase64} is present and malformed or null.
  */
 class WorkflowCheckpointCodecTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -77,7 +78,7 @@ class WorkflowCheckpointCodecTest {
         assertThat(entry.get(WorkflowCheckpointCodec.RESPONSE_FIELD).isNull()).isTrue();
 
         WorkflowRunner.Checkpoint restored = WorkflowCheckpointCodec.readCheckpoint(
-                "enrich", false, entry, stepOutput);
+                "enrich", false, entry, stepOutput, CONTEXT);
         assertThat(restored.skipped()).isFalse();
         assertThat(restored.response()).isNotNull();
         assertThat(restored.response().toByteArray()).isEqualTo(original.toByteArray());
@@ -103,7 +104,7 @@ class WorkflowCheckpointCodecTest {
                 .isEmpty();
 
         WorkflowRunner.Checkpoint restoredDefault = WorkflowCheckpointCodec.readCheckpoint(
-                "empty-step", false, emptyResponseEntry, stepOutput);
+                "empty-step", false, emptyResponseEntry, stepOutput, CONTEXT);
         assertThat(restoredDefault.skipped()).isFalse();
         assertThat(restoredDefault.response()).isEqualTo(defaultInstance);
 
@@ -117,7 +118,7 @@ class WorkflowCheckpointCodecTest {
         assertThat(skippedEntry.has(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD)).isFalse();
 
         WorkflowRunner.Checkpoint skipped = WorkflowCheckpointCodec.readCheckpoint(
-                "skipped-step", true, skippedEntry, stepOutput);
+                "skipped-step", true, skippedEntry, stepOutput, CONTEXT);
         assertThat(skipped.skipped()).isTrue();
         assertThat(skipped.response()).isNull();
     }
@@ -150,42 +151,60 @@ class WorkflowCheckpointCodecTest {
                 .hasMessageContaining("requires a response");
     }
 
-    @Test void rejectsJsonOnlyPayloadsMissingBinaryResponseBase64() throws Exception {
+    @Test void loadsLegacyJsonOnlyCheckpointWhenResponseBase64IsAbsent() throws Exception {
         Descriptor stepOutput = buildStepOutputDescriptor();
-        ObjectNode jsonOnlyEntry = MAPPER.createObjectNode();
-        jsonOnlyEntry.put("name", "json-only-step");
-        jsonOnlyEntry.put("skipped", false);
-        ObjectNode jsonPayload = jsonOnlyEntry.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD);
+        ObjectNode legacyEntry = MAPPER.createObjectNode();
+        legacyEntry.put("name", "legacy-step");
+        legacyEntry.put("skipped", false);
+        ObjectNode jsonPayload = legacyEntry.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD);
         jsonPayload.put("rawBytes", Base64.getEncoder().encodeToString(new byte[] {1, 2, 3}));
         jsonPayload.put("unsignedSeq", "42");
 
-        assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
-                        "json-only-step", false, jsonOnlyEntry, stepOutput))
-                .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
-                .hasMessageContaining("missing binary protobuf field 'responseBase64'");
+        WorkflowRunner.Checkpoint restored = WorkflowCheckpointCodec.readCheckpoint(
+                "legacy-step", false, legacyEntry, stepOutput, CONTEXT);
+        assertThat(restored.skipped()).isFalse();
+        assertThat(restored.response()).isNotNull();
+        assertThat(restored.response().getField(stepOutput.findFieldByName("unsigned_seq")))
+                .isEqualTo(42L);
+        assertThat(restored.response().getField(stepOutput.findFieldByName("raw_bytes")))
+                .isEqualTo(ByteString.copyFrom(new byte[] {1, 2, 3}));
 
-        ObjectNode nullBase64Entry = jsonOnlyEntry.deepCopy();
-        nullBase64Entry.putNull(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD);
+        ObjectNode missingBoth = MAPPER.createObjectNode();
+        missingBoth.put("name", "missing-step");
+        missingBoth.put("skipped", false);
         assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
-                        "json-only-step", false, nullBase64Entry, stepOutput))
+                        "missing-step", false, missingBoth, stepOutput, CONTEXT))
                 .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
-                .hasMessageContaining("missing binary protobuf field 'responseBase64'");
+                .hasMessageContaining("missing response payload");
     }
 
-    @Test void rejectsCorruptBase64OrTruncatedProtobufWire() throws Exception {
+    @Test void rejectsNullOrCorruptResponseBase64EvenWhenJsonPreviewIsPresent() throws Exception {
         Descriptor stepOutput = buildStepOutputDescriptor();
+
+        ObjectNode nullBase64WithValidJson = MAPPER.createObjectNode();
+        nullBase64WithValidJson.put("name", "step-1");
+        nullBase64WithValidJson.put("skipped", false);
+        nullBase64WithValidJson.putNull(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD);
+        nullBase64WithValidJson.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD)
+                .put("unsignedSeq", "42");
+        assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
+                        "step-1", false, nullBase64WithValidJson, stepOutput, CONTEXT))
+                .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
+                .hasMessageContaining("responseBase64 is null");
 
         ObjectNode badBase64 = MAPPER.createObjectNode();
         badBase64.put(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD, "not-valid-base64!!!");
+        badBase64.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD).put("unsignedSeq", "42");
         assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
-                        "step-1", false, badBase64, stepOutput))
+                        "step-1", false, badBase64, stepOutput, CONTEXT))
                 .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
                 .hasMessageContaining("not valid base64");
 
         ObjectNode nonStringBase64 = MAPPER.createObjectNode();
         nonStringBase64.put(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD, 123);
+        nonStringBase64.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD).put("unsignedSeq", "42");
         assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
-                        "step-1", false, nonStringBase64, stepOutput))
+                        "step-1", false, nonStringBase64, stepOutput, CONTEXT))
                 .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
                 .hasMessageContaining("not a base64 string");
 
@@ -194,8 +213,9 @@ class WorkflowCheckpointCodecTest {
         truncatedWire.put(
                 WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD,
                 Base64.getEncoder().encodeToString(new byte[] {0x0A, 0x32}));
+        truncatedWire.putObject(WorkflowCheckpointCodec.RESPONSE_FIELD).put("unsignedSeq", "42");
         assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
-                        "step-1", false, truncatedWire, stepOutput))
+                        "step-1", false, truncatedWire, stepOutput, CONTEXT))
                 .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
                 .hasMessageContaining("not valid protobuf wire");
     }

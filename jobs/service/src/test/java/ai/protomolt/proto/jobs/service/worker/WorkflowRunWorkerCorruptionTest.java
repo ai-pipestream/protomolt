@@ -153,13 +153,24 @@ class WorkflowRunWorkerCorruptionTest {
     }
 
     @Test
-    void aJsonOnlyCheckpointMissingBinaryWireBytesFailsLoud() {
+    void aCheckpointWithAnUndecodableLegacyJsonResponseFailsLoud() {
         String checkpoints = "[{\"name\": \"tokenize\", \"skipped\": false,"
-                + " \"response\": {\"ids\": [\"1\"]}}]";
+                + " \"response\": {\"ids\": \"not-an-array\"}}]";
+        UUID jobId = insert(workflows.twoStepWorkflow("in-process", null).toString(),
+                "{\"text\": \"hi\"}", checkpoints);
+        assertThat(runOnce(jobId).error).startsWith(
+                "WORKFLOW: checkpoint 'tokenize' response is not valid proto3 JSON for"
+                        + " jobs.test.Tokens:");
+    }
+
+    @Test
+    void aCheckpointWithANullResponseBase64FailsLoudEvenWhenJsonPreviewIsPresent() {
+        String checkpoints = "[{\"name\": \"tokenize\", \"skipped\": false,"
+                + " \"responseBase64\": null, \"response\": {\"ids\": [\"1\"]}}]";
         UUID jobId = insert(workflows.twoStepWorkflow("in-process", null).toString(),
                 "{\"text\": \"hi\"}", checkpoints);
         assertThat(runOnce(jobId).error).isEqualTo(
-                "WORKFLOW: checkpoint 'tokenize' is missing binary protobuf field 'responseBase64'");
+                "WORKFLOW: checkpoint 'tokenize' responseBase64 is null");
     }
 
     @Test

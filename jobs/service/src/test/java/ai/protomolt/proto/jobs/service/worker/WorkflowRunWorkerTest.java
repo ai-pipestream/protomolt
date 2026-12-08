@@ -179,17 +179,48 @@ class WorkflowRunWorkerTest {
                 .execute("complete-step", completeRequest);
         assertThat(completionReply.path("ok").asBoolean()).isTrue();
 
+        JsonNode queuedCheckpoints = MAPPER.readTree(store.get(jobId).orElseThrow().checkpoints);
+        assertThat(queuedCheckpoints.get(1).path("responseBase64").asText()).isNotBlank();
+
         assertThat(worker.workOnce()).isTrue();
         WorkflowRunRecord done = store.get(jobId).orElseThrow();
         assertThat(done.status).isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
         JsonNode checkpoints = MAPPER.readTree(done.checkpoints);
         assertThat(checkpoints).hasSize(3);
         assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("review");
+        assertThat(checkpoints.get(1).path("responseBase64").asText()).isNotBlank();
         assertThat(checkpoints.get(1).get("response").get("notes").asText())
                 .isEqualTo("looks good");
         JsonNode result = MAPPER.readTree(done.result);
         assertThat(result.get("notes").asText()).isEqualTo("looks good");
         assertThat(done.verdict).isEqualTo("3 steps, output jobs.test.Embedding");
+    }
+
+    @Test
+    void aLegacyParkedCompletionWithoutResponseBase64ResumesCleanly() throws Exception {
+        UUID jobId = submit(workflows.threeStepWorkflow("in-process"), input("hi", false));
+
+        assertThat(worker.workOnce()).isTrue();
+        WorkflowRunRecord parked = store.get(jobId).orElseThrow();
+        assertThat(parked.status).isEqualTo(WorkflowRunRecord.STATUS_WAITING);
+        assertThat(parked.outstandingStep).isEqualTo("review");
+
+        var legacyEntry = MAPPER.createObjectNode();
+        legacyEntry.put("name", "review");
+        legacyEntry.put("skipped", false);
+        legacyEntry.putObject("response").put("notes", "stored json completion");
+        assertThat(store.completeParkedStep(
+                        jobId,
+                        "review",
+                        legacyEntry.toString(),
+                        WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
+                .isInstanceOf(ai.protomolt.proto.jobs.service.store.ParkedCompletion.Completed.class);
+
+        assertThat(worker.workOnce()).isTrue();
+        WorkflowRunRecord done = store.get(jobId).orElseThrow();
+        assertThat(done.status).isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
+        assertThat(MAPPER.readTree(done.result).get("notes").asText())
+                .isEqualTo("stored json completion");
     }
 
     @Test
