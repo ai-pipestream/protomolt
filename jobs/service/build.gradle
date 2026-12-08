@@ -36,8 +36,10 @@ dependencies {
 
     runtimeOnly libs.slf4j.simple
 
+    testImplementation project(':protomolt-grpc-service-workspace')
     testImplementation project(':protomolt-sources')
     testImplementation libs.grpc.inprocess
+    testImplementation libs.grpc.services
     testImplementation libs.grpc.stub
     testImplementation libs.grpc.protobuf
     testImplementation libs.testcontainers.postgresql
