@@ -450,6 +450,59 @@ class DelegationFencingAndIntegrityReceiptTest {
                 .isEqualTo(ExternalVerifier.CHECK_ARTIFACT_REHASH);
     }
 
+    @Test
+    void internalDisclosureKeepsLaterSessionOnMilestonesAfterDroppedProgress() {
+        InMemoryTranscriptRepository repository = new InMemoryTranscriptRepository();
+        TaskSpec taskSpec = spec("Keep the winning session on remaining milestones");
+
+        try (var coordinatorA = coordinator(repository, T0);
+             var bridgeA = new DelegationBridge(coordinatorA)) {
+            bridgeA.registerWorker(hello(WORKER_A, "kimi-k2", "2026.08"));
+            bridgeA.offer(WORKER_A, TASK_ID, taskSpec, Duration.ofMinutes(10), null);
+            bridgeA.accept(WORKER_A, TASK_ID, 1);
+            bridgeA.progress(WORKER_A, TASK_ID, 1, "still on the first session");
+        }
+        try (var cancelling = coordinator(repository, T0.plusSeconds(30))) {
+            cancelling.cancel(TASK_ID, "move the task to a new session");
+        }
+        try (var recovered = coordinator(repository, T0.plusSeconds(60));
+             var bridgeB = new DelegationBridge(recovered)) {
+            bridgeB.registerWorker(hello(WORKER_B, "codex-pro", "2026.09"));
+            bridgeB.offer(WORKER_B, TASK_ID, taskSpec, Duration.ofMinutes(15), null);
+            bridgeB.accept(WORKER_B, TASK_ID, 2);
+            bridgeB.submitCandidate(WORKER_B, TASK_ID, candidate(
+                    2, 1, "attempt 2 candidate", WINNING_DIFF_BYTES, CHECK_LOG_BYTES));
+            bridgeB.review(TASK_ID, 2, 1, CandidateReviewer.ReviewDecision.accept(
+                    "accepted on the second session"));
+        }
+
+        Transcript transcript = repository.load().orElseThrow();
+        DelegationRecordProjector.Issuance issuance = new DelegationRecordProjector.Issuance(
+                "record-" + TASK_ID, ISSUER, KEY_ID,
+                DelegationRecordProjector.deterministicIssuedAt(transcript, TASK_ID), "");
+        DelegationRecordProjector.Projection full = DelegationRecordProjector.projectDetailed(
+                transcript, TASK_ID, issuance);
+        String sourceDigest = WorkRecords.sha256Hex(full.manifest().toByteArray());
+        DelegationRecordProjector.Projection disclosed = DelegationRecordProjector.disclose(
+                transcript, TASK_ID, issuance, List.of("internal"), sourceDigest);
+
+        assertThat(step(disclosed.manifest(), "offer-attempt-2").getMethod())
+                .isEqualTo(step(full.manifest(), "offer-attempt-2").getMethod())
+                .contains(";session=");
+        assertThat(step(disclosed.manifest(), "accept-attempt-2").getMethod())
+                .isEqualTo(step(full.manifest(), "accept-attempt-2").getMethod())
+                .contains(";session=");
+        assertThat(step(disclosed.manifest(), "accept-attempt-2").getMethod())
+                .isNotEqualTo(step(full.manifest(), "accept-attempt-1").getMethod());
+    }
+
+    private static RecordStep step(WorkRecord manifest, String name) {
+        return manifest.getStepsList().stream()
+                .filter(candidate -> candidate.getName().equals(name))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("missing step " + name));
+    }
+
     private static Transcript completedTranscript(Instant at) {
         InMemoryTranscriptRepository repository = new InMemoryTranscriptRepository();
         try (var coordinator = coordinator(repository, at);

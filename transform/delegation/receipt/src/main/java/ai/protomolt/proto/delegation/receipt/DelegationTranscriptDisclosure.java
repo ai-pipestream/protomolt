@@ -1,5 +1,6 @@
 package ai.protomolt.proto.delegation.receipt;
 
+import ai.protomolt.proto.delegation.receipt.DelegationMilestoneAccumulator.WorkerEpoch;
 import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.CancelledNotice;
@@ -54,21 +55,29 @@ final class DelegationTranscriptDisclosure {
     private DelegationTranscriptDisclosure() {
     }
 
-    /** Masked task transcript, preserved contract spec digest, masked field paths, and header. */
+    /**
+     * Masked task transcript, the worker epochs of the entries that remain, the
+     * preserved contract spec digest, masked field paths, and header.
+     */
     record DisclosedTask(Transcript taskTranscript, String specSha256,
                          List<String> maskedPaths, Disclosure disclosure,
-                         boolean stripInternalProse) {
+                         boolean stripInternalProse, List<WorkerEpoch> epochs) {
+        DisclosedTask {
+            epochs = List.copyOf(Objects.requireNonNull(epochs, "epochs"));
+        }
     }
 
-    static DisclosedTask apply(List<TranscriptEntry> taskEntries, List<String> maskClasses,
-                               String discloseOf) {
+    static DisclosedTask apply(List<TranscriptEntry> taskEntries, List<WorkerEpoch> epochs,
+                               List<String> maskClasses, String discloseOf) {
         Objects.requireNonNull(taskEntries, "taskEntries");
+        Objects.requireNonNull(epochs, "epochs");
         List<String> normalizedClasses = normalizeClasses(maskClasses, discloseOf);
         Set<String> classSet = new LinkedHashSet<>(normalizedClasses);
         boolean maskInternal = classSet.contains(CLASS_INTERNAL);
 
         List<String> maskedPaths = new ArrayList<>();
         List<TranscriptEntry> outputEntries = new ArrayList<>(taskEntries.size());
+        List<WorkerEpoch> keptEpochs = new ArrayList<>(taskEntries.size());
         DeliverableContract activeContract = null;
         String latestSpecSha256 = "";
 
@@ -90,6 +99,7 @@ final class DelegationTranscriptDisclosure {
                 maskedEntry = scrubInternalFields(maskedEntry, prefix, maskedPaths);
             }
             outputEntries.add(maskedEntry);
+            keptEpochs.add(i < epochs.size() ? epochs.get(i) : WorkerEpoch.EMPTY);
         }
 
         Disclosure disclosure = Disclosure.newBuilder()
@@ -101,7 +111,8 @@ final class DelegationTranscriptDisclosure {
                 latestSpecSha256,
                 List.copyOf(maskedPaths),
                 disclosure,
-                maskInternal);
+                maskInternal,
+                keptEpochs);
     }
 
     private static List<String> normalizeClasses(List<String> maskClasses, String discloseOf) {

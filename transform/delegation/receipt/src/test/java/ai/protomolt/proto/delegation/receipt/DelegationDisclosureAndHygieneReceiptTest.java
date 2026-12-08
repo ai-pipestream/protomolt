@@ -395,7 +395,10 @@ class DelegationDisclosureAndHygieneReceiptTest {
                         .build());
 
         assertThatThrownBy(() -> DelegationTranscriptDisclosure.apply(
-                entries, List.of("secret"), "a".repeat(64)))
+                entries,
+                List.of(DelegationMilestoneAccumulator.WorkerEpoch.EMPTY,
+                        DelegationMilestoneAccumulator.WorkerEpoch.EMPTY),
+                List.of("secret"), "a".repeat(64)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unresolved payload paths");
     }

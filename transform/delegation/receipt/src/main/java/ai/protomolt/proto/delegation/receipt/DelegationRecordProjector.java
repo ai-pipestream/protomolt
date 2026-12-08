@@ -140,11 +140,11 @@ public final class DelegationRecordProjector {
                                       List<String> maskClasses, String discloseOf) {
         VerifiedTask verified = verifyAndExtract(transcript, taskId);
         DisclosedTask disclosed = DelegationTranscriptDisclosure.apply(
-                verified.taskEntries(), maskClasses, discloseOf);
+                verified.taskEntries(), verified.sessionsByEntry(), maskClasses, discloseOf);
         WorkRecord manifest = buildManifest(new ManifestInput(
                 taskId,
                 disclosed.taskTranscript().getEntriesList(),
-                verified.sessionsByEntry(),
+                disclosed.epochs(),
                 issuance,
                 disclosed));
         return new Projection(manifest, disclosed.taskTranscript(), disclosed.maskedPaths());
