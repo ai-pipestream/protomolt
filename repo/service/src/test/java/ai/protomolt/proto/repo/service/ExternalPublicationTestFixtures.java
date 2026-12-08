@@ -29,9 +29,13 @@ import ai.protomolt.proto.repo.external.v1.ExternalPublicationIntent;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationLedger;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOperationRecord;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
+import ai.protomolt.proto.repo.external.v1.ListActiveExternalLinksRequest;
 import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
+import ai.protomolt.proto.repo.v1.Access;
+import ai.protomolt.proto.repo.v1.AccessRule;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.NodeAddress;
@@ -456,5 +460,89 @@ final class ExternalPublicationTestFixtures {
             return true;
         }
         return false;
+    }
+
+    static List<NodeAddress> collectPaginatedLinks(
+            ExternalPublicationServiceGrpc.ExternalPublicationServiceBlockingStub stub,
+            String accountId,
+            String bindingId,
+            int pageSize) {
+        List<NodeAddress> collected = new java.util.ArrayList<>();
+        String token = "";
+        do {
+            var page = stub.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(accountId)
+                    .setBindingId(bindingId)
+                    .setPageSize(pageSize)
+                    .setPageToken(token)
+                    .build());
+            assertThat(page.getLinksCount()).isLessThanOrEqualTo(pageSize);
+            page.getLinksList().forEach(link -> collected.add(link.getSourceAddress()));
+            token = page.getNextPageToken();
+        } while (!token.isEmpty());
+        return collected;
+    }
+
+    static DocumentServiceGrpc.DocumentServiceBlockingStub privateLedgerDocuments(
+            RepoServices services) {
+        var docServiceDef = services.services().stream()
+                .map(io.grpc.BindableService::bindService)
+                .filter(svc -> svc.getServiceDescriptor().getName()
+                        .equals(DocumentServiceGrpc.SERVICE_NAME))
+                .findFirst().orElseThrow();
+        return DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
+                ServerInterceptors.intercept(docServiceDef,
+                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
+    }
+
+    static NodeAddress sourceAddress(String accountId, String docId) {
+        return NodeAddress.newBuilder()
+                .setAccountId(accountId)
+                .setGraphId("documents")
+                .setGraphAddressId("entries")
+                .setDocId(docId)
+                .build();
+    }
+
+    static AccessRule userRule(String email, Access access) {
+        return AccessRule.newBuilder()
+                .setIdentityType("user")
+                .setIdentity(email)
+                .setAccess(access)
+                .build();
+    }
+
+    static ai.protomolt.proto.authz.Principal policyPrincipal(String name, String token) {
+        return ai.protomolt.proto.authz.Principal.newBuilder()
+                .setName(name)
+                .addCredentialSha256(AccessPolicyCallers.sha256Hex(token))
+                .addScopes("search-query")
+                .build();
+    }
+
+    static <S extends io.grpc.stub.AbstractStub<S>> S as(String credential, S stub) {
+        io.grpc.Metadata headers = new io.grpc.Metadata();
+        headers.put(io.grpc.Metadata.Key.of("api_token", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                credential);
+        return stub.withInterceptors(io.grpc.stub.MetadataUtils.newAttachHeadersInterceptor(headers));
+    }
+
+    static void assertCode(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable call,
+            io.grpc.Status.Code expected) {
+        org.assertj.core.api.Assertions.assertThatThrownBy(call)
+                .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class,
+                        failure -> assertThat(failure.getStatus().getCode()).isEqualTo(expected));
+    }
+
+    static void assertDenied(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable call,
+            String expectedDescription) {
+        org.assertj.core.api.Assertions.assertThatThrownBy(call)
+                .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class, failure -> {
+                    assertThat(failure.getStatus().getCode())
+                            .isEqualTo(io.grpc.Status.Code.PERMISSION_DENIED);
+                    assertThat(failure.getStatus().getDescription()).isEqualTo(expectedDescription);
+                });
     }
 }

@@ -377,7 +377,11 @@ message ListExternalBindingsRequest {
 message ListExternalBindingsResponse {
   // The current revision of each binding on this page.
   repeated ExternalSystemBinding bindings = 1;
-  // Continuation token for the next page; empty on the last page.
+  // Opaque scope-bound continuation token for the next page; empty on the last
+  // page. Tokens remain valid across restarts and replicas when the host sets a
+  // shared PROTOMOLT_EXTERNAL_CURSOR_KEY; after key rotation or an unconfigured
+  // single-instance restart, the server returns INVALID_ARGUMENT instructing
+  // the client to restart from an empty page_token.
   string next_page_token = 2;
 }
 
@@ -541,7 +545,10 @@ message ListActiveExternalLinksResponse {
   // its per-request backend scan budget across inactive or unreadable ledgers.
   repeated ExternalLink links = 1;
   // Opaque scope-bound continuation token for the next page; empty only when
-  // the listing is exhausted.
+  // the listing is exhausted. Tokens remain valid across restarts and replicas
+  // when the host sets a shared PROTOMOLT_EXTERNAL_CURSOR_KEY; after key
+  // rotation or an unconfigured single-instance restart, the server returns
+  // INVALID_ARGUMENT instructing the client to restart from an empty page_token.
   string next_page_token = 2;
 }
 

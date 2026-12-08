@@ -1,10 +1,17 @@
 package ai.protomolt.proto.repo.service;
 
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.as;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.assertCode;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.assertCursorHidesUnreadableIdentities;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.assertDenied;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.collectPaginatedLinks;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.policyPrincipal;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.saveRequest;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedConfirmedLedger;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedRetiredLedger;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedSourceDocument;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.sourceAddress;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.userRule;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -30,34 +37,30 @@ import ai.protomolt.proto.repo.external.v1.ListExternalBindingsRequest;
 import ai.protomolt.proto.repo.external.v1.RetireExternalBindingRequest;
 import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
 import ai.protomolt.proto.repo.v1.Access;
-import ai.protomolt.proto.repo.v1.AccessRule;
 import ai.protomolt.proto.repo.v1.CreateDriveRequest;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
 import ai.protomolt.proto.repo.v1.DriveType;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.Principal;
-import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
-import io.grpc.ManagedChannel;
-import ai.protomolt.proto.repo.v2.SaveDocumentsRequest;
-import ai.protomolt.proto.repo.v2.UploadDocumentRequest;
-import ai.protomolt.proto.repo.v2.UploadHeader;
-import ai.protomolt.proto.repo.v2.StreamedBody;
-import ai.protomolt.proto.repo.v2.StreamedPart;
 import ai.protomolt.proto.repo.v2.DeleteDocumentRequest;
+import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import ai.protomolt.proto.repo.v2.ExpectedRevision;
 import ai.protomolt.proto.repo.v2.PurgeDocumentRequest;
+import ai.protomolt.proto.repo.v2.SaveDocumentsRequest;
+import ai.protomolt.proto.repo.v2.StreamedBody;
+import ai.protomolt.proto.repo.v2.StreamedPart;
+import ai.protomolt.proto.repo.v2.UploadDocumentRequest;
+import ai.protomolt.proto.repo.v2.UploadHeader;
+import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
-import io.grpc.stub.AbstractStub;
-import io.grpc.stub.MetadataUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -89,7 +92,6 @@ class ExternalPublicationHostIT {
     private static final String BOB_TOKEN = "synthetic-bob-token";
     private static final String MALLORY_TOKEN = "synthetic-mallory-token";
     private static final String CAROL_TOKEN = "synthetic-carol-token";
-
     private static final String ACCOUNT_A = "acct-external-a";
     private static final String ACCOUNT_LINKS = "acct-external-links";
     private static final String ACCOUNT_B = "acct-external-b";
@@ -99,7 +101,6 @@ class ExternalPublicationHostIT {
     private static final String SOURCE_DS = "ds-sources";
     private static final String ALICE_EMAIL = "alice@example.com";
     private static final String BOB_EMAIL = "bob@example.com";
-
     static final ExternalPublicationTestFixtures.CountingProfiles PROFILES =
             new ExternalPublicationTestFixtures.CountingProfiles();
     static final AtomicInteger CREDENTIAL_PROBES = new AtomicInteger();
@@ -622,11 +623,59 @@ class ExternalPublicationHostIT {
                     instrumentedAlice, ACCOUNT_LINKS, "unreadable-binding", 50))
                     .containsExactlyInAnyOrderElementsOf(unreadableSources);
         }
+
+        // Cross-replica pagination: a second host instance sharing PROTOMOLT_EXTERNAL_CURSOR_KEY
+        // resumes tokens minted by the first instance, while a rotated key fails with a distinct
+        // INVALID_ARGUMENT message instructing the client to restart from an empty page_token.
+        String sharedHexKey = "ab".repeat(32);
+        var replicaAConfig = hostConfig.withCursorKey(
+                ExternalPublicationHostConfig.parseCursorKey(sharedHexKey));
+        var replicaBConfig = hostConfig.withCursorKey(
+                ExternalPublicationHostConfig.parseCursorKey(sharedHexKey));
+        var rotatedConfig = hostConfig.withCursorKey(
+                ExternalPublicationHostConfig.parseCursorKey("cd".repeat(32)));
+        try (var replicaA = instrumentedSurface(replicaAConfig);
+             var replicaB = instrumentedSurface(replicaBConfig);
+             var rotated = instrumentedSurface(rotatedConfig)) {
+            var aliceA = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(replicaA.channel));
+            var aliceB = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(replicaB.channel));
+            var aliceRot = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(rotated.channel));
+            aliceA.saveExternalBinding(saveRequest(
+                    ACCOUNT_LINKS, "shared-key-binding-2", "op-shared-bind-2", "ns-shared-2"));
+            var linkP1 = aliceA.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setBindingId("unreadable-binding")
+                    .setPageSize(50).build());
+            assertThat(linkP1.getLinksCount()).isEqualTo(50);
+            assertThat(linkP1.getNextPageToken()).isNotEmpty();
+
+            var linkP2 = aliceB.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setBindingId("unreadable-binding")
+                    .setPageSize(50).setPageToken(linkP1.getNextPageToken()).build());
+            assertThat(linkP2.getLinksCount()).isEqualTo(50);
+            var bindP1 = aliceA.listExternalBindings(
+                    ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_LINKS).setPageSize(1).build());
+            assertThat(bindP1.getNextPageToken()).isNotEmpty();
+            var bindP2 = aliceB.listExternalBindings(ListExternalBindingsRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setPageSize(1).setPageToken(bindP1.getNextPageToken()).build());
+            assertThat(bindP2.getBindingsCount()).isEqualTo(1);
+            assertThatThrownBy(() -> aliceRot.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setBindingId("unreadable-binding")
+                    .setPageSize(50).setPageToken(linkP1.getNextPageToken()).build()))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, err -> {
+                        assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+                        assertThat(err.getStatus().getDescription()).contains("Expired or rotated page token");
+                    });
+        }
     }
 
     private static ExternalPublicationTestFixtures.InstrumentedExternalSurface instrumentedSurface()
             throws Exception {
-        var spec = new RepoExternalPublications.Spec(hostConfig, PROFILES, credentialResolver, null);
+        return instrumentedSurface(hostConfig);
+    }
+
+    private static ExternalPublicationTestFixtures.InstrumentedExternalSurface instrumentedSurface(
+            ExternalPublicationHostConfig cfg) throws Exception {
+        var spec = new RepoExternalPublications.Spec(cfg, PROFILES, credentialResolver, null);
         return new ExternalPublicationTestFixtures.InstrumentedExternalSurface(
                 services, spec, accountBindings, OPERATOR, accessPolicy);
     }
@@ -635,89 +684,16 @@ class ExternalPublicationHostIT {
         return DocumentSecurity.newBuilder()
                 .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
                 .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
-                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
-                .build();
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ)).build();
     }
 
     private static DocumentSecurity aliceOnlySecurity() {
         return DocumentSecurity.newBuilder()
                 .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
-                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
-                .build();
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE)).build();
     }
 
     private static DocumentServiceGrpc.DocumentServiceBlockingStub privateLedgerDocuments() {
-        var docServiceDef = services.services().stream()
-                .map(io.grpc.BindableService::bindService)
-                .filter(svc -> svc.getServiceDescriptor().getName()
-                        .equals(DocumentServiceGrpc.SERVICE_NAME))
-                .findFirst().orElseThrow();
-        return DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
-                io.grpc.ServerInterceptors.intercept(docServiceDef,
-                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
-    }
-
-    private static List<NodeAddress> collectPaginatedLinks(
-            ExternalPublicationServiceGrpc.ExternalPublicationServiceBlockingStub stub,
-            String accountId,
-            String bindingId,
-            int pageSize) {
-        List<NodeAddress> collected = new ArrayList<>();
-        String token = "";
-        do {
-            var page = stub.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
-                    .setAccountId(accountId)
-                    .setBindingId(bindingId)
-                    .setPageSize(pageSize)
-                    .setPageToken(token)
-                    .build());
-            assertThat(page.getLinksCount()).isLessThanOrEqualTo(pageSize);
-            page.getLinksList().forEach(link -> collected.add(link.getSourceAddress()));
-            token = page.getNextPageToken();
-        } while (!token.isEmpty());
-        return collected;
-    }
-
-    private static NodeAddress sourceAddress(String accountId, String docId) {
-        return NodeAddress.newBuilder()
-                .setAccountId(accountId)
-                .setGraphId("documents")
-                .setGraphAddressId("entries")
-                .setDocId(docId)
-                .build();
-    }
-
-    private static AccessRule userRule(String email, Access access) {
-        return AccessRule.newBuilder()
-                .setIdentityType("user")
-                .setIdentity(email)
-                .setAccess(access)
-                .build();
-    }
-
-    private static ai.protomolt.proto.authz.Principal policyPrincipal(String name, String token) {
-        return ai.protomolt.proto.authz.Principal.newBuilder()
-                .setName(name)
-                .addCredentialSha256(AccessPolicyCallers.sha256Hex(token))
-                .addScopes("search-query")
-                .build();
-    }
-
-    private static <S extends AbstractStub<S>> S as(String credential, S stub) {
-        Metadata headers = new Metadata();
-        headers.put(Metadata.Key.of("api_token", Metadata.ASCII_STRING_MARSHALLER), credential);
-        return stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
-    }
-
-    private static void assertCode(ThrowingCallable call, Status.Code expected) {
-        assertThatThrownBy(call).isInstanceOfSatisfying(StatusRuntimeException.class,
-                failure -> assertThat(failure.getStatus().getCode()).isEqualTo(expected));
-    }
-
-    private static void assertDenied(ThrowingCallable call, String expectedDescription) {
-        assertThatThrownBy(call).isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
-            assertThat(failure.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
-            assertThat(failure.getStatus().getDescription()).isEqualTo(expectedDescription);
-        });
+        return ExternalPublicationTestFixtures.privateLedgerDocuments(services);
     }
 }
