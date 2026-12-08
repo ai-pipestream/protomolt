@@ -13,9 +13,14 @@ import io.grpc.ServerInterceptor;
 public final class ExternalRecordAuthority implements ServerInterceptor {
     private static final Context.Key<Boolean> WRITER = Context.key("external-record-writer");
 
+    /** Whether the current gRPC call arrived over the publication coordinator's private transport. */
+    public static boolean hasAuthority() {
+        return Boolean.TRUE.equals(WRITER.get());
+    }
+
     static void requireMutation(NodeAddress address) {
         if (ExternalPublicationCoordinates.isInternalExternalAddress(address)
-                && !Boolean.TRUE.equals(WRITER.get())) {
+                && !hasAuthority()) {
             throw WriterAuthority.denied("Reserved external records require the external publication service");
         }
     }

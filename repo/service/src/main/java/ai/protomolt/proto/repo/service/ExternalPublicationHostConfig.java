@@ -1,6 +1,13 @@
 package ai.protomolt.proto.repo.service;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.receipt.TrustSnapshot;
+import ai.protomolt.proto.receipt.TrustSnapshots;
+import ai.protomolt.proto.repo.accession.external.ExternalProviderVerifier;
 import ai.protomolt.proto.repo.v1.Principal;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -16,12 +23,14 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Explicit host configuration for external-system bindings and publication
- * ledger reads. The feature is off until a composition root supplies this
- * config; there is no default drive, datasource, writer set or verifier mode.
- * Environment keys (the five base keys are all required once any
- * {@code PROTOMOLT_EXTERNAL_*} key is present; {@code PROTOMOLT_EXTERNAL_CURSOR_KEY}
- * is optional):
+ * Explicit host configuration for external-system bindings, outbound provider
+ * execution, and publication ledger reads. The feature is off until a
+ * composition root supplies this config; there is no default drive,
+ * datasource, writer set, or verifier mode. Environment keys (the five base
+ * keys are all required once any {@code PROTOMOLT_EXTERNAL_*} key is present,
+ * {@code PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT} is required when
+ * {@code PROTOMOLT_EXTERNAL_VERIFIER=signed}, and
+ * {@code PROTOMOLT_EXTERNAL_CURSOR_KEY} is optional):
  *
  * <ul>
  *   <li>{@code PROTOMOLT_EXTERNAL_DRIVE}: repository drive holding binding and ledger documents</li>
@@ -29,8 +38,10 @@ import javax.crypto.spec.SecretKeySpec;
  *   <li>{@code PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID}: intake datasource ledger saves act as</li>
  *   <li>{@code PROTOMOLT_EXTERNAL_BINDING_WRITERS}: comma-separated {@code type:id} principals
  *       granted WRITE on binding documents</li>
- *   <li>{@code PROTOMOLT_EXTERNAL_VERIFIER}: receipt verifier mode; only {@code unsigned}
- *       is supported until signed-receipt trust configuration exists</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_VERIFIER}: receipt verifier mode ({@code unsigned} or {@code signed})</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT}: path to a {@code .json}, {@code .binpb}, or
+ *       {@code .pb} {@link TrustSnapshot} file; required when {@code PROTOMOLT_EXTERNAL_VERIFIER=signed}
+ *       and optional under {@code unsigned}</li>
  *   <li>{@code PROTOMOLT_EXTERNAL_CURSOR_KEY}: optional shared 32-byte AES-256 key (64 ASCII hex
  *       characters or 32-byte Base64/Base64url) sealing {@code ListExternalBindings} and
  *       {@code ListActiveExternalLinks} continuation cursors across restarts and replicas;
@@ -41,16 +52,14 @@ import javax.crypto.spec.SecretKeySpec;
  * @param bindingsDatasourceId intake datasource ID binding saves act as
  * @param publicationsDatasourceId intake datasource ID ledger saves act as
  * @param bindingWriters the only identities granted WRITE on binding documents
- * @param verifierMode receipt verifier mode
- * @param cursorKey 32-byte AES-256 key sealing external pagination cursors
+ * @param runtime receipt verification, outbound channel policy, and cursor key options
  */
 public record ExternalPublicationHostConfig(
         String drive,
         String bindingsDatasourceId,
         String publicationsDatasourceId,
         Set<Principal> bindingWriters,
-        String verifierMode,
-        SecretKey cursorKey) {
+        RuntimeOptions runtime) {
 
     /** Environment key naming the drive. */
     public static final String ENV_DRIVE = "PROTOMOLT_EXTERNAL_DRIVE";
@@ -62,17 +71,23 @@ public record ExternalPublicationHostConfig(
             "PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID";
     /** Environment key listing binding-writer principals as {@code type:id} pairs. */
     public static final String ENV_BINDING_WRITERS = "PROTOMOLT_EXTERNAL_BINDING_WRITERS";
-    /** Environment key selecting the receipt verifier mode. */
+    /** Environment key selecting the receipt verifier mode ({@code unsigned} or {@code signed}). */
     public static final String ENV_VERIFIER = "PROTOMOLT_EXTERNAL_VERIFIER";
+    /** Environment key naming the trust snapshot file ({@code .json}, {@code .binpb}, or {@code .pb}). */
+    public static final String ENV_TRUST_SNAPSHOT = "PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT";
     /** Optional environment key supplying the shared 32-byte AES-256 pagination cursor key. */
     public static final String ENV_CURSOR_KEY = "PROTOMOLT_EXTERNAL_CURSOR_KEY";
 
-    private static final String VERIFIER_UNSIGNED = "unsigned";
+    /** Verifier mode accepting structural receipts without requiring a SignedWorkRecord. */
+    public static final String VERIFIER_UNSIGNED = "unsigned";
+    /** Verifier mode requiring a cryptographically verified SignedWorkRecord on every receipt. */
+    public static final String VERIFIER_SIGNED = "signed";
+
     private static final int CURSOR_KEY_BYTES = 32;
     private static final int CURSOR_KEY_HEX_LENGTH = CURSOR_KEY_BYTES * 2;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
-    private static final List<String> KEYS = List.of(
+    private static final List<String> REQUIRED_KEYS = List.of(
             ENV_DRIVE,
             ENV_BINDINGS_DATASOURCE_ID,
             ENV_PUBLICATIONS_DATASOURCE_ID,
@@ -80,13 +95,65 @@ public record ExternalPublicationHostConfig(
             ENV_VERIFIER);
 
     /**
-     * Creates a host configuration using a fresh per-instance 32-byte AES-256 pagination cursor
-     * key.
+     * Receipt verification, outbound gRPC channel guardrail policy, and pagination cursor key
+     * options for external publication.
+     *
+     * @param verifierMode receipt verifier mode ({@code unsigned} or {@code signed})
+     * @param trustSnapshot pinned trust snapshot (required when {@code verifierMode} is {@code signed})
+     * @param outboundPolicy outbound gRPC channel guardrail policy
+     * @param cursorKey 32-byte AES-256 key sealing external pagination cursors
+     */
+    public record RuntimeOptions(
+            String verifierMode,
+            Optional<TrustSnapshot> trustSnapshot,
+            OutboundChannelPolicy outboundPolicy,
+            SecretKey cursorKey) {
+
+        /** Creates runtime options using a fresh per-instance 32-byte AES-256 cursor key. */
+        public RuntimeOptions(
+                String verifierMode,
+                Optional<TrustSnapshot> trustSnapshot,
+                OutboundChannelPolicy outboundPolicy) {
+            this(verifierMode, trustSnapshot, outboundPolicy, generateRandomCursorKey());
+        }
+
+        /** Validates verifier mode, trust snapshot requirements, outbound policy, and cursor key. */
+        public RuntimeOptions {
+            verifierMode = requireNonBlank(verifierMode, "verifierMode");
+            if (!VERIFIER_UNSIGNED.equals(verifierMode) && !VERIFIER_SIGNED.equals(verifierMode)) {
+                throw new IllegalArgumentException(
+                        "unsupported external verifier mode '" + verifierMode
+                                + "' (supported: " + VERIFIER_UNSIGNED + ", " + VERIFIER_SIGNED + ")");
+            }
+            Objects.requireNonNull(trustSnapshot, "trustSnapshot");
+            trustSnapshot = trustSnapshot.map(TrustSnapshots::requireWellFormed);
+            if (VERIFIER_SIGNED.equals(verifierMode) && trustSnapshot.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "external verifier mode '" + VERIFIER_SIGNED
+                                + "' requires a TrustSnapshot (" + ENV_TRUST_SNAPSHOT + ")");
+            }
+            Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            cursorKey = copyAes256Key(cursorKey);
+        }
+
+        @Override
+        public String toString() {
+            return "RuntimeOptions[verifierMode=" + verifierMode
+                    + ", trustSnapshotPresent=" + trustSnapshot.isPresent()
+                    + ", outboundPolicy=" + outboundPolicy
+                    + ", cursorKey=REDACTED]";
+        }
+    }
+
+    /**
+     * Creates a host configuration with no trust snapshot, the process
+     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS} outbound channel policy, and an ephemeral cursor key.
+     * Signed verifier mode is refused here because that mode requires a trust snapshot.
      *
      * @param drive named repository drive for binding and ledger saves
      * @param bindingsDatasourceId intake datasource ID binding saves act as
      * @param publicationsDatasourceId intake datasource ID ledger saves act as
-     * @param bindingWriters the only identities granted WRITE on binding documents
+     * @param bindingWriters identities granted WRITE on binding documents
      * @param verifierMode receipt verifier mode
      */
     public ExternalPublicationHostConfig(
@@ -100,8 +167,11 @@ public record ExternalPublicationHostConfig(
                 bindingsDatasourceId,
                 publicationsDatasourceId,
                 bindingWriters,
-                verifierMode,
-                generateRandomCursorKey());
+                new RuntimeOptions(
+                        verifierMode,
+                        Optional.empty(),
+                        OutboundAllowedCidrs.policyFromEnvironment(),
+                        generateRandomCursorKey()));
     }
 
     /** Validates the explicit host configuration. */
@@ -114,13 +184,27 @@ public record ExternalPublicationHostConfig(
         if (bindingWriters.isEmpty()) {
             throw new IllegalArgumentException("bindingWriters must not be empty");
         }
-        verifierMode = requireNonBlank(verifierMode, "verifierMode");
-        if (!VERIFIER_UNSIGNED.equals(verifierMode)) {
-            throw new IllegalArgumentException(
-                    "unsupported external verifier mode '" + verifierMode
-                            + "' (supported: " + VERIFIER_UNSIGNED + ")");
-        }
-        cursorKey = copyAes256Key(cursorKey);
+        Objects.requireNonNull(runtime, "runtime");
+    }
+
+    /** Returns the configured receipt verifier mode ({@code unsigned} or {@code signed}). */
+    public String verifierMode() {
+        return runtime.verifierMode();
+    }
+
+    /** Returns the pinned trust snapshot when configured. */
+    public Optional<TrustSnapshot> trustSnapshot() {
+        return runtime.trustSnapshot();
+    }
+
+    /** Returns the outbound gRPC channel guardrail policy. */
+    public OutboundChannelPolicy outboundPolicy() {
+        return runtime.outboundPolicy();
+    }
+
+    /** Returns the 32-byte AES-256 key sealing external pagination cursors. */
+    public SecretKey cursorKey() {
+        return runtime.cursorKey();
     }
 
     /**
@@ -135,8 +219,11 @@ public record ExternalPublicationHostConfig(
                 bindingsDatasourceId,
                 publicationsDatasourceId,
                 bindingWriters,
-                verifierMode,
-                cursorKey);
+                new RuntimeOptions(
+                        runtime.verifierMode(),
+                        runtime.trustSnapshot(),
+                        runtime.outboundPolicy(),
+                        cursorKey));
     }
 
     @Override
@@ -145,7 +232,7 @@ public record ExternalPublicationHostConfig(
                 + ", bindingsDatasourceId=" + bindingsDatasourceId
                 + ", publicationsDatasourceId=" + publicationsDatasourceId
                 + ", bindingWriters=" + bindingWriters
-                + ", verifierMode=" + verifierMode
+                + ", verifierMode=" + runtime.verifierMode()
                 + ", cursorKey=REDACTED]";
     }
 
@@ -154,7 +241,7 @@ public record ExternalPublicationHostConfig(
      * {@code PROTOMOLT_EXTERNAL_*} key is set, and an {@link IllegalArgumentException}
      * naming every missing key when some but not all required keys are set, so a
      * half-configured deployment fails the boot instead of silently serving without
-     * the feature.
+     * the feature or downgrading {@code signed} verification to {@code unsigned}.
      *
      * @param environment environment map
      * @return the parsed config, or empty when the feature is not configured
@@ -162,12 +249,13 @@ public record ExternalPublicationHostConfig(
     public static Optional<ExternalPublicationHostConfig> fromEnvironment(
             Map<String, String> environment) {
         Objects.requireNonNull(environment, "environment");
-        if (KEYS.stream().noneMatch(environment::containsKey)
+        if (REQUIRED_KEYS.stream().noneMatch(environment::containsKey)
+                && !environment.containsKey(ENV_TRUST_SNAPSHOT)
                 && !environment.containsKey(ENV_CURSOR_KEY)) {
             return Optional.empty();
         }
         List<String> missing = new ArrayList<>();
-        for (String key : KEYS) {
+        for (String key : REQUIRED_KEYS) {
             String value = environment.get(key);
             if (value == null || value.isBlank()) {
                 missing.add(key);
@@ -179,6 +267,11 @@ public record ExternalPublicationHostConfig(
                             + String.join(", ", missing)
                             + " (all are required once any is present)");
         }
+        String mode = environment.get(ENV_VERIFIER).strip();
+        Optional<TrustSnapshot> snapshot = loadOptionalTrustSnapshot(environment, mode);
+        OutboundChannelPolicy policy = OutboundAllowedCidrs.policy(
+                environment.get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
         SecretKey cursorKey = environment.containsKey(ENV_CURSOR_KEY)
                 ? parseCursorKey(environment.get(ENV_CURSOR_KEY))
                 : generateRandomCursorKey();
@@ -187,8 +280,7 @@ public record ExternalPublicationHostConfig(
                 environment.get(ENV_BINDINGS_DATASOURCE_ID).strip(),
                 environment.get(ENV_PUBLICATIONS_DATASOURCE_ID).strip(),
                 parseWriters(environment.get(ENV_BINDING_WRITERS)),
-                environment.get(ENV_VERIFIER).strip(),
-                cursorKey));
+                new RuntimeOptions(mode, snapshot, policy, cursorKey)));
     }
 
     /**
@@ -229,6 +321,37 @@ public record ExternalPublicationHostConfig(
             return new SecretKeySpec(decoded, "AES");
         } finally {
             Arrays.fill(decoded, (byte) 0);
+        }
+    }
+
+    ExternalProviderVerifier createVerifier() {
+        return new ExternalProviderVerifier(
+                runtime.trustSnapshot().orElse(null),
+                VERIFIER_SIGNED.equals(runtime.verifierMode()));
+    }
+
+    private static Optional<TrustSnapshot> loadOptionalTrustSnapshot(
+            Map<String, String> environment, String verifierMode) {
+        if (!environment.containsKey(ENV_TRUST_SNAPSHOT)) {
+            if (VERIFIER_SIGNED.equals(verifierMode)) {
+                throw new IllegalArgumentException(
+                        ENV_VERIFIER + "=" + VERIFIER_SIGNED + " requires "
+                                + ENV_TRUST_SNAPSHOT + " to name a trust snapshot file");
+            }
+            return Optional.empty();
+        }
+        String rawPath = environment.get(ENV_TRUST_SNAPSHOT);
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IllegalArgumentException(ENV_TRUST_SNAPSHOT + " must not be blank");
+        }
+        Path path = Path.of(rawPath.strip());
+        try {
+            return Optional.of(TrustSnapshots.load(path));
+        } catch (IOException ioError) {
+            throw new IllegalArgumentException(
+                    "failed to read " + ENV_TRUST_SNAPSHOT + " at '" + path + "': "
+                            + ioError.getMessage(),
+                    ioError);
         }
     }
 
