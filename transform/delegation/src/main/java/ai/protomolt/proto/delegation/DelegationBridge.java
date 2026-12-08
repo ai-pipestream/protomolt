@@ -9,11 +9,13 @@ import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
 import ai.protomolt.proto.delegation.v1.TaskReject;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.TaskSettlement;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
@@ -232,9 +234,17 @@ public final class DelegationBridge implements AutoCloseable {
 
     /** The worker takes the open offer for the task's current attempt. */
     public void accept(String workerId, String taskId, int attempt) {
+        accept(workerId, taskId, attempt, "");
+    }
+
+    /** The worker takes the open offer under a selected {@code profileId}. */
+    public void accept(String workerId, String taskId, int attempt, String profileId) {
         WorkerStream stream = requireStream(workerId);
-        stream.sendChecked(taskId, attempt, DelegateRequest.newBuilder()
-                .setAccept(TaskAccept.newBuilder().setAttempt(attempt)));
+        TaskAccept.Builder accept = TaskAccept.newBuilder().setAttempt(attempt);
+        if (profileId != null && !profileId.isEmpty()) {
+            accept.setProfileId(profileId);
+        }
+        stream.sendChecked(taskId, attempt, DelegateRequest.newBuilder().setAccept(accept));
     }
 
     /** Declines only the addressed open offer, recording a terminal rejected attempt. */
@@ -272,10 +282,30 @@ public final class DelegationBridge implements AutoCloseable {
 
     /** Submits one revision of completion evidence for review. */
     public void submitCandidate(String workerId, String taskId, CompletionCandidate candidate) {
+        submitCandidate(workerId, taskId, candidate, null);
+    }
+
+    /** Submits one revision of completion evidence with optional host execution metadata. */
+    public void submitCandidate(String workerId, String taskId, CompletionCandidate candidate,
+                                TaskSettlement settlement) {
         Objects.requireNonNull(candidate, "candidate");
         WorkerStream stream = requireStream(workerId);
-        stream.sendChecked(taskId, candidate.getAttempt(),
-                DelegateRequest.newBuilder().setCompletion(candidate));
+        DelegateRequest.Builder builder = DelegateRequest.newBuilder().setCompletion(candidate);
+        if (settlement != null) {
+            builder.setSettlement(settlement);
+        }
+        stream.sendChecked(taskId, candidate.getAttempt(), builder);
+    }
+
+    /** Payload of a non-transitioning worker-to-coordinator message with optional settlement. */
+    public record WorkerMessageDraft(String taskId, TaskMessageKind kind, String text,
+                                     String replyTo, List<ArtifactReference> artifacts) {
+        public WorkerMessageDraft {
+            Objects.requireNonNull(taskId, "taskId");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(text, "text");
+            Objects.requireNonNull(artifacts, "artifacts");
+        }
     }
 
     /**
@@ -286,23 +316,32 @@ public final class DelegationBridge implements AutoCloseable {
     public TaskMessage sendWorkerMessage(String workerId, String taskId,
                                          TaskMessageKind kind, String text, String replyTo,
                                          List<ArtifactReference> artifacts) {
-        Objects.requireNonNull(kind, "kind");
-        Objects.requireNonNull(text, "text");
-        Objects.requireNonNull(artifacts, "artifacts");
+        return sendWorkerMessage(workerId,
+                new WorkerMessageDraft(taskId, kind, text, replyTo, artifacts), null);
+    }
+
+    /** Sends a worker task message carrying optional structured settlement evidence. */
+    public TaskMessage sendWorkerMessage(String workerId, WorkerMessageDraft draft,
+                                         TaskSettlement settlement) {
+        Objects.requireNonNull(draft, "draft");
         WorkerStream stream = requireStream(workerId);
-        TaskMessage message = TaskMessage.newBuilder()
+        TaskMessage.Builder builder = TaskMessage.newBuilder()
                 .setMessageId(UUID.randomUUID().toString())
                 .setSender(workerId)
                 .setRecipient(DelegationValidation.COORDINATOR)
-                .setTaskId(taskId)
-                .setKind(kind)
-                .setReplyTo(replyTo == null ? "" : replyTo)
-                .setText(text)
-                .addAllArtifacts(artifacts)
-                .setSentAt(nowTimestamp())
-                .build();
+                .setTaskId(draft.taskId())
+                .setKind(draft.kind())
+                .setReplyTo(draft.replyTo() == null ? "" : draft.replyTo())
+                .setText(draft.text())
+                .addAllArtifacts(draft.artifacts())
+                .setSentAt(nowTimestamp());
+        if (settlement != null) {
+            builder.setSettlement(settlement);
+        }
+        TaskMessage message = builder.build();
         // Messages sequence in the task's attempt-0 scope on both lanes.
-        stream.sendChecked(taskId, 0, DelegateRequest.newBuilder().setTaskMessage(message));
+        stream.sendChecked(draft.taskId(), 0,
+                DelegateRequest.newBuilder().setTaskMessage(message));
         return message;
     }
 
@@ -310,6 +349,13 @@ public final class DelegationBridge implements AutoCloseable {
     public TaskOffer offer(String workerId, String taskId, TaskSpec spec,
                            Duration leaseDuration, CheckpointReference resumeFrom) {
         return coordinator.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
+    }
+
+    /** Routes a task attempt across connected workers using the poster's routing policy. */
+    public InProcessDelegationCoordinator.RoutedOffer routeOffer(
+            String taskId, TaskSpec spec, Duration leaseDuration,
+            CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+        return coordinator.routeOffer(taskId, spec, leaseDuration, resumeFrom, policyOverride);
     }
 
     /** Atomically create or replay the first bound offer for a task UUID. */

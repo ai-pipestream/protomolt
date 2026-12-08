@@ -39,6 +39,7 @@ final class CoordinatorPublication {
     private final DelegationReducer reducer;
     private final TranscriptRepository transcripts;
     private final Clock clock;
+    private Runnable onCommit = () -> { };
 
     CoordinatorPublication(ReentrantLock lock, DelegationCoordinatorState state,
             DelegationReducer reducer, TranscriptRepository transcripts, Clock clock) {
@@ -48,6 +49,10 @@ final class CoordinatorPublication {
         this.reducer = Objects.requireNonNull(reducer, "reducer");
         this.transcripts = Objects.requireNonNull(transcripts, "transcripts");
         this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    void onCommit(Runnable hook) {
+        this.onCommit = Objects.requireNonNull(hook, "hook");
     }
 
     /** Returns the shared single-monitor coordinator lock. */
@@ -149,6 +154,7 @@ final class CoordinatorPublication {
         for (TranscriptEntry entry : batch) {
             state.record(entry);
         }
+        onCommit.run();
         eventAvailable.signalAll();
     }
 

@@ -1,27 +1,31 @@
 package ai.protomolt.proto.agenthost;
 
 import ai.protomolt.proto.acp.AcpClient;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
 
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /** Command line entry point for one persistent model process attached to delegation. */
 public final class AgentHostMain {
 
     public static void main(String[] args) {
-        if (java.util.Arrays.asList(args).contains("--help")
-                || java.util.Arrays.asList(args).contains("-h")) {
+        if (Arrays.asList(args).contains("--help")
+                || Arrays.asList(args).contains("-h")) {
             System.out.println(Options.usage());
             return;
         }
         try {
-            Options options = Options.parse(args);
-            run(options);
+            WorkerProviderRegistry registry = WorkerProviderRegistry.defaults();
+            Options options = Options.parse(args, registry);
+            run(options, registry);
         } catch (IllegalArgumentException | AgentHostException e) {
             System.err.println("agent-host: " + e.getMessage());
             System.err.println(Options.usage());
@@ -30,17 +34,23 @@ public final class AgentHostMain {
     }
 
     static void run(Options options) {
+        run(options, WorkerProviderRegistry.defaults());
+    }
+
+    static void run(Options options, WorkerProviderRegistry registry) {
         AgentHostStateStore store = new AgentHostStateStore(options.state());
         AgentHostState state = store.loadOrCreate(options.identity(), options.role(),
                 options.provider(), options.workspace());
-        AgentProvider provider = provider(options, state);
+        WorkerProviderFactory factory = registry.require(options.provider());
+        AgentProvider provider = factory.open(options.toLaunchConfig(state.providerSessionId()));
         McpHttpClient mcp = McpHttpClient.usingTokenEnvironment(
                 options.endpoint(), options.tokenEnvironment());
         AgentHost.Config config = new AgentHost.Config(options.role(), options.identity(),
                 options.model(), options.workspace(), options.pollTimeout(),
                 options.maxEvents(), options.resetOnTranscriptLoss(),
                 options.maxBatchFailures());
-        try (AgentHost host = new AgentHost(config, mcp, provider, store, state)) {
+        try (AgentHost host = new AgentHost(config, mcp, provider, store, state)
+                .withRouting(options.routing())) {
             host.connect();
             if (options.bootstrap() != null) {
                 final String objective;
@@ -65,64 +75,209 @@ public final class AgentHostMain {
                 Thread.currentThread().interrupt();
             }
             if (host.gaveUp()) {
-                // A batch exhausted its rejected-reply limit: the host stopped itself with
-                // the cursor untouched, and the exit code is how an operator or a supervisor
-                // finds out without watching the log.
                 System.exit(3);
             }
         }
     }
 
-    private static AgentProvider provider(Options options, AgentHostState state) {
-        return switch (options.provider()) {
-            case "fixture" -> new FixtureAgentProvider(options.workspace());
-            case "kimi" -> new AcpAgentProvider(options.workspace(), state.providerSessionId(),
-                    List.of("kimi", "acp"), options.turnTimeout(), options.permissionPolicy());
-            case "codex" -> new CodexAgentProvider(options.workspace(), options.state(),
-                    state.providerSessionId(), options.role(), List.of("codex"),
-                    options.model(), options.turnTimeout());
-            case "openai" -> new OpenAiAgentProvider(options.providerEndpoint(),
-                    options.model(), options.role(), state.providerSessionId(),
-                    options.turnTimeout());
-            case "cursor" -> new AcpAgentProvider("cursor", options.workspace(),
-                    state.providerSessionId(), List.of("agent", "acp"), options.turnTimeout(),
-                    options.permissionPolicy());
-            case "antigravity" -> new AntigravityAgentProvider(options.workspace(),
-                    options.state(), state.providerSessionId(), options.role(),
-                    List.of("agy"), options.model(), options.turnTimeout());
-            case "muse" -> new MuseAgentProvider(options.workspace(),
-                    state.providerSessionId(), museCommand(options), options.model(),
-                    options.turnTimeout());
-            default -> throw new IllegalArgumentException(
-                    "provider must be one of " + PROVIDERS);
-        };
+    record IdentityOptions(URI endpoint, AgentRole role, String identity,
+                           Path workspace, Path state) {
     }
 
-    /** The provider names {@code --provider} accepts. */
-    static final List<String> PROVIDERS = List.of("kimi", "codex", "openai", "cursor",
-            "antigravity", "muse", "fixture");
+    record ProviderChoice(String provider, String model, URI providerEndpoint,
+                          String providerTokenEnv, WorkerProviderFactory.ExtraOptions extra) {
+    }
 
-    /**
-     * The {@code muse serve} launch. Project skills and rules load only in a trusted
-     * workspace, which the worker's checkout is; the sandbox stays on unless the operator
-     * turns it off, since Muse's sandbox has no network and no writable home.
-     */
-    static List<String> museCommand(Options options) {
-        List<String> command = new ArrayList<>(List.of("muse", "serve", "--trust-workspace"));
-        if (!options.museSandbox()) {
-            command.add("--disable-sandbox");
+    record LoopOptions(Duration pollTimeout, Duration turnTimeout,
+                       int maxEvents, int maxBatchFailures) {
+    }
+
+    record RunFlags(String tokenEnvironment, Path bootstrap, boolean once,
+                    boolean resetOnTranscriptLoss, HostRoutingConfig routing) {
+    }
+
+    record Options(IdentityOptions target, ProviderChoice choice,
+                   LoopOptions loop, RunFlags flags) {
+
+        Options {
+            Objects.requireNonNull(target, "target");
+            Objects.requireNonNull(choice, "choice");
+            Objects.requireNonNull(loop, "loop");
+            Objects.requireNonNull(flags, "flags");
         }
-        return List.copyOf(command);
-    }
 
-    record Options(URI endpoint, AgentRole role, String identity, String provider,
-                   String model, Path workspace, Path state, String tokenEnvironment,
-                   Path bootstrap, Duration pollTimeout, Duration turnTimeout,
-                   int maxEvents, AcpClient.PermissionPolicy permissionPolicy,
-                   URI providerEndpoint, boolean once, boolean resetOnTranscriptLoss,
-                   int maxBatchFailures, boolean museSandbox) {
+        URI endpoint() {
+            return target.endpoint();
+        }
+
+        AgentRole role() {
+            return target.role();
+        }
+
+        String identity() {
+            return target.identity();
+        }
+
+        String provider() {
+            return choice.provider();
+        }
+
+        String model() {
+            return choice.model();
+        }
+
+        Path workspace() {
+            return target.workspace();
+        }
+
+        Path state() {
+            return target.state();
+        }
+
+        String tokenEnvironment() {
+            return flags.tokenEnvironment();
+        }
+
+        Path bootstrap() {
+            return flags.bootstrap();
+        }
+
+        Duration pollTimeout() {
+            return loop.pollTimeout();
+        }
+
+        Duration turnTimeout() {
+            return loop.turnTimeout();
+        }
+
+        int maxEvents() {
+            return loop.maxEvents();
+        }
+
+        AcpClient.PermissionPolicy permissionPolicy() {
+            return choice.extra().permissionPolicy();
+        }
+
+        URI providerEndpoint() {
+            return choice.providerEndpoint();
+        }
+
+        String providerTokenEnv() {
+            return choice.providerTokenEnv();
+        }
+
+        boolean once() {
+            return flags.once();
+        }
+
+        boolean resetOnTranscriptLoss() {
+            return flags.resetOnTranscriptLoss();
+        }
+
+        int maxBatchFailures() {
+            return loop.maxBatchFailures();
+        }
+
+        boolean museSandbox() {
+            return choice.extra().museSandbox();
+        }
+
+        HostRoutingConfig routing() {
+            return flags.routing();
+        }
+
+        WorkerProviderFactory.ProviderLaunchConfig toLaunchConfig(String savedSessionId) {
+            return new WorkerProviderFactory.ProviderLaunchConfig(
+                    new WorkerProviderFactory.SessionContext(
+                            role(), identity(), workspace(), state(), savedSessionId),
+                    new WorkerProviderFactory.ProviderSettings(
+                            model(), turnTimeout(), providerEndpoint(),
+                            providerTokenEnv(), choice.extra()));
+        }
 
         static Options parse(String[] args) {
+            return parse(args, WorkerProviderRegistry.defaults());
+        }
+
+        static Options parse(String[] args, WorkerProviderRegistry registry) {
+            Objects.requireNonNull(registry, "registry");
+            RawFlags raw = RawFlags.read(args);
+            List<String> missing = new ArrayList<>();
+            required(raw.endpoint, "--endpoint", missing);
+            required(raw.role, "--role", missing);
+            required(raw.identity, "--identity", missing);
+            required(raw.provider, "--provider", missing);
+            required(raw.workspace, "--workspace", missing);
+            required(raw.state, "--state", missing);
+            if (!missing.isEmpty()) {
+                throw new IllegalArgumentException("missing required options: "
+                        + String.join(", ", missing));
+            }
+            return buildValidatedOptions(raw, registry);
+        }
+
+        private static Options buildValidatedOptions(RawFlags raw,
+                                                     WorkerProviderRegistry registry) {
+            AgentRole parsedRole = AgentRole.parse(raw.role);
+            String normalizedProvider = raw.provider.toLowerCase(Locale.ROOT);
+            WorkerProviderFactory factory = registry.require(normalizedProvider);
+            if (!factory.supportsRole(parsedRole)) {
+                throw new IllegalArgumentException(normalizedProvider
+                        + " provider supports only the worker role");
+            }
+            int maxEvents = factory.maxEventsCap(raw.maxEvents);
+            Path workspacePath = Path.of(raw.workspace).toAbsolutePath().normalize();
+            if (!Files.isDirectory(workspacePath)) {
+                throw new IllegalArgumentException("workspace must be an existing directory");
+            }
+            if (raw.pollSeconds > 30) {
+                throw new IllegalArgumentException("poll seconds must be at most 30");
+            }
+            if (raw.turnMinutes > 60) {
+                throw new IllegalArgumentException("turn minutes must be at most 60");
+            }
+            if (maxEvents > 256) {
+                throw new IllegalArgumentException("max events must be at most 256");
+            }
+            HostRoutingConfig routing = HostRoutingConfig.fromFiles(
+                    raw.profilesFile == null ? null
+                            : Path.of(raw.profilesFile).toAbsolutePath().normalize(),
+                    raw.routingPolicyFile == null ? null
+                            : Path.of(raw.routingPolicyFile).toAbsolutePath().normalize());
+            String effectiveModel = raw.model;
+            if ((effectiveModel == null || effectiveModel.isBlank()) && routing.hasProfiles()) {
+                effectiveModel = routing.profiles().stream()
+                        .filter(p -> p.getProvider().equals(normalizedProvider))
+                        .map(ModelProfile::getModelId)
+                        .findFirst()
+                        .orElse(effectiveModel);
+            }
+            URI providerEndpointUri =
+                    raw.providerEndpoint == null || raw.providerEndpoint.isBlank()
+                            ? null : URI.create(raw.providerEndpoint);
+            Path statePath = Path.of(raw.state).toAbsolutePath().normalize();
+            Path bootstrapPath = raw.bootstrap == null ? null
+                    : Path.of(raw.bootstrap).toAbsolutePath().normalize();
+            if (bootstrapPath != null && parsedRole != AgentRole.COORDINATOR) {
+                throw new IllegalArgumentException(
+                        "--bootstrap is valid only for a coordinator");
+            }
+            WorkerProviderFactory.ExtraOptions extra = new WorkerProviderFactory.ExtraOptions(
+                    raw.permissionPolicy, raw.museSandbox, List.of());
+            Options candidate = new Options(
+                    new IdentityOptions(URI.create(raw.endpoint), parsedRole, raw.identity,
+                            workspacePath, statePath),
+                    new ProviderChoice(normalizedProvider, effectiveModel, providerEndpointUri,
+                            raw.providerTokenEnv, extra),
+                    new LoopOptions(Duration.ofSeconds(raw.pollSeconds),
+                            Duration.ofMinutes(raw.turnMinutes), maxEvents, raw.maxBatchFailures),
+                    new RunFlags(raw.tokenEnvironment, bootstrapPath, raw.once,
+                            raw.resetOnTranscriptLoss, routing));
+            factory.validateOptions(candidate.toLaunchConfig(""));
+            return candidate;
+        }
+
+        private static final class RawFlags {
             String endpoint = environment("PROTOMOLT_AGENT_MCP_ENDPOINT");
             String role = environment("PROTOMOLT_AGENT_ROLE");
             String identity = environment("PROTOMOLT_AGENT_ID");
@@ -133,121 +288,68 @@ public final class AgentHostMain {
             String tokenEnvironment = environment("PROTOMOLT_AGENT_TOKEN_ENV");
             String bootstrap = environment("PROTOMOLT_AGENT_BOOTSTRAP");
             String providerEndpoint = environment("PROTOMOLT_AGENT_PROVIDER_ENDPOINT");
+            String providerTokenEnv = environment("PROTOMOLT_AGENT_PROVIDER_TOKEN_ENV");
+            String profilesFile = environment("PROTOMOLT_AGENT_PROFILES");
+            String routingPolicyFile = environment("PROTOMOLT_AGENT_ROUTING_POLICY");
             long pollSeconds = 30;
             long turnMinutes = 30;
             int maxEvents = 64;
             int maxBatchFailures = 6;
-            AcpClient.PermissionPolicy permissionPolicy =
-                    AcpClient.PermissionPolicy.ALLOW_SINGLE;
-            boolean once = false;
-            boolean resetOnTranscriptLoss = false;
+            AcpClient.PermissionPolicy permissionPolicy = AcpClient.PermissionPolicy.ALLOW_SINGLE;
+            boolean once;
+            boolean resetOnTranscriptLoss;
             boolean museSandbox = true;
-            for (int i = 0; i < args.length; i++) {
-                switch (args[i]) {
-                    case "--endpoint" -> endpoint = value(args, ++i);
-                    case "--role" -> role = value(args, ++i);
-                    case "--identity" -> identity = value(args, ++i);
-                    case "--provider" -> provider = value(args, ++i);
-                    case "--model" -> model = value(args, ++i);
-                    case "--workspace" -> workspace = value(args, ++i);
-                    case "--state" -> state = value(args, ++i);
-                    case "--token-env" -> tokenEnvironment = value(args, ++i);
-                    case "--bootstrap" -> bootstrap = value(args, ++i);
-                    case "--provider-endpoint" -> providerEndpoint = value(args, ++i);
-                    case "--poll-seconds" -> pollSeconds = positiveLong(
-                            value(args, ++i), "--poll-seconds");
-                    case "--turn-minutes" -> turnMinutes = positiveLong(
-                            value(args, ++i), "--turn-minutes");
-                    case "--max-events" -> maxEvents = positiveInt(
-                            value(args, ++i), "--max-events");
-                    case "--max-batch-failures" -> maxBatchFailures = positiveInt(
-                            value(args, ++i), "--max-batch-failures");
-                    case "--acp-permissions" -> permissionPolicy = permissionPolicy(
-                            value(args, ++i));
-                    case "--once" -> once = true;
-                    case "--reset-on-transcript-loss" -> resetOnTranscriptLoss = true;
-                    case "--muse-sandbox" -> museSandbox = museSandbox(value(args, ++i));
-                    default -> throw new IllegalArgumentException(
-                            "unknown option: " + args[i]);
+
+            static RawFlags read(String[] args) {
+                RawFlags f = new RawFlags();
+                for (int i = 0; i < args.length; i++) {
+                    switch (args[i]) {
+                        case "--endpoint" -> f.endpoint = value(args, ++i);
+                        case "--role" -> f.role = value(args, ++i);
+                        case "--identity" -> f.identity = value(args, ++i);
+                        case "--provider" -> f.provider = value(args, ++i);
+                        case "--model" -> f.model = value(args, ++i);
+                        case "--workspace" -> f.workspace = value(args, ++i);
+                        case "--state" -> f.state = value(args, ++i);
+                        case "--token-env" -> f.tokenEnvironment = value(args, ++i);
+                        case "--bootstrap" -> f.bootstrap = value(args, ++i);
+                        case "--provider-endpoint" -> f.providerEndpoint = value(args, ++i);
+                        case "--provider-token-env" -> f.providerTokenEnv = value(args, ++i);
+                        case "--profiles" -> f.profilesFile = value(args, ++i);
+                        case "--routing-policy" -> f.routingPolicyFile = value(args, ++i);
+                        case "--poll-seconds" -> f.pollSeconds = positiveLong(
+                                value(args, ++i), "--poll-seconds");
+                        case "--turn-minutes" -> f.turnMinutes = positiveLong(
+                                value(args, ++i), "--turn-minutes");
+                        case "--max-events" -> f.maxEvents = positiveInt(
+                                value(args, ++i), "--max-events");
+                        case "--max-batch-failures" -> f.maxBatchFailures = positiveInt(
+                                value(args, ++i), "--max-batch-failures");
+                        case "--acp-permissions" -> f.permissionPolicy = permissionPolicy(
+                                value(args, ++i));
+                        case "--once" -> f.once = true;
+                        case "--reset-on-transcript-loss" -> f.resetOnTranscriptLoss = true;
+                        case "--muse-sandbox" -> f.museSandbox = museSandbox(value(args, ++i));
+                        default -> throw new IllegalArgumentException(
+                                "unknown option: " + args[i]);
+                    }
                 }
+                return f;
             }
-            List<String> missing = new ArrayList<>();
-            required(endpoint, "--endpoint", missing);
-            required(role, "--role", missing);
-            required(identity, "--identity", missing);
-            required(provider, "--provider", missing);
-            required(workspace, "--workspace", missing);
-            required(state, "--state", missing);
-            if (!missing.isEmpty()) {
-                throw new IllegalArgumentException("missing required options: "
-                        + String.join(", ", missing));
-            }
-            AgentRole parsedRole = AgentRole.parse(role);
-            String normalizedProvider = provider.toLowerCase(Locale.ROOT);
-            if (!PROVIDERS.contains(normalizedProvider)) {
-                throw new IllegalArgumentException("provider must be one of " + PROVIDERS);
-            }
-            if ("fixture".equals(normalizedProvider) && parsedRole != AgentRole.WORKER) {
-                throw new IllegalArgumentException("fixture provider supports only the worker role");
-            }
-            // A supported offer emits accept plus candidate; the host caps a turn at
-            // sixteen commands, so eight events is the most this provider can answer.
-            if ("fixture".equals(normalizedProvider)) {
-                maxEvents = Math.min(maxEvents, 8);
-            }
-            Path workspacePath = Path.of(workspace).toAbsolutePath().normalize();
-            if (!Files.isDirectory(workspacePath)) {
-                throw new IllegalArgumentException("workspace must be an existing directory");
-            }
-            if (pollSeconds > 30) {
-                throw new IllegalArgumentException("poll seconds must be at most 30");
-            }
-            if (turnMinutes > 60) {
-                throw new IllegalArgumentException("turn minutes must be at most 60");
-            }
-            if (maxEvents > 256) {
-                throw new IllegalArgumentException("max events must be at most 256");
-            }
-            URI providerEndpointUri = null;
-            if ("openai".equals(normalizedProvider)) {
-                if (providerEndpoint == null || providerEndpoint.isBlank()) {
-                    throw new IllegalArgumentException(
-                            "--provider-endpoint is required with --provider openai");
-                }
-                if (model == null || model.isBlank()) {
-                    throw new IllegalArgumentException(
-                            "--model is required with --provider openai");
-                }
-                providerEndpointUri = URI.create(providerEndpoint);
-            } else if (providerEndpoint != null && !providerEndpoint.isBlank()) {
-                throw new IllegalArgumentException(
-                        "--provider-endpoint is valid only with --provider openai");
-            }
-            Path bootstrapPath = bootstrap == null ? null
-                    : Path.of(bootstrap).toAbsolutePath().normalize();
-            if (bootstrapPath != null && parsedRole != AgentRole.COORDINATOR) {
-                throw new IllegalArgumentException(
-                        "--bootstrap is valid only for a coordinator");
-            }
-            return new Options(URI.create(endpoint), parsedRole, identity,
-                    normalizedProvider, model, workspacePath,
-                    Path.of(state).toAbsolutePath().normalize(), tokenEnvironment,
-                    bootstrapPath, Duration.ofSeconds(pollSeconds),
-                    Duration.ofMinutes(turnMinutes), maxEvents, permissionPolicy,
-                    providerEndpointUri, once, resetOnTranscriptLoss, maxBatchFailures,
-                    museSandbox);
         }
 
         static String usage() {
             return "Usage: protomolt-agent-host --endpoint <https://host/mcp> "
                     + "--role <worker|coordinator> --identity <id> "
-                    + "--provider <kimi|codex|openai|cursor|antigravity|muse|fixture> "
+                    + "--provider <kimi|codex|openai|cursor|antigravity|muse|fixture|...> "
                     + "--workspace <dir> --state <file> "
                     + "[--model <name>] [--provider-endpoint <http://host:port/v1>] "
+                    + "[--provider-token-env <ENV_NAME>] "
+                    + "[--profiles <profiles.json>] [--routing-policy <policy.json>] "
                     + "[--token-env <ENV_NAME>] "
                     + "[--bootstrap <objective-file>] [--acp-permissions "
-                    + "<allow-single|reject>] [--muse-sandbox <on|off>] [--reset-on-transcript-loss] "
-                    + "[--max-batch-failures <count>]";
+                    + "<allow-single|reject>] [--muse-sandbox <on|off>] "
+                    + "[--reset-on-transcript-loss] [--max-batch-failures <count>]";
         }
 
         private static String value(String[] args, int index) {

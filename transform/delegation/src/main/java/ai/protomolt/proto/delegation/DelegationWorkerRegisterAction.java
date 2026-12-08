@@ -58,6 +58,8 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
                 .setModel(request.getModel())
                 .setModelVersion(request.getModelVersion())
                 .addAllCapabilities(request.getCapabilitiesList())
+                .addAllProfileIds(request.getProfileIdsList())
+                .addAllProfiles(request.getProfilesList())
                 .build();
         DelegationBridge.WorkerRegistration registration;
         try {

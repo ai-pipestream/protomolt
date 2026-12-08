@@ -64,8 +64,17 @@ final class AgentCommands {
             return Set.of();
         }
         if (role == AgentRole.WORKER) {
-            return MESSAGE.equals(tool) ? Set.of("sender", "recipient") : Set.of("workerId");
+            if (MESSAGE.equals(tool)) {
+                return Set.of("sender", "recipient", "settlement");
+            }
+            if ("delegation-accept".equals(tool)) {
+                return Set.of("workerId", "profileId");
+            }
+            if (CANDIDATE.equals(tool)) {
+                return Set.of("workerId", "modelUsed", "inputTokens", "outputTokens");
+            }
+            return Set.of("workerId");
         }
-        return MESSAGE.equals(tool) ? Set.of("sender") : Set.of();
+        return MESSAGE.equals(tool) ? Set.of("sender", "settlement") : Set.of();
     }
 }

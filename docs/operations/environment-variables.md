@@ -416,13 +416,16 @@ required set.
 | `PROTOMOLT_AGENT_MCP_ENDPOINT` | the coordinator MCP endpoint |
 | `PROTOMOLT_AGENT_ROLE` | `worker` or `coordinator` |
 | `PROTOMOLT_AGENT_ID` | the agent identity |
-| `PROTOMOLT_AGENT_PROVIDER` | provider name (`codex`, `kimi`, `openai`, `cursor`, `antigravity`, `muse`) |
+| `PROTOMOLT_AGENT_PROVIDER` | provider name from `WorkerProviderRegistry` (`codex`, `kimi`, `openai`, `cursor`, `antigravity`, `muse`, `fixture`, or a `ServiceLoader` adapter) |
 | `PROTOMOLT_AGENT_MODEL` | provider model |
 | `PROTOMOLT_AGENT_WORKSPACE` | workspace directory |
 | `PROTOMOLT_AGENT_STATE` | state directory |
 | `PROTOMOLT_AGENT_TOKEN_ENV` | the NAME of another variable holding the MCP token |
 | `PROTOMOLT_AGENT_BOOTSTRAP` | bootstrap file path |
 | `PROTOMOLT_AGENT_PROVIDER_ENDPOINT` | provider endpoint URI |
+| `PROTOMOLT_AGENT_PROVIDER_TOKEN_ENV` | the NAME of another variable holding the OpenAI-compatible provider bearer token (`--provider-token-env`); resolved at call time and never stored or echoed |
+| `PROTOMOLT_AGENT_PROFILES` | path to a proto3-JSON `ModelProfileCatalog` (or single `ModelProfile`) file (`--profiles`) |
+| `PROTOMOLT_AGENT_ROUTING_POLICY` | path to a proto3-JSON `RoutingPolicy` file (`--routing-policy`) |
 
 ## gRPC tools over MCP (`apps/grpc-mcp`)
 
