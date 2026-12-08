@@ -148,9 +148,6 @@ public final class CompleteStepAction implements ProtoAction {
         entry.put("name", stepName);
         entry.put("skipped", false);
         entry.put(RESPONSE_BASE64_FIELD, Base64.getEncoder().encodeToString(parsed.toByteArray()));
-        // Retain the submitted JSON preview alongside responseBase64 so identical retries
-        // (including quoted numbers or explicit defaults) remain idempotent under sameCompletion.
-        entry.set("response", response);
         // ParkedCompletion is sealed: the switch is exhaustive, so the last
         // verdict needs no cast and a new one would not compile.
         return renderCompletion(store.completeParkedStep(jobId, stepName, entry.toString(),

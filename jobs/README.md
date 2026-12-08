@@ -71,7 +71,8 @@ silently dropped.
 ## Checkpointing, retries, verdicts, poison
 
 **Step checkpointing is the whole game.** Each step's response is persisted
-to the job row (same transaction as its STEP_CHECKPOINT event) before the
+as canonical protobuf wire (`responseBase64`) on the job row (same transaction
+as its STEP_CHECKPOINT event) before the
 next step runs, so a worker crash — or a lost lease swept back to QUEUED —
 resumes at the first missing checkpoint instead of at step zero. The
 in-flight step that never checkpointed re-executes: **side-effecting steps
