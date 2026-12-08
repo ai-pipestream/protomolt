@@ -175,7 +175,7 @@ import {
   classificationLabel,
   type BridgeOutcomeRow,
   type ClassifyEntryForm,
-} from '@/repository/archiveCore'
+} from '@/repository/archiveClassifyBridgeCore'
 import type { RpcFailure } from '@/repository/rpcErrorCore'
 
 const selectedBridges = defineModel<BridgeKind[]>('selectedBridges', { required: true })

@@ -167,6 +167,13 @@ public record DocumentPlatformConfig(
     public static final String ENV_PARSE_PROFILE_ENDPOINT =
             "DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT";
 
+    /**
+     * Path of a {@code ProfileTlsConfig} file ({@code .json}, {@code .binpb},
+     * or {@code .pb}) mapping parser service-profile {@code trust_ref} and
+     * {@code client_certificate_ref} references to mounted PEM files.
+     */
+    public static final String ENV_PROFILE_TLS_CONFIG = "PROTOMOLT_PROFILE_TLS_CONFIG";
+
     /** Env var for the jobs worker loop count (default 2). */
     public static final String ENV_WORKER_COUNT = "DOCUMENT_PLATFORM_WORKER_COUNT";
 
@@ -384,6 +391,14 @@ public record DocumentPlatformConfig(
     /** Whether this node mounts the given role. */
     public boolean mounts(String role) {
         return roles.contains(role);
+    }
+
+    /**
+     * The configured {@code ProfileTlsConfig} file path ({@link #ENV_PROFILE_TLS_CONFIG}),
+     * or {@code null} when unset.
+     */
+    public Path profileTlsConfig() {
+        return PlatformEnvironment.profileTlsConfigFromEnvironment(environment);
     }
 
     /**

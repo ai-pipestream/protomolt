@@ -12,8 +12,8 @@ import {
   classificationEvidenceRows,
   classificationLabel,
   type ClassifyEntryForm,
-  type RenditionRow,
-} from '@/repository/archiveCore'
+} from '@/repository/archiveClassifyBridgeCore'
+import type { RenditionRow } from '@/repository/archiveCore'
 import { rpcFailure, type RpcFailure } from '@/repository/rpcErrorCore'
 import type { EnrichedRenditionRow } from '@/repository/saveAsProvenanceCore'
 import { UploadInputError } from '@/repository/uploadCore'

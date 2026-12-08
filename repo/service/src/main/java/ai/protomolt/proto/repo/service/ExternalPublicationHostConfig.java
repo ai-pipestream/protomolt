@@ -1,19 +1,27 @@
 package ai.protomolt.proto.repo.service;
 
 import ai.protomolt.proto.repo.v1.Principal;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Explicit host configuration for external-system bindings and publication
  * ledger reads. The feature is off until a composition root supplies this
  * config; there is no default drive, datasource, writer set or verifier mode.
- * Environment keys (all required once any is present):
+ * Environment keys (the five base keys are all required once any
+ * {@code PROTOMOLT_EXTERNAL_*} key is present; {@code PROTOMOLT_EXTERNAL_CURSOR_KEY}
+ * is optional):
  *
  * <ul>
  *   <li>{@code PROTOMOLT_EXTERNAL_DRIVE}: repository drive holding binding and ledger documents</li>
@@ -23,6 +31,10 @@ import java.util.Set;
  *       granted WRITE on binding documents</li>
  *   <li>{@code PROTOMOLT_EXTERNAL_VERIFIER}: receipt verifier mode; only {@code unsigned}
  *       is supported until signed-receipt trust configuration exists</li>
+ *   <li>{@code PROTOMOLT_EXTERNAL_CURSOR_KEY}: optional shared 32-byte AES-256 key (64 ASCII hex
+ *       characters or 32-byte Base64/Base64url) sealing {@code ListExternalBindings} and
+ *       {@code ListActiveExternalLinks} continuation cursors across restarts and replicas;
+ *       defaults to an ephemeral per-instance key when omitted</li>
  * </ul>
  *
  * @param drive named repository drive for binding and ledger saves
@@ -30,13 +42,15 @@ import java.util.Set;
  * @param publicationsDatasourceId intake datasource ID ledger saves act as
  * @param bindingWriters the only identities granted WRITE on binding documents
  * @param verifierMode receipt verifier mode
+ * @param cursorKey 32-byte AES-256 key sealing external pagination cursors
  */
 public record ExternalPublicationHostConfig(
         String drive,
         String bindingsDatasourceId,
         String publicationsDatasourceId,
         Set<Principal> bindingWriters,
-        String verifierMode) {
+        String verifierMode,
+        SecretKey cursorKey) {
 
     /** Environment key naming the drive. */
     public static final String ENV_DRIVE = "PROTOMOLT_EXTERNAL_DRIVE";
@@ -50,8 +64,13 @@ public record ExternalPublicationHostConfig(
     public static final String ENV_BINDING_WRITERS = "PROTOMOLT_EXTERNAL_BINDING_WRITERS";
     /** Environment key selecting the receipt verifier mode. */
     public static final String ENV_VERIFIER = "PROTOMOLT_EXTERNAL_VERIFIER";
+    /** Optional environment key supplying the shared 32-byte AES-256 pagination cursor key. */
+    public static final String ENV_CURSOR_KEY = "PROTOMOLT_EXTERNAL_CURSOR_KEY";
 
     private static final String VERIFIER_UNSIGNED = "unsigned";
+    private static final int CURSOR_KEY_BYTES = 32;
+    private static final int CURSOR_KEY_HEX_LENGTH = CURSOR_KEY_BYTES * 2;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private static final List<String> KEYS = List.of(
             ENV_DRIVE,
@@ -59,6 +78,31 @@ public record ExternalPublicationHostConfig(
             ENV_PUBLICATIONS_DATASOURCE_ID,
             ENV_BINDING_WRITERS,
             ENV_VERIFIER);
+
+    /**
+     * Creates a host configuration using a fresh per-instance 32-byte AES-256 pagination cursor
+     * key.
+     *
+     * @param drive named repository drive for binding and ledger saves
+     * @param bindingsDatasourceId intake datasource ID binding saves act as
+     * @param publicationsDatasourceId intake datasource ID ledger saves act as
+     * @param bindingWriters the only identities granted WRITE on binding documents
+     * @param verifierMode receipt verifier mode
+     */
+    public ExternalPublicationHostConfig(
+            String drive,
+            String bindingsDatasourceId,
+            String publicationsDatasourceId,
+            Set<Principal> bindingWriters,
+            String verifierMode) {
+        this(
+                drive,
+                bindingsDatasourceId,
+                publicationsDatasourceId,
+                bindingWriters,
+                verifierMode,
+                generateRandomCursorKey());
+    }
 
     /** Validates the explicit host configuration. */
     public ExternalPublicationHostConfig {
@@ -76,13 +120,41 @@ public record ExternalPublicationHostConfig(
                     "unsupported external verifier mode '" + verifierMode
                             + "' (supported: " + VERIFIER_UNSIGNED + ")");
         }
+        cursorKey = copyAes256Key(cursorKey);
+    }
+
+    /**
+     * Returns a copy of this configuration using the supplied 32-byte AES-256 {@code cursorKey}.
+     *
+     * @param cursorKey shared 32-byte AES-256 key
+     * @return configuration sharing {@code cursorKey}
+     */
+    public ExternalPublicationHostConfig withCursorKey(SecretKey cursorKey) {
+        return new ExternalPublicationHostConfig(
+                drive,
+                bindingsDatasourceId,
+                publicationsDatasourceId,
+                bindingWriters,
+                verifierMode,
+                cursorKey);
+    }
+
+    @Override
+    public String toString() {
+        return "ExternalPublicationHostConfig[drive=" + drive
+                + ", bindingsDatasourceId=" + bindingsDatasourceId
+                + ", publicationsDatasourceId=" + publicationsDatasourceId
+                + ", bindingWriters=" + bindingWriters
+                + ", verifierMode=" + verifierMode
+                + ", cursorKey=REDACTED]";
     }
 
     /**
      * Reads the config from {@code environment}: absent when no
      * {@code PROTOMOLT_EXTERNAL_*} key is set, and an {@link IllegalArgumentException}
-     * naming every missing key when some but not all are set, so a half-configured
-     * deployment fails the boot instead of silently serving without the feature.
+     * naming every missing key when some but not all required keys are set, so a
+     * half-configured deployment fails the boot instead of silently serving without
+     * the feature.
      *
      * @param environment environment map
      * @return the parsed config, or empty when the feature is not configured
@@ -90,7 +162,8 @@ public record ExternalPublicationHostConfig(
     public static Optional<ExternalPublicationHostConfig> fromEnvironment(
             Map<String, String> environment) {
         Objects.requireNonNull(environment, "environment");
-        if (KEYS.stream().noneMatch(environment::containsKey)) {
+        if (KEYS.stream().noneMatch(environment::containsKey)
+                && !environment.containsKey(ENV_CURSOR_KEY)) {
             return Optional.empty();
         }
         List<String> missing = new ArrayList<>();
@@ -106,12 +179,97 @@ public record ExternalPublicationHostConfig(
                             + String.join(", ", missing)
                             + " (all are required once any is present)");
         }
+        SecretKey cursorKey = environment.containsKey(ENV_CURSOR_KEY)
+                ? parseCursorKey(environment.get(ENV_CURSOR_KEY))
+                : generateRandomCursorKey();
         return Optional.of(new ExternalPublicationHostConfig(
                 environment.get(ENV_DRIVE).strip(),
                 environment.get(ENV_BINDINGS_DATASOURCE_ID).strip(),
                 environment.get(ENV_PUBLICATIONS_DATASOURCE_ID).strip(),
                 parseWriters(environment.get(ENV_BINDING_WRITERS)),
-                environment.get(ENV_VERIFIER).strip()));
+                environment.get(ENV_VERIFIER).strip(),
+                cursorKey));
+    }
+
+    /**
+     * Parses a 32-byte AES-256 cursor key encoded as 64 ASCII hex digits or 32-byte
+     * Base64/Base64url without echoing key material in refusal messages.
+     *
+     * @param raw raw environment value
+     * @return validated 32-byte AES {@link SecretKey}
+     */
+    public static SecretKey parseCursorKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException(ENV_CURSOR_KEY + " must not be blank");
+        }
+        String trimmed = raw.strip();
+        byte[] decoded;
+        if (trimmed.length() == CURSOR_KEY_HEX_LENGTH && isAsciiHex(trimmed)) {
+            decoded = HexFormat.of().parseHex(trimmed);
+        } else {
+            Base64.Decoder decoder =
+                    (trimmed.indexOf('-') >= 0 || trimmed.indexOf('_') >= 0)
+                            ? Base64.getUrlDecoder()
+                            : Base64.getDecoder();
+            try {
+                decoded = decoder.decode(trimmed);
+            } catch (IllegalArgumentException badEncoding) {
+                throw new IllegalArgumentException(
+                        ENV_CURSOR_KEY
+                                + " must be 64 hex characters or valid base64/base64url encoding"
+                                + " 32 AES-256 bytes");
+            }
+        }
+        try {
+            if (decoded.length != CURSOR_KEY_BYTES) {
+                throw new IllegalArgumentException(
+                        ENV_CURSOR_KEY + " must decode to " + CURSOR_KEY_BYTES
+                                + " AES-256 bytes, got " + decoded.length + " bytes");
+            }
+            return new SecretKeySpec(decoded, "AES");
+        } finally {
+            Arrays.fill(decoded, (byte) 0);
+        }
+    }
+
+    static SecretKey generateRandomCursorKey() {
+        byte[] keyBytes = new byte[CURSOR_KEY_BYTES];
+        SECURE_RANDOM.nextBytes(keyBytes);
+        try {
+            return new SecretKeySpec(keyBytes, "AES");
+        } finally {
+            Arrays.fill(keyBytes, (byte) 0);
+        }
+    }
+
+    static SecretKey copyAes256Key(SecretKey cursorKey) {
+        Objects.requireNonNull(cursorKey, "cursorKey");
+        byte[] encoded = cursorKey.getEncoded();
+        if (encoded == null || encoded.length != CURSOR_KEY_BYTES) {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            throw new IllegalArgumentException(
+                    "cursorKey must encode " + CURSOR_KEY_BYTES + " AES-256 bytes");
+        }
+        try {
+            return new SecretKeySpec(encoded, "AES");
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
+    }
+
+    private static boolean isAsciiHex(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static Set<Principal> parseWriters(String raw) {

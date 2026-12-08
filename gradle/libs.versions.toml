@@ -48,6 +48,10 @@ iggy = "0.10.0"
 # protocol 0x3002). The 0.10.1-edge.1 server below bumped VSR protocol ahead of the next
 # Maven Central SDK release and rejects 0.10.0 TCP logins with 14003.
 iggy-sdk-server-image = "apache/iggy@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3"
+# Container image tag for the LocalStack S3 integration suites. 4.14.0 is the
+# final unauthenticated Community release; unified images starting with 2026.3.0
+# require LOCALSTACK_AUTH_TOKEN at container startup.
+localstack-image = "4.14.0"
 # Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
 # 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
 # with the external group consumer kind.

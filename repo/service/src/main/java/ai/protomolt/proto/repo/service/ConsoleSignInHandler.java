@@ -63,18 +63,25 @@ public final class ConsoleSignInHandler implements HttpHandler {
     private final OidcConsoleSessions sessions;
     private final Function<AuthenticatedCaller, List<String>> boundAccounts;
     private final Function<AuthenticatedCaller, List<IntakeWriterScope>> boundWriters;
+    private final Function<AuthenticatedCaller, List<String>> boundAdminAccounts;
+    private final Function<AuthenticatedCaller, List<String>> boundAdminIssuers;
 
-    private ConsoleSignInHandler(OidcConsoleSessions sessions,
-                                 Function<AuthenticatedCaller, List<String>> boundAccounts,
-                                 Function<AuthenticatedCaller, List<IntakeWriterScope>> boundWriters) {
+    private ConsoleSignInHandler(
+            OidcConsoleSessions sessions,
+            Function<AuthenticatedCaller, List<String>> boundAccounts,
+            Function<AuthenticatedCaller, List<IntakeWriterScope>> boundWriters,
+            Function<AuthenticatedCaller, List<String>> boundAdminAccounts,
+            Function<AuthenticatedCaller, List<String>> boundAdminIssuers) {
         this.sessions = sessions;
         this.boundAccounts = boundAccounts;
         this.boundWriters = boundWriters;
+        this.boundAdminAccounts = boundAdminAccounts;
+        this.boundAdminIssuers = boundAdminIssuers;
     }
 
     /**
      * The routes over {@code sessions}, for a host whose sessions only read: the status
-     * answer lists no intake writers.
+     * answer lists no intake writers or administrative grants.
      *
      * @param sessions the session store
      * @param boundAccounts the accounts a session's caller is bound to, for the status answer
@@ -98,7 +105,27 @@ public final class ConsoleSignInHandler implements HttpHandler {
                                             Function<AuthenticatedCaller, List<IntakeWriterScope>> boundWriters) {
         return new ConsoleSignInHandler(Objects.requireNonNull(sessions, "sessions"),
                 Objects.requireNonNull(boundAccounts, "boundAccounts"),
-                Objects.requireNonNull(boundWriters, "boundWriters"));
+                Objects.requireNonNull(boundWriters, "boundWriters"),
+                caller -> List.of(),
+                caller -> List.of());
+    }
+
+    /**
+     * The routes over {@code sessions} with full account, intake-writer, and administrative
+     * binding resolution from {@code callerBindings}.
+     *
+     * @param sessions the session store
+     * @param callerBindings the repository host's caller-binding registry
+     * @return the handler
+     */
+    static ConsoleSignInHandler over(OidcConsoleSessions sessions, RepoCallerBindings callerBindings) {
+        Objects.requireNonNull(callerBindings, "callerBindings");
+        return new ConsoleSignInHandler(
+                Objects.requireNonNull(sessions, "sessions"),
+                callerBindings::boundAccountIds,
+                callerBindings::boundIntakeWriters,
+                callerBindings::boundAdminAccountIds,
+                callerBindings::boundAdminCredentialIssuers);
     }
 
     /**
@@ -107,7 +134,7 @@ public final class ConsoleSignInHandler implements HttpHandler {
      * @return the handler
      */
     public static ConsoleSignInHandler notConfigured() {
-        return new ConsoleSignInHandler(null, null, null);
+        return new ConsoleSignInHandler(null, null, null, null, null);
     }
 
     /** Whether sign-in is configured on this host. */
@@ -189,6 +216,8 @@ public final class ConsoleSignInHandler implements HttpHandler {
             status.setPrincipal(session.get().getPrincipal())
                     .addAllAccountIds(boundAccounts.apply(caller))
                     .addAllIntakeWriters(boundWriters.apply(caller))
+                    .addAllAdminAccountIds(boundAdminAccounts.apply(caller))
+                    .addAllAdminCredentialIssuers(boundAdminIssuers.apply(caller))
                     .setExpiresAt(session.get().getExpiresAt());
         }
         byte[] body = status.build().toByteArray();
