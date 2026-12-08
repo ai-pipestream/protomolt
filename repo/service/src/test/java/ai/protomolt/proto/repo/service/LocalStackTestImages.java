@@ -8,8 +8,9 @@ import org.testcontainers.utility.DockerImageName;
  * integration suites.
  *
  * <p>The root Gradle build injects the {@code localstack-image} version from
- * {@code gradle/libs.versions.toml} through the {@link #IMAGE_PROPERTY} system property;
- * {@link #DEFAULT_IMAGE} stays aligned as the fallback for IDE runs outside Gradle.
+ * {@code gradle/libs.versions.toml} through {@link #CATALOG_IMAGE_PROPERTY} and forwards any
+ * explicit CLI override through {@link #IMAGE_PROPERTY}; {@link #DEFAULT_IMAGE} stays aligned with
+ * {@link #CATALOG_IMAGE_PROPERTY} as the fallback for IDE runs outside Gradle.
  *
  * <p>Upstream LocalStack unified its Community and Pro images starting with {@code 2026.3.0} and
  * requires {@code LOCALSTACK_AUTH_TOKEN} at container startup on those releases. {@code 4.14.0} is
@@ -18,6 +19,12 @@ import org.testcontainers.utility.DockerImageName;
  * and {@code 4.x} tags.
  */
 final class LocalStackTestImages {
+
+    /**
+     * System property injected unconditionally from {@code gradle/libs.versions.toml} so tests can
+     * verify {@link #DEFAULT_IMAGE} stays aligned even when {@link #IMAGE_PROPERTY} is overridden.
+     */
+    static final String CATALOG_IMAGE_PROPERTY = "protomolt.test.localstack.catalogImage";
 
     /** System property injected by the root Gradle build to select the LocalStack image. */
     static final String IMAGE_PROPERTY = "protomolt.test.localstack.image";
