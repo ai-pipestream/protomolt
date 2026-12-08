@@ -913,22 +913,26 @@ import {
   bridgeOutcomeRows,
   buildBridgeEntryRequest,
   buildClassifyEntryRequest,
-  buildPutEntryRequest,
   classificationEvidenceRows,
   classificationLabel,
+  type ClassifyEntryForm,
+} from '@/repository/archiveClassifyBridgeCore'
+import { readRendition } from '@/repository/archiveRenditionReadCore'
+import {
+  buildPutEntryRequest,
   describePutEntryOutcome,
+  type PutEntryForm,
+  type PutEntryOutcomeSummary,
+} from '@/repository/archiveWriteCore'
+import {
   entryAddress,
   entryCallNumber,
   parseVersion,
   planRenditionUpload,
-  readRendition,
   renditionDiff,
   renditionRows,
   sendRenditionUpload,
   versionRow,
-  type ClassifyEntryForm,
-  type PutEntryForm,
-  type PutEntryOutcomeSummary,
   type RenditionUploadForm,
   type RenditionUploadPlan,
   type RenditionChange,

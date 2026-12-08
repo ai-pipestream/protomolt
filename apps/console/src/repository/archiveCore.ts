@@ -30,34 +30,6 @@ import { enumLabel, instant } from './formatCore'
 import { codeName, type RpcFailure } from './rpcErrorCore'
 import { UploadInputError, type UploadRequest } from './uploadCore'
 
-export {
-  BRIDGE_KIND_ITEMS,
-  DECLARED_FORMAT_ITEMS,
-  bridgeOutcomeRows,
-  buildBridgeEntryRequest,
-  buildClassifyEntryRequest,
-  buildDeclaredFormatFact,
-  classificationEvidenceRows,
-  classificationLabel,
-} from './archiveClassifyBridgeCore'
-export type { BridgeOutcomeRow, ClassifyEntryForm, DeclaredFormatCase } from './archiveClassifyBridgeCore'
-
-export { RenditionStreamError, readRendition } from './archiveRenditionReadCore'
-export type { RenditionReadResult, RenditionReadSpec, RenditionVerification } from './archiveRenditionReadCore'
-
-export {
-  buildCreateArchiveRequest,
-  buildPutEntryRequest,
-  describePutEntryOutcome,
-  suggestEntryIdFromFilename,
-} from './archiveWriteCore'
-export type {
-  CreateArchiveForm,
-  InlineRenditionDraft,
-  PutEntryForm,
-  PutEntryOutcomeSummary,
-} from './archiveWriteCore'
-
 /** An entry address from route values; every part is required. */
 export function entryAddress(accountId: string, archive: string, entryId: string): EntryAddress {
   for (const [label, value] of [
