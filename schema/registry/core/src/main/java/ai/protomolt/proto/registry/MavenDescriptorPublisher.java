@@ -412,10 +412,10 @@ public final class MavenDescriptorPublisher {
         Set<String> versions = new TreeSet<>();
         extractExistingVersions(existingXml, versions);
         versions.add(coordinate.version());
+        // Like the Maven deploy plugin, latest/release track the version just published
+        // rather than the lexicographic maximum (so publishing 1.10 after 1.9 records
+        // 1.10 even though "1.9" sorts after "1.10" as plain text).
         String latest = coordinate.version();
-        for (String v : versions) {
-            latest = v;
-        }
         StringBuilder xml = new StringBuilder();
         xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         xml.append("<metadata>\n");
