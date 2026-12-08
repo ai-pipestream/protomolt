@@ -97,6 +97,8 @@ modules:
     name: buf.build/ai-pipestream/pipeline
   - path: transform/delegation/proto/src/main/proto
     name: buf.build/ai-pipestream/delegation
+  - path: transform/delegation/receipt/src/main/proto
+    name: buf.build/ai-pipestream/delegation-receipt
   - path: transform/delegation/repository/src/main/proto
     name: buf.build/ai-pipestream/delegation-repository
   - path: mesh/proto/src/main/proto

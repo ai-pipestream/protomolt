@@ -3,6 +3,9 @@ package ai.protomolt.proto.serve;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
+import ai.protomolt.proto.delegation.receipt.WorkRecordLogSink;
+import ai.protomolt.proto.registry.ConfigDocumentStore;
+import ai.protomolt.proto.workflow.RecordSigning;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthorTaskActions;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthoringActions;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthoringEntryActions;
@@ -36,16 +39,21 @@ final class DelegationMount {
     }
 
     /**
-     * Registers the delegation verbs, then the authoring verbs, then the preparation verbs, in
-     * that order, and returns the explicit REST bindings of the author-task service (empty when
-     * preparation is not mounted).
+     * Registers the delegation and receipt verbs, then the authoring verbs, then the preparation
+     * verbs, in that order, and returns the explicit REST bindings of the author-task service
+     * (empty when preparation is not mounted).
      */
     static Map<String, Map<String, String>> registerAll(ActionCatalog catalog,
                                                         DelegationRuntime delegation,
                                                         WorkflowAuthoringMount.Prepared authoring,
-                                                        WorkflowPreparationMount.Prepared preparation) {
+                                                        WorkflowPreparationMount.Prepared preparation,
+                                                        ConfigDocumentStore configStore) {
         DelegationBridge bridge = delegation.bridge();
         DelegationActions.register(catalog, bridge);
+        WorkRecordLogSink logSink = configStore == null
+                ? null : new RegistryWorkRecordLogSink(configStore);
+        DelegationReceiptActions.register(
+                catalog, delegation.transcripts(), RecordSigning.fromEnvironment(), logSink);
         if (authoring != null) {
             WorkflowAuthoringActions.register(catalog,
                     authoring.operations(delegation.transcripts()));

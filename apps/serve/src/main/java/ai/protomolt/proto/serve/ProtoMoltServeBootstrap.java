@@ -137,7 +137,7 @@ final class ProtoMoltServeBootstrap {
             delegation = DelegationMount.open(options.delegation(), authoring);
             DelegationBridge bridge = delegation.bridge();
             Map<String, Map<String, String>> authorTaskBindings =
-                    DelegationMount.registerAll(catalog, delegation, authoring, preparation);
+                    DelegationMount.registerAll(catalog, delegation, authoring, preparation, store);
             meshCluster = MeshClusterRuntime.open(options.meshCluster(), options.delegation());
             if (meshCluster != null) {
                 ClusterActions.register(catalog, meshCluster.directory());
