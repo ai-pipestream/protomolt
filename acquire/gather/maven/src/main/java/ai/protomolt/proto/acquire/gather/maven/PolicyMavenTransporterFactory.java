@@ -35,6 +35,29 @@ final class PolicyMavenTransporterFactory implements TransporterFactory {
         this.allowLocalFileRepos = allowLocalFileRepos;
     }
 
+    /**
+     * True when a Maven task path leaves the repository root, including a {@code ..} segment
+     * written as {@code %2e} or {@code %2E}. One decode only: {@code %252e} stays a literal name.
+     */
+    static boolean taskPathEscapes(String rawPath) {
+        if (rawPath.contains("..")) {
+            return true;
+        }
+        StringBuilder decoded = new StringBuilder(rawPath.length());
+        for (int i = 0; i < rawPath.length(); i++) {
+            char c = rawPath.charAt(i);
+            if (c == '%' && i + 2 < rawPath.length()
+                    && rawPath.charAt(i + 1) == '2'
+                    && (rawPath.charAt(i + 2) == 'e' || rawPath.charAt(i + 2) == 'E')) {
+                decoded.append('.');
+                i += 2;
+            } else {
+                decoded.append(c);
+            }
+        }
+        return decoded.toString().contains("..");
+    }
+
     @Override
     public Transporter newInstance(RepositorySystemSession session, RemoteRepository repository) {
         Objects.requireNonNull(repository, "repository");
@@ -114,32 +137,10 @@ final class PolicyMavenTransporterFactory implements TransporterFactory {
                 throw new IOException("Invalid Maven task location");
             }
             String relative = location.getRawPath();
-            if (relative == null || relative.startsWith("/") || containsDotDot(relative)) {
+            if (relative == null || relative.startsWith("/") || taskPathEscapes(relative)) {
                 throw new IOException("Maven task location escapes repository root");
             }
             return baseUri.resolve(relative);
-        }
-
-        private static boolean containsDotDot(String rawPath) {
-            if (rawPath.contains("..")) {
-                return true;
-            }
-            // Percent-encoded dots evade the literal check, so decode encoded dots
-            // before checking; resolver-constructed locations never legitimately
-            // contain them.
-            StringBuilder decoded = new StringBuilder(rawPath.length());
-            for (int i = 0; i < rawPath.length(); i++) {
-                char c = rawPath.charAt(i);
-                if (c == '%' && i + 2 < rawPath.length()
-                        && rawPath.charAt(i + 1) == '2'
-                        && (rawPath.charAt(i + 2) == 'e' || rawPath.charAt(i + 2) == 'E')) {
-                    decoded.append('.');
-                    i += 2;
-                } else {
-                    decoded.append(c);
-                }
-            }
-            return decoded.toString().contains("..");
         }
 
         private static void ensureSuccess(int status, URI target) throws IOException {
