@@ -32,11 +32,23 @@ path. The local-use NAT64 prefix `64:ff9b:1::/48` is refused as private.
   addresses are dropped and the call uses the rest; when none survive, the call fails
   `UNAVAILABLE` with an error naming the target and the refused address classes, never the
   addresses or credentials, and nothing falls back to another resolver.
-- An address the policy does not see resolved cannot be checked and is refused whatever
-  CIDRs are allowed. This covers every host name when the JVM routes gRPC through an HTTP
-  CONNECT proxy (`-Dhttps.proxyHost`), because the proxy resolves the name: give the target
-  a direct route with `-Dhttp.nonProxyHosts`, or the call fails `UNAVAILABLE` with the
-  refused class `proxied`.
+- When the JVM routes gRPC through an HTTP CONNECT proxy (`-Dhttps.proxyHost` or a channel
+  `ProxyDetector` returning `HttpConnectProxiedSocketAddress`), proxying stays off (fail-closed)
+  by default: the proxy's resolved IP address must be explicitly covered by an allowed CIDR in
+  `OutboundAddressRule` (`PROTOMOLT_GRPC_ALLOWED_CIDRS` / `--grpc-allowed-cidrs`), even when the
+  proxy IP is a public IPv4 or IPv6 address (`proxy address not in allowed outbound CIDRs`, or
+  `proxy <class>` such as `proxy loopback` / `proxy private` for special-use proxy IPs). Once the
+  proxy endpoint is covered by an allowed CIDR, any pre-resolved target IP address or canonical
+  IP literal target host must still pass the address rule (`proxied target <class>` or
+  `target IP literal <class>`), so `CONNECT` to `169.254.169.254` or `10.0.0.1` through an
+  admitted proxy still fails closed unless a CIDR covers the target too. RFC 6761 `localhost` and
+  `*.localhost` target names (case-insensitive, with or without a trailing dot) are refused as
+  `proxied target loopback` unless both `127.0.0.1` and `::1` are admitted by the address rule.
+  Other unambiguous DNS target host names delegate DNS resolution to the operator-admitted proxy.
+- Any address the policy still cannot inspect (such as an unresolved direct address, a non-IP
+  socket address, a non-HTTP-CONNECT `ProxiedSocketAddress`, an unresolved proxy endpoint, or a
+  non-canonical unresolved host string) is refused `UNAVAILABLE` whatever CIDRs are allowed,
+  without offering a CIDR hint.
 - gRPC's DNS resolver caches a successful answer for the JVM's `networkaddress.cache.ttl`
   (30 seconds by default). A channel whose every address was refused stays `UNAVAILABLE` at
   least that long, and a long-lived channel may not look again until it next leaves idle;
