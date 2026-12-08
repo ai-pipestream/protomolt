@@ -115,6 +115,60 @@ class HostBidRouterProfileTurnsTest {
     }
 
     @Test
+    void terminalFrameJoinsItsTasksProfileTurnInCursorOrder() throws Exception {
+        Path state = temporary.resolve("terminal-state.json");
+        HostBidRouter router = new HostBidRouter(routing(), state);
+        RecordingProvider provider = new RecordingProvider();
+
+        // Task-0 already runs on p-b; the batch offers task-1 to p-a, advances
+        // task-0, then closes it. The close-out must follow task-0's own events
+        // in p-b's turn, not leak into p-a's turn ahead of them.
+        ArrayNode seed = events(offer(1, TASK_0, "p-b"));
+        assertThat(router.planBatch(AgentRole.WORKER, seed, provider)).hasSize(1);
+        ArrayNode batch = events(offer(2, TASK_1, "p-a"), revision(3, TASK_0),
+                cancellation(4, TASK_0));
+
+        List<HostBidRouter.BatchRoutingPlan> turns =
+                router.planBatch(AgentRole.WORKER, batch, provider);
+
+        assertThat(turns).hasSize(2);
+        assertThat(turns.get(0).activeProfile().getProfileId()).isEqualTo("p-a");
+        assertThat(cursors(turns.get(0))).containsExactly(2L);
+        assertThat(turns.get(1).activeProfile().getProfileId()).isEqualTo("p-b");
+        assertThat(cursors(turns.get(1))).containsExactly(3L, 4L);
+    }
+
+    @Test
+    void closingTurnDoesNotRebankUsageForTheClosedTask() throws Exception {
+        Path state = temporary.resolve("usage-state.json");
+        HostBidRouter router = new HostBidRouter(routing(), state);
+        RecordingProvider provider = new RecordingProvider();
+
+        List<HostBidRouter.BatchRoutingPlan> seedTurns = router.planBatch(AgentRole.WORKER,
+                events(offer(1, TASK_0, "p-b")), provider);
+        assertThat(seedTurns).hasSize(1);
+        // Banking still works for the live task: the seed turn names only task-0.
+        router.recordTurnUsage(seedTurns.getFirst().promptEvents(),
+                new AgentProvider.Usage(0, 0), new AgentProvider.Usage(10, 4));
+        ObjectNode live = enrichedCandidate(router, seedTurns.getFirst(), provider, TASK_0);
+        assertThat(live.path("inputTokens").asLong()).isEqualTo(10L);
+        assertThat(live.path("outputTokens").asLong()).isEqualTo(4L);
+
+        ArrayNode batch = events(revision(2, TASK_0), cancellation(3, TASK_0));
+        List<HostBidRouter.BatchRoutingPlan> turns =
+                router.planBatch(AgentRole.WORKER, batch, provider);
+        assertThat(turns).hasSize(1);
+        assertThat(cursors(turns.getFirst())).containsExactly(2L, 3L);
+        // Planning closed the task and dropped its counters; the closing turn
+        // must not bank new ones for it.
+        router.recordTurnUsage(turns.getFirst().promptEvents(),
+                new AgentProvider.Usage(10, 4), new AgentProvider.Usage(30, 9));
+        ObjectNode closed = enrichedCandidate(router, turns.getFirst(), provider, TASK_0);
+        assertThat(closed.has("inputTokens")).isFalse();
+        assertThat(closed.has("outputTokens")).isFalse();
+    }
+
+    @Test
     void eachTurnSelectsItsProfileAndStampsItsOwnTasks() throws Exception {
         Path workspace = Files.createDirectory(temporary.resolve("turns-workspace"));
         Path statePath = temporary.resolve("turns-state.json");
@@ -232,6 +286,27 @@ class HostBidRouterProfileTurnsTest {
         event.withObject("entry").withObject("coordinatorFrame")
                 .putObject("accepted").put("attempt", 1);
         return event;
+    }
+
+    private static ObjectNode cancellation(long cursor, String taskId) {
+        ObjectNode event = MAPPER.createObjectNode();
+        event.put("cursor", cursor);
+        event.put("taskId", taskId);
+        event.put("workerId", "w");
+        event.withObject("entry").withObject("coordinatorFrame")
+                .putObject("cancellation").put("attempt", 1);
+        return event;
+    }
+
+    private static ObjectNode enrichedCandidate(HostBidRouter router,
+                                                HostBidRouter.BatchRoutingPlan plan,
+                                                AgentProvider provider, String taskId) {
+        ObjectNode arguments = MAPPER.createObjectNode().put("taskId", taskId);
+        List<AgentTurn.Command> enriched = router.assembleAndEnrich(AgentRole.WORKER,
+                plan.promptEvents(), plan,
+                List.of(new AgentTurn.Command("delegation-candidate", arguments)),
+                provider);
+        return enriched.getFirst().arguments();
     }
 
     private static ObjectNode revision(long cursor, String taskId) {

@@ -20,6 +20,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -127,6 +128,7 @@ final class HostBidRouter {
         record IncludedEvent(JsonNode event, long cursor, String profileId) {
         }
         List<IncludedEvent> included = new ArrayList<>();
+        Map<Long, String> terminalOwnerByCursor = new LinkedHashMap<>();
         boolean dirty = false;
         for (JsonNode event : relevantEvents) {
             long cursor = event.path("cursor").asLong();
@@ -154,7 +156,8 @@ final class HostBidRouter {
                 dirty = true;
                 included.add(new IncludedEvent(event, cursor, winner.get().getProfileId()));
             } else if (!taskId.isEmpty()) {
-                if (frame.has("accepted") || frame.has("cancellation") || frame.has("expired")) {
+                if (isTerminalFrame(frame)) {
+                    terminalOwnerByCursor.put(cursor, selectedProfiles.get(taskId));
                     selectedProfiles.remove(taskId);
                     accumulatedUsage.remove(taskId);
                     dirty = true;
@@ -182,6 +185,19 @@ final class HostBidRouter {
             }
             groups.computeIfAbsent(in.profileId(), key -> new ArrayList<>()).add(in);
         }
+        // A terminal frame belongs with its task's earlier events when that task's
+        // profile runs a turn in this batch. Leaving it ungrouped shows another
+        // profile's model a foreign close-out while hiding it from the owning
+        // profile's turn. Terminals with no turn of their own still ride the first.
+        for (Iterator<IncludedEvent> it = ungrouped.iterator(); it.hasNext();) {
+            IncludedEvent in = it.next();
+            List<IncludedEvent> ownerGroup = terminalOwnerByCursor.containsKey(in.cursor())
+                    ? groups.get(terminalOwnerByCursor.get(in.cursor())) : null;
+            if (ownerGroup != null) {
+                ownerGroup.add(in);
+                it.remove();
+            }
+        }
         List<BatchRoutingPlan> turns = new ArrayList<>();
         List<Map.Entry<String, List<IncludedEvent>>> ordered =
                 new ArrayList<>(groups.entrySet());
@@ -190,9 +206,10 @@ final class HostBidRouter {
             Map<Long, AgentTurn.Command> rejects = new LinkedHashMap<>();
             if (index == 0) {
                 pairs.addAll(ungrouped);
-                pairs.sort(Comparator.comparingLong(IncludedEvent::cursor));
                 rejects = autoRejected;
             }
+            // handledEventCursors must be strictly increasing within each turn.
+            pairs.sort(Comparator.comparingLong(IncludedEvent::cursor));
             ArrayNode turnEvents = MAPPER.createArrayNode();
             List<Long> turnCursors = new ArrayList<>();
             for (IncludedEvent pair : pairs) {
@@ -237,10 +254,30 @@ final class HostBidRouter {
             return;
         }
         String taskId = tasksInTurn.iterator().next();
+        if (closesTask(promptEvents, taskId)) {
+            // The attempt is over: no later candidate can carry these tokens, and
+            // banking them would resurrect a dead entry for a closed task in the
+            // routing sidecar that planning just removed.
+            return;
+        }
         AgentProvider.Usage prev = accumulatedUsage.getOrDefault(
                 taskId, new AgentProvider.Usage(0, 0));
         accumulatedUsage.put(taskId, prev.plus(deltaInput, deltaOutput));
         saveSidecar();
+    }
+
+    private static boolean isTerminalFrame(JsonNode frame) {
+        return frame.has("accepted") || frame.has("cancellation") || frame.has("expired");
+    }
+
+    private static boolean closesTask(ArrayNode promptEvents, String taskId) {
+        for (JsonNode event : promptEvents) {
+            if (taskId.equals(event.path("taskId").asText(""))
+                    && isTerminalFrame(event.path("entry").path("coordinatorFrame"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     List<AgentTurn.Command> assembleAndEnrich(
