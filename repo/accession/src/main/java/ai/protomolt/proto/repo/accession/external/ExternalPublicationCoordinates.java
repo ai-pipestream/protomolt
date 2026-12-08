@@ -157,7 +157,7 @@ public final class ExternalPublicationCoordinates {
 
     /**
      * Computes the collision-free document identifier for an external publication ledger
-     * from the bijective Base64url encoding of {@link #logicalSourceKey(NodeAddress)}.
+     * from the injective Base64url encoding of {@link #logicalSourceKey(NodeAddress)}.
      *
      * @param sourceAddress the non-internal source document address
      * @return the injective ledger {@code doc_id}
