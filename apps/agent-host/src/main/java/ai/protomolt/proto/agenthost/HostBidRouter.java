@@ -287,8 +287,8 @@ final class HostBidRouter {
                     }
                 });
             }
-        } catch (IOException | RuntimeException ignored) {
-            // Sidecar state is reconstructed from new turns when unreadable.
+        } catch (IOException | RuntimeException e) {
+            throw new AgentHostException("could not read host routing state", e);
         }
     }
 

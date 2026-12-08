@@ -235,6 +235,53 @@ class CoordinatorModelRoutingTest {
         }
     }
 
+    @Test
+    void unratedProfileOfferIsRefusedAndAcceptanceMustNameAnAllowedProfile() {
+        Clock clock = Clock.fixed(Instant.parse("2026-12-08T12:00:00Z"), ZoneOffset.UTC);
+        ModelProfile tierOne = profile("openai-tier1", "openai", "gpt-5-mini",
+                StructuredOutput.STRUCTURED_OUTPUT_ENFORCED, 1.0, 2.0, false,
+                List.of("tier-1"), List.of("java-gradle"));
+        TaskSpec tierTwo = TaskSpec.newBuilder()
+                .setObjective("Tier two Java change")
+                .addConstraints("tier: tier-2; tags: java-gradle")
+                .addRequiredChecks(AcceptanceCheck.newBuilder().setName("gradle-test").build())
+                .build();
+
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(WorkerHello.newBuilder()
+                    .setWorkerId("tier-host")
+                    .setProtocolVersion(1)
+                    .setProvider("openai")
+                    .setModel("gpt-5-mini")
+                    .addProfiles(tierOne)
+                    .build());
+
+            assertThatThrownBy(() -> bridge.offer(
+                    "tier-host", TASK_2, tierTwo, Duration.ofMinutes(10), null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("tier-2");
+
+            var offered = bridge.offer(
+                    "tier-host", TASK_1, javaSpec(false), Duration.ofMinutes(10), null);
+            assertThat(offered.getAllowedProfileIdsList()).containsExactly("openai-tier1");
+            assertThatThrownBy(() -> bridge.accept("tier-host", TASK_1, 1))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("allowed profiles");
+
+            bridge.registerWorker(WorkerHello.newBuilder()
+                    .setWorkerId("tier-host")
+                    .setProtocolVersion(1)
+                    .setProvider("openai")
+                    .setModel("gpt-5-mini")
+                    .addProfiles(tierOne)
+                    .build());
+            bridge.accept("tier-host", TASK_1, 1, "openai-tier1");
+            assertThat(coordinator.state().findings()).isEmpty();
+        }
+    }
+
     private static ModelProfile profile(String id, String provider, String modelId,
                                         StructuredOutput structuredOutput,
                                         double costInput, double costOutput,

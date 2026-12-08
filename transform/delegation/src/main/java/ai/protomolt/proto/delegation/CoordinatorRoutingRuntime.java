@@ -171,7 +171,7 @@ final class CoordinatorRoutingRuntime {
         RoutingOffer routingOffer = RoutingOffers.fromSpec(spec, leaseDuration, attempt);
         RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
                 posterPolicy, routingOffer, available);
-        if (!posterPolicy.rules().isEmpty() && eval.eligible().isEmpty()) {
+        if (eval.eligible().isEmpty()) {
             throw new IllegalArgumentException("poster routing policy rejected worker '"
                     + session.workerId + "': " + eval.refusalSummary());
         }
@@ -229,6 +229,10 @@ final class CoordinatorRoutingRuntime {
                 && !offerAllowed.contains(bidProfileId)) {
             throw new IllegalArgumentException("profile '" + bidProfileId
                     + "' is not among the offer's allowed profiles " + offerAllowed);
+        }
+        if (bidProfileId.isEmpty() && !offerAllowed.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "acceptance must name one of the offer's allowed profiles " + offerAllowed);
         }
         boolean mustCheckPolicy = !posterPolicy.rules().isEmpty() || !bidProfileId.isEmpty();
         if (!mustCheckPolicy) {
