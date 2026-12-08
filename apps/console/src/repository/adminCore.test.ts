@@ -64,18 +64,43 @@ describe('adminCore validation and secret hygiene', () => {
     expect(isAuthorizationRefusal({ code: 'INTERNAL', codeNumber: 13, message: 'db down' })).toBe(false)
   })
 
+  it('redacts Bearer and Basic tokens across punctuation boundaries and tab separators without matching word suffixes', () => {
+    const cases: Array<[string, string[]]> = [
+      ['auth=Bearer sek1 x', ['sek1']],
+      ['denied (Basic sek2) x', ['sek2']],
+      ['h;Bearer sek3;Basic sek10', ['sek3', 'sek10']],
+      ['a[Bearer sek4]', ['sek4']],
+      ['a{Bearer sek5}', ['sek5']],
+      ['Basic realm=x,Bearer sek6', ['sek6']],
+      ['a/Bearer sek7/slash+base64==', ['sek7']],
+      ['x Bearer\tsek8\ty', ['sek8']],
+      ['a|bearer\t\tsek9|basic sek11', ['sek9', 'sek11']],
+    ]
+    for (const [input, secrets] of cases) {
+      const sanitized = sanitizeDiagnosticText(input)
+      for (const secret of secrets) {
+        expect(sanitized, `expected ${secret} to be redacted from: ${input}`).not.toContain(secret)
+      }
+      expect(sanitized.toLowerCase()).toContain('[redacted]')
+    }
+    expect(sanitizeDiagnosticText('subbearer keep-visible and 9basic keep-visible-2')).toBe(
+      'subbearer keep-visible and 9basic keep-visible-2',
+    )
+  })
+
   it('validates clean admin fields and UUIDs without echoing untrusted secret paste-ins', () => {
     expect(requireCleanAdminField('  acct-alpha  ', 'accountId', 'Account ID', 200)).toBe('acct-alpha')
     expect(() => requireCleanAdminField('   ', 'accountId', 'Account ID', 200)).toThrowError(AdminInputError)
 
-    const accidentalPaste = 'Bearer eyJhbGciOiJIUzI1NiJ9.supersecretpayload'
-    expect(() => requireCleanAdminField(accidentalPaste, 'grantId', 'Grant ID', 200)).toThrowError(
-      /must not contain authorization header/,
-    )
-    try {
-      requireCleanAdminField(accidentalPaste, 'grantId', 'Grant ID', 200)
-    } catch (err) {
-      expect((err as Error).message).not.toContain('supersecretpayload')
+    for (const paste of ['Bearer fake-secret-123', 'Basic\tfake-secret-456']) {
+      expect(() => requireCleanAdminField(paste, 'grantId', 'Grant ID', 200)).toThrowError(
+        /must not contain authorization header/,
+      )
+      try {
+        requireCleanAdminField(paste, 'grantId', 'Grant ID', 200)
+      } catch (err) {
+        expect((err as Error).message).not.toContain('fake-secret')
+      }
     }
 
     expect(isCanonicalUuid(VALID_UUID)).toBe(true)
