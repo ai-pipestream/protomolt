@@ -335,6 +335,12 @@ const headRevision = ref<bigint | null>(null)
 
 let loadedAddressKey = ''
 
+// Bounds ledger fan-out: one worker per slot pulls bindings from a shared
+// queue, so an account with many bindings does not open a ledger stream per
+// binding at once. Output matches an unbounded fan-out: ledgers land in a
+// keyed map and failures are sorted before render.
+const LEDGER_FETCH_CONCURRENCY = 8
+
 function addressKey(addr: NodeAddress): string {
   return unambiguousKey([addr.accountId, addr.graphId, addr.graphAddressId, addr.docId])
 }
@@ -428,27 +434,34 @@ async function loadBindingsAndLedgers() {
 
   const ledgers = new Map<string, GetExternalPublicationLedgerResponse>()
   const failures: { bindingId: string; failure: RpcFailure }[] = []
-  await Promise.all(
-    bindings.map(async (binding) => {
-      try {
-        const ledger = await clients.externalPublications.getExternalPublicationLedger(
-          getExternalPublicationLedgerRequest(props.address, binding.bindingId),
-          { signal },
-        )
-        if (!signal.aborted) {
-          ledgers.set(binding.bindingId, ledger)
-        }
-      } catch (error) {
-        if (isOwnCancellation(error, signal)) return
-        const code = ConnectError.from(error).code
-        if (code === Code.NotFound) return
-        if (code === Code.Unimplemented) {
-          unconfigured.value = true
-          return
-        }
-        failures.push({ bindingId: binding.bindingId, failure: rpcFailure(error) })
+  const pending = [...bindings]
+  async function fetchNextLedger(): Promise<void> {
+    const binding = pending.shift()
+    if (binding === undefined) return
+    try {
+      const ledger = await clients.externalPublications.getExternalPublicationLedger(
+        getExternalPublicationLedgerRequest(props.address, binding.bindingId),
+        { signal },
+      )
+      if (!signal.aborted) {
+        ledgers.set(binding.bindingId, ledger)
       }
-    }),
+    } catch (error) {
+      if (isOwnCancellation(error, signal)) return
+      const code = ConnectError.from(error).code
+      if (code === Code.NotFound) return
+      if (code === Code.Unimplemented) {
+        unconfigured.value = true
+        return
+      }
+      failures.push({ bindingId: binding.bindingId, failure: rpcFailure(error) })
+    }
+    await fetchNextLedger()
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(LEDGER_FETCH_CONCURRENCY, pending.length) }, () =>
+      fetchNextLedger(),
+    ),
   )
   if (signal.aborted) return
   failures.sort((a, b) => a.bindingId.localeCompare(b.bindingId))

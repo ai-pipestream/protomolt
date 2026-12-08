@@ -320,7 +320,8 @@ export function buildExternalPublicationsView(
       return {
         row,
         isCurrentProjection: raw.isCurrent,
-        displayUrlRefused: raw.link.displayUrl !== undefined && row.displayHref === null,
+        displayUrlRefused:
+          raw.link.displayUrl !== undefined && raw.link.displayUrl !== '' && row.displayHref === null,
         bindingRotatedSinceProjection: row.bindingRevision !== header.currentBindingRevision,
         revisionNav: buildRevisionNavigation(row.sourceRevision, revisionContext),
       }

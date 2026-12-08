@@ -355,4 +355,30 @@ describe('buildExternalPublicationsView', () => {
       },
     ])
   })
+
+  it('classifies an empty-string displayUrl as ID-only rather than refused by the guard', () => {
+    const binding = makeBinding('empty-url-sink')
+    const link = makeLink(binding, 2n, { displayUrl: '' })
+    const ledgers = new Map([
+      [
+        'empty-url-sink',
+        create(GetExternalPublicationLedgerResponseSchema, {
+          sourceAddress: testAddress({ docId: 'doc-1' }),
+          bindingId: 'empty-url-sink',
+          currentLink: link,
+          highestFencedSourceRevision: 2n,
+        }),
+      ],
+    ])
+
+    const view = buildExternalPublicationsView([binding], ledgers, {
+      shownRevision: 2n,
+      isPinnedRoute: false,
+      currentRevision: 2n,
+    })
+
+    expect(view.groups).toHaveLength(1)
+    expect(view.groups[0].projections[0].row.displayHref).toBeNull()
+    expect(view.groups[0].projections[0].displayUrlRefused).toBe(false)
+  })
 })
