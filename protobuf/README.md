@@ -22,4 +22,4 @@ Docs: [validation](../docs/transform/validation.md),
 [quality scoring](../docs/transform/quality.md),
 [schema metadata](../docs/schema/metadata.md),
 [well-known types](../docs/design/well-known-types.md); the annotation family
-overview is in the [root README](../README.md#the-nine-annotation-families).
+overview is in the [root README](../docs/COMPONENTS.md#annotation-families).
