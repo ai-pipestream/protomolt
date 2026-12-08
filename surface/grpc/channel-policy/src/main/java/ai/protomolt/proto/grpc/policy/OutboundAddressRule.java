@@ -52,6 +52,9 @@ final class OutboundAddressRule {
         }
     }
 
+    private static final InetAddress IPV4_LOOPBACK = InetAddress.ofLiteral("127.0.0.1");
+    private static final InetAddress IPV6_LOOPBACK = InetAddress.ofLiteral("::1");
+
     private final Set<OutboundCidr> allowed;
     private final String allowanceSetting;
 
@@ -85,6 +88,30 @@ final class OutboundAddressRule {
             }
         }
         return special;
+    }
+
+    /**
+     * True when at least one configured operator CIDR explicitly covers {@code address}. HTTP
+     * CONNECT proxy endpoints require explicit CIDR opt-in even when the proxy IP is public so
+     * deployments with no configured CIDRs stay fail-closed.
+     */
+    boolean isCoveredByAllowedCidr(InetAddress address) {
+        byte[] effective = effectiveBytes(address.getAddress());
+        for (OutboundCidr cidr : allowed) {
+            if (cidr.contains(effective)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when configured CIDRs admit both {@code 127.0.0.1} and {@code ::1}, required before
+     * delegating an RFC 6761 {@code localhost} or {@code *.localhost} target name to an admitted
+     * HTTP CONNECT proxy.
+     */
+    boolean admitsLoopbackHostnames() {
+        return refusedClass(IPV4_LOOPBACK) == null && refusedClass(IPV6_LOOPBACK) == null;
     }
 
     /**
