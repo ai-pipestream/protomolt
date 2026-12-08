@@ -114,10 +114,32 @@ final class PolicyMavenTransporterFactory implements TransporterFactory {
                 throw new IOException("Invalid Maven task location");
             }
             String relative = location.getRawPath();
-            if (relative == null || relative.startsWith("/") || relative.contains("..")) {
+            if (relative == null || relative.startsWith("/") || containsDotDot(relative)) {
                 throw new IOException("Maven task location escapes repository root");
             }
             return baseUri.resolve(relative);
+        }
+
+        private static boolean containsDotDot(String rawPath) {
+            if (rawPath.contains("..")) {
+                return true;
+            }
+            // Percent-encoded dots evade the literal check, so decode encoded dots
+            // before checking; resolver-constructed locations never legitimately
+            // contain them.
+            StringBuilder decoded = new StringBuilder(rawPath.length());
+            for (int i = 0; i < rawPath.length(); i++) {
+                char c = rawPath.charAt(i);
+                if (c == '%' && i + 2 < rawPath.length()
+                        && rawPath.charAt(i + 1) == '2'
+                        && (rawPath.charAt(i + 2) == 'e' || rawPath.charAt(i + 2) == 'E')) {
+                    decoded.append('.');
+                    i += 2;
+                } else {
+                    decoded.append(c);
+                }
+            }
+            return decoded.toString().contains("..");
         }
 
         private static void ensureSuccess(int status, URI target) throws IOException {

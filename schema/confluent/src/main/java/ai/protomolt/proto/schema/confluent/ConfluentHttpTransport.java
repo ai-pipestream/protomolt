@@ -50,6 +50,14 @@ final class ConfluentHttpTransport {
         return OutboundHttpClient.sanitizeUriText(baseUrl.toString());
     }
 
+    /**
+     * Sends {@code method} requests with one retry on {@link IOException}; policy refusals
+     * are never retried.
+     *
+     * <p>Callers use this only for idempotent reads and for register-or-lookup POSTs whose
+     * server-side effect is the record a retry would create or read; do not reuse it for
+     * arbitrary non-idempotent requests.
+     */
     OutboundHttpClient.Response sendIdempotent(String method, String relativePath,
                                                Map<String, String> headers, byte[] body)
             throws IOException {
