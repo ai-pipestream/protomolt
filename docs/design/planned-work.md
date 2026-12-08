@@ -167,19 +167,6 @@ one two-score type is OpenSearch-module-local and unwired). Offsets are the
 cheapest first step, because the value already exists and only needs
 carrying.
 
-### Metadata propagation
-
-Classify protobuf field options as transferable, contextual, derived, or
-prohibited. Apply the rules to projection, merge, join, inference, fan-out,
-and indexing. Reject conflicting sensitivity, validation, or indexing policy
-instead of dropping it.
-
-### Index shapes
-
-Define a protobuf `IndexShape` for one-to-many document projection and map
-carving. A shape should declare the target index, field definitions, protobuf
-or CEL value sources, split rules, and metadata propagation behavior.
-
 ## Evidence and receipts
 
 ### Signed work records

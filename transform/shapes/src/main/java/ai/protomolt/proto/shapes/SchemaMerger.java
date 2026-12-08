@@ -1,5 +1,9 @@
 package ai.protomolt.proto.shapes;
 
+import ai.protomolt.proto.meta.MetadataPropagation;
+import ai.protomolt.proto.meta.MetadataPropagationException;
+import ai.protomolt.proto.meta.PropagationOperation;
+import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 
 import java.util.ArrayList;
@@ -108,16 +112,22 @@ public final class SchemaMerger {
             }
         }
 
-        List<ShapeSynthesizer.NamedField> fields = new ArrayList<>(plan.size());
+        List<ShapeSynthesizer.PlannedField> fields = new ArrayList<>(plan.size());
         List<String> joinRules = new ArrayList<>();
         Map<String, List<String>> unionRules = new LinkedHashMap<>();
         sources.forEach(source -> unionRules.put(source.name(), new ArrayList<>()));
         for (Map.Entry<String, List<Origin>> planned : plan.entrySet()) {
             String finalName = planned.getKey();
-            FieldDescriptor typedBy = planned.getValue().getFirst().field();
-            fields.add(new ShapeSynthesizer.NamedField(finalName, typedBy));
+            List<Origin> origins = planned.getValue();
+            FieldDescriptor typedBy = origins.getFirst().field();
+            FieldOptions options = origins.size() == 1
+                    ? MetadataPropagation.synthesizeSingleOriginOptions(
+                            PropagationOperation.PROPAGATION_OPERATION_MERGE, typedBy)
+                    : MetadataPropagation.synthesizeCoalescedMergeOptions(
+                            finalName, origins.stream().map(Origin::field).toList());
+            fields.add(new ShapeSynthesizer.PlannedField(finalName, typedBy, options));
             boolean first = true;
-            for (Origin origin : planned.getValue()) {
+            for (Origin origin : origins) {
                 // Coalesced repeated fields accumulate; coalesced singular fields let the
                 // later source overwrite (absent values skip, so it is last-non-null-wins).
                 String operator = typedBy.isRepeated() && !first ? " += " : " = ";
@@ -129,7 +139,9 @@ public final class SchemaMerger {
         }
         ShapeSynthesizer.SynthesizedShape shape;
         try {
-            shape = synthesizer.fromFields(fullName, fields, joinRules);
+            shape = synthesizer.fromPlannedFields(fullName, fields, joinRules);
+        } catch (MetadataPropagationException e) {
+            throw e;
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Merged shape does not build: "
                     + e.getMessage(), e);
