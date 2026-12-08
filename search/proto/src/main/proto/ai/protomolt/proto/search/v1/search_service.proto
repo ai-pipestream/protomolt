@@ -211,8 +211,8 @@ message StoredValue {
   }
 }
 
-// Evidence for a chunk derived at index time. This is an index projection,
-// not a retained repository revision, schema identity, or source URI.
+// Evidence for a chunk projected into a search index, either derived at index
+// time from a chunking policy or mapped from a retained Segmentation.
 message ChunkEvidence {
   // Inclusive start offset (in offset_unit) within the exact text identified
   // by source_text_binding. Must be >= 0.
@@ -228,16 +228,44 @@ message ChunkEvidence {
   // passed to the chunker. Consumers must verify this binding against their
   // source text before applying offsets.
   ai.protomolt.proto.repo.semantic.v1.SourceTextBinding source_text_binding = 4;
-  // Required non-blank index mapping field used by the chunk lane.
+  // Index mapping field used by an index-time chunk lane, or the mapped field
+  // corresponding to source_field_path when uniquely declared; empty when a
+  // retained Segmentation cuts unmapped or derived text.
   string source_field = 5;
-  // Protobuf field path on the source message, present only when a unique
-  // indexable mapping entry for source_field resolves to a string equal to the
-  // chunked text. Absent for computed/transformed sources; never infer it from
-  // source_field, and never blank when present.
+  // Protobuf field path on the source message, present only when the chunked
+  // text binds directly to a document field. Absent for computed callbacks and
+  // derived-text segmentations; never infer it from source_field, and never
+  // blank when present.
   optional string source_field_path = 6;
-  // Required chunker provenance carrying non-blank producer_id (strategy),
-  // producer_version (strategy version), and config_id (full policy digest).
+  // Chunker or segmentation provenance; required for index-time chunking
+  // policies (carrying strategy, strategy version, and full policy digest),
+  // and preserved verbatim when recorded on a retained Segmentation.
   ai.protomolt.proto.repo.semantic.v1.Lineage lineage = 7;
+  // Original source URI of the document when known at index time (for example
+  // SearchMetadata.source_uri); absent when none is recorded, and never blank
+  // when present.
+  optional string source_uri = 8;
+  // Exact positive repository revision (> 0) from which the indexed document
+  // was read; absent when indexing an unversioned in-memory message.
+  optional int64 revision = 9;
+  // Retained schema identity or version for the indexed source (for example
+  // the retained fragment descriptor SHA-256 from RevisionValidation); absent
+  // when unversioned, and never blank when present.
+  optional string schema_version = 10;
+  // Repository call number of the indexed document when indexed from an
+  // authorized repository read; absent for unaddressed messages.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 11;
+  // Segmentation identifier (CHUNKS/<segmentation_id>) when the chunk comes
+  // from a retained Segmentation; absent for index-time chunk-lane projections,
+  // and never blank when present.
+  optional string segmentation_id = 12;
+  // Content digest (SHA-256 hex) of the retained Segmentation when recorded;
+  // absent for index-time chunk-lane projections.
+  optional string segmentation_digest = 13;
+  // Derived-text identifier (DerivedText.derivation_id) when the chunk was cut
+  // from TextSource.derived rather than a document field_path; mutually
+  // exclusive with source_field_path, and never blank when present.
+  optional string derived_text_id = 14;
 }
 
 // One search hit.

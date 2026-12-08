@@ -6,6 +6,7 @@ description = 'Qdrant point mapper plugin (ServiceLoader) and a thin gRPC sink'
 
 dependencies {
     api project(':protomolt-search-index-spi')
+    api project(':protomolt-search-proto')
     api project(':protomolt-mapper')
     // The mapper joins search_metadata.segmentations and embedding_sets
     // to read segment text and vectors from the repo Document.
@@ -14,6 +15,8 @@ dependencies {
     // Validation on write: declared rules (ai.protomolt.proto.validate.v1) gate the
     // document before it becomes points.
     implementation project(':protomolt-protobuf-validation')
+    implementation project(':protomolt-search-embedding')
+    implementation project(':protomolt-search-rerank')
 
     api libs.protobuf.java
     api libs.protobuf.java.util

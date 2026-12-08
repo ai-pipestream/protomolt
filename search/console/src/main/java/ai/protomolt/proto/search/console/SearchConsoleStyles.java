@@ -213,6 +213,42 @@ final class SearchConsoleStyles {
               }
               .hit dt { color: var(--muted); font-family: var(--mono); font-size: .76rem; }
               .hit dd { margin: 0; overflow-wrap: anywhere; }
+              .hit .scores { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+              .hit .subscore { font-family: var(--mono); font-size: .73rem; color: var(--muted);
+                               font-variant-numeric: tabular-nums; }
+              .hit .evidence {
+                margin: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .35rem .6rem;
+                align-items: center; font-family: var(--mono); font-size: .74rem;
+                color: var(--muted);
+              }
+              .hit .chip {
+                background: var(--sunken); border: 1px solid var(--line-strong);
+                border-radius: 4px; padding: .08rem .4rem; color: var(--ink);
+              }
+              .hit .deeplink {
+                color: var(--accent); text-decoration: underline; font-weight: 600;
+              }
+              .hit .span-preview {
+                margin: .5rem 0 0; padding: .55rem .7rem; border-radius: 6px;
+                background: var(--sunken); border: 1px solid var(--line);
+                white-space: pre-wrap; overflow-wrap: anywhere; font-size: .84rem;
+              }
+              .hit mark.span-mark {
+                background: #FCE588; color: #16191C; padding: .05rem .18rem;
+                border-radius: 3px; border-bottom: 2px solid #8D5B00;
+                text-decoration: underline; text-decoration-thickness: 1.5px;
+              }
+              @media (forced-colors: active) {
+                .hit mark.span-mark {
+                  background: Mark; color: MarkText;
+                  outline: 2px solid Highlight; border-bottom: none;
+                }
+              }
+              .hit .span-warn {
+                margin: .45rem 0 0; font-size: .78rem; color: var(--danger);
+                background: var(--danger-soft); border: 1px solid var(--danger);
+                border-radius: 5px; padding: .3rem .55rem;
+              }
 
               /* ---------------------------------------------------------- tables */
               .tablewrap { overflow-x: auto; border: 1px solid var(--line);

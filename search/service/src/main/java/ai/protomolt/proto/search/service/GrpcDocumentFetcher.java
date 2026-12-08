@@ -2,13 +2,18 @@ package ai.protomolt.proto.search.service;
 
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.repo.v2.DocumentManifest;
 import ai.protomolt.proto.repo.v2.DocumentPart;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import ai.protomolt.proto.repo.v2.GetDocumentRequest;
+import ai.protomolt.proto.repo.v2.GetDocumentResponse;
 import ai.protomolt.proto.repo.v2.ListDocumentsRequest;
 import ai.protomolt.proto.repo.v2.ListDocumentsResponse;
+import ai.protomolt.proto.repo.v2.PartSchemaBinding;
 import ai.protomolt.proto.repo.v2.PartSelection;
 import ai.protomolt.proto.repo.v2.PartSelector;
+import ai.protomolt.proto.repo.v2.RevisionValidation;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import io.grpc.ManagedChannel;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
@@ -69,16 +74,73 @@ public final class GrpcDocumentFetcher implements DocumentFetcher, DocumentListe
 
     @Override
     public Document fetch(NodeAddress address) {
-        return stub()
-                .getDocument(GetDocumentRequest.newBuilder()
-                        .setAddress(address)
-                        .setSelection(PartSelection.newBuilder()
-                                .addSelectors(PartSelector.newBuilder()
-                                        .setPart(DocumentPart.DOCUMENT_PART_CORE))
-                                .addSelectors(PartSelector.newBuilder()
-                                        .setPart(DocumentPart.DOCUMENT_PART_PARSED)))
-                        .build())
-                .getDocument();
+        return getDocument(address).getDocument();
+    }
+
+    @Override
+    public FetchedDocument fetchWithProvenance(NodeAddress address) {
+        GetDocumentResponse response = getDocument(address);
+        Document document = response.getDocument();
+        NodeAddress resolvedAddress = resolveAddress(address, response, document.getDocId());
+        Long revision = response.hasManifest() && response.getManifest().getRevision() > 0L
+                ? response.getManifest().getRevision()
+                : null;
+        String schemaVersion = response.hasValidation()
+                ? extractSchemaVersion(response.getValidation())
+                : null;
+        ChunkProvenance provenance =
+                new ChunkProvenance(resolvedAddress, revision, schemaVersion, null)
+                        .withDocument(document);
+        return new FetchedDocument(document, provenance);
+    }
+
+    private GetDocumentResponse getDocument(NodeAddress address) {
+        return stub().getDocument(GetDocumentRequest.newBuilder()
+                .setAddress(address)
+                .setSelection(PartSelection.newBuilder()
+                        .addSelectors(PartSelector.newBuilder()
+                                .setPart(DocumentPart.DOCUMENT_PART_CORE))
+                        .addSelectors(PartSelector.newBuilder()
+                                .setPart(DocumentPart.DOCUMENT_PART_PARSED)))
+                .build());
+    }
+
+    private static NodeAddress resolveAddress(
+            NodeAddress requested, GetDocumentResponse response, String docId) {
+        if (response.hasManifest()) {
+            DocumentManifest manifest = response.getManifest();
+            if (manifest.hasAddress()
+                    && ChunkProvenance.isCompleteAddress(manifest.getAddress())
+                    && (docId.isBlank() || manifest.getAddress().getDocId().equals(docId))) {
+                return manifest.getAddress();
+            }
+        }
+        if (ChunkProvenance.isCompleteAddress(requested)
+                && (docId.isBlank() || requested.getDocId().equals(docId))) {
+            return requested;
+        }
+        return null;
+    }
+
+    private static String extractSchemaVersion(RevisionValidation validation) {
+        String fallback = null;
+        for (PartSchemaBinding binding : validation.getPartSchemasList()) {
+            if (!binding.hasFragmentSchema()) {
+                continue;
+            }
+            String sha = binding.getFragmentSchema().getDescriptorSha256();
+            if (sha.isBlank()) {
+                continue;
+            }
+            if (binding.hasPart()
+                    && binding.getPart().getPart() == DocumentPart.DOCUMENT_PART_CORE) {
+                return sha;
+            }
+            if (fallback == null) {
+                fallback = sha;
+            }
+        }
+        return fallback;
     }
 
     @Override

@@ -190,4 +190,23 @@ class QdrantLiveIntegrationTest {
     void ensureCollectionLeavesAnExistingCollectionUntouched() {
         assertThat(sink.ensureCollection(collection, Map.of(VECTOR_NAME, 4))).isFalse();
     }
+
+    @Test
+    @Order(5)
+    void searchHitsProjectsValidatedChunkEvidenceFromLiveQdrant() throws Exception {
+        ai.protomolt.proto.search.v1.SearchResponse projected = sink.searchHits(
+                collection, VECTOR_NAME, List.of(0.02f, 0.98f, 0f, 0f), 2, mapping);
+        assertThat(projected.getHitsCount()).isEqualTo(2);
+        var top = projected.getHits(0);
+        assertThat(top.getDocId()).isEqualTo("it-doc-1");
+        assertThat(top.getChunkId()).isEqualTo("c-oranges");
+        assertThat(top.hasEngineScore()).isTrue();
+        assertThat(top.hasRerankScore()).isFalse();
+        assertThat(top.hasChunkEvidence()).isTrue();
+        assertThat(top.getChunkEvidence().getStartOffset()).isEqualTo(20L);
+        assertThat(top.getChunkEvidence().getEndOffset()).isEqualTo(38L);
+        assertThat(top.getChunkEvidence().getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
+        assertThat(top.getChunkEvidence().getSourceFieldPath()).isEqualTo("search_metadata.body");
+        assertThat(top.getChunkEvidence().getSourceUri()).isEqualTo("s3://bucket/vector-databases.html");
+    }
 }

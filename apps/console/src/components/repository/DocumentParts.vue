@@ -1,4 +1,15 @@
 <template>
+  <SourceSpanHighlightPanel
+    v-if="!tombstone"
+    :pinned-revision="pinnedRevision"
+    :query-highlight="queryHighlight"
+    :segmentation="segmentation"
+    :resolved-source-text="resolvedSourceText"
+    :source-busy="sourceBusy"
+    :source-error="sourceError"
+    @open-bound-revision="emit('openBoundRevision', $event)"
+    @clear-query-highlight="emit('clearQueryHighlight')"
+  />
   <v-card class="mb-4">
     <v-card-text>
       <div v-if="tombstone" class="text-body-2 text-medium-emphasis">
@@ -210,22 +221,43 @@ import ProtoMessageNode from '@/components/ProtoMessageNode.vue'
 import WasmPreview from '@/components/WasmPreview.vue'
 import FormatIcon from './FormatIcon.vue'
 import RpcFailureAlert from './RpcFailureAlert.vue'
+import SourceSpanHighlightPanel from './SourceSpanHighlightPanel.vue'
 import { filterViewTree } from '@/lib/message-view/messageTree'
 import type { PartRow } from '@/repository/documentCore'
 import { byteSize } from '@/repository/formatCore'
 import type { SaveAsSessionAccess } from '@/repository/saveAsCore'
+import type {
+  ParsedHighlightQuery,
+  ReflectedSegmentationView,
+} from '@/repository/sourceSpanQuery'
 
-const props = defineProps<{
-  tombstone: boolean
-  parts: readonly PartRow[]
-  retainedSchemaByPart: readonly boolean[]
-  savableByPart: readonly boolean[]
-  saveAsAccess: SaveAsSessionAccess
-  saveAsDestinationFailure: RpcFailure | null
-  partBusy: number | null
-  partFailure: RpcFailure | null
-  partView: LoadedPartView | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    tombstone: boolean
+    parts: readonly PartRow[]
+    retainedSchemaByPart: readonly boolean[]
+    savableByPart: readonly boolean[]
+    saveAsAccess: SaveAsSessionAccess
+    saveAsDestinationFailure: RpcFailure | null
+    partBusy: number | null
+    partFailure: RpcFailure | null
+    partView: LoadedPartView | null
+    pinnedRevision?: bigint | null
+    queryHighlight?: ParsedHighlightQuery | null
+    segmentation?: ReflectedSegmentationView | null
+    resolvedSourceText?: string | null
+    sourceBusy?: boolean
+    sourceError?: string | null
+  }>(),
+  {
+    pinnedRevision: null,
+    queryHighlight: null,
+    segmentation: null,
+    resolvedSourceText: null,
+    sourceBusy: false,
+    sourceError: null,
+  },
+)
 
 const allowOpaque = defineModel<boolean>('allowOpaque', { required: true })
 const treeFilter = defineModel<string | null>('treeFilter', { required: true })
@@ -234,6 +266,8 @@ const emit = defineEmits<{
   readPart: [index: number]
   savePartAs: [index: number]
   saveLoadedPartAs: []
+  openBoundRevision: [revision: bigint]
+  clearQueryHighlight: []
 }>()
 
 const filteredPartView = computed(() =>

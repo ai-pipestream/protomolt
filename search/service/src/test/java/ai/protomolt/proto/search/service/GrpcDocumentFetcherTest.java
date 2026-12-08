@@ -52,7 +52,20 @@ class GrpcDocumentFetcherTest {
             }
             observer.onNext(GetDocumentResponse.newBuilder()
                     .setDocument(Document.newBuilder()
-                            .setDocId(request.getAddress().getDocId()))
+                            .setDocId(request.getAddress().getDocId())
+                            .setSearchMetadata(ai.protomolt.proto.repo.v1.SearchMetadata.newBuilder()
+                                    .setBody("Provenance needle 🚀 chunk text.")
+                                    .setSourceUri("https://repo.example/" + request.getAddress().getDocId())))
+                    .setManifest(ai.protomolt.proto.repo.v2.DocumentManifest.newBuilder()
+                            .setAddress(request.getAddress())
+                            .setRevision(17L))
+                    .setValidation(ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                            .addPartSchemas(ai.protomolt.proto.repo.v2.PartSchemaBinding.newBuilder()
+                                    .setPart(ai.protomolt.proto.repo.v2.PartSelector.newBuilder()
+                                            .setPart(ai.protomolt.proto.repo.v2.DocumentPart.DOCUMENT_PART_CORE))
+                                    .setFragmentSchema(ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.newBuilder()
+                                            .setTypeUrl("type.googleapis.com/ai.protomolt.proto.repo.v1.Document")
+                                            .setDescriptorSha256("a".repeat(64)))))
                     .build());
             observer.onCompleted();
         }
@@ -113,5 +126,49 @@ class GrpcDocumentFetcherTest {
         assertThatThrownBy(() -> new GrpcDocumentFetcher(" ", Duration.ofSeconds(1)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("target");
+    }
+
+    @Test
+    void fetchWithProvenanceCarriesRevisionSchemaDigestAddressAndSourceUriIntoChunkEvidence(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path indexDir) throws Exception {
+        NodeAddress address = NodeAddress.newBuilder()
+                .setAccountId("acct-1")
+                .setGraphId("intake:acct-1")
+                .setGraphAddressId("ds-1")
+                .setDocId("doc-prov")
+                .build();
+        ServedMapping served = RepoDocumentMapping.served(SearchServicesTest.policy());
+        try (GrpcDocumentFetcher fetcher = new GrpcDocumentFetcher(target);
+                var services = SearchServices.build(
+                        new SearchServiceConfig(0, indexDir, java.util.Map.of(RepoDocumentMapping.SUBJECT, served))
+                                .vectorizing(RepoDocumentMapping.laneVectorization()),
+                        fetcher)) {
+            String srvName = InProcessServerBuilder.generateName();
+            services.startInProcess(srvName);
+            var channel = io.grpc.inprocess.InProcessChannelBuilder.forName(srvName).build();
+            try {
+                ai.protomolt.proto.search.v1.SearchIndexServiceGrpc.newBlockingStub(channel)
+                        .indexDocument(ai.protomolt.proto.search.v1.IndexDocumentRequest.newBuilder()
+                                .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                                .setAddress(address)
+                                .build());
+                var hits = ai.protomolt.proto.search.v1.SearchServiceGrpc.newBlockingStub(channel)
+                        .search(ai.protomolt.proto.search.v1.SearchRequest.newBuilder()
+                                .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                                .setLane(ai.protomolt.proto.search.v1.SearchLane.SEARCH_LANE_VECTOR)
+                                .setQuery("needle")
+                                .setK(10)
+                                .build())
+                        .getHitsList();
+                assertThat(hits).hasSize(1);
+                var evidence = hits.getFirst().getChunkEvidence();
+                assertThat(evidence.getRevision()).isEqualTo(17L);
+                assertThat(evidence.getSchemaVersion()).isEqualTo("a".repeat(64));
+                assertThat(evidence.getSourceUri()).isEqualTo("https://repo.example/doc-prov");
+                assertThat(evidence.getAddress()).isEqualTo(address);
+            } finally {
+                channel.shutdownNow();
+            }
+        }
     }
 }

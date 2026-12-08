@@ -55,6 +55,54 @@ public final class OpenSearchMappingGenerator {
         return mappings;
     }
 
+    /**
+     * Generates OpenSearch index mappings for a chunk index backed by
+     * {@link OpenSearchChunkMapper}: parent non-semantic fields from {@code mapping}
+     * plus reserved chunk identity/evidence fields, {@code chunk_text}, and the
+     * {@code knn_vector} property.
+     *
+     * @param mapping parent document mapping (must not claim reserved chunk fields)
+     * @param vectorField {@code knn_vector} field name (non-blank)
+     * @param vectorDims positive vector dimension
+     * @param similarity vector similarity (defaults to {@link VectorSimilarity#COSINE} when null)
+     * @return OpenSearch {@code mappings} JSON object map
+     */
+    public Map<String, Object> generateChunkMappings(
+            IndexMapping mapping,
+            String vectorField,
+            int vectorDims,
+            VectorSimilarity similarity) {
+        ai.protomolt.proto.search.index.spi.ChunkEvidences.requireUnreserved(mapping);
+        Objects.requireNonNull(vectorField, "vectorField");
+        if (vectorField.isBlank()) {
+            throw new IllegalArgumentException("vectorField must not be blank");
+        }
+        if (vectorDims <= 0) {
+            throw new IllegalArgumentException("vectorDims must be > 0, got " + vectorDims);
+        }
+        Map<String, Object> generated = generate(OpenSearchChunkMapper.parentOnlyMapping(mapping));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> properties =
+                new LinkedHashMap<>((Map<String, Object>) generated.get("properties"));
+        properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.DOC_ID_FIELD,
+                Map.of("type", "keyword"));
+        properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_ID_FIELD,
+                Map.of("type", "keyword"));
+        properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.EVIDENCE_FIELD,
+                Map.of("type", "binary", "doc_values", false));
+        properties.putIfAbsent(
+                ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_TEXT_FIELD,
+                Map.of("type", "text"));
+        ResolvedFieldHint vectorHint = ResolvedFieldHint.builder(IndexFieldKind.VECTOR)
+                .vectorDims(vectorDims)
+                .vectorSimilarity(similarity == null ? VectorSimilarity.COSINE : similarity)
+                .build();
+        properties.put(vectorField, property(vectorHint));
+        Map<String, Object> mappings = new LinkedHashMap<>();
+        mappings.put("properties", properties);
+        return mappings;
+    }
+
     private static Map<String, Object> property(ResolvedFieldHint hint) {
         Map<String, Object> property = new LinkedHashMap<>();
         if (hint.type() == IndexFieldKind.VECTOR) {

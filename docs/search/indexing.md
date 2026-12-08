@@ -359,3 +359,36 @@ ordered this result. A ranking score outside its finite float range fails the
 projection. Fields 6 and 7 in the original, unmerged #1046 draft used the
 protobuf float wire type. Regenerate clients built from that draft before
 exchanging these fields with this version.
+
+### Cross-engine chunk retrieval evidence
+
+Retained `Segmentation` and `EmbeddingSet` records project into chunk entries
+across OpenSearch, Solr, and Qdrant through shared `ChunkEvidences` and
+`DocumentSegmentChunks` helpers in `protomolt-search-index-spi`:
+
+- **OpenSearch**: `OpenSearchMappingGenerator.generateChunkMappings` adds
+  non-indexed binary `_protomolt_chunk_evidence` alongside `_protomolt_doc_id`,
+  `_protomolt_chunk_id`, and `chunk_text`. `OpenSearchChunkMapper` validates
+  live `SourceTextBinding` digests and spans, and `OpenSearchSearch.knnChunks`
+  plus `RerankedSemanticSearch.searchChunks` decode `SearchHit` results with
+  `chunk_id`, validated `ChunkEvidence`, `engine_score`, and optional
+  `rerank_score`. Plain document queries (`OpenSearchSearch.knn`,
+  `RerankedSemanticSearch.search`) never fabricate chunk or repository lineage
+  from `_source` fields.
+- **Solr**: `SolrSchemaGenerator.generateChunkSchema` and `SolrChunkMapper`
+  emit per-chunk documents carrying base64 binary `_protomolt_chunk_evidence`.
+  `SolrSearch.knnChunks` and `SolrSearch.rerankChunks` return validated chunk
+  `SearchHit` records with `engine_score` and `rerank_score`, while
+  `SolrSearch.select` and `SolrSearch.knn` project whole-document hits without
+  inventing chunk metadata.
+- **Qdrant**: `QdrantPointMapper` embeds validated `_protomolt_chunk_evidence`
+  in every point payload alongside `doc_id`, `segmentation_id`, `segment_id`,
+  `chunk_ordinal`, and `chunk_text`. `QdrantSink.searchHits` and
+  `QdrantSink.rerankHits` project recall and cross-encoder reranked points into
+  `SearchResponse` with `ChunkEvidence`, `engine_score`, and `rerank_score`.
+
+Across all engines, `ChunkEvidence` preserves the explicit `OffsetUnit`,
+root-source `SourceTextBinding`, `segmentation_id`, `segmentation_digest`,
+`source_field_path` or `derived_text_id`, transformation `lineage`, and
+optional `ChunkProvenance` (`address`, positive `revision`, `schema_version`,
+and `source_uri`) when supplied from an authorized repository read.

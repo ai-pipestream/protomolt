@@ -1,6 +1,5 @@
 package ai.protomolt.proto.search.service;
 
-import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.mapper.ProtoFieldMapper;
 import ai.protomolt.proto.repo.semantic.v1.Lineage;
@@ -10,15 +9,13 @@ import ai.protomolt.proto.search.chunk.Chunk;
 import ai.protomolt.proto.search.chunk.PolicyDerivation;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.index.lucene.LuceneFieldSpecs;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.MappingValues;
 import ai.protomolt.proto.search.v1.ChunkEvidence;
-import ai.protomolt.proto.validate.ProtoValidator;
 import com.google.protobuf.Message;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.List;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
@@ -40,16 +37,40 @@ final class ChunkEvidenceProjection {
      * Reserved Lucene stored field carrying binary serialized
      * {@link ChunkEvidence} on chunk children: {@value}.
      */
-    static final String STORED_FIELD = "_protomolt_chunk_evidence";
+    static final String STORED_FIELD = ChunkEvidences.EVIDENCE_FIELD;
 
     private static final int POLICY_DIGEST_PREFIX_LENGTH = 12;
-    private static final ProtoValidator VALIDATOR = ProtoValidator.create();
+
+    /**
+     * Subject-level dependencies for deriving chunk children onto a Lucene block.
+     *
+     * @param served served subject configuration
+     * @param embedder embedding provider for the chunk lane (required when text is non-blank)
+     * @param mapper protobuf field mapper for verifying {@code source_field_path}
+     * @param provenance optional repository and source provenance
+     */
+    record ChunkWrite(
+            ServedMapping served,
+            EmbeddingProvider embedder,
+            ProtoFieldMapper mapper,
+            ChunkProvenance provenance) {
+
+        ChunkWrite {
+            if (served == null) {
+                throw new IllegalArgumentException("served mapping must not be null");
+            }
+            if (mapper == null) {
+                throw new IllegalArgumentException("field mapper must not be null");
+            }
+            provenance = provenance == null ? ChunkProvenance.NONE : provenance;
+        }
+    }
 
     private ChunkEvidenceProjection() {}
 
     /**
      * Refuses any subject mapping whose identity field, mapped fields, or
-     * chunk-lane fields collide with the reserved {@link #STORED_FIELD}.
+     * chunk-lane fields collide with reserved chunk fields.
      *
      * @param served served subject definition to check
      * @throws IllegalArgumentException when {@code served} is null or declares
@@ -59,13 +80,12 @@ final class ChunkEvidenceProjection {
         if (served == null) {
             throw new IllegalArgumentException("served mapping must not be null");
         }
-        boolean collides = served.docIdField().equals(STORED_FIELD)
-                || served.mapping().fields().stream()
-                        .anyMatch(field -> field.fieldName().equals(STORED_FIELD));
+        ChunkEvidences.requireUnreserved(served.mapping());
+        boolean collides = ChunkEvidences.isReservedField(served.docIdField());
         ServedMapping.ChunkLane lane = served.chunkLane();
         if (!collides && lane != null) {
-            collides = lane.sourceField().equals(STORED_FIELD)
-                    || lane.vectorField().equals(STORED_FIELD);
+            collides = ChunkEvidences.isReservedField(lane.sourceField())
+                    || ChunkEvidences.isReservedField(lane.vectorField());
         }
         if (collides) {
             throw new IllegalArgumentException("reserved index field: " + STORED_FIELD);
@@ -74,13 +94,7 @@ final class ChunkEvidenceProjection {
 
     /**
      * Validates a decoded {@link ChunkEvidence} message against structural,
-     * range, lineage, and {@link SourceTextBinding} invariants.
-     *
-     * <p>Requires non-negative, non-inverted offsets within
-     * {@code source_text_binding.utf8_length} (valid for every defined
-     * {@link OffsetUnit}), a defined offset unit, non-blank {@code source_field},
-     * non-blank {@code source_field_path} when present, non-blank lineage
-     * fields, and a valid {@code source_text_binding}.
+     * range, lineage, provenance, and {@link SourceTextBinding} invariants.
      *
      * @param evidence chunk evidence to validate
      * @return the validated {@code evidence} instance
@@ -88,53 +102,30 @@ final class ChunkEvidenceProjection {
      * @throws IllegalArgumentException when {@code evidence} is null
      */
     static ChunkEvidence checked(ChunkEvidence evidence) throws IOException {
-        if (evidence == null) {
-            throw new IllegalArgumentException("chunk evidence must not be null");
-        }
-        if (evidence.getStartOffset() < 0 || evidence.getEndOffset() < evidence.getStartOffset()
-                || evidence.getOffsetUnit() == OffsetUnit.OFFSET_UNIT_UNSPECIFIED
-                || evidence.getOffsetUnit() == OffsetUnit.UNRECOGNIZED
-                || !evidence.hasSourceTextBinding() || evidence.getSourceField().isBlank()
-                || !evidence.hasLineage() || evidence.getLineage().getProducerId().isBlank()
-                || evidence.getLineage().getProducerVersion().isBlank()
-                || (evidence.hasSourceFieldPath() && evidence.getSourceFieldPath().isBlank())) {
-            throw new IOException(
-                    "invalid stored chunk evidence: missing source/unit/lineage or invalid offsets");
-        }
-        if (!Formats.isSha256Hex(evidence.getLineage().getConfigId())) {
-            throw new IOException("invalid stored chunk evidence: lineage.config_id must be a SHA-256 hex digest");
-        }
-        var verdict = VALIDATOR.validate(evidence.getSourceTextBinding());
-        if (!verdict.valid()) {
-            throw new IOException("invalid stored chunk evidence binding: " + verdict.violations());
-        }
-        if (evidence.getEndOffset() > evidence.getSourceTextBinding().getUtf8Length()) {
-            throw new IOException(
-                    "invalid stored chunk evidence: end_offset exceeds source utf8_length");
-        }
-        return evidence;
+        return ChunkEvidences.checked(evidence);
     }
 
     /**
      * Builds source-level {@link ChunkEvidence} (without per-chunk offsets) for
      * the exact text passed to the subject's chunker.
-     *
-     * <p>Records {@link OffsetUnit#OFFSET_UNIT_UTF16_CODE_UNIT}, the SHA-256 and
-     * UTF-8 byte length of {@code text}, {@code source_field}, and chunker
-     * lineage. Sets {@code source_field_path} only when a unique indexable
-     * mapping field for {@code source_field} resolves on {@code document} to a
-     * string strictly equal to {@code text}.
-     *
-     * @param served served subject configuration; must carry a chunk lane
-     * @param document source protobuf message being indexed
-     * @param text exact source text passed to the chunker
-     * @param mapper field mapper used to verify {@code source_field_path}
-     * @return source-level chunk evidence ready for per-chunk offset specialization
-     * @throws IllegalArgumentException when any argument is null, the mapping
-     *         has no chunk lane, or resolving the mapped source path fails
      */
-    static ChunkEvidence source(ServedMapping served, Message document, String text,
+    static ChunkEvidence source(
+            ServedMapping served,
+            Message document,
+            String text,
             ProtoFieldMapper mapper) {
+        return source(served, document, text, mapper, ChunkProvenance.NONE);
+    }
+
+    /**
+     * Builds source-level {@link ChunkEvidence} with optional repository provenance.
+     */
+    static ChunkEvidence source(
+            ServedMapping served,
+            Message document,
+            String text,
+            ProtoFieldMapper mapper,
+            ChunkProvenance provenance) {
         if (served == null) {
             throw new IllegalArgumentException("served mapping must not be null");
         }
@@ -156,17 +147,16 @@ final class ChunkEvidenceProjection {
                 .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT)
                 .setSourceField(lane.sourceField())
                 .setSourceTextBinding(SourceTextBinding.newBuilder()
-                        .setResolvedTextSha256(sha256(utf8))
+                        .setResolvedTextSha256(ChunkEvidences.sha256Hex(utf8))
                         .setUtf8Length(utf8.length))
                 .setLineage(Lineage.newBuilder()
                         .setProducerId(lane.policy().chunking().strategy())
-                        .setProducerVersion(Integer.toString(lane.policy().chunking().strategyVersion()))
+                        .setProducerVersion(
+                                Integer.toString(lane.policy().chunking().strategyVersion()))
                         .setConfigId(lane.policy().digest()));
         var fields = served.mapping().indexable().stream()
                 .filter(field -> field.fieldName().equals(lane.sourceField()))
                 .toList();
-        // An arbitrary callback may normalize or compose text; only one exact
-        // descriptor-mapped string justifies binding a path back into the document.
         if (fields.size() == 1 && !fields.getFirst().path().isBlank()) {
             String path = fields.getFirst().path();
             try {
@@ -174,22 +164,20 @@ final class ChunkEvidenceProjection {
                     evidence.setSourceFieldPath(path);
                 }
             } catch (MappingException e) {
-                throw new IllegalArgumentException("cannot resolve chunk source '" + path + "'", e);
+                throw new IllegalArgumentException(
+                        "cannot resolve chunk source '" + path + "'", e);
             }
         }
+        String docId = served.docId().apply(document);
+        ChunkProvenance effective =
+                (provenance == null ? ChunkProvenance.NONE : provenance).withDocument(document);
+        ChunkEvidences.applyProvenance(evidence, effective, docId);
         return evidence.build();
     }
 
     /**
      * Specializes source-level evidence with a derived chunk's UTF-16 offset
      * span and verifies the span matches {@code sourceText} before storage.
-     *
-     * @param sourceEvidence source-level evidence from {@link #source}
-     * @param chunk derived chunk carrying half-open UTF-16 offsets
-     * @param sourceText complete source text that produced {@code chunk}
-     * @return validated chunk-level evidence
-     * @throws IllegalArgumentException when any argument is null or the chunk
-     *         offsets disagree with {@code sourceText}
      */
     static ChunkEvidence forChunk(ChunkEvidence sourceEvidence, Chunk chunk, String sourceText) {
         if (sourceEvidence == null) {
@@ -202,7 +190,8 @@ final class ChunkEvidenceProjection {
             throw new IllegalArgumentException("source text must not be null");
         }
         if (chunk.endOffset() > sourceText.length()
-                || !sourceText.substring(chunk.startOffset(), chunk.endOffset()).equals(chunk.text())) {
+                || !sourceText.substring(chunk.startOffset(), chunk.endOffset())
+                        .equals(chunk.text())) {
             throw new IllegalArgumentException(
                     "chunk span [" + chunk.startOffset() + ", " + chunk.endOffset()
                             + ") does not match source text");
@@ -219,31 +208,22 @@ final class ChunkEvidenceProjection {
     }
 
     /**
-     * Derives chunk children for {@code document} under {@code served}'s chunk
-     * lane and appends them to {@code block}.
+     * Derives chunk children for {@code document} under {@code write.served()}'s
+     * chunk lane and appends them to {@code block}.
      *
-     * <p>Subjects without a chunk lane or documents whose lane text is null or
-     * blank produce zero children and return an empty digest.
-     *
-     * @param served served subject configuration
+     * @param write subject mapping, embedder, field mapper, and provenance
      * @param docId non-blank document identity
      * @param document source protobuf message
-     * @param embedder embedding provider for the chunk lane (required when the
-     *        lane produces text)
-     * @param mapper field mapper for source-path verification
      * @param block target Lucene document block receiving chunk children first
      * @return 12-character policy digest prefix, or empty when no chunks derive
-     * @throws IllegalArgumentException when required arguments are null/blank
      */
     static String appendChunkChildren(
-            ServedMapping served,
+            ChunkWrite write,
             String docId,
             Message document,
-            EmbeddingProvider embedder,
-            ProtoFieldMapper mapper,
             List<Document> block) {
-        if (served == null) {
-            throw new IllegalArgumentException("served mapping must not be null");
+        if (write == null) {
+            throw new IllegalArgumentException("chunk write context must not be null");
         }
         if (docId == null || docId.isBlank()) {
             throw new IllegalArgumentException("docId must not be blank");
@@ -251,12 +231,10 @@ final class ChunkEvidenceProjection {
         if (document == null) {
             throw new IllegalArgumentException("document must not be null");
         }
-        if (mapper == null) {
-            throw new IllegalArgumentException("field mapper must not be null");
-        }
         if (block == null) {
             throw new IllegalArgumentException("block must not be null");
         }
+        ServedMapping served = write.served();
         ServedMapping.ChunkLane lane = served.chunkLane();
         if (lane == null) {
             return "";
@@ -265,12 +243,13 @@ final class ChunkEvidenceProjection {
         if (text == null || text.isBlank()) {
             return "";
         }
-        if (embedder == null) {
+        if (write.embedder() == null) {
             throw new IllegalArgumentException("embedding provider must not be null");
         }
-        ChunkEvidence sourceEvidence = source(served, document, text, mapper);
+        ChunkEvidence sourceEvidence =
+                source(served, document, text, write.mapper(), write.provenance());
         List<PolicyDerivation.DerivedChunk> derived =
-                new PolicyDerivation(embedder).derive(text, lane.policy());
+                new PolicyDerivation(write.embedder()).derive(text, lane.policy());
         if (derived.isEmpty()) {
             return "";
         }
@@ -296,13 +275,5 @@ final class ChunkEvidenceProjection {
             block.add(child);
         }
         return digest;
-    }
-
-    private static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("JDK SHA-256 is unavailable", e);
-        }
     }
 }

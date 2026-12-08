@@ -92,7 +92,32 @@ class SearchConsoleServerTest {
             }
             observer.onNext(SearchResponse.newBuilder()
                     .addHits(SearchHit.newBuilder()
-                            .setDocId("doc-1").setScore(0.5f)
+                            .setDocId("doc-1")
+                            .setChunkId("doc-1#aaaaaaaaaaaa#0")
+                            .setScore(0.95f)
+                            .setEngineScore(0.75)
+                            .setRerankScore(0.95)
+                            .setChunkEvidence(ai.protomolt.proto.search.v1.ChunkEvidence.newBuilder()
+                                    .setStartOffset(0)
+                                    .setEndOffset(14)
+                                    .setOffsetUnit(ai.protomolt.proto.repo.semantic.v1.OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                                    .setSourceField("title")
+                                    .setSourceFieldPath("search_metadata.title")
+                                    .setSourceUri("https://example.test/doc-1")
+                                    .setRevision(4L)
+                                    .setSchemaVersion("b".repeat(64))
+                                    .setAddress(ai.protomolt.proto.repo.v1.NodeAddress.newBuilder()
+                                            .setAccountId("acct")
+                                            .setGraphId("intake:acct")
+                                            .setGraphAddressId("ds")
+                                            .setDocId("doc-1"))
+                                    .setSourceTextBinding(ai.protomolt.proto.repo.semantic.v1.SourceTextBinding.newBuilder()
+                                            .setResolvedTextSha256("a".repeat(64))
+                                            .setUtf8Length(14))
+                                    .setLineage(ai.protomolt.proto.repo.semantic.v1.Lineage.newBuilder()
+                                            .setProducerId("sentence-packed")
+                                            .setProducerVersion("1")
+                                            .setConfigId("c".repeat(64))))
                             .putStored("title", StoredValue.newBuilder()
                                     .setStringValue("First Document").build()))
                     .build());
@@ -310,6 +335,22 @@ class SearchConsoleServerTest {
         assertThat(hits.get(0).get("docId").asText()).isEqualTo("doc-1");
         assertThat(hits.get(0).get("stored").get("title").get("stringValue").asText())
                 .isEqualTo("First Document");
+        assertThat(hits.get(0).get("engineScore").asDouble()).isEqualTo(0.75);
+        assertThat(hits.get(0).get("rerankScore").asDouble()).isEqualTo(0.95);
+        JsonNode evidence = hits.get(0).get("chunkEvidence");
+        assertThat(evidence.get("offsetUnit").asText()).isEqualTo("OFFSET_UNIT_UTF8_BYTE");
+        assertThat(evidence.get("endOffset").asText()).isEqualTo("14");
+        assertThat(evidence.get("revision").asText()).isEqualTo("4");
+        assertThat(evidence.get("sourceFieldPath").asText()).isEqualTo("search_metadata.title");
+        assertThat(evidence.get("address").get("accountId").asText()).isEqualTo("acct");
+
+        String page = get(console, "/").body();
+        assertThat(page)
+                .contains("span-mark")
+                .contains("sliceBoundSpan")
+                .contains("OFFSET_UNIT_UTF8_BYTE")
+                .contains("OFFSET_UNIT_UTF16_CODE_UNIT")
+                .contains("OFFSET_UNIT_CODE_POINT");
 
         SearchRequest sent = lastSearch.get();
         assertThat(sent.getQuery()).isEqualTo("first");

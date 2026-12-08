@@ -115,9 +115,12 @@ remain readable with `chunk_evidence` absent; reindexing supplies evidence.
 Evidence survives Lucene close/reopen and is replaced with the document's block
 on reindex.
 
-This Lucene service projection records index-time chunk provenance only; it does
-not ingest retained `Segmentation`/`EmbeddingSet` parts or establish repository
-revision, retained schema identity, or source URI.
+When `SearchIndexService/IndexDocument` fetches a stored document from the
+repository, `ChunkEvidence` also records the repository `address`, positive
+`revision`, retained fragment `schema_version` (`descriptor_sha256` from
+`RevisionValidation`), and `source_uri` when present on `SearchMetadata`.
+Unversioned direct `LuceneSearchStore.index` calls leave those optional
+provenance fields unset rather than fabricating repository lineage.
 
 ## Index snapshots
 
@@ -240,3 +243,15 @@ their peers (the search service as call metadata, the actions route as
 the `api_token` header), so a guarded registry stays the authority over
 which operations the principal may run. The open console is unchanged:
 no login, process authority, the trusted-network page.
+
+Both `protomolt-search-console` and the web console (`apps/console`) surface
+`ChunkEvidence`, `engine_score`, and `rerank_score` on search results. When the
+bound source field is stored on a hit or loaded at the pinned repository
+revision on `RepositoryDocumentView`, the console verifies
+`source_text_binding` (SHA-256 hex digest and UTF-8 byte length), slices the
+half-open range `[start_offset, end_offset)` in its declared `OffsetUnit`
+(`OFFSET_UNIT_UTF8_BYTE`, `OFFSET_UNIT_UTF16_CODE_UNIT`, or
+`OFFSET_UNIT_CODE_POINT`) without splitting multi-byte UTF-8 sequences or
+UTF-16 surrogate pairs, renders an accessible `<mark>` span preview, and links
+chunk hits directly to the bound repository revision (refusing to apply offsets
+from one revision onto mutated text from another revision).

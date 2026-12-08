@@ -258,6 +258,24 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @return what landed
      */
     public IndexResult index(String subjectName, Message document) {
+        return index(subjectName, document,
+                ai.protomolt.proto.search.index.spi.ChunkProvenance.NONE);
+    }
+
+    /**
+     * (Re-)indexes one document under a subject with optional repository and
+     * source provenance attached to derived chunk evidence.
+     *
+     * @param subjectName the mapping subject
+     * @param document the source message
+     * @param provenance optional repository provenance ({@code null} treated as
+     *        {@link ai.protomolt.proto.search.index.spi.ChunkProvenance#NONE})
+     * @return what landed
+     */
+    public IndexResult index(
+            String subjectName,
+            Message document,
+            ai.protomolt.proto.search.index.spi.ChunkProvenance provenance) {
         LuceneSubject subject = writable(subjectName);
         ServedMapping served = subject.served();
         String docId = served.docId().apply(document);
@@ -267,8 +285,10 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                             + subjectName + "'");
         }
         List<Document> block = new ArrayList<>();
+        ChunkEvidenceProjection.ChunkWrite write = new ChunkEvidenceProjection.ChunkWrite(
+                served, subject.embedder(), fieldMapper, provenance);
         String digest = ChunkEvidenceProjection.appendChunkChildren(
-                served, docId, document, subject.embedder(), fieldMapper, block);
+                write, docId, document, block);
         int chunks = block.size();
         try {
             block.add(mapper.map(document, served.mapping()));

@@ -389,20 +389,28 @@ class ChunkEvidenceTest {
                 .hasMessage("hints must not be null");
 
         var block = new ArrayList<org.apache.lucene.document.Document>();
-        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                null, "doc-1", doc, null, mapper, block))
+        var writeWithoutEmbedder =
+                new ChunkEvidenceProjection.ChunkWrite(served, null, mapper, null);
+        assertThatThrownBy(() -> new ChunkEvidenceProjection.ChunkWrite(null, null, mapper, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("served mapping must not be null");
+        assertThatThrownBy(() -> new ChunkEvidenceProjection.ChunkWrite(served, null, null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("field mapper must not be null");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, " ", doc, null, mapper, block))
+                null, "doc-1", doc, block))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("chunk write context must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                writeWithoutEmbedder, " ", doc, block))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("docId must not be blank");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, "doc-1", doc, null, mapper, block))
+                writeWithoutEmbedder, "doc-1", doc, block))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("embedding provider must not be null");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, "doc-1", doc, null, mapper, null))
+                writeWithoutEmbedder, "doc-1", doc, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("block must not be null");
     }

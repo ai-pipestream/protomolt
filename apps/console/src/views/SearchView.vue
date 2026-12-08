@@ -74,27 +74,11 @@
           {{ hits.length ? `${hits.length} hit${hits.length === 1 ? '' : 's'}, best first`
               : 'Nothing matched — a different lane or broader query may.' }}
         </p>
-        <v-card v-for="(hit, i) in hits" :key="`${hit.docId}-${hit.chunkId ?? i}`"
-                variant="flat" border class="mb-2">
-          <v-card-text class="py-3">
-            <div class="d-flex align-center flex-wrap ga-2 mb-1">
-              <span class="text-body-2 text-mono font-weight-medium">{{ hit.docId }}</span>
-              <v-chip v-if="hit.chunkId" size="x-small" variant="tonal">
-                chunk {{ chunkOrdinal(hit.chunkId) }}
-              </v-chip>
-              <v-spacer />
-              <span class="text-caption text-medium-emphasis text-mono">
-                score {{ (hit.score ?? 0).toFixed(4) }}
-              </span>
-            </div>
-            <dl class="stored">
-              <template v-for="(value, field) in hit.stored ?? {}" :key="field">
-                <dt class="text-caption text-medium-emphasis text-mono">{{ field }}</dt>
-                <dd class="text-body-2">{{ renderStored(value) }}</dd>
-              </template>
-            </dl>
-          </v-card-text>
-        </v-card>
+        <SearchHitCard
+          v-for="(hit, i) in hits"
+          :key="`${hit.docId}-${hit.chunkId ?? i}`"
+          :hit="hit"
+        />
       </template>
     </template>
   </div>
@@ -102,12 +86,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import SearchHitCard from '@/components/search/SearchHitCard.vue'
 import { errorMessage } from '../services/api'
 import {
   SEARCH_SERVICE,
   findSearchProfile,
   listSubjects,
-  renderStored,
   search,
   type SearchHit,
   type SearchLane,
@@ -167,24 +151,4 @@ async function run() {
     searching.value = false
   }
 }
-
-/** "<doc>#<digest>#<ordinal>" — the ordinal is the part a person can use. */
-function chunkOrdinal(chunkId: string): string {
-  const at = chunkId.lastIndexOf('#')
-  return at >= 0 ? chunkId.slice(at + 1) : chunkId
-}
 </script>
-
-<style scoped>
-.stored {
-  display: grid;
-  grid-template-columns: minmax(120px, max-content) 1fr;
-  column-gap: 16px;
-  row-gap: 2px;
-  align-items: baseline;
-}
-.stored dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-</style>

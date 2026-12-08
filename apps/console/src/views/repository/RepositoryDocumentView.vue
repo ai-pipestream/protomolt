@@ -77,9 +77,17 @@
             :part-busy="partBusy"
             :part-failure="partFailure"
             :part-view="partView"
+            :pinned-revision="pinned"
+            :query-highlight="queryHighlight"
+            :segmentation="segmentation"
+            :resolved-source-text="resolvedSourceText"
+            :source-busy="sourceBusy"
+            :source-error="sourceError"
             @read-part="readPartAt"
             @save-part-as="openSaveAsForPartIndex"
             @save-loaded-part-as="openSaveAsForLoadedPart"
+            @open-bound-revision="openRevision"
+            @clear-query-highlight="clearQueryHighlight"
           />
         </v-window-item>
 
@@ -151,7 +159,7 @@
 
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { create } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
 import BlobFiles from '@/components/repository/BlobFiles.vue'
@@ -191,9 +199,11 @@ import {
   type CallNumber,
 } from '@/repository/documentCore'
 import { rpcFailure, type RpcFailure } from '@/repository/rpcErrorCore'
+import { parseHighlightQuery, withoutHighlightQuery } from '@/repository/sourceSpanQuery'
 import { useCallScope } from '@/repository/useCallScope'
 import { useDocumentPartReader } from './useDocumentPartReader'
 import { useDocumentSaveAs } from './useDocumentSaveAs'
+import { useDocumentSourceHighlight } from './useDocumentSourceHighlight'
 
 const clients = useRepositoryClients()
 const sessions = useRepositorySession()
@@ -245,6 +255,10 @@ function queryText(name: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+const queryHighlight = computed(() =>
+  parseHighlightQuery(route.query as Record<string, unknown>),
+)
+
 const {
   allowOpaque,
   partBusy,
@@ -260,6 +274,23 @@ const {
   manifest,
   validation,
   parts,
+})
+
+const {
+  segmentation,
+  resolvedSourceText,
+  sourceBusy,
+  sourceError,
+  resetSourceHighlight,
+} = useDocumentSourceHighlight({
+  documents: clients.documents,
+  address,
+  pinned,
+  manifest,
+  validation,
+  allowOpaque,
+  partView,
+  queryHighlight,
 })
 
 const {
@@ -328,6 +359,7 @@ async function load() {
   // and the previous revision's metadata and files all go.
   const signal = readScope.next()
   resetPartReader()
+  resetSourceHighlight()
   resetSaveAs()
   // A delete dialog belongs to the document it opened on.
   deleting.value = false
@@ -489,6 +521,13 @@ function openRevision(revision: bigint | null) {
   if (revision === null) delete query.revision
   else query.revision = revision.toString()
   void router.push({ name: 'repository-document', query })
+}
+
+function clearQueryHighlight() {
+  void router.replace({
+    name: 'repository-document',
+    query: withoutHighlightQuery(route.query as Record<string, unknown>) as LocationQueryRaw,
+  })
 }
 
 watch(

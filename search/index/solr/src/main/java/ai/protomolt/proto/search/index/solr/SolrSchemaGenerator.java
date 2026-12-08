@@ -82,6 +82,75 @@ public final class SolrSchemaGenerator {
         return new SolrSchema(List.copyOf(fieldTypes.values()), fields, copyFields);
     }
 
+    /**
+     * Generates Solr managed-schema definitions for a chunk collection backed by
+     * {@link SolrChunkMapper}: parent non-semantic fields from {@code mapping}
+     * plus reserved chunk identity/evidence fields, {@code chunk_text}, and the
+     * {@code solr.DenseVectorField} definition.
+     *
+     * @param mapping parent document mapping (must not claim reserved chunk fields)
+     * @param vectorField vector field name (non-blank)
+     * @param vectorDims positive vector dimension
+     * @param similarity vector similarity (defaults to {@link VectorSimilarity#COSINE} when null)
+     * @return managed-schema definition for the chunk collection
+     */
+    public SolrSchema generateChunkSchema(
+            IndexMapping mapping,
+            String vectorField,
+            int vectorDims,
+            VectorSimilarity similarity) {
+        ai.protomolt.proto.search.index.spi.ChunkEvidences.requireUnreserved(mapping);
+        Objects.requireNonNull(vectorField, "vectorField");
+        if (vectorField.isBlank()) {
+            throw new IllegalArgumentException("vectorField must not be blank");
+        }
+        if (vectorDims <= 0) {
+            throw new IllegalArgumentException("vectorDims must be > 0, got " + vectorDims);
+        }
+        SolrSchema parent = generate(SolrChunkMapper.parentOnlyMapping(mapping));
+        Map<String, Map<String, Object>> fieldTypes = new LinkedHashMap<>();
+        for (Map<String, Object> existingType : parent.fieldTypes()) {
+            fieldTypes.put(String.valueOf(existingType.get("name")), existingType);
+        }
+        List<Map<String, Object>> fields = new ArrayList<>(parent.fields());
+        fields.add(Map.of(
+                "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.DOC_ID_FIELD,
+                "type", "string",
+                "indexed", true,
+                "stored", true,
+                "multiValued", false));
+        fields.add(Map.of(
+                "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_ID_FIELD,
+                "type", "string",
+                "indexed", true,
+                "stored", true,
+                "multiValued", false));
+        fields.add(Map.of(
+                "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.EVIDENCE_FIELD,
+                "type", "binary",
+                "indexed", false,
+                "stored", true,
+                "multiValued", false));
+        boolean hasChunkText = fields.stream().anyMatch(field ->
+                ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_TEXT_FIELD
+                        .equals(field.get("name")));
+        if (!hasChunkText) {
+            fields.add(Map.of(
+                    "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_TEXT_FIELD,
+                    "type", "text_general",
+                    "indexed", true,
+                    "stored", true,
+                    "multiValued", false));
+        }
+        ResolvedFieldHint vectorHint = ResolvedFieldHint.builder(IndexFieldKind.VECTOR)
+                .vectorDims(vectorDims)
+                .vectorSimilarity(similarity == null ? VectorSimilarity.COSINE : similarity)
+                .build();
+        String vecType = vectorType(fieldTypes, vectorHint);
+        fields.add(fieldMap(vectorField, vecType, vectorHint, false));
+        return new SolrSchema(List.copyOf(fieldTypes.values()), fields, parent.copyFields());
+    }
+
     private static Map<String, Object> fieldMap(
             String name, String type, ResolvedFieldHint hint, boolean multiValued) {
         Map<String, Object> field = new LinkedHashMap<>();

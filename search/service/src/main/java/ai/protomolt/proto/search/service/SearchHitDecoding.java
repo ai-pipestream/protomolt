@@ -81,12 +81,8 @@ final class SearchHitDecoding {
         String docId = doc.get(docIdField);
         String chunkId = doc.get(LuceneSearchStore.CHUNK_ID_FIELD);
         if (hit.hasChunkEvidence()) {
-            if (chunkId == null || chunkId.isBlank()) {
-                throw new IOException("stored chunk evidence on hit without chunk_id");
-            }
-            if (docId == null || docId.isBlank()) {
-                throw new IOException("stored chunk evidence on hit without doc_id");
-            }
+            ai.protomolt.proto.search.index.spi.ChunkEvidences.checkedForHit(
+                    hit.getChunkEvidence(), docId, chunkId);
         }
         hit.setDocId(docId == null ? "" : docId);
         if (chunkId != null) {

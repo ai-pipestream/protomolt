@@ -240,6 +240,109 @@ public final class QdrantSink implements AutoCloseable {
         return points.search(request.build());
     }
 
+    /**
+     * Dense-vector search projected into the shared {@code ai.protomolt.proto.search.v1.SearchResponse}
+     * contract with validated {@code ChunkEvidence} and typed stored fields.
+     *
+     * @param collection collection name
+     * @param vectorName named vector to search, or {@code null} for default vector
+     * @param vector query vector
+     * @param limit maximum hits to return
+     * @param mapping parent document mapping
+     * @return typed search response with validated chunk evidence
+     * @throws java.io.IOException when stored fields or chunk evidence fail validation
+     */
+    public ai.protomolt.proto.search.v1.SearchResponse searchHits(
+            String collection,
+            String vectorName,
+            List<Float> vector,
+            int limit,
+            IndexMapping mapping) throws java.io.IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse raw = search(collection, vectorName, vector, limit);
+        ai.protomolt.proto.search.v1.SearchResponse.Builder response =
+                ai.protomolt.proto.search.v1.SearchResponse.newBuilder();
+        for (qdrant.Points.ScoredPoint point : raw.getResultList()) {
+            response.addHits(QdrantHitProjection.fromScoredPoint(point, mapping, null));
+        }
+        return response.build();
+    }
+
+    /**
+     * Embeds {@code request.query()} with {@code embedder}, recalls
+     * {@code request.candidates()} points from Qdrant, scores candidate texts
+     * with {@code reranker}, and answers the top {@code request.k()} hits carrying
+     * separate {@code engine_score} and {@code rerank_score} values alongside
+     * validated {@code ChunkEvidence}.
+     *
+     * @param request rerank query parameters
+     * @param mapping parent document mapping
+     * @param embedder query embedding provider
+     * @param reranker cross-encoder rerank provider
+     * @return reranked search response
+     * @throws java.io.IOException when stored fields or chunk evidence fail validation
+     */
+    public ai.protomolt.proto.search.v1.SearchResponse rerankHits(
+            QdrantRerankQuery request,
+            IndexMapping mapping,
+            ai.protomolt.proto.search.embedding.EmbeddingProvider embedder,
+            ai.protomolt.proto.search.rerank.RerankProvider reranker)
+            throws java.io.IOException {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(mapping, "mapping");
+        Objects.requireNonNull(embedder, "embedder");
+        Objects.requireNonNull(reranker, "reranker");
+        float[] rawVector = embedder.embedQuery(request.query());
+        if (rawVector == null || rawVector.length == 0) {
+            throw new IllegalStateException("Embedding provider '" + embedder.providerId()
+                    + "' returned " + (rawVector == null ? "null" : "an empty") + " query vector");
+        }
+        List<Float> queryVector = new ArrayList<>(rawVector.length);
+        for (int i = 0; i < rawVector.length; i++) {
+            if (!Float.isFinite(rawVector[i])) {
+                throw new IllegalStateException("Embedding provider '" + embedder.providerId()
+                        + "' returned non-finite component " + rawVector[i] + " at index " + i);
+            }
+            queryVector.add(rawVector[i]);
+        }
+        List<qdrant.Points.ScoredPoint> recalled = search(
+                request.collection(), request.vectorName(), queryVector, request.candidates())
+                .getResultList();
+        if (recalled.isEmpty()) {
+            return ai.protomolt.proto.search.v1.SearchResponse.getDefaultInstance();
+        }
+        List<String> texts = new ArrayList<>(recalled.size());
+        for (qdrant.Points.ScoredPoint point : recalled) {
+            texts.add(QdrantHitProjection.extractCandidateText(point, request.textField()));
+        }
+        List<Double> scores = reranker.score(request.query(), texts);
+        if (scores == null || scores.size() != recalled.size()) {
+            throw new IllegalStateException("Rerank provider '" + reranker.providerId()
+                    + "' returned " + (scores == null ? "null" : scores.size() + " scores")
+                    + " for " + recalled.size() + " candidates");
+        }
+        record ScoredCandidate(qdrant.Points.ScoredPoint point, double rerankScore) {}
+        List<ScoredCandidate> ranked = new ArrayList<>(recalled.size());
+        for (int i = 0; i < recalled.size(); i++) {
+            Double score = scores.get(i);
+            if (score == null || !Double.isFinite(score)) {
+                throw new IllegalStateException("Rerank provider '" + reranker.providerId()
+                        + "' returned invalid score " + score + " at index " + i);
+            }
+            ranked.add(new ScoredCandidate(recalled.get(i), score));
+        }
+        ranked.sort(java.util.Comparator.comparingDouble(ScoredCandidate::rerankScore).reversed());
+        int limit = Math.min(request.k(), ranked.size());
+        ai.protomolt.proto.search.v1.SearchResponse.Builder response =
+                ai.protomolt.proto.search.v1.SearchResponse.newBuilder();
+        for (int i = 0; i < limit; i++) {
+            ScoredCandidate candidate = ranked.get(i);
+            response.addHits(QdrantHitProjection.fromScoredPoint(
+                    candidate.point(), mapping, candidate.rerankScore()));
+        }
+        return response.build();
+    }
+
     /** Shuts the channel down when this sink created it; caller-owned channels stay open. */
     @Override
     public void close() {

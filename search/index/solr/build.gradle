@@ -2,9 +2,13 @@ description = 'Solr document mapper plugin (ServiceLoader)'
 
 dependencies {
     api project(':protomolt-search-index-spi')
+    api project(':protomolt-search-proto')
     api project(':protomolt-mapper')
 
-    testImplementation libs.jackson.databind
+    implementation libs.jackson.databind
+    implementation project(':protomolt-search-embedding')
+    implementation project(':protomolt-search-rerank')
+
     testImplementation libs.testcontainers.solr
     testImplementation libs.testcontainers.junit.jupiter
     // Canonical range types for the range-resolution tests.

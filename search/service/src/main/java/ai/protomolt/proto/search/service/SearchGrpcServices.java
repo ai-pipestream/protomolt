@@ -75,7 +75,9 @@ final class SearchGrpcServices {
                 if (!request.hasAddress()) {
                     throw new IllegalArgumentException("address is required");
                 }
-                Document document = fetcher.fetch(request.getAddress());
+                DocumentFetcher.FetchedDocument fetched =
+                        fetcher.fetchWithProvenance(request.getAddress());
+                Document document = fetched.document();
                 if (documentGate != null) {
                     ai.protomolt.proto.validate.ValidationResult verdict =
                             documentGate.validate(document);
@@ -123,7 +125,7 @@ final class SearchGrpcServices {
                     }
                 }
                 LuceneSearchStore.IndexResult result =
-                        store.index(request.getMappingSubject(), document);
+                        store.index(request.getMappingSubject(), document, fetched.provenance());
                 observer.onNext(response
                         .setDocId(result.docId())
                         .setChunksIndexed(result.chunksIndexed())

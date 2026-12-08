@@ -1,6 +1,8 @@
 package ai.protomolt.proto.search.index.qdrant;
 
 import ai.protomolt.proto.search.index.spi.AnyIndexing;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexerContext;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
@@ -119,7 +121,32 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
      */
     @Override
     public List<PointStruct> map(Message message, IndexMapping mapping) throws MappingException {
+        return mapWithProvenance(message, mapping, ChunkProvenance.NONE);
+    }
+
+    /**
+     * Maps {@code document} to one {@link PointStruct} per embedded semantic
+     * segment, attaching optional repository {@code provenance} to each point's
+     * serialized {@code _protomolt_chunk_evidence}.
+     *
+     * @param document source repository document
+     * @param mapping index mapping for shared payload fields and optional vector hint
+     * @param provenance optional repository provenance
+     * @return projected Qdrant points in document order
+     * @throws MappingException when validation, mapping, or evidence checks fail
+     */
+    public List<PointStruct> map(
+            Document document, IndexMapping mapping, ChunkProvenance provenance)
+            throws MappingException {
+        return mapWithProvenance(
+                Objects.requireNonNull(document, "document"), mapping, provenance);
+    }
+
+    private List<PointStruct> mapWithProvenance(
+            Message message, IndexMapping mapping, ChunkProvenance provenance)
+            throws MappingException {
         Objects.requireNonNull(mapping, "mapping");
+        ChunkEvidences.requireUnreserved(mapping);
         // Validation on write: declared rules are enforced before anything is indexed,
         // matching the Kafka serde and ProtobufIndexer gates.
         ValidationResult.validate(message).throwIfInvalid();
@@ -175,6 +202,11 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
                 payload.put("chunk_number", Value.newBuilder()
                         .setIntegerValue(segment.getOrdinal()).build());
                 payload.put("chunk_text", stringValue(segment.getText()));
+                payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(
+                        ChunkEvidences.encodeBase64(ChunkEvidences.fromSegment(
+                                new ChunkEvidences.SegmentSource(
+                                        document, segmentation, segment, expanded, fieldMapper),
+                                provenance))));
                 ListValue.Builder modelList = ListValue.newBuilder();
                 models.forEach(model -> modelList.addValues(stringValue(model)));
                 payload.put("models", Value.newBuilder().setListValue(modelList).build());
