@@ -202,7 +202,7 @@ final class ExternalDeleteTargets {
         for (int i = 0; i < ledger.getOperationsCount(); i++) {
             ExternalPublicationOperationRecord operation = ledger.getOperations(i);
             ExternalPublicationIntent intent = operation.getIntent();
-            if (ExternalLedgerStore.publicationMayHoldObject(ledger, i)
+            if (ExternalLedgerCapacity.publicationMayHoldObject(ledger, i)
                     && intent.getExternalObjectId().equals(target.externalObjectId())
                     && sameExternalTarget(operation.getBindingSnapshot(), target.binding())
                     && intent.getSourceRevision() > coveredUpToSourceRevision) {
@@ -233,7 +233,7 @@ final class ExternalDeleteTargets {
         }
         for (int i = ledger.getOperationsCount() - 1; i >= 0; i--) {
             ExternalPublicationOperationRecord operation = ledger.getOperations(i);
-            if (ExternalLedgerStore.publicationMayHoldObject(ledger, i)
+            if (ExternalLedgerCapacity.publicationMayHoldObject(ledger, i)
                     && covered(operation.getIntent().getSourceRevision(), coveredUpToSourceRevision)
                     && operation.getIntent().getExternalObjectId().equals(externalObjectId)) {
                 byRevision.putIfAbsent(
@@ -261,7 +261,7 @@ final class ExternalDeleteTargets {
             long coveredUpToSourceRevision) {
         for (int i = ledger.getOperationsCount() - 1; i >= 0; i--) {
             ExternalPublicationOperationRecord operation = ledger.getOperations(i);
-            if (!ExternalLedgerStore.publicationMayHoldObject(ledger, i)) {
+            if (!ExternalLedgerCapacity.publicationMayHoldObject(ledger, i)) {
                 continue;
             }
             if (explicitBindingRevision > 0L

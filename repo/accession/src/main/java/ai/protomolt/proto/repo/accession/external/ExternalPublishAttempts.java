@@ -1,16 +1,17 @@
 package ai.protomolt.proto.repo.accession.external;
 
+import static ai.protomolt.proto.repo.accession.external.ExternalLedgerCapacity.heldByNewerBinding;
+import static ai.protomolt.proto.repo.accession.external.ExternalLedgerCapacity.isSourceRevisionFenced;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.attemptStartedAt;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.attemptTrigger;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.findOperation;
-import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.isSourceRevisionFenced;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.isTerminalOutcome;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.optionalCurrentLink;
-import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.withRefusedAttempt;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.replaceAttempt;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.replaceOperation;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.sanitizeMessage;
 import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.timestamp;
+import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.withRefusedAttempt;
 
 import ai.protomolt.proto.repo.external.v1.ExternalAttemptTrigger;
 import ai.protomolt.proto.repo.external.v1.ExternalPendingPhase;
@@ -21,11 +22,11 @@ import ai.protomolt.proto.repo.external.v1.ExternalPublicationLedger;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOperationRecord;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
-import ai.protomolt.proto.repo.v1.NodeAddress;
 import com.google.protobuf.Timestamp;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.time.Clock;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -35,14 +36,40 @@ import java.util.UUID;
  */
 final class ExternalPublishAttempts {
 
+    /** Coordinated ledger target, retained access policy, and validated publish intent identity. */
+    record PublishOperationContext(
+            ExternalLedgerStore.LedgerTarget target,
+            LedgerAccess retainedSecurity,
+            String operationId,
+            ExternalPublicationIntent intent,
+            String intentSha256) {
+
+        PublishOperationContext {
+            Objects.requireNonNull(target, "target");
+            Objects.requireNonNull(retainedSecurity, "retainedSecurity");
+            Objects.requireNonNull(operationId, "operationId");
+            Objects.requireNonNull(intent, "intent");
+            Objects.requireNonNull(intentSha256, "intentSha256");
+        }
+
+        PublishOperationContext withSecurity(LedgerAccess updatedSecurity) {
+            return new PublishOperationContext(
+                    target, updatedSecurity, operationId, intent, intentSha256);
+        }
+    }
+
     private final ExternalLedgerStore ledgers;
     private final ExternalReceiptSettlement settlement;
     private final ExternalBindingStore bindingStore;
     private final ExternalProviderGateway gateway;
     private final Clock clock;
 
-    ExternalPublishAttempts(ExternalLedgerStore ledgers, ExternalReceiptSettlement settlement,
-            ExternalBindingStore bindingStore, ExternalProviderGateway gateway, Clock clock) {
+    ExternalPublishAttempts(
+            ExternalLedgerStore ledgers,
+            ExternalReceiptSettlement settlement,
+            ExternalBindingStore bindingStore,
+            ExternalProviderGateway gateway,
+            Clock clock) {
         this.ledgers = ledgers;
         this.settlement = settlement;
         this.bindingStore = bindingStore;
@@ -51,26 +78,20 @@ final class ExternalPublishAttempts {
     }
 
     ExternalPublicationCoordinator.OperationResult retryPendingPublish(
-            NodeAddress ledgerAddr,
-            LedgerAccess retainedSecurity,
-            ExternalPublicationOperationRecord priorOp,
-            ExternalPublicationIntent intent,
-            String intentSha256) {
+            PublishOperationContext context,
+            ExternalPublicationOperationRecord priorOp) {
         String operationId = priorOp.getOperationId();
         ExternalProviderGateway.OutboundAuthContext outboundAuth =
                 bindingStore.resolveOutboundAuth(priorOp.getBindingSnapshot());
-        ExternalDeletionLifecycle.requireEndpointUnmoved(priorOp.getBindingSnapshot(), outboundAuth);
-        // The attempt number is taken inside the ledger update, from the operation as it is
-        // then, so two retries that overlap never share one.
+        ExternalDeletionRegistration.requireEndpointUnmoved(
+                priorOp.getBindingSnapshot(), outboundAuth);
         final int[] attemptHolder = new int[] {priorOp.getAttemptsCount() + 1};
         Timestamp startedAt = timestamp(clock.instant());
 
         final boolean[] fenced = new boolean[] {false};
         ExternalPublicationLedger preUpdated = ledgers.updateLedgerWithCas(
-                ledgerAddr,
-                intent.getSourceAddress(),
-                intent.getBindingId(),
-                retainedSecurity,
+                context.target(),
+                context.retainedSecurity(),
                 "ext-retry-pre:" + operationId + ":" + UUID.randomUUID(),
                 current -> {
                     ExternalPublicationOperationRecord latestOp =
@@ -78,17 +99,16 @@ final class ExternalPublishAttempts {
                     if (isTerminalOutcome(latestOp.getOutcome())) {
                         return current;
                     }
-                    ExternalLedgerStore.requireRoomForRetry(latestOp);
+                    ExternalLedgerCapacity.requireRoomForRetry(latestOp);
                     int attemptNumber = latestOp.getAttemptsCount() + 1;
                     attemptHolder[0] = attemptNumber;
+                    ExternalPublicationIntent intent = context.intent();
                     if (isSourceRevisionFenced(current, intent.getSourceRevision())
-                            || ExternalLedgerStore.heldByNewerBinding(current, latestOp.getBindingSnapshot(),
-                                    intent.getExternalObjectId(), intent.getSourceRevision())) {
-                        // A newer revision, tombstone or purge fences this one, or a newer
-                        // binding revision already holds its object at the same place, so it is not
-                        // sent again. It is not declared failed either: an earlier attempt
-                        // was dispatched and nobody knows what the provider did with it.
-                        // The operation stays as it is for reconciliation to settle.
+                            || heldByNewerBinding(
+                                    current,
+                                    latestOp.getBindingSnapshot(),
+                                    intent.getExternalObjectId(),
+                                    intent.getSourceRevision())) {
                         fenced[0] = true;
                         return current;
                     }
@@ -115,23 +135,11 @@ final class ExternalPublishAttempts {
                     latestAfterPre, optionalCurrentLink(preUpdated), false, false);
         }
 
-        return executeAndSettlePublishAttempt(
-                ledgerAddr,
-                retainedSecurity,
-                operationId,
-                attemptHolder[0],
-                intent,
-                intentSha256,
-                latestAfterPre.getBindingSnapshot(),
-                outboundAuth);
+        return executeAndSettlePublishAttempt(context, attemptHolder[0], outboundAuth);
     }
 
     ExternalPublicationCoordinator.OperationResult recordFencedPublishFailure(
-            NodeAddress ledgerAddr,
-            LedgerAccess retainedSecurity,
-            String operationId,
-            ExternalPublicationIntent intent,
-            String intentSha256,
+            PublishOperationContext context,
             ExternalSystemBinding bindingSnapshot,
             ExternalAttemptTrigger trigger) {
         Timestamp now = timestamp(clock.instant());
@@ -143,13 +151,13 @@ final class ExternalPublishAttempts {
                 .setFinishedAt(now)
                 .setDiagnosticCode("FENCED_BY_NEWER_STATE")
                 .setDiagnosticMessage(
-                        "Publication of revision " + intent.getSourceRevision()
+                        "Publication of revision " + context.intent().getSourceRevision()
                                 + " refused by monotonic source revision/deletion fence")
                 .build();
         ExternalPublicationOperationRecord failedRecord = ExternalPublicationOperationRecord.newBuilder()
-                .setOperationId(operationId)
-                .setIntentSha256(intentSha256)
-                .setIntent(intent)
+                .setOperationId(context.operationId())
+                .setIntentSha256(context.intentSha256())
+                .setIntent(context.intent())
                 .setBindingSnapshot(bindingSnapshot)
                 .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_FAILED)
                 .addAttempts(fencedAttempt)
@@ -160,30 +168,26 @@ final class ExternalPublishAttempts {
                 .build();
 
         ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
-                ledgerAddr,
-                intent.getSourceAddress(),
-                intent.getBindingId(),
-                retainedSecurity,
-                "ext-fenced:" + operationId + ":" + UUID.randomUUID(),
+                context.target(),
+                context.retainedSecurity(),
+                "ext-fenced:" + context.operationId() + ":" + UUID.randomUUID(),
                 current -> {
-                    // Another request may have registered this operation ID since the caller
-                    // looked. The same intent is a replay; a different one is a conflict.
                     Optional<ExternalPublicationOperationRecord> registered =
-                            findOperation(current, operationId);
+                            findOperation(current, context.operationId());
                     if (registered.isPresent()) {
-                        if (!registered.get().getIntentSha256().equals(intentSha256)) {
+                        if (!registered.get().getIntentSha256().equals(context.intentSha256())) {
                             throw Status.ALREADY_EXISTS
-                                    .withDescription("Operation '" + operationId
+                                    .withDescription("Operation '" + context.operationId()
                                             + "' is already bound to a different publication intent")
                                     .asRuntimeException();
                         }
                         return current;
                     }
-                    ExternalLedgerStore.requireRoomForLocalFailure(current);
+                    ExternalLedgerCapacity.requireRoomForLocalFailure(current);
                     return current.toBuilder().addOperations(failedRecord).build();
                 });
         return new ExternalPublicationCoordinator.OperationResult(
-                findOperation(updated, operationId).orElseThrow(),
+                findOperation(updated, context.operationId()).orElseThrow(),
                 optionalCurrentLink(updated),
                 false,
                 false);
@@ -197,25 +201,22 @@ final class ExternalPublishAttempts {
      *         records the operation
      */
     ExternalPublicationCoordinator.OperationResult failBeforeDispatch(
-            NodeAddress ledgerAddr,
-            LedgerAccess retainedSecurity,
-            String operationId,
-            ExternalPublicationIntent intent,
+            PublishOperationContext context,
             String code,
             String message) {
         Timestamp now = timestamp(clock.instant());
         ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
-                ledgerAddr,
-                intent.getSourceAddress(),
-                intent.getBindingId(),
-                retainedSecurity,
-                "ext-not-sent:" + operationId + ":" + UUID.randomUUID(),
-                current -> findOperation(current, operationId)
-                        .map(op -> replaceOperation(current, withRefusedAttempt(op, 1, now, code, message)))
+                context.target(),
+                context.retainedSecurity(),
+                "ext-not-sent:" + context.operationId() + ":" + UUID.randomUUID(),
+                current -> findOperation(current, context.operationId())
+                        .map(op -> replaceOperation(
+                                current, withRefusedAttempt(op, 1, now, code, message)))
                         .orElse(current));
-        ExternalPublicationOperationRecord op = findOperation(updated, operationId)
+        ExternalPublicationOperationRecord op = findOperation(updated, context.operationId())
                 .orElseThrow(() -> Status.FAILED_PRECONDITION
-                        .withDescription("Operation '" + operationId + "' is no longer recorded: "
+                        .withDescription("Operation '" + context.operationId()
+                                + "' is no longer recorded: "
                                 + "the source and its ledger were removed before it was sent")
                         .asRuntimeException());
         return new ExternalPublicationCoordinator.OperationResult(
@@ -223,19 +224,14 @@ final class ExternalPublishAttempts {
     }
 
     ExternalPublicationCoordinator.OperationResult executeAndSettlePublishAttempt(
-            NodeAddress ledgerAddr,
-            LedgerAccess retainedSecurity,
-            String operationId,
+            PublishOperationContext context,
             int attemptNumber,
-            ExternalPublicationIntent intent,
-            String intentSha256,
-            ExternalSystemBinding bindingSnapshot,
             ExternalProviderGateway.OutboundAuthContext outboundAuth) {
         Timestamp callStart = timestamp(clock.instant());
         ExternalProviderGateway.ProviderCallResult callResult;
         try {
             callResult = gateway.execute(new ExternalProviderGateway.ProviderCallRequest(
-                    operationId, intentSha256, intent, outboundAuth));
+                    context.operationId(), context.intentSha256(), context.intent(), outboundAuth));
         } catch (StatusRuntimeException callFailure) {
             callResult = ExternalProviderGateway.ProviderCallResult.fromCallFailure(callFailure);
         }
@@ -243,73 +239,76 @@ final class ExternalPublishAttempts {
         if (callResult instanceof ExternalProviderGateway.ProviderCallResult.Refused refused) {
             Timestamp finishedAt = timestamp(clock.instant());
             ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
-                    ledgerAddr,
-                    intent.getSourceAddress(),
-                    intent.getBindingId(),
-                    retainedSecurity,
-                    "ext-refused:" + operationId + ":" + attemptNumber + ":" + UUID.randomUUID(),
+                    context.target(),
+                    context.retainedSecurity(),
+                    "ext-refused:" + context.operationId() + ":" + attemptNumber + ":" + UUID.randomUUID(),
                     current -> replaceOperation(current, withRefusedAttempt(
-                            findOperation(current, operationId).orElseThrow(),
+                            findOperation(current, context.operationId()).orElseThrow(),
                             attemptNumber, finishedAt,
                             refused.diagnosticCode(), refused.diagnosticMessage())));
             return new ExternalPublicationCoordinator.OperationResult(
-                    findOperation(updated, operationId).orElseThrow(),
+                    findOperation(updated, context.operationId()).orElseThrow(),
                     optionalCurrentLink(updated),
                     false,
                     false);
         }
 
         if (callResult instanceof ExternalProviderGateway.ProviderCallResult.Unresolved unresolved) {
-            Timestamp finishedAt = timestamp(clock.instant());
-            ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
-                    ledgerAddr,
-                    intent.getSourceAddress(),
-                    intent.getBindingId(),
-                    retainedSecurity,
-                    "ext-unresolved:" + operationId + ":" + attemptNumber + ":" + UUID.randomUUID(),
-                    current -> {
-                        ExternalPublicationOperationRecord op =
-                                findOperation(current, operationId).orElseThrow();
-                        if (isTerminalOutcome(op.getOutcome())) {
-                            return current;
-                        }
-                        ExternalPublicationAttempt updatedAttempt = ExternalPublicationAttempt.newBuilder()
-                                .setAttemptNumber(attemptNumber)
-                                .setTrigger(attemptTrigger(op, attemptNumber))
-                                .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_PENDING)
-                                .setPendingPhase(ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNRESOLVED_LOST_REPLY)
-                                .setStartedAt(attemptStartedAt(op, attemptNumber))
-                                .setFinishedAt(finishedAt)
-                                .setDiagnosticCode(unresolved.diagnosticCode())
-                                .setDiagnosticMessage(sanitizeMessage(unresolved.diagnosticMessage()))
-                                .build();
-                        ExternalPublicationOperationRecord nextOp = replaceAttempt(op, updatedAttempt)
-                                .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_PENDING)
-                                .setPendingPhase(ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNRESOLVED_LOST_REPLY)
-                                .setUpdatedAt(finishedAt)
-                                .build();
-                        return replaceOperation(current, nextOp);
-                    });
-            return new ExternalPublicationCoordinator.OperationResult(
-                    findOperation(updated, operationId).orElseThrow(),
-                    optionalCurrentLink(updated),
-                    false,
-                    false);
+            return recordUnresolvedPublishAttempt(context, attemptNumber, unresolved);
         }
 
         ExternalProviderEvidence evidence =
                 ((ExternalProviderGateway.ProviderCallResult.Receipt) callResult).evidence();
-        return settlement.applyProviderReceipt(
-                ledgerAddr,
-                intent.getSourceAddress(),
-                intent.getBindingId(),
-                retainedSecurity,
-                operationId,
-                attemptNumber,
-                null,
-                callStart,
-                intentSha256,
-                outboundAuth,
-                evidence);
+        ExternalReceiptSettlement.ReceiptContext receiptContext =
+                new ExternalReceiptSettlement.ReceiptContext(
+                        context.target(),
+                        context.retainedSecurity(),
+                        context.operationId(),
+                        context.intentSha256(),
+                        outboundAuth);
+        ExternalReceiptSettlement.AttemptTiming timing =
+                new ExternalReceiptSettlement.AttemptTiming(attemptNumber, null, callStart);
+        return settlement.applyProviderReceipt(receiptContext, timing, evidence);
+    }
+
+    private ExternalPublicationCoordinator.OperationResult recordUnresolvedPublishAttempt(
+            PublishOperationContext context,
+            int attemptNumber,
+            ExternalProviderGateway.ProviderCallResult.Unresolved unresolved) {
+        Timestamp finishedAt = timestamp(clock.instant());
+        ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
+                context.target(),
+                context.retainedSecurity(),
+                "ext-unresolved:" + context.operationId() + ":" + attemptNumber + ":" + UUID.randomUUID(),
+                current -> {
+                    ExternalPublicationOperationRecord op =
+                            findOperation(current, context.operationId()).orElseThrow();
+                    if (isTerminalOutcome(op.getOutcome())) {
+                        return current;
+                    }
+                    ExternalPublicationAttempt updatedAttempt = ExternalPublicationAttempt.newBuilder()
+                            .setAttemptNumber(attemptNumber)
+                            .setTrigger(attemptTrigger(op, attemptNumber))
+                            .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_PENDING)
+                            .setPendingPhase(
+                                    ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNRESOLVED_LOST_REPLY)
+                            .setStartedAt(attemptStartedAt(op, attemptNumber))
+                            .setFinishedAt(finishedAt)
+                            .setDiagnosticCode(unresolved.diagnosticCode())
+                            .setDiagnosticMessage(sanitizeMessage(unresolved.diagnosticMessage()))
+                            .build();
+                    ExternalPublicationOperationRecord nextOp = replaceAttempt(op, updatedAttempt)
+                            .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_PENDING)
+                            .setPendingPhase(
+                                    ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNRESOLVED_LOST_REPLY)
+                            .setUpdatedAt(finishedAt)
+                            .build();
+                    return replaceOperation(current, nextOp);
+                });
+        return new ExternalPublicationCoordinator.OperationResult(
+                findOperation(updated, context.operationId()).orElseThrow(),
+                optionalCurrentLink(updated),
+                false,
+                false);
     }
 }

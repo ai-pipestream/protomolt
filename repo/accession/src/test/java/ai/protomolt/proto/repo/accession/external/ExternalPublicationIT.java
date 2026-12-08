@@ -262,7 +262,9 @@ class ExternalPublicationIT {
             var store = new ExternalLedgerStore(h.stub, "default", SaveOwner.newBuilder()
                     .setIntake(IntakeOrigin.newBuilder().setDatasourceId(
                             ExternalPublicationCoordinates.DEFAULT_PUBLICATIONS_DATASOURCE_ID)).build(), Clock.systemUTC());
-            store.updateLedgerWithCas(ledgerAddress, source, "rust-search", LedgerAccess.keep(), "seed-capacity",
+            store.updateLedgerWithCas(
+                    new ExternalLedgerStore.LedgerTarget(ledgerAddress, source, "rust-search"),
+                    LedgerAccess.keep(), "seed-capacity",
                     current -> {
                         var next = current.toBuilder();
                         for (int i = 0; i < 511; i++) {
