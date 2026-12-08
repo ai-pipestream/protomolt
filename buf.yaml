@@ -34,6 +34,8 @@ modules:
     name: buf.build/ai-pipestream/protobuf-types
   - path: search/index/spi/src/main/proto
     name: buf.build/ai-pipestream/protobuf-indexing-hints
+  - path: search/index/shape/src/main/proto
+    name: buf.build/ai-pipestream/search-index-shape
   - path: protobuf/seo/src/main/proto
     name: buf.build/ai-pipestream/protobuf-seo
   - path: protobuf/metadata/src/test/proto

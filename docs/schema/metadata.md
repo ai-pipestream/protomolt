@@ -45,3 +45,94 @@ and environments warm up in parallel on virtual threads.
 Declared metadata describes the schema; extracted metadata describes a
 message. They compose: a pipeline can annotate documents with both the
 schema's ownership tags and values selected from the message itself.
+
+## Metadata propagation policy
+
+`ai/protomolt/proto/meta/v1/propagation.proto` (`field_propagation = 59100561`
+on `FieldOptions`, `message_propagation = 59100562` on `MessageOptions`) and
+`MetadataPropagation` classify how field and message options cross projection,
+merge, join, structured inference, fan-out, and search indexing boundaries.
+Both option messages carry dual-dialect `validate.v1` and `buf.validate`
+constraints.
+
+```protobuf
+import "ai/protomolt/proto/meta/v1/metadata.proto";
+import "ai/protomolt/proto/meta/v1/propagation.proto";
+
+message CustomerRecord {
+  option (ai.protomolt.proto.meta.v1.message_propagation) = {
+    default_field_classification: PROPAGATION_CLASS_TRANSFERABLE
+    sensitivity_order: ["public", "internal", "confidential", "pii", "restricted", "secret"]
+  };
+
+  string email = 1 [
+    (ai.protomolt.proto.meta.v1.field) = { sensitivity: "pii" },
+    (ai.protomolt.proto.meta.v1.field_propagation) = {
+      classification: PROPAGATION_CLASS_TRANSFERABLE
+    }
+  ];
+
+  string steward_team = 2 [
+    (ai.protomolt.proto.meta.v1.field) = { owner: "crm-platform" },
+    (ai.protomolt.proto.meta.v1.field_propagation) = {
+      classification: PROPAGATION_CLASS_CONTEXTUAL
+    }
+  ];
+
+  string signing_key = 3 [
+    (ai.protomolt.proto.meta.v1.field_propagation) = {
+      classification: PROPAGATION_CLASS_PROHIBITED
+      prohibited_operations: [
+        PROPAGATION_OPERATION_INDEXING,
+        PROPAGATION_OPERATION_INFERENCE
+      ]
+    }
+  ];
+}
+```
+
+### Propagation classes
+
+- **`TRANSFERABLE`:** travels intact with a 1:1 copied or projected field value
+  (sensitivity, transferable validation rules, indexing hints, masking hints,
+  stability tiers). If a destination declares a weaker sensitivity tier, drops
+  or weakens transferable validation constraints, or enables indexing on a
+  source field that restricts indexing, verification fails closed.
+- **`CONTEXTUAL`:** bound to the enclosing message context. Contextual option
+  attributes (such as `FieldMeta.owner`, metric bindings, LLM prompt hints, and
+  custom `json_name`) are stripped when synthesizing derived schemas so target
+  schemas do not inherit stale ownership, while fields explicitly classified
+  `PROPAGATION_CLASS_CONTEXTUAL` (or governed by a message's
+  `default_field_classification: PROPAGATION_CLASS_CONTEXTUAL`) are rejected on
+  cross-message projection, join, inference grounding, fan-out, or `IndexShape`
+  projection unless the destination declares `allow_contextual_rebind: true` or
+  lists the origin in `contextual_sources`.
+- **`DERIVED`:** computed, aggregated, coalesced, or inferred outputs (CEL
+  expressions, multi-rule joins, coalesced `SchemaMerger` fields, and grounded
+  structured LLM outputs). A derived target inherits the strictest sensitivity
+  ceiling across all contributing source fields (`SensitivityLattice.join`) and
+  records derived provenance (`derived_output: true`). Incomparable custom
+  sensitivity labels or targets below the required ceiling fail closed.
+- **`PROHIBITED`:** blocks a field or message globally (when
+  `prohibited_operations` is empty) or for specific `PropagationOperation`
+  boundaries (`PROJECTION`, `MERGE`, `JOIN`, `INFERENCE`, `FAN_OUT`,
+  `INDEXING`) before execution.
+
+### Enforcement boundaries
+
+- **Projection (`MessageProjection`):** validates path, fallback, and CEL field
+  provenance against `MetadataPropagation` and exposes resolved per-field
+  policies via `MessageProjection.fieldPolicies(Descriptor)`.
+- **Derived shapes, merges, and joins (`ShapeSynthesizer`, `SchemaMerger`,
+  `RuleChecker`, `MessageJoiner`, `StreamJoiner`):** strips contextual options
+  from synthesized shapes, computes `DERIVED` lattice ceilings and checks
+  validation/indexing agreement on coalesced merge fields, and gates scoped
+  join and stream-join rules.
+- **Workflows, pipelines, and structured inference (`WorkflowVerifier`,
+  `PipelineChecker`, `StructuredGenerator`):** enforces fan-out/unnest/collect
+  propagation and checks that structured-generation target schemas preserve the
+  grounding message's sensitivity ceiling before any model call.
+- **Search indexing (`IndexMappingFactory`, `ProtobufIndexer`, `IndexShapeCompiler`):**
+  refuses `PROHIBITED` indexing fields and conflicting catalog overrides of
+  schema `SKIP` hints, propagates ancestor sensitivity onto expanded nested
+  index fields, and gates declarative [index shapes](../search/index-shapes.md).

@@ -85,6 +85,7 @@ are a draft for review, not a description of completed repairs.
 ## Search and sinks
 
 - [Search indexing](search/indexing.md): index mappings and Lucene, OpenSearch, and Solr output
+- [Index shapes](search/index-shapes.md): declarative one-to-many projection, `map<K, V>` carving, and metadata propagation
 - [Chunking](search/chunking.md): deterministic chunking policies executed by the sentence-packed chunker
 - [Text embeddings](search/embeddings.md): Model2Vec, TEI, and OVMS providers
 - [The search service](search/service.md): the query surface, its workflow-driven indexing RPC, and the console page

@@ -168,6 +168,9 @@ project(':protomolt-mesh-cluster').projectDir = file('mesh/cluster')
 include 'protomolt-search-index-spi'
 project(':protomolt-search-index-spi').projectDir = file('search/index/spi')
 
+include 'protomolt-search-index-shape'
+project(':protomolt-search-index-shape').projectDir = file('search/index/shape')
+
 include 'protomolt-search-chunk'
 project(':protomolt-search-chunk').projectDir = file('search/chunk')
 
