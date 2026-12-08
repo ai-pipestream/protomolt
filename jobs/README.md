@@ -147,6 +147,20 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   `ServiceProfileRepository` and validate every target, TLS setting, and call
   deadline through `OutboundChannelPolicy` / `ChannelFactory` before opening
   outbound channels, closing owned channels on worker shutdown.
+- Profile-to-pipeline schema identity uses the shared canonical transitive
+  service-closure fingerprint (`DescriptorFingerprints.serviceClosureFingerprint`):
+  starting from the target service's defining file, walking its minimal transitive
+  import closure, stripping `source_code_info`, sorting closure files in UTF-8
+  lexicographical order by file name, and hashing the deterministic
+  `FileDescriptorSet` serialization with SHA-256. Reflected profiles store per-service
+  closure fingerprints in `schema_source.service_closure_fingerprints` alongside the
+  whole-artifact `descriptor_fingerprint`, and compiled pipelines carry matching
+  per-service closure fingerprints on `ServiceDependency.service_closure_fingerprints`.
+  A pipeline targeting one service matches a reflected profile hosting additional
+  unrelated services regardless of reflection file discovery order or source comments,
+  while any schema change in the target service or its transitive imports is refused
+  before connecting. Legacy stored profiles without `service_closure_fingerprints`
+  fall back to `schema_source.descriptor_fingerprint` verification.
 - `pipeline_checkpoints_pb` holds a `PipelineRunCheckpoints`: per step, the
   output message bytes, cardinality (`ONE` or `MANY`), `StepOutcome` counts and
   fan-out `BranchOutcome` evidence. `pipeline_result_pb` holds the

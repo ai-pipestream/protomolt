@@ -60,6 +60,20 @@ message ServiceDependency {
     required: true
     string: {sha256_hex: true}
   }];
+  // Canonical lowercase SHA-256 transitive file-closure fingerprint per fully-qualified
+  // gRPC service name invoked through this dependency, with source_code_info stripped and
+  // closure files sorted by name.
+  map<string, string> service_closure_fingerprints = 5 [(ai.protomolt.proto.validate.v1.field) = {
+    map: {
+      max_pairs: 64
+      keys: {
+        string: {min_len: 1, max_len: 512, protobuf_fqn: true}
+      }
+      values: {
+        string: {sha256_hex: true}
+      }
+    }
+  }];
 }
 
 // One serial gRPC call or externally completed step.

@@ -7,6 +7,7 @@ import ai.protomolt.proto.actions.Fields;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Reply;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
 import ai.protomolt.proto.grpc.workflow.WorkflowVersionRepository;
 import ai.protomolt.proto.grpc.workflow.v1.VersionedWorkflow;
@@ -114,7 +115,9 @@ final class PromoteWorkflowAction implements ProtoAction {
         WorkflowValidation.validate(stored);
         if (!proposed.getVersion().equals(stored.getVersion())
                 || !proposed.getWorkflowFingerprint().equals(stored.getWorkflowFingerprint())
-                || !Arrays.equals(proposed.getWorkflow().toByteArray(), stored.getWorkflow().toByteArray())) {
+                || !Arrays.equals(
+                        MessageFingerprints.deterministicBytes(proposed.getWorkflow()),
+                        MessageFingerprints.deterministicBytes(stored.getWorkflow()))) {
             throw new IllegalArgumentException("workflow " + proposed.getWorkflow().getName()
                     + " version " + proposed.getVersion() + " is immutable: the stored content differs");
         }

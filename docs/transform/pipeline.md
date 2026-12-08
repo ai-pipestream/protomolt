@@ -110,7 +110,11 @@ of the workflow JSON columns. `get-job` and `list-jobs` render the stored
 protobuf to JSON for display only; nothing reads that JSON back. Production
 workers (`JobsFleetMount`, `JobsModule`, and policy-backed `WorkflowRunWorker`
 constructors) resolve `ServiceDependency` endpoints from
-`ServiceProfileRepository` and enforce `OutboundChannelPolicy` allowlists,
+`ServiceProfileRepository`, verify per-service schema identity against the
+profile's `schema_source.service_closure_fingerprints` (minimal transitive file
+closure of the called gRPC service with `source_code_info` stripped and files
+sorted by UTF-8 name, falling back to `descriptor_fingerprint` on legacy
+profiles), and enforce `OutboundChannelPolicy` allowlists,
 plaintext/TLS rules, and deadline bounds before opening any channel. External
 completions validate against the parked step's descriptor and
 `validate_response` rules, accept idempotent redeliveries, and refuse altered

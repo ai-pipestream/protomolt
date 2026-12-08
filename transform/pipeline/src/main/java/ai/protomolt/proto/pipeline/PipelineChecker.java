@@ -1,7 +1,9 @@
 package ai.protomolt.proto.pipeline;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.formats.Formats;
+import ai.protomolt.proto.grpc.workflow.v1.ServiceDependency;
 import ai.protomolt.proto.pipeline.v1.CollectStep;
 import ai.protomolt.proto.pipeline.v1.EdgeCardinality;
 import ai.protomolt.proto.pipeline.v1.GrpcCallStep;
@@ -15,6 +17,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
+import com.google.protobuf.Descriptors.ServiceDescriptor;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -78,6 +81,7 @@ public final class PipelineChecker {
                             + "); check the pipeline against the exact descriptors it was"
                             + " compiled from"));
         }
+        verifyDependencyServiceClosures(pipeline, files, findings);
         DescriptorRegistry registry = DescriptorRegistry.create(false);
         for (FileDescriptor file : files) {
             registry.registerFile(file);
@@ -124,6 +128,34 @@ public final class PipelineChecker {
             }
         }
         return findings;
+    }
+
+    private static void verifyDependencyServiceClosures(
+            Pipeline pipeline,
+            List<FileDescriptor> files,
+            List<Finding> findings) {
+        for (ServiceDependency dependency : pipeline.getDependenciesList()) {
+            for (Map.Entry<String, String> entry :
+                    dependency.getServiceClosureFingerprintsMap().entrySet()) {
+                ServiceDescriptor service = DescriptorSets.resolveService(files, entry.getKey());
+                if (service == null) {
+                    findings.add(new Finding("", "pipeline",
+                            "dependency '" + dependency.getAlias()
+                                    + "' service_closure_fingerprints names unknown service '"
+                                    + entry.getKey() + "' (files: "
+                                    + DescriptorSets.fileNames(files) + ")"));
+                    continue;
+                }
+                String actual = DescriptorFingerprints.serviceClosureFingerprint(service);
+                if (!entry.getValue().equals(actual)) {
+                    findings.add(new Finding("", "pipeline",
+                            "dependency '" + dependency.getAlias()
+                                    + "' service_closure_fingerprints for '" + entry.getKey()
+                                    + "' declares " + entry.getValue()
+                                    + " but the supplied descriptor set derives " + actual));
+                }
+            }
+        }
     }
 
     private static void verifyStep(PipelineStep step, List<FileDescriptor> files,
