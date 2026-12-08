@@ -300,10 +300,9 @@ final class AgentHost implements AutoCloseable {
                 config.role(), relevantEvents, provider);
         List<AgentTurn.Command> finalCommands = new ArrayList<>();
         for (HostBidRouter.BatchRoutingPlan turnPlan : turns) {
-            for (Long cursor : turnPlan.autoRejectedByCursor().keySet()) {
-                finalCommands.add(turnPlan.autoRejectedByCursor().get(cursor));
-            }
             if (turnPlan.promptEvents().isEmpty()) {
+                finalCommands.addAll(bidRouter.assembleAndEnrich(
+                        config.role(), turnPlan.promptEvents(), turnPlan, List.of(), provider));
                 continue;
             }
             if (turnPlan.activeProfile() != null) {

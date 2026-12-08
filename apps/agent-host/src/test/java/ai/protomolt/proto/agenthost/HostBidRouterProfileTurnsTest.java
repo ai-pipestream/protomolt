@@ -137,6 +137,33 @@ class HostBidRouterProfileTurnsTest {
                 .isEqualTo("model-b");
     }
 
+    @Test
+    void mixedRejectAndAcceptEmitsTheRejectOnce() throws Exception {
+        Path workspace = Files.createDirectory(temporary.resolve("reject-workspace"));
+        Path statePath = temporary.resolve("reject-state.json");
+        RecordingProvider provider = new RecordingProvider();
+        AgentHost host = host(workspace, statePath, provider);
+
+        List<AgentTurn> reported = new ArrayList<>();
+        List<AgentTurn.Command> commands = host.runRoutedTurns(
+                events(offer(1, TASK_1, "missing-profile"), offer(2, TASK_2, "p-a")),
+                reported);
+
+        assertThat(commands.stream()
+                .filter(command -> "delegation-reject".equals(command.tool()))
+                .toList()).singleElement().satisfies(reject -> {
+                    assertThat(reject.arguments().path("taskId").asText()).isEqualTo(TASK_1);
+                    assertThat(reject.arguments().path("reason").asText())
+                            .contains("host routing policy rejected offer");
+                });
+        assertThat(provider.selected).containsExactly("p-a");
+        assertThat(reported).hasSize(1);
+        assertThat(accept(commands, TASK_2).arguments().get("profileId").asText())
+                .isEqualTo("p-a");
+        assertThat(candidate(commands, TASK_2).arguments().get("modelUsed").asText())
+                .isEqualTo("model-a");
+    }
+
     private AgentHost host(Path workspace, Path statePath, RecordingProvider provider)
             throws Exception {
         AgentHostStateStore store = new AgentHostStateStore(statePath);
