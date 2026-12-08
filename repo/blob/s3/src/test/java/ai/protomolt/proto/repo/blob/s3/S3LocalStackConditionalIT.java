@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Conditional-write qualification against LocalStack S3 with bucket versioning
- * ENABLED, on the pinned localstack/localstack:4.13 image:
+ * ENABLED, on the pinned localstack/localstack:4.14 image:
  *
  * <ul>
  *   <li>{@code If-None-Match: *} (write-if-absent): duplicate creates conflict
@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * LocalStack 3.8 (still used by the unconditional S3 ITs) ignores
  * {@code If-Match}, so it cannot qualify matching writes; that is why this
- * suite pins 4.13.
+ * suite pins 4.14.
  *
  * Provider selection goes through packaged ServiceLoader discovery, not direct
  * construction. Refused writes never mutate the object, and the provider's
