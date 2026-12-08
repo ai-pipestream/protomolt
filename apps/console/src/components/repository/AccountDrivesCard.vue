@@ -123,7 +123,7 @@
           </tr>
         </tbody>
       </v-table>
-      <div v-else-if="!drivesLoading && !drivesFailure" class="text-body-2 text-medium-emphasis">This account has no drives.</div>
+      <div v-else-if="!drivesLoading && !drivesFailure" class="text-body-2 text-medium-emphasis" data-testid="no-drives">This account has no drives.</div>
 
       <RpcFailureAlert v-if="driveInspectorFailure" :failure="driveInspectorFailure" title="Inspecting drive" class="mt-2" />
       <div v-if="inspectedDrive" class="mt-3 pa-3 rounded border" data-testid="drive-inspector-panel">
@@ -347,7 +347,7 @@ async function loadDrives(first: boolean) {
     drivesNext.value = page.nextContinuationToken
     emit('update:drives', drives.value)
   } catch (error) {
-    if (!isOwnCancellation(error, signal)) drivesFailure.value = rpcFailure(error)
+    if (!isOwnCancellation(error, signal) && !signal.aborted) drivesFailure.value = rpcFailure(error)
   } finally {
     if (!signal.aborted) drivesLoading.value = false
   }
@@ -362,7 +362,12 @@ watch(
   () => {
     drives.value = []
     drivesNext.value = ''
+    drivesFailure.value = null
     emit('update:drives', [])
+    createDriveScope.next()
+    creatingDrive.value = false
+    createDriveInputError.value = null
+    createDriveFailure.value = null
     inspectDriveScope.next()
     inspectingDriveName.value = ''
     driveInspectorLoading.value = false

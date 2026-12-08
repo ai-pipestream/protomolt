@@ -16,9 +16,9 @@
       </v-card-title>
     </v-card>
 
-    <AccountDrivesCard v-model:drives="drives" :account-id="accountId" :archives="archives" />
+    <AccountDrivesCard :account-id="accountId" :archives="archives" @update:drives="drives = $event" />
 
-    <AccountArchivesCard v-model:archives="archives" :account-id="accountId" :drives="drives" />
+    <AccountArchivesCard :account-id="accountId" :drives="drives" @update:archives="archives = $event" />
 
     <OperationOutcomeInspector :key="accountId" :account-id="accountId" :initial-operation-id="initialOperationId" />
 
@@ -238,7 +238,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AccountArchivesCard from '@/components/repository/AccountArchivesCard.vue'
 import AccountDrivesCard from '@/components/repository/AccountDrivesCard.vue'
@@ -274,8 +274,16 @@ const clients = useRepositoryClients()
 const sessions = useRepositorySession()
 const route = useRoute()
 const router = useRouter()
-const routeAccountId = computed(() => String(route.params.accountId))
-const accountId = ref(routeAccountId.value)
+const lastRouteAccountId = ref(String(route.params.accountId ?? ''))
+watch(
+  () => route.params.accountId,
+  (nextId) => {
+    if (nextId !== undefined) lastRouteAccountId.value = String(nextId)
+  },
+)
+const accountId = computed(() =>
+  route.params.accountId !== undefined ? String(route.params.accountId) : lastRouteAccountId.value,
+)
 const initialOperationId = computed(() =>
   typeof route.query.operationId === 'string' ? route.query.operationId : '')
 const showConceptBrowser = ref(false)
@@ -525,19 +533,20 @@ onMounted(loadAccountListing)
 // The same view serves every account; a different account starts over, and a
 // new listing query in the route lists again from page 1. Other routes (a
 // document this screen opened) leave the screen as it is.
-watch(
-  () => route.fullPath,
-  () => {
-    if (route.name !== 'repository-account') return
-    if (routeAccountId.value !== accountId.value) {
-      accountId.value = routeAccountId.value
-      listed.value = false
-      loadAccountListing()
-      return
-    }
-    listFromRoute()
-  },
-)
+let shownAccount = accountId.value
+function syncAccountRoute() {
+  if (route.name !== 'repository-account') return
+  if (accountId.value !== shownAccount) {
+    shownAccount = accountId.value
+    listed.value = false
+    loadAccountListing()
+    return
+  }
+  listFromRoute()
+}
+
+watch(() => route.fullPath, syncAccountRoute)
+onActivated(syncAccountRoute)
 
 // Call number order is always ascending; leaving a sort field clears Descending
 // so it cannot linger behind a disabled switch.

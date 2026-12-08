@@ -97,7 +97,7 @@
           prepend-icon="mdi-archive-outline"
         />
       </v-list>
-      <div v-else-if="!archivesLoading && !archivesFailure" class="text-body-2 text-medium-emphasis">This account has no archives.</div>
+      <div v-else-if="!archivesLoading && !archivesFailure" class="text-body-2 text-medium-emphasis" data-testid="no-archives">This account has no archives.</div>
     </v-card-text>
   </v-card>
 </template>
@@ -215,7 +215,7 @@ async function loadArchives() {
       emit('update:archives', all)
     }
   } catch (error) {
-    if (!signal.aborted) archivesFailure.value = rpcFailure(error)
+    if (!isOwnCancellation(error, signal) && !signal.aborted) archivesFailure.value = rpcFailure(error)
   } finally {
     if (!signal.aborted) archivesLoading.value = false
   }
@@ -228,6 +228,10 @@ onMounted(() => {
 watch(
   () => props.accountId,
   () => {
+    createArchiveScope.next()
+    creatingArchive.value = false
+    createArchiveInputError.value = null
+    createArchiveFailure.value = null
     void loadArchives()
   },
 )

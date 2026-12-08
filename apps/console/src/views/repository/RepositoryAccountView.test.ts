@@ -645,4 +645,54 @@ describe('Drive inspection navigation', () => {
       expect(wrapper.find('[data-testid="drive-inspector-panel"]').exists()).toBe(false)
     } finally { release?.(); wrapper.unmount() }
   })
+
+  it('aborts superseded ListDrives and ListArchives calls without leaking stale pages, clearing loading, or leaking DOM attrs', async () => {
+    const driveReleases = new Map<string, () => void>()
+    const archiveReleases = new Map<string, () => void>()
+    const driveSignals = new Map<string, AbortSignal>()
+    const archiveSignals = new Map<string, AbortSignal>()
+    const { wrapper, router } = await mountRepositoryView(RepositoryAccountView, '/repository/accounts/acct-a', r => {
+      r.service(DriveService, {
+        async listDrives(req, ctx) {
+          driveSignals.set(req.accountId, ctx.signal)
+          await new Promise<void>(resolve => { driveReleases.set(req.accountId, resolve) })
+          return create(ListDrivesResponseSchema, { drives: [create(DriveSchema, { driveId: `drv-${req.accountId}`, name: `drive-${req.accountId}`, accountId: req.accountId, provider: 's3' })] })
+        },
+      })
+      r.service(ArchiveService, {
+        async listArchives(req, ctx) {
+          archiveSignals.set(req.accountId, ctx.signal)
+          await new Promise<void>(resolve => { archiveReleases.set(req.accountId, resolve) })
+          return create(ListArchivesResponseSchema, { archives: [create(ArchiveSchema, { name: `arch-${req.accountId}`, accountId: req.accountId, driveName: `drive-${req.accountId}` })] })
+        },
+      })
+      r.service(DocumentService, { listDocuments: () => create(ListDocumentsResponseSchema) })
+    })
+    try {
+      expect(driveSignals.get('acct-a')?.aborted).toBe(false)
+      expect(archiveSignals.get('acct-a')?.aborted).toBe(false)
+      await router.push('/repository/accounts/acct-b')
+      await settle()
+      expect(driveSignals.get('acct-a')?.aborted).toBe(true)
+      expect(archiveSignals.get('acct-a')?.aborted).toBe(true)
+      driveReleases.get('acct-a')?.()
+      archiveReleases.get('acct-a')?.()
+      await settle()
+      expect(wrapper.text()).not.toContain('drive-acct-a')
+      expect(wrapper.text()).not.toContain('arch-acct-a')
+      expect(wrapper.find('[data-testid="no-drives"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="no-archives"]').exists()).toBe(false)
+      driveReleases.get('acct-b')?.()
+      archiveReleases.get('acct-b')?.()
+      await settle()
+      expect(wrapper.get('[data-testid="drive-table"]').text()).toContain('drive-acct-b')
+      expect(wrapper.get('[data-testid="archive-list"]').text()).toContain('arch-acct-b')
+      expect(wrapper.find('[drives]').exists()).toBe(false)
+      expect(wrapper.find('[archives]').exists()).toBe(false)
+    } finally {
+      driveReleases.forEach(fn => fn())
+      archiveReleases.forEach(fn => fn())
+      wrapper.unmount()
+    }
+  })
 })
