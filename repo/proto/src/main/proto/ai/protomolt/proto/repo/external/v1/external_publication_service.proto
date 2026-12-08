@@ -530,8 +530,11 @@ message ListActiveExternalLinksRequest {
 
 // One page of a binding's active external links.
 message ListActiveExternalLinksResponse {
-  // The active links on this page.
+  // The active links on this page. May contain fewer than page_size items
+  // (including zero) while next_page_token is non-empty when a page reaches
+  // its per-request backend scan budget across inactive or unreadable ledgers.
   repeated ExternalLink links = 1;
-  // Continuation token for the next page; empty on the last page.
+  // Opaque scope-bound continuation token for the next page; empty only when
+  // the listing is exhausted.
   string next_page_token = 2;
 }

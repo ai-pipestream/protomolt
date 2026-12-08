@@ -940,13 +940,14 @@ public final class ExternalPublicationCoordinator {
     }
 
     /**
-     * One bounded page of caller-readable active {@link ExternalLink} projections.
+     * One bounded page of caller-readable active {@link ExternalLink} projections; {@code links}
+     * may hold fewer than {@code pageSize} items while {@code nextPageToken} is non-empty when
+     * the per-request scan budget is reached across inactive or unreadable ledgers.
      *
      * @param links active external links on this page
-     * @param nextPageToken continuation token for the next page, or empty on the last page
+     * @param nextPageToken opaque scope-bound continuation token, or empty on the last page
      */
     public record ActiveLinksPage(List<ExternalLink> links, String nextPageToken) {
-
         /** Copies and validates page fields. */
         public ActiveLinksPage {
             links = List.copyOf(Objects.requireNonNull(links, "links"));
@@ -968,9 +969,9 @@ public final class ExternalPublicationCoordinator {
             String accountId, String bindingId, int pageSize, String pageToken) {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
         ExternalPublicationCoordinates.requireBindingId(bindingId);
-        String graphId = ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId;
-        ExternalPageTokens.Page<ExternalLink> page = ExternalPageTokens.scanPage(
-                documents, accountId, graphId, bindingId, pageSize, pageToken, sources::loadVisibleActiveLink);
+        var scope = new ExternalPageTokens.Scope(
+                accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
+        var page = ExternalPageTokens.scanPage(documents, scope, pageSize, pageToken, sources::loadVisibleActiveLink);
         return new ActiveLinksPage(page.items(), page.nextPageToken());
     }
 
@@ -985,9 +986,8 @@ public final class ExternalPublicationCoordinator {
     public List<ExternalLink> listActiveExternalLinks(String accountId, String bindingId) {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
         ExternalPublicationCoordinates.requireBindingId(bindingId);
-        String graphId = ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId;
-        return ExternalPageTokens.scanAll(
-                documents, accountId, graphId, bindingId, sources::loadVisibleActiveLink);
+        var scope = new ExternalPageTokens.Scope(
+                accountId, ExternalPublicationCoordinates.PUBLICATIONS_GRAPH_PREFIX + accountId, bindingId);
+        return ExternalPageTokens.scanAll(documents, scope, sources::loadVisibleActiveLink);
     }
-
 }

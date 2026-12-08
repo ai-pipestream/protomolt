@@ -1,6 +1,12 @@
 package ai.protomolt.proto.repo.service;
 
+import ai.protomolt.proto.authz.AccessPolicy;
+import ai.protomolt.proto.authz.AccessPolicyCallers;
+import ai.protomolt.proto.authz.AccountBindingResolver;
+import ai.protomolt.proto.authz.AccountBindings;
+import ai.protomolt.proto.authz.grpc.ApiTokenServerInterceptor;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
+import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
 import ai.protomolt.proto.grpc.profile.v1.DescriptorArtifact;
 import ai.protomolt.proto.grpc.profile.v1.HealthProbe;
 import ai.protomolt.proto.grpc.profile.v1.MethodPolicy;
@@ -45,10 +51,26 @@ import ai.protomolt.proto.repo.v2.WriteAction;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Timestamp;
+import ai.protomolt.proto.repo.v2.CatalogPageToken;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ClientInterceptors;
+import io.grpc.ManagedChannel;
+import io.grpc.MethodDescriptor;
+import io.grpc.Server;
+import io.grpc.ServerInterceptors;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /** Shared profiles, requests, and typed ledger fixtures for external publication host ITs. */
 final class ExternalPublicationTestFixtures {
@@ -122,8 +144,33 @@ final class ExternalPublicationTestFixtures {
             ExternalSystemBinding binding,
             String operationId,
             DocumentSecurity ledgerSecurity) {
+        seedLedger(docs, drive, publicationsDatasourceId, source, binding, operationId,
+                ledgerSecurity, true);
+    }
+
+    static void seedRetiredLedger(
+            DocumentServiceGrpc.DocumentServiceBlockingStub docs,
+            String drive,
+            String publicationsDatasourceId,
+            NodeAddress source,
+            ExternalSystemBinding binding,
+            String operationId,
+            DocumentSecurity ledgerSecurity) {
+        seedLedger(docs, drive, publicationsDatasourceId, source, binding, operationId,
+                ledgerSecurity, false);
+    }
+
+    private static void seedLedger(
+            DocumentServiceGrpc.DocumentServiceBlockingStub docs,
+            String drive,
+            String publicationsDatasourceId,
+            NodeAddress source,
+            ExternalSystemBinding binding,
+            String operationId,
+            DocumentSecurity ledgerSecurity,
+            boolean activeCurrentLink) {
         String extObjectId = "ext:" + source.getDocId();
-        ExternalProviderEvidence evidence = ExternalProviderEvidence.newBuilder()
+        ExternalProviderEvidence publishEvidence = ExternalProviderEvidence.newBuilder()
                 .setProvider(binding.getProvider())
                 .setContractVersion(binding.getContractVersion())
                 .setVerifiedServiceProfileId(binding.getServiceProfileId())
@@ -137,7 +184,7 @@ final class ExternalPublicationTestFixtures {
                 .setSettlement(ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_PUBLISHED)
                 .setVerifiedAt(VERIFIED_AT)
                 .build();
-        ExternalLink link = ExternalLink.newBuilder()
+        ExternalLink.Builder linkBuilder = ExternalLink.newBuilder()
                 .setBindingId(binding.getBindingId())
                 .setBindingRevision(binding.getBindingRevision())
                 .setBindingSnapshot(binding)
@@ -146,10 +193,25 @@ final class ExternalPublicationTestFixtures {
                 .setSourceAddress(source)
                 .setSourceRevision(1L)
                 .setConfirmedByOperationId(operationId)
-                .setConfirmationEvidence(evidence)
-                .setProjectionLifecycle(ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_ACTIVE)
-                .setConfirmedAt(VERIFIED_AT)
-                .build();
+                .setConfirmationEvidence(publishEvidence)
+                .setProjectionLifecycle(activeCurrentLink
+                        ? ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_ACTIVE
+                        : ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_DELETED)
+                .setConfirmedAt(VERIFIED_AT);
+        ExternalPublicationAction action = activeCurrentLink
+                ? ExternalPublicationAction.EXTERNAL_PUBLICATION_ACTION_PUBLISH
+                : ExternalPublicationAction.EXTERNAL_PUBLICATION_ACTION_DELETE;
+        ExternalPublicationOutcome outcome = activeCurrentLink
+                ? ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_CONFIRMED
+                : ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_DELETED;
+        ExternalProviderEvidence opEvidence = activeCurrentLink
+                ? publishEvidence
+                : publishEvidence.toBuilder()
+                        .setSettlement(ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_DELETED)
+                        .build();
+        if (!activeCurrentLink) {
+            linkBuilder.setRetiredByOperationId(operationId).setDeletionEvidence(opEvidence);
+        }
         ExternalPublicationIntent intent = ExternalPublicationIntent.newBuilder()
                 .setEncodingVersion(1)
                 .setAccountId(source.getAccountId())
@@ -157,7 +219,7 @@ final class ExternalPublicationTestFixtures {
                 .setSourceRevision(1L)
                 .setBindingId(binding.getBindingId())
                 .setBindingRevision(binding.getBindingRevision())
-                .setAction(ExternalPublicationAction.EXTERNAL_PUBLICATION_ACTION_PUBLISH)
+                .setAction(action)
                 .setExternalObjectId(extObjectId)
                 .build();
         ExternalPublicationOperationRecord op = ExternalPublicationOperationRecord.newBuilder()
@@ -165,28 +227,31 @@ final class ExternalPublicationTestFixtures {
                 .setIntentSha256(SHA_INTENT)
                 .setIntent(intent)
                 .setBindingSnapshot(binding)
-                .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_CONFIRMED)
+                .setOutcome(outcome)
                 .addAttempts(ExternalPublicationAttempt.newBuilder()
                         .setAttemptNumber(1)
                         .setTrigger(ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL)
-                        .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_CONFIRMED)
+                        .setOutcome(outcome)
                         .setStartedAt(VERIFIED_AT)
                         .setFinishedAt(VERIFIED_AT)
-                        .setEvidence(evidence))
-                .setTerminalEvidence(evidence)
+                        .setEvidence(opEvidence))
+                .setTerminalEvidence(opEvidence)
                 .setCreatedAt(VERIFIED_AT)
                 .setUpdatedAt(VERIFIED_AT)
                 .build();
-        ExternalPublicationLedger ledger = ExternalPublicationLedger.newBuilder()
+        ExternalPublicationLedger.Builder ledgerBuilder = ExternalPublicationLedger.newBuilder()
                 .setAccountId(source.getAccountId())
                 .setBindingId(binding.getBindingId())
                 .setSourceAddress(source)
                 .setLogicalSourceKey(ByteString.copyFrom(
                         ExternalPublicationCoordinates.logicalSourceKey(source)))
                 .setHighestFencedSourceRevision(1L)
-                .setCurrentLink(link)
-                .addOperations(op)
-                .build();
+                .addOperations(op);
+        if (activeCurrentLink) {
+            ledgerBuilder.setCurrentLink(linkBuilder.build());
+        } else {
+            ledgerBuilder.addHistoricalLinks(linkBuilder.build());
+        }
         NodeAddress ledgerAddr = ExternalPublicationCoordinates.ledgerAddress(
                 source.getAccountId(), binding.getBindingId(), source);
         Document doc = Document.newBuilder()
@@ -199,7 +264,7 @@ final class ExternalPublicationTestFixtures {
                         .setTitle(binding.getBindingId() + ":" + source.getDocId())
                         .setDocumentType("external-publication-ledger")
                         .setCreationDate(VERIFIED_AT))
-                .setStructuredData(Any.pack(ledger))
+                .setStructuredData(Any.pack(ledgerBuilder.build()))
                 .build();
         docs.saveDocument(SaveDocumentRequest.newBuilder()
                 .setOperationId("seed-ledger-" + operationId)
@@ -281,5 +346,115 @@ final class ExternalPublicationTestFixtures {
                     .setDescription("External publication host IT profile")
                     .build();
         }
+    }
+
+    static final class BackendDocumentCallCounter implements ClientInterceptor {
+        final AtomicInteger listDocuments = new AtomicInteger();
+        final AtomicInteger getDocument = new AtomicInteger();
+        final AtomicInteger listRevisions = new AtomicInteger();
+
+        void reset() {
+            listDocuments.set(0);
+            getDocument.set(0);
+            listRevisions.set(0);
+        }
+
+        @Override
+        public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+            String fullName = method.getFullMethodName();
+            if (fullName.equals(DocumentServiceGrpc.getListDocumentsMethod().getFullMethodName())) {
+                listDocuments.incrementAndGet();
+            } else if (fullName.equals(
+                    DocumentServiceGrpc.getGetDocumentMethod().getFullMethodName())) {
+                getDocument.incrementAndGet();
+            } else if (fullName.equals(
+                    DocumentServiceGrpc.getListRevisionsMethod().getFullMethodName())) {
+                listRevisions.incrementAndGet();
+            }
+            return next.newCall(method, callOptions);
+        }
+    }
+
+    static final class InstrumentedExternalSurface implements AutoCloseable {
+        final BackendDocumentCallCounter counter = new BackendDocumentCallCounter();
+        final Server server;
+        final ManagedChannel channel;
+
+        InstrumentedExternalSurface(
+                RepoServices services,
+                RepoExternalPublications.Spec spec,
+                AccountBindings accountBindings,
+                String operatorToken,
+                AccessPolicy accessPolicy) throws Exception {
+            var docServiceDef = services.services().stream()
+                    .map(io.grpc.BindableService::bindService)
+                    .filter(svc -> svc.getServiceDescriptor().getName()
+                            .equals(DocumentServiceGrpc.SERVICE_NAME))
+                    .findFirst().orElseThrow();
+            var privateDocs = services.privateDocumentChannel(
+                    ServerInterceptors.intercept(docServiceDef,
+                            new ai.protomolt.proto.repo.accession.ExternalRecordAuthority()));
+            var instrumentedDocs = ClientInterceptors.intercept(
+                    ArchiveCallerHandoff.interceptChannel(privateDocs), counter);
+            var callerBindings = new RepoCallerBindings();
+            callerBindings.use(AccountBindingResolver.of(accountBindings));
+            server = NettyServerBuilder.forPort(0)
+                    .addService(RepoExternalPublications.bindableService(
+                            spec, instrumentedDocs, callerBindings))
+                    .intercept(new ApiTokenServerInterceptor(
+                            operatorToken, new AccessPolicyCallers(accessPolicy)))
+                    .build()
+                    .start();
+            channel = NettyChannelBuilder.forAddress("127.0.0.1", server.getPort())
+                    .usePlaintext()
+                    .build();
+        }
+
+        @Override
+        public void close() {
+            channel.shutdownNow();
+            server.shutdownNow();
+        }
+    }
+
+    static void assertCursorHidesUnreadableIdentities(
+            String cursor, List<NodeAddress> unreadableSources) {
+        assertThat(cursor).isNotEmpty().doesNotContain("k1.");
+        byte[] decoded = Base64.getUrlDecoder().decode(cursor);
+        assertThat(containsBytes(decoded, "k1.".getBytes(StandardCharsets.UTF_8))).isFalse();
+        for (NodeAddress secret : unreadableSources) {
+            assertThat(cursor).doesNotContain(secret.getDocId());
+            assertThat(containsBytes(
+                    decoded, secret.getDocId().getBytes(StandardCharsets.UTF_8))).isFalse();
+            assertThat(containsBytes(
+                    decoded, ExternalPublicationCoordinates.logicalSourceKey(secret))).isFalse();
+            assertThat(containsBytes(
+                    decoded,
+                    ExternalPublicationCoordinates.ledgerDocId(secret)
+                            .getBytes(StandardCharsets.UTF_8))).isFalse();
+        }
+        try {
+            CatalogPageToken parsed = CatalogPageToken.parseFrom(decoded);
+            assertThat(parsed.getAfter().getDocId()).doesNotStartWith("k1.");
+        } catch (InvalidProtocolBufferException expectedCiphertext) {
+            // Expected: sealed AES-256-GCM envelope is not a plaintext CatalogPageToken.
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || needle.length > haystack.length) {
+            return false;
+        }
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 }

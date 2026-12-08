@@ -1,7 +1,9 @@
 package ai.protomolt.proto.repo.service;
 
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.assertCursorHidesUnreadableIdentities;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.saveRequest;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedConfirmedLedger;
+import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedRetiredLedger;
 import static ai.protomolt.proto.repo.service.ExternalPublicationTestFixtures.seedSourceDocument;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -104,6 +106,10 @@ class ExternalPublicationHostIT {
 
     static RepoServices services;
     static ManagedChannel channel;
+    static ExternalPublicationHostConfig hostConfig;
+    static AccessPolicy accessPolicy;
+    static AccountBindings accountBindings;
+    static ProfileCredentialResolver credentialResolver;
 
     @BeforeAll
     static void boot() {
@@ -118,7 +124,7 @@ class ExternalPublicationHostIT {
                 "it-external",
                 0,
                 null, null, 0, 0L);
-        var hostConfig = new ExternalPublicationHostConfig(
+        hostConfig = new ExternalPublicationHostConfig(
                 DRIVE,
                 BINDINGS_DS,
                 PUBLICATIONS_DS,
@@ -127,7 +133,7 @@ class ExternalPublicationHostIT {
                         .setIdentity(ALICE_EMAIL)
                         .build()),
                 "unsigned");
-        ProfileCredentialResolver credentials = (profile, endpoint) -> {
+        credentialResolver = (profile, endpoint) -> {
             CREDENTIAL_PROBES.incrementAndGet();
             Metadata headers = new Metadata();
             headers.put(
@@ -135,13 +141,13 @@ class ExternalPublicationHostIT {
                     "Bearer test-provider-credential");
             return headers;
         };
-        var policy = AccessPolicy.newBuilder()
+        accessPolicy = AccessPolicy.newBuilder()
                 .addPrincipals(policyPrincipal("alice", ALICE_TOKEN))
                 .addPrincipals(policyPrincipal("bob", BOB_TOKEN))
                 .addPrincipals(policyPrincipal("mallory", MALLORY_TOKEN))
                 .addPrincipals(policyPrincipal("carol", CAROL_TOKEN))
                 .build();
-        var bindings = AccountBindings.newBuilder()
+        accountBindings = AccountBindings.newBuilder()
                 .addBindings(AccountBinding.newBuilder()
                         .setPrincipal("alice")
                         .addAccountIds(ACCOUNT_A)
@@ -179,9 +185,9 @@ class ExternalPublicationHostIT {
                         .addAccountIds(ACCOUNT_B))
                 .build();
         services = RepoServices.buildWithExternalPublications(
-                        config, hostConfig, PROFILES, credentials, null)
-                .withAccountBindings(AccountBindingResolver.of(bindings));
-        int port = services.startNetty(0, OPERATOR, new AccessPolicyCallers(policy)).getPort();
+                        config, hostConfig, PROFILES, credentialResolver, null)
+                .withAccountBindings(AccountBindingResolver.of(accountBindings));
+        int port = services.startNetty(0, OPERATOR, new AccessPolicyCallers(accessPolicy)).getPort();
         channel = NettyChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().build();
 
         var operatorDrives = as(OPERATOR, DriveServiceGrpc.newBlockingStub(channel));
@@ -425,26 +431,14 @@ class ExternalPublicationHostIT {
         NodeAddress alicePrivate = sourceAddress(ACCOUNT_LINKS, "doc-2-private");
         NodeAddress sharedTwo = sourceAddress(ACCOUNT_LINKS, "doc-3-shared");
 
-        DocumentSecurity bothRead = DocumentSecurity.newBuilder()
-                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
-                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
-                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
-                .build();
-        DocumentSecurity aliceOnly = DocumentSecurity.newBuilder()
-                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
-                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
-                .build();
+        DocumentSecurity bothRead = bothReadSecurity();
+        DocumentSecurity aliceOnly = aliceOnlySecurity();
 
         seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedOne, bothRead);
         seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, alicePrivate, aliceOnly);
         seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedTwo, bothRead);
 
-        var documents = services.services().stream().map(io.grpc.BindableService::bindService)
-                .filter(service -> service.getServiceDescriptor().getName().equals(DocumentServiceGrpc.SERVICE_NAME))
-                .findFirst().orElseThrow();
-        var ledgerDocs = DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
-                io.grpc.ServerInterceptors.intercept(documents,
-                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
+        var ledgerDocs = privateLedgerDocuments();
 
         // Seed alicePrivate's ledger with bothRead on the ledger itself while the live source
         // document restricts READ to Alice, proving live source ACL checks run as the caller.
@@ -511,6 +505,156 @@ class ExternalPublicationHostIT {
         assertCode(() -> alice.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
                 .setAccountId(ACCOUNT_A).setBindingId("links-binding").setPageSize(201).build()),
                 Status.Code.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void sparseRetiredLedgersBoundBackendCallsPerPageAndTraverseCompletely() throws Exception {
+        var alice = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var operatorDocs = as(OPERATOR, DocumentServiceGrpc.newBlockingStub(channel));
+        var ledgerDocs = privateLedgerDocuments();
+        DocumentSecurity bothRead = bothReadSecurity();
+        ExternalSystemBinding sparseBinding = alice.saveExternalBinding(
+                saveRequest(ACCOUNT_LINKS, "sparse-binding", "op-sparse-bind", "ns-sparse"))
+                .getBinding();
+        List<NodeAddress> expectedActive = new ArrayList<>();
+        for (int i = 0; i < 160; i++) {
+            NodeAddress src = sourceAddress(ACCOUNT_LINKS, String.format("sparse-src-%04d", i));
+            if (i == 75 || i == 159) {
+                seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, src, bothRead);
+                seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, src, sparseBinding,
+                        "op-sparse-act-" + i, bothRead);
+                expectedActive.add(src);
+            } else {
+                seedRetiredLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, src, sparseBinding,
+                        "op-sparse-ret-" + i, bothRead);
+            }
+        }
+        try (var surface = instrumentedSurface()) {
+            var bob = as(BOB_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(surface.channel));
+            List<NodeAddress> found = new ArrayList<>();
+            String token = "";
+            int pages = 0;
+            int emptyPages = 0;
+            int totalGets = 0;
+            do {
+                surface.counter.reset();
+                var page = bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                        .setAccountId(ACCOUNT_LINKS).setBindingId("sparse-binding")
+                        .setPageSize(1).setPageToken(token).build());
+                pages++;
+                totalGets += surface.counter.getDocument.get();
+                assertThat(surface.counter.listDocuments.get()).isEqualTo(1);
+                assertThat(surface.counter.getDocument.get()).isLessThanOrEqualTo(64);
+                assertThat(surface.counter.listRevisions.get()).isLessThanOrEqualTo(1);
+                if (page.getLinksCount() == 0 && !page.getNextPageToken().isEmpty()) {
+                    emptyPages++;
+                }
+                page.getLinksList().forEach(l -> found.add(l.getSourceAddress()));
+                token = page.getNextPageToken();
+            } while (!token.isEmpty());
+            assertThat(emptyPages).isPositive();
+            assertThat(pages).isGreaterThanOrEqualTo(3);
+            assertThat(totalGets).isEqualTo(160);
+            assertThat(found).containsExactlyInAnyOrderElementsOf(expectedActive);
+        }
+    }
+
+    @Test
+    void unreadableActiveLedgersBoundBackendCallsSealCursorsAndEnforceScope() throws Exception {
+        var alice = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var operatorDocs = as(OPERATOR, DocumentServiceGrpc.newBlockingStub(channel));
+        var ledgerDocs = privateLedgerDocuments();
+        DocumentSecurity bothRead = bothReadSecurity();
+        DocumentSecurity aliceOnly = aliceOnlySecurity();
+        ExternalSystemBinding binding = alice.saveExternalBinding(
+                saveRequest(ACCOUNT_LINKS, "unreadable-binding", "op-unread-bind", "ns-unread"))
+                .getBinding();
+        List<NodeAddress> unreadableSources = new ArrayList<>();
+        for (int i = 0; i < 150; i++) {
+            NodeAddress secret = sourceAddress(
+                    ACCOUNT_LINKS, String.format("classified-secret-src-%04d", i));
+            unreadableSources.add(secret);
+            seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, secret, aliceOnly);
+            seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, secret, binding,
+                    "op-unread-" + i, bothRead);
+        }
+        try (var surface = instrumentedSurface()) {
+            var bob = as(BOB_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(surface.channel));
+            var instrumentedAlice = as(ALICE_TOKEN,
+                    ExternalPublicationServiceGrpc.newBlockingStub(surface.channel));
+            String token = "";
+            int pages = 0;
+            int totalGets = 0;
+            int totalRevs = 0;
+            String sampleCursor = null;
+            do {
+                surface.counter.reset();
+                var page = bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                        .setAccountId(ACCOUNT_LINKS).setBindingId("unreadable-binding")
+                        .setPageSize(1).setPageToken(token).build());
+                pages++;
+                totalGets += surface.counter.getDocument.get();
+                totalRevs += surface.counter.listRevisions.get();
+                assertThat(page.getLinksList()).isEmpty();
+                assertThat(surface.counter.listDocuments.get()).isEqualTo(1);
+                assertThat(surface.counter.getDocument.get()).isLessThanOrEqualTo(64);
+                assertThat(surface.counter.listRevisions.get()).isLessThanOrEqualTo(64);
+                token = page.getNextPageToken();
+                if (!token.isEmpty()) {
+                    sampleCursor = token;
+                    assertCursorHidesUnreadableIdentities(token, unreadableSources);
+                }
+            } while (!token.isEmpty());
+            assertThat(pages).isEqualTo(3);
+            assertThat(totalGets).isEqualTo(150);
+            assertThat(totalRevs).isEqualTo(150);
+            String replay = sampleCursor;
+            assertCode(() -> bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setBindingId("links-binding")
+                    .setPageSize(1).setPageToken(replay).build()), Status.Code.INVALID_ARGUMENT);
+            assertCode(() -> bob.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
+                    .setAccountId(ACCOUNT_A).setBindingId("unreadable-binding")
+                    .setPageSize(1).setPageToken(replay).build()), Status.Code.INVALID_ARGUMENT);
+            assertCode(() -> bob.listExternalBindings(ListExternalBindingsRequest.newBuilder()
+                    .setAccountId(ACCOUNT_LINKS).setPageSize(1)
+                    .setPageToken(replay).build()), Status.Code.INVALID_ARGUMENT);
+            assertThat(collectPaginatedLinks(
+                    instrumentedAlice, ACCOUNT_LINKS, "unreadable-binding", 50))
+                    .containsExactlyInAnyOrderElementsOf(unreadableSources);
+        }
+    }
+
+    private static ExternalPublicationTestFixtures.InstrumentedExternalSurface instrumentedSurface()
+            throws Exception {
+        var spec = new RepoExternalPublications.Spec(hostConfig, PROFILES, credentialResolver, null);
+        return new ExternalPublicationTestFixtures.InstrumentedExternalSurface(
+                services, spec, accountBindings, OPERATOR, accessPolicy);
+    }
+
+    private static DocumentSecurity bothReadSecurity() {
+        return DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
+                .build();
+    }
+
+    private static DocumentSecurity aliceOnlySecurity() {
+        return DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .build();
+    }
+
+    private static DocumentServiceGrpc.DocumentServiceBlockingStub privateLedgerDocuments() {
+        var docServiceDef = services.services().stream()
+                .map(io.grpc.BindableService::bindService)
+                .filter(svc -> svc.getServiceDescriptor().getName()
+                        .equals(DocumentServiceGrpc.SERVICE_NAME))
+                .findFirst().orElseThrow();
+        return DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
+                io.grpc.ServerInterceptors.intercept(docServiceDef,
+                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
     }
 
     private static List<NodeAddress> collectPaginatedLinks(

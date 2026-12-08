@@ -542,14 +542,12 @@ public final class ExternalBindingStore {
      */
     public BindingPage listBindings(String accountId, int pageSize, String pageToken) {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
-        String graphId = ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId;
-        ExternalPageTokens.Page<ExternalSystemBinding> page = ExternalPageTokens.scanPage(
-                documents,
+        var scope = new ExternalPageTokens.Scope(
                 accountId,
-                graphId,
-                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID,
-                pageSize,
-                pageToken,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID);
+        ExternalPageTokens.Page<ExternalSystemBinding> page = ExternalPageTokens.scanPage(
+                documents, scope, pageSize, pageToken,
                 address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
         return new BindingPage(page.items(), page.nextPageToken());
     }
@@ -562,12 +560,12 @@ public final class ExternalBindingStore {
      */
     public List<ExternalSystemBinding> listBindings(String accountId) {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
-        String graphId = ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId;
-        return ExternalPageTokens.scanAll(
-                documents,
+        var scope = new ExternalPageTokens.Scope(
                 accountId,
-                graphId,
-                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_PREFIX + accountId,
+                ExternalPublicationCoordinates.BINDINGS_GRAPH_ADDRESS_ID);
+        return ExternalPageTokens.scanAll(
+                documents, scope,
                 address -> loadOptionalCurrent(address).map(LoadedBinding::binding));
     }
 
