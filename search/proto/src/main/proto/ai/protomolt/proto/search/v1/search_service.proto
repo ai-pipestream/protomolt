@@ -214,6 +214,17 @@ message StoredValue {
 // Evidence for a chunk projected into a search index, either derived at index
 // time from a chunking policy or mapped from a retained Segmentation.
 message ChunkEvidence {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "chunk_evidence.segmentation_identity"
+    message: "a segmentation digest or derived-text identifier requires a segmentation identifier"
+    expression: "has(this.segmentation_id) || (!has(this.segmentation_digest) && !has(this.derived_text_id))"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "chunk_evidence.text_origin"
+    message: "derived text and a source field path cannot identify the same chunk"
+    expression: "!has(this.derived_text_id) || !has(this.source_field_path)"
+  };
+
   // Inclusive start offset (in offset_unit) within the exact text identified
   // by source_text_binding. Must be >= 0.
   int64 start_offset = 1;
@@ -244,28 +255,63 @@ message ChunkEvidence {
   // Original source URI of the document when known at index time (for example
   // SearchMetadata.source_uri); absent when none is recorded, and never blank
   // when present.
-  optional string source_uri = 8;
+  optional string source_uri = 8 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.source_uri.nonblank"
+      message: "source_uri must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
   // Exact positive repository revision (> 0) from which the indexed document
   // was read; absent when indexing an unversioned in-memory message.
-  optional int64 revision = 9;
+  optional int64 revision = 9 [
+    (ai.protomolt.proto.validate.v1.field).int64 = {gt: 0}
+  ];
   // Retained schema identity or version for the indexed source (for example
   // the retained fragment descriptor SHA-256 from RevisionValidation); absent
   // when unversioned, and never blank when present.
-  optional string schema_version = 10;
+  optional string schema_version = 10 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.schema_version.nonblank"
+      message: "schema_version must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
   // Repository call number of the indexed document when indexed from an
   // authorized repository read; absent for unaddressed messages.
-  ai.protomolt.proto.repo.v1.NodeAddress address = 11;
+  ai.protomolt.proto.repo.v1.NodeAddress address = 11 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.address.complete"
+      message: "address requires all four non-blank coordinates"
+      expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != ''"
+                  " && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+    }
+  ];
   // Segmentation identifier (CHUNKS/<segmentation_id>) when the chunk comes
   // from a retained Segmentation; absent for index-time chunk-lane projections,
   // and never blank when present.
-  optional string segmentation_id = 12;
+  optional string segmentation_id = 12 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.segmentation_id.nonblank"
+      message: "segmentation_id must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
   // Content digest (SHA-256 hex) of the retained Segmentation when recorded;
   // absent for index-time chunk-lane projections.
-  optional string segmentation_digest = 13;
+  optional string segmentation_digest = 13 [
+    (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true}
+  ];
   // Derived-text identifier (DerivedText.derivation_id) when the chunk was cut
   // from TextSource.derived rather than a document field_path; mutually
   // exclusive with source_field_path, and never blank when present.
-  optional string derived_text_id = 14;
+  optional string derived_text_id = 14 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.derived_text_id.nonblank"
+      message: "derived_text_id must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
 }
 
 // One search hit.

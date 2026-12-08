@@ -1,0 +1,99 @@
+package ai.protomolt.proto.search.index.spi;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ai.protomolt.proto.repo.semantic.v1.Lineage;
+import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
+import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.search.v1.ChunkEvidence;
+import ai.protomolt.proto.validate.ProtoValidator;
+import ai.protomolt.proto.validate.ValidationResult;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class ChunkEvidenceContractTest {
+    private static final ProtoValidator VALIDATOR = ProtoValidator.create();
+    private static final NodeAddress ADDRESS = NodeAddress.newBuilder()
+            .setDocId("document")
+            .setAccountId("account")
+            .setGraphId("graph")
+            .setGraphAddressId("coordinate")
+            .build();
+
+    @Test
+    void provenanceMayBeAbsentOrIdentifyAVersionedSource() {
+        var unversioned = ChunkEvidence.newBuilder()
+                .setSourceField("body")
+                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                .setSourceTextBinding(SourceTextBinding.newBuilder()
+                        .setResolvedTextSha256("a".repeat(64)).setUtf8Length(23))
+                .setEndOffset(23)
+                .setLineage(Lineage.newBuilder()
+                        .setProducerId("chunker").setProducerVersion("1").setConfigId("b".repeat(64)))
+                .build();
+        assertThat(VALIDATOR.validate(unversioned).violations()).isEmpty();
+        var evidence = unversioned.toBuilder()
+                .setAddress(ADDRESS)
+                .setRevision(1)
+                .setSourceUri("urn:example:document")
+                .setSchemaVersion("version-1")
+                .setSegmentationId("segmentation")
+                .setSegmentationDigest("ab".repeat(32))
+                .setDerivedTextId("derivation")
+                .build();
+        assertThat(VALIDATOR.validate(evidence).violations()).isEmpty();
+    }
+
+    @Test
+    void explicitEmptyAndWhitespaceProvenanceFieldsAreInvalid() {
+        for (var blank : List.of("", " \t")) {
+            var evidence = ChunkEvidence.newBuilder()
+                    .setSourceUri(blank)
+                    .setSchemaVersion(blank)
+                    .setSegmentationId(blank)
+                    .setDerivedTextId(blank)
+                    .build();
+            assertThat(VALIDATOR.validate(evidence).violations())
+                    .extracting(ValidationResult.Violation::path)
+                    .contains("source_uri", "schema_version", "segmentation_id", "derived_text_id");
+        }
+    }
+
+    @Test
+    void invalidPresentRevisionsDigestsAndAddressesAreRejected() {
+        for (long revision : List.of(0L, -1L)) {
+            assertInvalid(ChunkEvidence.newBuilder().setRevision(revision), "revision");
+        }
+        for (var digest : List.of("", "0".repeat(63), "g".repeat(64))) {
+            assertInvalid(ChunkEvidence.newBuilder().setSegmentationId("s").setSegmentationDigest(digest),
+                    "segmentation_digest");
+        }
+        for (var field : ADDRESS.getDescriptorForType().getFields()) {
+            var incomplete = ADDRESS.toBuilder().setField(field, " \t");
+            assertInvalid(ChunkEvidence.newBuilder().setAddress(incomplete), "address");
+        }
+    }
+
+    @Test
+    void derivedTextAndDigestRequireRetainedSegmentationAndOneTextOrigin() {
+        for (var orphan : List.of(
+                ChunkEvidence.newBuilder().setDerivedTextId("derivation").build(),
+                ChunkEvidence.newBuilder().setSegmentationDigest("a".repeat(64)).build())) {
+            assertThat(VALIDATOR.validate(orphan).violations())
+                    .extracting(ValidationResult.Violation::ruleId)
+                    .contains("chunk_evidence.segmentation_identity");
+        }
+        var twoOrigins = ChunkEvidence.newBuilder().setSegmentationId("s")
+                .setDerivedTextId("derivation").setSourceFieldPath("body").build();
+        assertThat(VALIDATOR.validate(twoOrigins).violations())
+                .extracting(ValidationResult.Violation::ruleId)
+                .contains("chunk_evidence.text_origin");
+    }
+
+    private static void assertInvalid(ChunkEvidence.Builder evidence, String path) {
+        assertThat(VALIDATOR.validate(evidence.build()).violations())
+                .extracting(ValidationResult.Violation::path)
+                .contains(path);
+    }
+}
