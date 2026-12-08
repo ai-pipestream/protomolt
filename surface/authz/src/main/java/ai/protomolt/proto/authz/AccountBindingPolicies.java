@@ -106,7 +106,7 @@ public final class AccountBindingPolicies {
     private static boolean containsControlCharacter(String value) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
-            if (c <= 0x1F || c == 0x7F) {
+            if (c <= 0x1F || (c >= 0x7F && c <= 0x9F)) {
                 return true;
             }
         }

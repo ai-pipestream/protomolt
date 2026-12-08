@@ -22,6 +22,7 @@ import ai.protomolt.proto.repo.admin.v1.RotateWriterCredentialRequest;
 import ai.protomolt.proto.repo.admin.v1.RotateWriterCredentialResponse;
 import ai.protomolt.proto.repo.catalog.Catalog;
 import ai.protomolt.proto.repo.catalog.CatalogAdministration;
+import ai.protomolt.proto.repo.catalog.CatalogDataLoss;
 import ai.protomolt.proto.repo.catalog.CatalogRecords;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeCursor;
 import ai.protomolt.proto.repo.catalog.CatalogRecords.OutcomeFilter;
@@ -179,7 +180,8 @@ final class RepositoryAdminGrpcService
             Catalog store = catalog();
             store.registerCredential(issuer, credentialId, principal);
             CatalogRecords.Credential stored = store.credential(issuer, credentialId)
-                    .orElseGet(() -> new CatalogRecords.Credential(1L, principal, false));
+                    .orElseThrow(() -> new CatalogDataLoss(
+                            "Registered writer credential unreadable after write"));
             return RegisterWriterCredentialResponse.newBuilder()
                     .setCredential(RepositoryAdminSupport.toListedCredential(issuer, credentialId, stored))
                     .build();
@@ -206,9 +208,10 @@ final class RepositoryAdminGrpcService
                         .withDescription("Revoked writer credential cannot be rotated")
                         .asRuntimeException();
             }
-            long generation = store.rotateCredential(issuer, credentialId);
+            store.rotateCredential(issuer, credentialId);
             CatalogRecords.Credential rotated = store.credential(issuer, credentialId)
-                    .orElseGet(() -> new CatalogRecords.Credential(generation, existing.principal(), false));
+                    .orElseThrow(() -> new CatalogDataLoss(
+                            "Rotated writer credential unreadable after write"));
             return RotateWriterCredentialResponse.newBuilder()
                     .setCredential(RepositoryAdminSupport.toListedCredential(issuer, credentialId, rotated))
                     .build();
@@ -234,8 +237,8 @@ final class RepositoryAdminGrpcService
                 store.revokeCredential(issuer, credentialId);
             }
             CatalogRecords.Credential revoked = store.credential(issuer, credentialId)
-                    .orElseGet(() -> new CatalogRecords.Credential(
-                            existing.generation(), existing.principal(), true));
+                    .orElseThrow(() -> new CatalogDataLoss(
+                            "Revoked writer credential unreadable after write"));
             return RevokeWriterCredentialResponse.newBuilder()
                     .setCredential(RepositoryAdminSupport.toListedCredential(issuer, credentialId, revoked))
                     .build();
