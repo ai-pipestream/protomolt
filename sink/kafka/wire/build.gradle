@@ -18,3 +18,14 @@ dependencies {
     // gateway pair from these fixtures.
     testFixturesApi libs.testcontainers.junit.jupiter
 }
+
+// IggyKafkaGateway is an internal test fixture; keep Testcontainers out of
+// protomolt-kafka-wire's published POM and Gradle module metadata.
+components.named('java', AdhocComponentWithVariants) {
+    withVariantsFromConfiguration(configurations.testFixturesApiElements) {
+        skip()
+    }
+    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements) {
+        skip()
+    }
+}

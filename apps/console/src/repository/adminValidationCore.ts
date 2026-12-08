@@ -33,36 +33,64 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
+function isAsciiAlphaNumeric(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+}
+
+function isHorizontalWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t'
+}
+
+function isTokenEndDelimiter(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === ',' ||
+    ch === ';' ||
+    ch === ')' ||
+    ch === ']' ||
+    ch === '}' ||
+    ch === '|'
+  )
+}
+
 function startsWithAuthScheme(trimmedValue: string): boolean {
   const lower = trimmedValue.toLowerCase()
-  return lower.startsWith('bearer ') || lower.startsWith('basic ')
+  for (const schemeWord of ['bearer', 'basic']) {
+    if (lower.startsWith(schemeWord) && lower.length > schemeWord.length && isHorizontalWhitespace(lower[schemeWord.length])) {
+      return true
+    }
+  }
+  return false
 }
 
 /** Redacts any Bearer or Basic authorization token segment from a message. */
 export function sanitizeDiagnosticText(raw: string): string {
   if (raw === '') return ''
-  const schemes = ['bearer ', 'basic ']
+  const schemeWords = ['bearer', 'basic']
   let out = ''
   let index = 0
   const lower = raw.toLowerCase()
   while (index < raw.length) {
-    let matchedScheme: string | null = null
-    for (const scheme of schemes) {
-      if (lower.startsWith(scheme, index)) {
-        const prev = index === 0 ? ' ' : lower[index - 1]
-        if (prev === ' ' || prev === '\t' || prev === '\n' || prev === ':' || prev === '"' || prev === "'") {
-          matchedScheme = raw.slice(index, index + scheme.length)
+    let matchedWord: string | null = null
+    if (index === 0 || !isAsciiAlphaNumeric(raw.charCodeAt(index - 1))) {
+      for (const schemeWord of schemeWords) {
+        const afterWord = index + schemeWord.length
+        if (lower.startsWith(schemeWord, index) && afterWord < raw.length && isHorizontalWhitespace(raw[afterWord])) {
+          matchedWord = raw.slice(index, afterWord)
           break
         }
       }
     }
-    if (matchedScheme !== null) {
-      out += `${matchedScheme}[REDACTED]`
-      index += matchedScheme.length
-      while (index < raw.length && raw[index] === ' ') index += 1
-      while (index < raw.length) {
-        const ch = raw[index]
-        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'" || ch === ',') break
+    if (matchedWord !== null) {
+      out += `${matchedWord} [REDACTED]`
+      index += matchedWord.length + 1
+      while (index < raw.length && isHorizontalWhitespace(raw[index])) index += 1
+      while (index < raw.length && !isTokenEndDelimiter(raw[index])) {
         index += 1
       }
       continue

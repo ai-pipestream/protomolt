@@ -39,9 +39,7 @@ re-resolution, unless an operator CIDR allows them. Three of the five call
 sites route through it: reflection, invocation, and workflows. Still open:
 pass-through for pipelines, whose transport takes a caller-supplied channel
 resolver, and for schema gathering, whose git, Maven, and registry-publisher
-clients each carry their own transport. A policy channel behind an HTTP
-CONNECT proxy is refused because the proxy resolves the name; whether to allow
-that by an explicit host setting is undecided.
+clients each carry their own transport.
 
 ### Registry federation
 
