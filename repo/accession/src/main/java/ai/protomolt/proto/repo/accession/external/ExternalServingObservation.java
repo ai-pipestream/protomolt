@@ -62,6 +62,8 @@ final class ExternalServingObservation {
                         return current;
                     }
                     if (!current.getCurrentLink().hasManagedSearch()) {
+                        // The link was confirmed without a managed-search identity, so there
+                        // is no confirmed identity for a serving observation to belong to.
                         return current;
                     }
                     ExternalLink updatedLink = current.getCurrentLink().toBuilder()
@@ -73,6 +75,8 @@ final class ExternalServingObservation {
                     return current.toBuilder().setCurrentLink(updatedLink).build();
                 });
         if (!applied.get()) {
+            // The verified observation had nowhere to land: say so instead of answering
+            // with the unchanged ledger as if the refresh had taken effect.
             boolean movedOn = !updated.hasCurrentLink()
                     || !updated.getCurrentLink()
                             .getConfirmedByOperationId()
@@ -131,6 +135,8 @@ final class ExternalServingObservation {
         }
         ExternalProviderGateway.ProviderStatusResult.Receipt receipt =
                 (ExternalProviderGateway.ProviderStatusResult.Receipt) statusResult;
+        // Every receipt is verified, including one that carries no serving identity: a
+        // receipt that does not verify is not a successful refresh of anything.
         try {
             verifier.verifyRecordedEvidence(receipt.evidence(), op, outboundAuth);
         } catch (ExternalProviderVerifier.ProviderVerificationException invalid) {
