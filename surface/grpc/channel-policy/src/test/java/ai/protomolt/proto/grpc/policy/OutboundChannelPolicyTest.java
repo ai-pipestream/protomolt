@@ -1,11 +1,39 @@
 package ai.protomolt.proto.grpc.policy;
 
+import io.grpc.CallOptions;
+import io.grpc.HttpConnectProxiedSocketAddress;
 import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.MethodDescriptor;
+import io.grpc.ProxyDetector;
+import io.grpc.Server;
+import io.grpc.ServerServiceDefinition;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.ClientCalls;
+import io.grpc.stub.ServerCalls;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -220,6 +248,228 @@ class OutboundChannelPolicyTest {
             assertThatThrownBy(() -> policy.validateTarget(invalidIpv6, true))
                     .as("invalid IPv6 target %s", invalidIpv6)
                     .isInstanceOf(OutboundChannelPolicyException.class);
+        }
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void routesLiveNettyCallsThroughAnHttpConnectProxyOnlyWhenTheProxyCidrIsAllowed()
+            throws Exception {
+        MethodDescriptor<byte[], byte[]> ping = MethodDescriptor.<byte[], byte[]>newBuilder()
+                .setType(MethodDescriptor.MethodType.UNARY)
+                .setFullMethodName("test.ProxyProbe/Ping")
+                .setRequestMarshaller(new BytesMarshaller())
+                .setResponseMarshaller(new BytesMarshaller())
+                .build();
+        InetAddress loopback = InetAddress.ofLiteral("127.0.0.1");
+        Server backend = NettyServerBuilder.forAddress(new InetSocketAddress(loopback, 0))
+                .addService(ServerServiceDefinition.builder("test.ProxyProbe")
+                        .addMethod(ping, ServerCalls.asyncUnaryCall((request, observer) -> {
+                            observer.onNext(new byte[] {99});
+                            observer.onCompleted();
+                        }))
+                        .build())
+                .build()
+                .start();
+        try (LocalHttpConnectProxy proxy = new LocalHttpConnectProxy(loopback, backend.getPort())) {
+            InetSocketAddress proxyAddress = new InetSocketAddress(loopback, proxy.port());
+            ProxyDetector proxyDetector = target -> target instanceof InetSocketAddress inet
+                    ? HttpConnectProxiedSocketAddress.newBuilder()
+                            .setProxyAddress(proxyAddress)
+                            .setTargetAddress(inet)
+                            .build()
+                    : null;
+
+            OutboundChannelPolicy refusedPolicy = OutboundChannelPolicy.builder()
+                    .allowanceSetting("PROTOMOLT_GRPC_ALLOWED_CIDRS")
+                    .build();
+            ManagedChannel refusedChannel = refusedPolicy.open("service.example:443", false,
+                    target -> ManagedChannelBuilder.forTarget(target)
+                            .proxyDetector(proxyDetector)
+                            .usePlaintext()
+                            .build());
+            try {
+                assertThatThrownBy(() -> ClientCalls.blockingUnaryCall(
+                        refusedChannel, ping,
+                        CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS),
+                        new byte[] {1}))
+                        .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                            assertThat(failure.getStatus().getCode())
+                                    .isEqualTo(Status.Code.UNAVAILABLE);
+                            assertThat(failure.getStatus().getDescription())
+                                    .contains("outbound policy refused every address resolved for"
+                                            + " dns:///service.example:443 (proxy loopback)")
+                                    .contains("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+                        });
+                assertThat(proxy.connections.get()).isZero();
+            } finally {
+                refusedChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
+
+            OutboundChannelPolicy admittedPolicy = OutboundChannelPolicy.builder()
+                    .allowCidr("127.0.0.1/32")
+                    .allowanceSetting("PROTOMOLT_GRPC_ALLOWED_CIDRS")
+                    .build();
+            ManagedChannel admittedChannel = admittedPolicy.open("service.example:443", false,
+                    target -> ManagedChannelBuilder.forTarget(target)
+                            .proxyDetector(proxyDetector)
+                            .usePlaintext()
+                            .build());
+            try {
+                assertThat(admittedChannel.authority()).isEqualTo("service.example:443");
+                byte[] reply = ClientCalls.blockingUnaryCall(
+                        admittedChannel, ping,
+                        CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS),
+                        new byte[] {1});
+                assertThat(reply).containsExactly(99);
+                assertThat(proxy.connections.get()).isEqualTo(1);
+                assertThat(proxy.requestLines)
+                        .anyMatch(line -> line.startsWith("CONNECT service.example:443 HTTP/1."));
+            } finally {
+                admittedChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
+
+            // Even with the proxy CIDR allowed, a proxied target rewritten to an IMDS IP literal
+            // fails closed before connecting to the proxy.
+            ProxyDetector imdsDetector = target -> target instanceof InetSocketAddress
+                    ? HttpConnectProxiedSocketAddress.newBuilder()
+                            .setProxyAddress(proxyAddress)
+                            .setTargetAddress(
+                                    InetSocketAddress.createUnresolved("169.254.169.254", 80))
+                            .build()
+                    : null;
+            ManagedChannel imdsChannel = admittedPolicy.open("service.example:443", false,
+                    target -> ManagedChannelBuilder.forTarget(target)
+                            .proxyDetector(imdsDetector)
+                            .usePlaintext()
+                            .build());
+            try {
+                assertThatThrownBy(() -> ClientCalls.blockingUnaryCall(
+                        imdsChannel, ping,
+                        CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS),
+                        new byte[] {1}))
+                        .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                            assertThat(failure.getStatus().getCode())
+                                    .isEqualTo(Status.Code.UNAVAILABLE);
+                            assertThat(failure.getStatus().getDescription())
+                                    .contains("(target IP literal link-local)");
+                        });
+                assertThat(proxy.connections.get()).isEqualTo(1);
+            } finally {
+                imdsChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            backend.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static final class LocalHttpConnectProxy implements AutoCloseable {
+        private final ServerSocket listener;
+        private final InetAddress upstreamHost;
+        private final int upstreamPort;
+        private final List<Socket> openSockets = new CopyOnWriteArrayList<>();
+        final AtomicInteger connections = new AtomicInteger();
+        final List<String> requestLines = new CopyOnWriteArrayList<>();
+
+        LocalHttpConnectProxy(InetAddress bindAddress, int upstreamPort) throws IOException {
+            this.listener = new ServerSocket(0, 16, bindAddress);
+            this.upstreamHost = bindAddress;
+            this.upstreamPort = upstreamPort;
+            Thread.ofVirtual().start(this::acceptLoop);
+        }
+
+        int port() {
+            return listener.getLocalPort();
+        }
+
+        private void acceptLoop() {
+            while (!listener.isClosed()) {
+                try {
+                    Socket client = listener.accept();
+                    openSockets.add(client);
+                    connections.incrementAndGet();
+                    Thread.ofVirtual().start(() -> handleConnect(client));
+                } catch (IOException ignored) {
+                    return;
+                }
+            }
+        }
+
+        private void handleConnect(Socket client) {
+            try {
+                InputStream in = client.getInputStream();
+                String headers = readHeaders(in);
+                int lineEnd = headers.indexOf("\r\n");
+                requestLines.add(lineEnd >= 0 ? headers.substring(0, lineEnd) : headers);
+                Socket upstream = new Socket(upstreamHost, upstreamPort);
+                openSockets.add(upstream);
+                OutputStream out = client.getOutputStream();
+                out.write("HTTP/1.1 200 Connection established\r\n\r\n"
+                        .getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                Thread.ofVirtual().start(() -> relay(in, upstream));
+                relay(upstream.getInputStream(), client);
+            } catch (IOException ignored) {
+                closeQuietly(client);
+            }
+        }
+
+        private static String readHeaders(InputStream in) throws IOException {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            int matched = 0;
+            byte[] end = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+            while (buffer.size() < 4096) {
+                int next = in.read();
+                if (next < 0) {
+                    break;
+                }
+                buffer.write(next);
+                matched = next == end[matched] ? matched + 1 : (next == end[0] ? 1 : 0);
+                if (matched == end.length) {
+                    break;
+                }
+            }
+            return buffer.toString(StandardCharsets.US_ASCII);
+        }
+
+        private static void relay(InputStream from, Socket destination) {
+            try (destination) {
+                from.transferTo(destination.getOutputStream());
+            } catch (IOException ignored) {
+                // Tunnel closed by peer or test teardown.
+            }
+        }
+
+        private static void closeQuietly(Socket socket) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Already closed.
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            listener.close();
+            for (Socket socket : openSockets) {
+                closeQuietly(socket);
+            }
+        }
+    }
+
+    private static final class BytesMarshaller implements MethodDescriptor.Marshaller<byte[]> {
+        @Override
+        public InputStream stream(byte[] value) {
+            return new ByteArrayInputStream(value);
+        }
+
+        @Override
+        public byte[] parse(InputStream stream) {
+            try {
+                return stream.readAllBytes();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
     }
 }

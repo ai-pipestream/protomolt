@@ -7,6 +7,7 @@ import io.grpc.HttpConnectProxiedSocketAddress;
 import io.grpc.NameResolver;
 import io.grpc.NameResolverProvider;
 import io.grpc.NameResolverRegistry;
+import io.grpc.ProxiedSocketAddress;
 import io.grpc.Status;
 import io.grpc.StatusOr;
 import io.grpc.SynchronizationContext;
@@ -14,7 +15,9 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.text.MessageFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,23 +55,26 @@ class OutboundNameResolverTest {
         Scripted dns = new Scripted();
         Recording listener = start(dns, Set.of());
         Attributes zoned = Attributes.newBuilder().set(ZONE, "a").build();
+        HttpConnectProxiedSocketAddress admittedProxy = HttpConnectProxiedSocketAddress.newBuilder()
+                .setProxyAddress(address("8.8.4.4"))
+                .setTargetAddress(InetSocketAddress.createUnresolved("flip.example", 443))
+                .build();
         dns.emit(List.of(
                 new EquivalentAddressGroup(List.of(address("8.8.8.8")), zoned),
                 new EquivalentAddressGroup(address("10.0.0.1")),
                 new EquivalentAddressGroup(List.of(address("127.0.0.1"),
                         address("2001:4860:4860::8888"))),
                 new EquivalentAddressGroup(InetSocketAddress.createUnresolved("flip.example", 443)),
-                new EquivalentAddressGroup(HttpConnectProxiedSocketAddress.newBuilder()
-                        .setProxyAddress(address("8.8.4.4"))
-                        .setTargetAddress(InetSocketAddress.createUnresolved("flip.example", 443))
-                        .build())));
+                new EquivalentAddressGroup(new OpaqueProxiedAddress()),
+                new EquivalentAddressGroup(admittedProxy)));
 
         List<EquivalentAddressGroup> admitted = listener.only().getAddressesOrError().getValue();
-        assertThat(admitted).hasSize(2);
+        assertThat(admitted).hasSize(3);
         assertThat(admitted.get(0).getAddresses()).containsExactly(address("8.8.8.8"));
         assertThat(admitted.get(0).getAttributes().get(ZONE)).isEqualTo("a");
         assertThat(admitted.get(1).getAddresses())
                 .containsExactly(address("2001:4860:4860::8888"));
+        assertThat(admitted.get(2).getAddresses()).containsExactly(admittedProxy);
         assertThat(logged).containsExactly("WARNING outbound policy dropped 4 address(es) resolved"
                 + " for " + TARGET + " (loopback, private, proxied, unresolved)");
     }
@@ -105,25 +111,213 @@ class OutboundNameResolverTest {
 
     @Test
     void aProxiedAnswerIsRefusedWithoutPointingAtACidrThatCouldNotAdmitIt() {
-        Scripted dns = new Scripted();
-        OutboundNameResolver resolver = new OutboundNameResolver(dns,
-                new OutboundAddressRule(Set.of(OutboundCidr.parse("0.0.0.0/0"),
-                        OutboundCidr.parse("::/0")), "PROTOMOLT_GRPC_ALLOWED_CIDRS"),
-                TARGET, logger);
-        Recording listener = new Recording();
-        resolver.start(listener);
-        dns.emit(List.of(new EquivalentAddressGroup(HttpConnectProxiedSocketAddress.newBuilder()
-                .setProxyAddress(address("8.8.4.4"))
+        // gRPC's HttpConnectProxiedSocketAddress refuses an unresolved InetSocketAddress proxy at
+        // construction; non-HttpConnect ProxiedSocketAddress types and non-IP proxy SocketAddress
+        // endpoints reach the resolver and must still fail closed without a CIDR hint.
+        assertThatThrownBy(() -> HttpConnectProxiedSocketAddress.newBuilder()
+                .setProxyAddress(InetSocketAddress.createUnresolved("proxy.example", 3128))
                 .setTargetAddress(InetSocketAddress.createUnresolved("flip.example", 443))
-                .build())));
+                .build())
+                .isInstanceOf(IllegalStateException.class);
 
-        StatusOr<List<EquivalentAddressGroup>> refused = listener.only().getAddressesOrError();
-        assertThat(refused.hasValue()).isFalse();
-        assertThat(refused.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
-        assertThat(refused.getStatus().getDescription())
-                .isEqualTo("outbound policy refused every address resolved for " + TARGET
-                        + " (proxied); the policy checks only addresses it sees resolved, so no"
-                        + " CIDR allows these; a proxied target needs a direct route");
+        OutboundAddressRule everyCidr = new OutboundAddressRule(
+                Set.of(OutboundCidr.parse("0.0.0.0/0"), OutboundCidr.parse("::/0")),
+                "PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        for (ProxiedSocketAddress uninspectable : List.of(
+                new OpaqueProxiedAddress(),
+                HttpConnectProxiedSocketAddress.newBuilder()
+                        .setProxyAddress(new OpaqueSocketAddress())
+                        .setTargetAddress(InetSocketAddress.createUnresolved("flip.example", 443))
+                        .build())) {
+            Scripted dns = new Scripted();
+            OutboundNameResolver resolver = new OutboundNameResolver(dns, everyCidr, TARGET, logger);
+            Recording listener = new Recording();
+            resolver.start(listener);
+            dns.emit(List.of(new EquivalentAddressGroup(uninspectable)));
+
+            StatusOr<List<EquivalentAddressGroup>> refused = listener.only().getAddressesOrError();
+            assertThat(refused.hasValue()).isFalse();
+            assertThat(refused.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            assertThat(refused.getStatus().getDescription())
+                    .isEqualTo("outbound policy refused every address resolved for " + TARGET
+                            + " (proxied); the policy checks only resolved IP addresses and HTTP"
+                            + " CONNECT proxies with resolved IP endpoints, so no CIDR allows these")
+                    .doesNotContain("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        }
+    }
+
+    @Test
+    void anHttpConnectProxyWithAPublicEndpointAndDnsTargetIsAdmittedByDefault() {
+        Scripted dns = new Scripted();
+        Recording listener = start(dns, Set.of());
+        List<EquivalentAddressGroup> answer = List.of(
+                new EquivalentAddressGroup(httpProxy("8.8.4.4", 3128, "flip.example", 443)),
+                new EquivalentAddressGroup(httpProxy("2001:4860:4860::8844", 3128,
+                        "api-1.example.com.", 443)));
+        dns.emit(answer);
+
+        assertThat(listener.only().getAddressesOrError().getValue()).isEqualTo(answer);
+        assertThat(logged).isEmpty();
+    }
+
+    @Test
+    void anHttpConnectProxyInASpecialUseRangeRequiresACidrCoveringTheProxy() {
+        Map<String, String> refusedProxies = Map.of(
+                "10.0.0.2", "proxy private",
+                "127.0.0.1", "proxy loopback");
+        refusedProxies.forEach((proxyIp, expectedClass) -> {
+            Scripted dns = new Scripted();
+            OutboundNameResolver resolver = new OutboundNameResolver(dns,
+                    new OutboundAddressRule(Set.of(), "PROTOMOLT_GRPC_ALLOWED_CIDRS"),
+                    TARGET, logger);
+            Recording listener = new Recording();
+            resolver.start(listener);
+            dns.emit(List.of(new EquivalentAddressGroup(
+                    httpProxy(proxyIp, 3128, "flip.example", 443))));
+
+            Status status = listener.only().getAddressesOrError().getStatus();
+            assertThat(status.getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            assertThat(status.getDescription())
+                    .isEqualTo("outbound policy refused every address resolved for " + TARGET
+                            + " (" + expectedClass + "); no allowed outbound CIDR covers them;"
+                            + " allow a range with PROTOMOLT_GRPC_ALLOWED_CIDRS")
+                    .doesNotContain(proxyIp);
+        });
+
+        Scripted admittedDns = new Scripted();
+        Recording admitted = start(admittedDns,
+                Set.of(OutboundCidr.parse("10.0.0.0/8"), OutboundCidr.parse("127.0.0.0/8")));
+        List<EquivalentAddressGroup> answer = List.of(
+                new EquivalentAddressGroup(httpProxy("10.0.0.2", 3128, "flip.example", 443)),
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888, "flip.example", 443)));
+        admittedDns.emit(answer);
+        assertThat(admitted.only().getAddressesOrError().getValue()).isEqualTo(answer);
+    }
+
+    @Test
+    void anAdmittedHttpConnectProxyStillChecksTargetIpLiteralsAgainstTheAddressRule() {
+        // Proxy 127.0.0.1 is admitted, and ::/0 admits every native IPv6 address, yet special-use
+        // IPv4 literals and IPv4-mapped IPv6 literals on the CONNECT target remain refused.
+        OutboundAddressRule proxyAndIpv6Only = new OutboundAddressRule(
+                Set.of(OutboundCidr.parse("127.0.0.1/32"), OutboundCidr.parse("::/0")),
+                "PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        Map<String, String> refusedTargets = Map.of(
+                "169.254.169.254", "target IP literal link-local",
+                "10.0.0.1", "target IP literal private",
+                "[::ffff:127.0.0.2]", "target IP literal loopback",
+                "::ffff:10.0.0.1", "target IP literal private");
+        refusedTargets.forEach((targetLiteral, expectedClass) -> {
+            Scripted dns = new Scripted();
+            OutboundNameResolver resolver = new OutboundNameResolver(
+                    dns, proxyAndIpv6Only, TARGET, logger);
+            Recording listener = new Recording();
+            resolver.start(listener);
+            dns.emit(List.of(new EquivalentAddressGroup(
+                    httpProxy("127.0.0.1", 8888, targetLiteral, 443))));
+
+            Status status = listener.only().getAddressesOrError().getStatus();
+            assertThat(status.getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            assertThat(status.getDescription())
+                    .isEqualTo("outbound policy refused every address resolved for " + TARGET
+                            + " (" + expectedClass + "); no allowed outbound CIDR covers them;"
+                            + " allow a range with PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        });
+
+        // Under default rules with a public proxy, IPv6 loopback and NAT64 IMDS literals fail too.
+        for (Map.Entry<String, String> ipv6Case : Map.of(
+                "::1", "target IP literal loopback",
+                "[::1]", "target IP literal loopback",
+                "[64:ff9b::a9fe:a9fe]", "target IP literal link-local").entrySet()) {
+            Scripted dns = new Scripted();
+            Recording listener = start(dns, Set.of());
+            dns.emit(List.of(new EquivalentAddressGroup(
+                    httpProxy("8.8.4.4", 3128, ipv6Case.getKey(), 443))));
+            assertThat(listener.only().getAddressesOrError().getStatus().getDescription())
+                    .contains("(" + ipv6Case.getValue() + ")");
+        }
+
+        // Public target IP literals pass by default; special-use target literals pass once covered.
+        Scripted allowedDns = new Scripted();
+        Recording allowed = start(allowedDns, Set.of(
+                OutboundCidr.parse("127.0.0.1/32"),
+                OutboundCidr.parse("10.0.0.0/8"),
+                OutboundCidr.parse("::1/128")));
+        List<EquivalentAddressGroup> answer = List.of(
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888, "8.8.8.8", 443)),
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888,
+                        "[2001:4860:4860::8888]", 443)),
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888, "10.0.0.1", 443)),
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888, "[::1]", 443)),
+                new EquivalentAddressGroup(httpProxy("127.0.0.1", 8888,
+                        "[::ffff:127.0.0.1]", 443)));
+        allowedDns.emit(answer);
+        assertThat(allowed.only().getAddressesOrError().getValue()).isEqualTo(answer);
+    }
+
+    @Test
+    void anAdmittedHttpConnectProxyRefusesNonCanonicalIpShorthandsAndResolvedTargetViolations()
+            throws UnknownHostException {
+        OutboundAddressRule everyCidr = new OutboundAddressRule(
+                Set.of(OutboundCidr.parse("0.0.0.0/0"), OutboundCidr.parse("::/0")),
+                "PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        for (String ambiguous : List.of(
+                "0177.0.0.1", "127.1", "2130706433", "0xa9fea9fe", "0xa9.0xfe.0xa9.0xfe",
+                "fe80::1%eth0", "[fe80::1%eth0]", "[127.0.0.1]")) {
+            Scripted dns = new Scripted();
+            OutboundNameResolver resolver = new OutboundNameResolver(dns, everyCidr, TARGET, logger);
+            Recording listener = new Recording();
+            resolver.start(listener);
+            dns.emit(List.of(new EquivalentAddressGroup(
+                    httpProxy("8.8.4.4", 3128, ambiguous, 80))));
+
+            Status status = listener.only().getAddressesOrError().getStatus();
+            assertThat(status.getCode()).as("ambiguous host %s", ambiguous)
+                    .isEqualTo(Status.Code.UNAVAILABLE);
+            assertThat(status.getDescription()).as("ambiguous host %s", ambiguous)
+                    .contains("(unresolved)")
+                    .doesNotContain("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+        }
+
+        // Pre-resolved target InetSocketAddress: checked on both getAddress() and getHostString().
+        Scripted resolvedRefusedDns = new Scripted();
+        Recording resolvedRefused = start(resolvedRefusedDns, Set.of());
+        resolvedRefusedDns.emit(List.of(new EquivalentAddressGroup(
+                HttpConnectProxiedSocketAddress.newBuilder()
+                        .setProxyAddress(address("8.8.4.4"))
+                        .setTargetAddress(address("10.0.0.1"))
+                        .build())));
+        assertThat(resolvedRefused.only().getAddressesOrError().getStatus().getDescription())
+                .contains("(proxied target private)");
+
+        // Spoofed host string on a resolved public InetAddress is caught before Netty sends CONNECT.
+        InetSocketAddress spoofed = new InetSocketAddress(
+                InetAddress.getByAddress("169.254.169.254", new byte[] {8, 8, 8, 8}), 80);
+        Scripted spoofedDns = new Scripted();
+        Recording spoofedListener = start(spoofedDns, Set.of());
+        spoofedDns.emit(List.of(new EquivalentAddressGroup(
+                HttpConnectProxiedSocketAddress.newBuilder()
+                        .setProxyAddress(address("8.8.4.4"))
+                        .setTargetAddress(spoofed)
+                        .build())));
+        assertThat(spoofedListener.only().getAddressesOrError().getStatus().getDescription())
+                .contains("(target IP literal link-local)");
+
+        // Resolved public target and CIDR-allowed resolved private target pass.
+        Scripted resolvedAllowedDns = new Scripted();
+        Recording resolvedAllowed = start(resolvedAllowedDns,
+                Set.of(OutboundCidr.parse("10.0.0.0/8")));
+        List<EquivalentAddressGroup> resolvedAnswer = List.of(
+                new EquivalentAddressGroup(HttpConnectProxiedSocketAddress.newBuilder()
+                        .setProxyAddress(address("8.8.4.4"))
+                        .setTargetAddress(address("8.8.8.8"))
+                        .build()),
+                new EquivalentAddressGroup(HttpConnectProxiedSocketAddress.newBuilder()
+                        .setProxyAddress(address("8.8.4.4"))
+                        .setTargetAddress(address("10.0.0.1"))
+                        .build()));
+        resolvedAllowedDns.emit(resolvedAnswer);
+        assertThat(resolvedAllowed.only().getAddressesOrError().getValue())
+                .isEqualTo(resolvedAnswer);
     }
 
     @Test
@@ -253,6 +447,24 @@ class OutboundNameResolverTest {
 
     private static InetSocketAddress address(String literal) {
         return new InetSocketAddress(InetAddress.ofLiteral(literal), 443);
+    }
+
+    private static HttpConnectProxiedSocketAddress httpProxy(String proxyLiteral, int proxyPort,
+                                                             String targetHost, int targetPort) {
+        return HttpConnectProxiedSocketAddress.newBuilder()
+                .setProxyAddress(new InetSocketAddress(InetAddress.ofLiteral(proxyLiteral), proxyPort))
+                .setTargetAddress(InetSocketAddress.createUnresolved(targetHost, targetPort))
+                .build();
+    }
+
+    private static final class OpaqueProxiedAddress extends ProxiedSocketAddress {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static final class OpaqueSocketAddress extends SocketAddress {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
     }
 
     /** A DNS stand-in the test drives by hand. */

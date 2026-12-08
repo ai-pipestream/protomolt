@@ -1,12 +1,16 @@
 package ai.protomolt.proto.grpc.policy;
 
+import ai.protomolt.proto.formats.Hostnames;
+import ai.protomolt.proto.formats.IpAddresses;
 import io.grpc.ChannelLogger;
 import io.grpc.EquivalentAddressGroup;
+import io.grpc.HttpConnectProxiedSocketAddress;
 import io.grpc.NameResolver;
 import io.grpc.ProxiedSocketAddress;
 import io.grpc.Status;
 import io.grpc.StatusOr;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.ArrayList;
@@ -22,23 +26,29 @@ import java.util.TreeSet;
  * <p>Refused addresses are dropped from each answer before the load balancer sees it, so the
  * channel never connects to them. When nothing survives, the channel receives
  * {@code UNAVAILABLE} naming the target and the refused address classes, and gRPC retries the
- * resolution with backoff; there is no fallback to another resolver or address. An address the
- * rule cannot judge is refused whatever CIDRs are allowed. That includes every target when the
- * JVM routes gRPC through an HTTP CONNECT proxy ({@code https.proxyHost}), because the proxy
- * resolves the name and the policy never sees the address. A resolution error from DNS passes
- * through unchanged.</p>
+ * resolution with backoff; there is no fallback to another resolver or address. An HTTP CONNECT
+ * proxied resolution ({@link HttpConnectProxiedSocketAddress}) is admitted when the proxy's own
+ * resolved IP address passes the address rule and the target is either an unambiguous DNS host
+ * name (delegating name resolution to the admitted proxy) or a resolved/literal IP address that
+ * also passes the address rule. Any address the rule still cannot inspect, such as an unresolved
+ * direct address, a non-IP socket address, or an opaque {@link ProxiedSocketAddress} without a
+ * resolved IP proxy endpoint, is refused whatever CIDRs are allowed. A resolution error from DNS
+ * passes through unchanged.</p>
  */
 final class OutboundNameResolver extends NameResolver {
 
     private static final String PROXIED = "proxied";
     private static final String NON_IP = "non-IP";
     private static final String UNRESOLVED = "unresolved";
+    private static final String PROXY_PREFIX = "proxy ";
+    private static final String PROXIED_TARGET_PREFIX = "proxied target ";
+    private static final String TARGET_IP_LITERAL_PREFIX = "target IP literal ";
 
     /** Refusals of addresses the rule cannot judge; no CIDR admits them. */
     private static final Set<String> UNJUDGED = Set.of(PROXIED, NON_IP, UNRESOLVED);
 
-    private static final String NOT_CHECKABLE = "the policy checks only addresses it sees"
-            + " resolved, so no CIDR allows these; a proxied target needs a direct route";
+    private static final String NOT_CHECKABLE = "the policy checks only resolved IP addresses and"
+            + " HTTP CONNECT proxies with resolved IP endpoints, so no CIDR allows these";
 
     private final NameResolver delegate;
     private final OutboundAddressRule rule;
@@ -125,8 +135,9 @@ final class OutboundNameResolver extends NameResolver {
 
     /** The refused class of one resolved address, or null when the rule admits it. */
     private String refusal(SocketAddress address) {
-        if (address instanceof ProxiedSocketAddress) {
-            return PROXIED;
+        if (address instanceof ProxiedSocketAddress proxied) {
+            return proxied instanceof HttpConnectProxiedSocketAddress httpConnect
+                    ? httpConnectRefusal(httpConnect) : PROXIED;
         }
         if (!(address instanceof InetSocketAddress inet)) {
             return NON_IP;
@@ -136,6 +147,87 @@ final class OutboundNameResolver extends NameResolver {
         }
         OutboundAddressRule.AddressClass refused = rule.refusedClass(inet.getAddress());
         return refused == null ? null : refused.label();
+    }
+
+    /**
+     * Checks an HTTP CONNECT proxied resolution: the proxy endpoint must be a resolved IP address
+     * admitted by the rule, and any resolved IP or canonical IP literal on the target must pass
+     * the rule as well before DNS resolution is delegated to the proxy.
+     */
+    private String httpConnectRefusal(HttpConnectProxiedSocketAddress proxied) {
+        if (!(proxied.getProxyAddress() instanceof InetSocketAddress proxy)
+                || proxy.isUnresolved()) {
+            return PROXIED;
+        }
+        OutboundAddressRule.AddressClass proxyRefused = rule.refusedClass(proxy.getAddress());
+        if (proxyRefused != null) {
+            return PROXY_PREFIX + proxyRefused.label();
+        }
+        InetSocketAddress targetAddress = proxied.getTargetAddress();
+        if (targetAddress == null) {
+            return PROXIED;
+        }
+        if (!targetAddress.isUnresolved()) {
+            InetAddress resolvedTarget = targetAddress.getAddress();
+            OutboundAddressRule.AddressClass targetRefused = rule.refusedClass(resolvedTarget);
+            if (targetRefused != null) {
+                return PROXIED_TARGET_PREFIX + targetRefused.label();
+            }
+            if (resolvedTarget.getHostAddress().equals(targetAddress.getHostString())) {
+                return null;
+            }
+        }
+        return targetHostRefusal(targetAddress.getHostString());
+    }
+
+    private String targetHostRefusal(String host) {
+        if (host == null || host.isEmpty()) {
+            return UNRESOLVED;
+        }
+        String literal = canonicalIpLiteral(host);
+        if (literal != null) {
+            OutboundAddressRule.AddressClass refused =
+                    rule.refusedClass(InetAddress.ofLiteral(literal));
+            return refused == null ? null : TARGET_IP_LITERAL_PREFIX + refused.label();
+        }
+        return Hostnames.isHostname(host) && !hasHexRightmostLabel(host) ? null : UNRESOLVED;
+    }
+
+    private static String canonicalIpLiteral(String host) {
+        if (host.charAt(0) == '[') {
+            if (host.length() <= 2 || host.charAt(host.length() - 1) != ']') {
+                return null;
+            }
+            String inner = host.substring(1, host.length() - 1);
+            return inner.indexOf('%') < 0 && IpAddresses.isIpv6(inner) ? inner : null;
+        }
+        return host.indexOf('%') < 0 && IpAddresses.isIp(host, 0) ? host : null;
+    }
+
+    /**
+     * True when the rightmost DNS label starts with {@code 0x} or {@code 0X} followed only by
+     * ASCII hex digits, which {@code inet_aton} and {@code getaddrinfo} on HTTP proxies parse as
+     * a numeric IPv4 component without querying DNS.
+     */
+    private static boolean hasHexRightmostLabel(String host) {
+        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        int start = name.lastIndexOf('.') + 1;
+        if (name.length() - start < 2 || name.charAt(start) != '0') {
+            return false;
+        }
+        char prefix = name.charAt(start + 1);
+        if (prefix != 'x' && prefix != 'X') {
+            return false;
+        }
+        for (int i = start + 2; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Filters every answer the delegate delivers, whichever listener method it uses. */
