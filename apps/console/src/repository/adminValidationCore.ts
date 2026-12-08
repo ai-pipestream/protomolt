@@ -50,7 +50,7 @@ export function sanitizeDiagnosticText(raw: string): string {
     for (const scheme of schemes) {
       if (lower.startsWith(scheme, index)) {
         const prev = index === 0 ? ' ' : lower[index - 1]
-        if (prev === ' ' || prev === '\t' || prev === '\n' || prev === ':' || prev === '"' || prev === "'") {
+        if (prev === ' ' || prev === '\t' || prev === '\n' || prev === ':' || prev === '=' || prev === '(' || prev === '"' || prev === "'") {
           matchedScheme = raw.slice(index, index + scheme.length)
           break
         }
