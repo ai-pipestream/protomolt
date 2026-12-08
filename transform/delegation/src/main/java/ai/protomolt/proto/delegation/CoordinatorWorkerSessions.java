@@ -1,0 +1,352 @@
+package ai.protomolt.proto.delegation;
+
+import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
+import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerResumption;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerView;
+import ai.protomolt.proto.delegation.contract.DelegationValidation;
+import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.DelegationReviewBindings;
+import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateResponse;
+import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.ReviewStarted;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import ai.protomolt.proto.delegation.v1.WorkerHello;
+import com.google.protobuf.ByteString;
+import io.grpc.Status;
+import io.grpc.stub.StreamObserver;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Worker session and stream lifecycle management: stream observer binding, admission
+ * handshakes, resumption state queries, and worker-lane frame recording and dispatch.
+ *
+ * <p>All projection reads and mutations execute under {@link CoordinatorPublication#lock()};
+ * reviewer execution is dispatched only after releasing that monitor.
+ */
+final class CoordinatorWorkerSessions {
+
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
+
+    private final AdmissionPolicy admissionPolicy;
+    private final CoordinatorPublication publication;
+    private final CoordinatorReviewRuntime reviewRuntime;
+    private final CoordinatorLeaseSchedule leaseSchedule;
+
+    CoordinatorWorkerSessions(AdmissionPolicy admissionPolicy,
+            CoordinatorPublication publication,
+            CoordinatorReviewRuntime reviewRuntime,
+            CoordinatorLeaseSchedule leaseSchedule) {
+        this.admissionPolicy = Objects.requireNonNull(admissionPolicy, "admissionPolicy");
+        this.publication = Objects.requireNonNull(publication, "publication");
+        this.reviewRuntime = Objects.requireNonNull(reviewRuntime, "reviewRuntime");
+        this.leaseSchedule = Objects.requireNonNull(leaseSchedule, "leaseSchedule");
+    }
+
+    /** Opens a worker request observer, optionally refusing replacement of a live session. */
+    StreamObserver<DelegateRequest> delegate(
+            StreamObserver<DelegateResponse> responseObserver, boolean conditionalOpen) {
+        Objects.requireNonNull(responseObserver, "responseObserver");
+        return new WorkerStreamObserver(responseObserver, conditionalOpen);
+    }
+
+    /** Checks exact live observer identity, not merely a matching worker hello. */
+    boolean ownsCurrentSession(String workerId, StreamObserver<DelegateResponse> observer) {
+        publication.lock().lock();
+        try {
+            DelegationCoordinatorState state = publication.state();
+            state.requireOpen();
+            Session current = state.sessions.get(workerId);
+            return current != null && current.connected && current.admitted
+                    && current.responses == observer;
+        } finally {
+            publication.lock().unlock();
+        }
+    }
+
+    /** Rebuilds one worker's sender-side sequence state from the recorded transcript. */
+    WorkerResumption workerResumption(String workerId) {
+        Objects.requireNonNull(workerId, "workerId");
+        publication.lock().lock();
+        try {
+            DelegationCoordinatorState state = publication.state();
+            state.requireOpen();
+            return DelegationReplay.workerResumption(state.entries, workerId);
+        } finally {
+            publication.lock().unlock();
+        }
+    }
+
+    /** Returns the current worker registrations in first-seen order. */
+    List<WorkerView> workers() {
+        publication.lock().lock();
+        try {
+            DelegationCoordinatorState state = publication.state();
+            state.requireOpen();
+            return state.sessions.values().stream()
+                    .map(session -> new WorkerView(session.workerId, session.admitted,
+                            session.connected, session.hello))
+                    .toList();
+        } finally {
+            publication.lock().unlock();
+        }
+    }
+
+    private Session openSession(WorkerHello hello,
+            StreamObserver<DelegateResponse> responses, boolean conditionalOpen) {
+        DelegationCoordinatorState state = publication.state();
+        Session current = state.sessions.get(hello.getWorkerId());
+        if (conditionalOpen && current != null && current.connected) {
+            throw new WorkerRegistrationConflictException();
+        }
+        AdmissionPolicy.Decision decision = admissionPolicy.admit(hello);
+        Session session = new Session(hello, responses);
+        session.admitted = decision.admitted();
+        Session previous = state.sessions.put(hello.getWorkerId(), session);
+        if (previous != null) {
+            previous.connected = false;
+        }
+        AdmissionDecision.Builder admission = AdmissionDecision.newBuilder()
+                .setAdmitted(decision.admitted())
+                .setReason(decision.reason());
+        if (decision.admitted()) {
+            admission.setSessionId(UUID.randomUUID().toString());
+        }
+        DelegationReplay.restoreCoordinatorSequences(state, session);
+        // The hello is recorded by the caller before task handling. Admission must
+        // therefore be emitted after recordWorkerFrame returns. A pending response is
+        // held on the session for that ordering.
+        session.pendingAdmission = admission.build();
+        return session;
+    }
+
+    private boolean recordWorkerFrame(String workerId, DelegateRequest frame) {
+        DelegationCoordinatorState state = publication.state();
+        ByteString bytes = frame.toByteString();
+        ByteString prior = state.workerFrames.get(frame.getFrameId());
+        if (prior != null) {
+            if (!prior.equals(bytes)) {
+                throw new IllegalArgumentException(
+                        "frame id was already used with a different payload");
+            }
+            return false;
+        }
+        // The timer can wake late. Check a new acceptance or candidate against the
+        // current clock while holding the same lock that publishes the frame.
+        // A committed identical retry returned above must remain replayable.
+        TaskRuntime task = state.tasks.get(frame.getTaskId());
+        if (task != null && !task.expiry.isAfter(publication.clock().instant())
+                && ((frame.hasAccept() && task.phase == DelegationReducer.Phase.OFFERED
+                        && frame.getAccept().getAttempt() == task.attempt)
+                    || (frame.hasCompletion() && task.phase == DelegationReducer.Phase.LEASED
+                        && frame.getCompletion().getAttempt() == task.attempt))) {
+            throw new IllegalArgumentException("task lease has expired");
+        }
+        TranscriptEntry workerEntry = TranscriptEntry.newBuilder()
+                .setWorkerId(workerId)
+                .setLane(Lane.LANE_WORKER)
+                .setWorkerFrame(frame)
+                .build();
+        if (frame.hasCompletion()) {
+            recordCompletion(workerId, frame, bytes, task, workerEntry);
+            return true;
+        }
+        publication.append(workerEntry);
+        state.workerFrames.put(frame.getFrameId(), bytes);
+        return true;
+    }
+
+    private void recordCompletion(String workerId, DelegateRequest frame, ByteString bytes,
+            TaskRuntime task, TranscriptEntry workerEntry) {
+        if (task == null) {
+            throw new IllegalArgumentException("completion names no task");
+        }
+        DelegationCoordinatorState state = publication.state();
+        Session session = state.requireAdmittedWorker(workerId);
+        TranscriptEntry offerEntry = reviewRuntime.selectedOfferEntry(task);
+        var identity = DelegationReviewBindings.identity(offerEntry, workerEntry,
+                UUID.randomUUID().toString());
+        ReviewStarted started = reviewRuntime.newReviewStart(identity, "", "");
+        long seq = session.peekNextCoordinatorSeq(task.taskId, task.attempt);
+        DelegateResponse startFrame = reviewRuntime.reviewStartFrame(task, seq, started);
+        TranscriptEntry startEntry = TranscriptEntry.newBuilder()
+                .setWorkerId(workerId)
+                .setLane(Lane.LANE_COORDINATOR)
+                .setCoordinatorFrame(startFrame)
+                .build();
+        publication.appendAll(List.of(workerEntry, startEntry));
+        session.commitCoordinatorSeq(task.taskId, task.attempt, seq);
+        state.workerFrames.put(frame.getFrameId(), bytes);
+        task.phase = DelegationReducer.Phase.CANDIDATE;
+        task.candidate = frame.getCompletion();
+        publication.deliver(session, startFrame);
+    }
+
+    private CoordinatorReviewRuntime.ReviewDispatch handleWorkerFrame(Session session,
+            DelegateRequest frame) {
+        if (frame.hasHello()) {
+            publication.emit(session, "", 0, DelegateResponse.newBuilder()
+                    .setAdmission(session.pendingAdmission));
+            session.pendingAdmission = null;
+            leaseSchedule.resumeRestoredLeases(session);
+            return null;
+        }
+        if (!session.admitted) {
+            throw new IllegalArgumentException("worker was not admitted");
+        }
+        TaskRuntime task = publication.state().requireTask(frame.getTaskId());
+        if (!task.workerId.equals(session.workerId)) {
+            throw new IllegalArgumentException("task is assigned to another worker");
+        }
+        switch (frame.getPayloadCase()) {
+            case ACCEPT -> task.phase = DelegationReducer.Phase.LEASED;
+            case REJECT -> {
+                task.phase = DelegationReducer.Phase.REJECTED;
+                task.leaseGeneration++;
+            }
+            case HEARTBEAT -> leaseSchedule.renew(task);
+            case PROGRESS, CHECKPOINT -> {
+                // The transcript and event feed carry the full update.
+            }
+            case BLOCKED -> {
+                task.phase = DelegationReducer.Phase.BLOCKED;
+                task.leaseGeneration++;
+            }
+            case FAILED -> {
+                task.phase = DelegationReducer.Phase.FAILED;
+                task.leaseGeneration++;
+            }
+            case CANCELLED -> {
+                // Cancellation is already terminal when the coordinator emits it.
+            }
+            case TASK_MESSAGE -> {
+                // Non-transitioning: the transcript and event feed carry the
+                // message; the lifecycle does not move. Sender authenticity is
+                // a reducer finding, so a forged frame never lands here.
+            }
+            case COMPLETION -> {
+                return new CoordinatorReviewRuntime.ReviewDispatch(task.taskId,
+                        reviewRuntime.currentReview(task).started());
+            }
+            default -> throw new IllegalArgumentException("unexpected worker payload");
+        }
+        return null;
+    }
+
+    private final class WorkerStreamObserver implements StreamObserver<DelegateRequest> {
+
+        private final StreamObserver<DelegateResponse> responseObserver;
+        private final boolean conditionalOpen;
+        private Session session;
+        private boolean ended;
+
+        WorkerStreamObserver(StreamObserver<DelegateResponse> responseObserver,
+                boolean conditionalOpen) {
+            this.responseObserver = responseObserver;
+            this.conditionalOpen = conditionalOpen;
+        }
+
+        @Override
+        public void onNext(DelegateRequest frame) {
+            if (ended) {
+                return;
+            }
+            try {
+                CoordinatorReviewRuntime.ReviewDispatch dispatch;
+                publication.lock().lock();
+                try {
+                    dispatch = acceptFrame(frame);
+                } finally {
+                    publication.lock().unlock();
+                }
+                if (dispatch != null) {
+                    reviewRuntime.dispatchReview(dispatch);
+                }
+            } catch (WorkerRegistrationConflictException e) {
+                ended = true;
+                responseObserver.onError(Status.ALREADY_EXISTS
+                        .withDescription("worker already has a connected session")
+                        .asRuntimeException());
+            } catch (IllegalArgumentException e) {
+                ended = true;
+                disconnectSession();
+                responseObserver.onError(Status.INVALID_ARGUMENT
+                        .withDescription(e.getMessage()).asRuntimeException());
+            } catch (RuntimeException e) {
+                ended = true;
+                disconnectSession();
+                String cause = e.getClass().getSimpleName();
+                if (e.getMessage() != null) {
+                    cause += ": " + e.getMessage();
+                }
+                LOG.log(System.Logger.Level.WARNING,
+                        session == null
+                                ? "worker stream failed before a session opened: " + cause
+                                : "worker stream failed for worker " + session.workerId
+                                        + ": " + cause,
+                        e);
+                responseObserver.onError(Status.INTERNAL
+                        .withDescription("delegation coordinator failed: " + cause)
+                        .withCause(e).asRuntimeException());
+            }
+        }
+
+        private CoordinatorReviewRuntime.ReviewDispatch acceptFrame(DelegateRequest frame) {
+            DelegationCoordinatorState state = publication.state();
+            state.requireOpen();
+            DelegationValidation.validate(frame);
+            if (session == null) {
+                if (!frame.hasHello()) {
+                    throw new IllegalArgumentException(
+                            "the first worker frame must be hello");
+                }
+                session = openSession(frame.getHello(), responseObserver, conditionalOpen);
+            } else if (frame.hasHello()) {
+                throw new IllegalArgumentException(
+                        "hello may only be the first frame on a stream");
+            }
+            // A later hello can replace this stream's session. Reject an
+            // old sender before recording even a valid next-sequence frame;
+            // closing the old stream must not disconnect its replacement.
+            if (!frame.hasHello() && (state.sessions.get(session.workerId) != session
+                    || !session.connected || !session.admitted)) {
+                throw new IllegalArgumentException(
+                        "worker stream is superseded or not admitted");
+            }
+            if (recordWorkerFrame(session.workerId, frame)) {
+                return handleWorkerFrame(session, frame);
+            }
+            return null;
+        }
+
+        private void disconnectSession() {
+            publication.lock().lock();
+            try {
+                if (session != null) {
+                    session.connected = false;
+                }
+            } finally {
+                publication.lock().unlock();
+            }
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            ended = true;
+            disconnectSession();
+        }
+
+        @Override
+        public void onCompleted() {
+            ended = true;
+            disconnectSession();
+            responseObserver.onCompleted();
+        }
+    }
+}

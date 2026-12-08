@@ -80,7 +80,9 @@ class SerdeConfluentInteropIntegrationTest {
     // Same baseline image as the other broker lanes (testcontainers' own pinned tag).
     @Container
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"));
+            DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
 
     private static final String EVENT_TYPE = "ai.protomolt.proto.repo.v1.DocumentEvent";
     /**

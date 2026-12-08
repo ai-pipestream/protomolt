@@ -177,8 +177,12 @@ native v3 API, and the Confluent subjects API against both Apicurio's
 ccompat facade and a Redpanda container.
 
 The Confluent lanes (the `:protomolt-schema-confluent` Confluent suites and
-the `:protomolt-kafka-serde` registry suite) provision their own registry: a
-Testcontainers Redpanda, which serves the Confluent Schema Registry API.
+the `:protomolt-kafka-serde` registry suite) and the Kafka broker suites
+provision their own Testcontainers Redpanda (serving both the Kafka broker and
+the Confluent Schema Registry API) whose image comes from `redpanda-image` in
+`gradle/libs.versions.toml` (the compose stack pins the same image). CI
+pre-pulls the pinned image once via `scripts/prepull-redpanda-image.sh` with
+bounded retries and Registry V2 HTTP diagnostics before forking Gradle workers.
 They need Docker; without it they fail rather than skip.
 
 The OpenSearch index lane (`:protomolt-search-index-opensearch`) also provisions
