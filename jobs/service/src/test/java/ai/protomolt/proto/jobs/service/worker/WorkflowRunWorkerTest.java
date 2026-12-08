@@ -1,10 +1,12 @@
 package ai.protomolt.proto.jobs.service.worker;
 
+import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import ai.protomolt.proto.jobs.service.WorkflowRunSubmitter;
 import ai.protomolt.proto.jobs.service.WorkflowRunsConfig;
 import ai.protomolt.proto.jobs.service.TestWorkflows;
+import ai.protomolt.proto.jobs.service.actions.CompleteStepAction;
 import ai.protomolt.proto.jobs.service.events.WorkflowRunEventFactory;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunEventRecord;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunRecord;
@@ -167,15 +169,15 @@ class WorkflowRunWorkerTest {
                 WorkflowRunEventRecord.TYPE_STEP_CHECKPOINT,
                 WorkflowRunEventRecord.TYPE_WAITING);
 
-        // The human-in-the-loop lane supplies the review's response.
-        ObjectMapper mapper = MAPPER;
-        var entry = mapper.createObjectNode();
-        entry.put("name", "review");
-        entry.put("skipped", false);
-        entry.putObject("response").put("notes", "looks good");
-        assertThat(store.completeParkedStep(jobId, "review", entry.toString(),
-                WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
-                .isInstanceOf(ai.protomolt.proto.jobs.service.store.ParkedCompletion.Completed.class);
+        // The human-in-the-loop lane supplies the review's response via CompleteStepAction.
+        var completeRequest = MAPPER.createObjectNode();
+        completeRequest.put("jobId", jobId.toString());
+        completeRequest.put("stepName", "review");
+        completeRequest.putObject("response").put("notes", "looks good");
+        JsonNode completionReply = ActionCatalog.defaults(context)
+                .replace(new CompleteStepAction(store))
+                .execute("complete-step", completeRequest);
+        assertThat(completionReply.path("ok").asBoolean()).isTrue();
 
         assertThat(worker.workOnce()).isTrue();
         WorkflowRunRecord done = store.get(jobId).orElseThrow();

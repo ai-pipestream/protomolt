@@ -26,6 +26,7 @@ import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Message;
 
 import com.google.protobuf.Descriptors.Descriptor;
+import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -45,6 +46,7 @@ import java.util.UUID;
  * call then answers {@code unavailable}.
  */
 public final class CompleteStepAction implements ProtoAction {
+    private static final String RESPONSE_BASE64_FIELD = "responseBase64";
 
     private final WorkflowRunStore store;
 
@@ -145,9 +147,9 @@ public final class CompleteStepAction implements ProtoAction {
         ObjectNode entry = JsonNodeFactory.instance.objectNode();
         entry.put("name", stepName);
         entry.put("skipped", false);
-        // Preserve the submitted JSON after parsing/validation. Older checkpoints
-        // used this representation, so normalizing only new requests would turn
-        // identical retries (quoted numbers, explicit defaults) into conflicts.
+        entry.put(RESPONSE_BASE64_FIELD, Base64.getEncoder().encodeToString(parsed.toByteArray()));
+        // Retain the submitted JSON preview alongside responseBase64 so identical retries
+        // (including quoted numbers or explicit defaults) remain idempotent under sameCompletion.
         entry.set("response", response);
         // ParkedCompletion is sealed: the switch is exhaustive, so the last
         // verdict needs no cast and a new one would not compile.

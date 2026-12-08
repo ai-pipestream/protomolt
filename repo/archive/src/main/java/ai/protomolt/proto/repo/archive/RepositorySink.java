@@ -1,8 +1,6 @@
 package ai.protomolt.proto.repo.archive;
 
 import static ai.protomolt.proto.repo.archive.RepositorySinkFailures.isTerminalState;
-import static ai.protomolt.proto.repo.archive.RepositorySinkFailures.sanitizeMessage;
-import static ai.protomolt.proto.repo.archive.RepositorySinkFailures.truncate;
 import static ai.protomolt.proto.repo.archive.RepositorySinkFailures.validCancelResponse;
 import static ai.protomolt.proto.repo.archive.RepositorySinkRequests.effectiveDestinationRendition;
 import static ai.protomolt.proto.repo.archive.RepositorySinkRequests.findPartManifestEntry;
@@ -10,11 +8,7 @@ import static ai.protomolt.proto.repo.archive.RepositorySinkRequests.pinRequestS
 import static ai.protomolt.proto.repo.archive.RepositorySinkRequests.timestamp;
 import static ai.protomolt.proto.repo.archive.RepositorySinkRequests.validateDestinationRenditionRules;
 
-import ai.protomolt.proto.descriptors.DescriptorFingerprints;
-import ai.protomolt.proto.emit.renderer.RenderFailure;
-import ai.protomolt.proto.emit.renderer.RendererProvider;
 import ai.protomolt.proto.emit.renderer.RendererRegistry;
-import ai.protomolt.proto.emit.v1.RendererCapability;
 import ai.protomolt.proto.repo.archive.RepositorySinkSources.ResolvedSource;
 import ai.protomolt.proto.repo.archive.RepositorySinkSources.SourceCurrency;
 import ai.protomolt.proto.repo.archive.v1.RenditionDescriptor;
@@ -35,17 +29,10 @@ import ai.protomolt.proto.repo.sink.v1.RenditionProvenance;
 import ai.protomolt.proto.repo.sink.v1.RenditionProvenanceEntry;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJob;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJobState;
-import ai.protomolt.proto.repo.sink.v1.SaveAsCapability;
-import ai.protomolt.proto.repo.sink.v1.SaveAsCompatibilityStatus;
 import ai.protomolt.proto.repo.sink.v1.SinkDestination;
 import ai.protomolt.proto.repo.v1.Blob;
 import ai.protomolt.proto.repo.v2.PartManifestEntry;
-import com.google.protobuf.ByteString;
-import com.google.protobuf.Descriptors.Descriptor;
-import com.google.protobuf.DynamicMessage;
-import com.google.protobuf.Message;
 import com.google.protobuf.Timestamp;
-import io.grpc.Context;
 import io.grpc.Status;
 import java.time.Clock;
 import java.time.Duration;
@@ -109,8 +96,6 @@ public final class RepositorySink implements AutoCloseable {
             }
         }
     }
-
-    private static final int MAX_INCOMPATIBILITY_REASON_CHARS = 1000;
 
     private final DocumentArchive archive;
     private final RenditionUploads uploads;
@@ -298,63 +283,8 @@ public final class RepositorySink implements AutoCloseable {
         RepositorySinkAuthorizer.CapturedCaller caller = authorizer.captureCaller();
         ResolvedSource source =
                 caller.callForRead(accountId, () -> sources.resolveSource(request.getSource(), null));
-
-        ListSaveAsCapabilitiesResponse.Builder response = ListSaveAsCapabilitiesResponse.newBuilder()
-                .setResolvedSourceRevision(source.frozenSourceRevision())
-                .setSourceSchemaType(source.schemaType())
-                .setSourceSchemaFingerprint(source.schemaFingerprint())
-                .setSourceSizeBytes(source.rawPayload().size());
-
         RepositorySinkRenderers activeRenderers = Objects.requireNonNull(renderers.get(), "renderers");
-        RendererProvider.Cancellation cancellation =
-                () -> Context.current().isCancelled() || Thread.currentThread().isInterrupted();
-        for (RendererCapability capability : activeRenderers.registry().capabilities()) {
-            Optional<Descriptor> optionsDescOpt =
-                    activeRenderers.optionsDescriptor(capability.getProviderId());
-            ByteString optionsClosure = optionsDescOpt
-                    .map(desc -> DescriptorFingerprints.closure(desc).toByteString())
-                    .orElse(ByteString.EMPTY);
-            SaveAsCapability.Builder entry = SaveAsCapability.newBuilder()
-                    .setCapability(capability)
-                    .setOptionsDescriptors(optionsClosure);
-            if (optionsDescOpt.isEmpty()) {
-                entry.setStatus(
-                                SaveAsCompatibilityStatus
-                                        .SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE)
-                        .setIncompatibilityReason("Renderer options descriptor is not registered");
-                response.addCapabilities(entry.build());
-                continue;
-            }
-            Message defaultOptions = DynamicMessage.getDefaultInstance(optionsDescOpt.get());
-            try {
-                activeRenderers.registry().check(
-                        capability.getProviderId(),
-                        source.message(),
-                        defaultOptions,
-                        (cap, in, opts) -> {},
-                        cancellation);
-                entry.setStatus(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_COMPATIBLE);
-            } catch (RenderFailure failure) {
-                if (failure.kind() == RenderFailure.Kind.CANCELLED) {
-                    throw Status.CANCELLED
-                            .withDescription(sanitizeMessage(failure.getMessage(), "Cancelled"))
-                            .withCause(failure)
-                            .asRuntimeException();
-                }
-                entry.setStatus(
-                                SaveAsCompatibilityStatus
-                                        .SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE)
-                        .setIncompatibilityReason(
-                                truncate(
-                                        sanitizeMessage(
-                                                failure.getMessage(), failure.kind().name()),
-                                        MAX_INCOMPATIBILITY_REASON_CHARS));
-            }
-            response.addCapabilities(entry.build());
-        }
-        ListSaveAsCapabilitiesResponse built = response.build();
-        DocumentArchive.requireValidView(built);
-        return built;
+        return RepositorySinkCapabilities.evaluate(request, source, activeRenderers);
     }
 
     /**
