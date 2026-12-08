@@ -173,12 +173,7 @@ final class RepoV2Wiring {
                 }
             }
         }
-        OutboxRelay relay = null;
-        if (config.kafkaEnabled()) {
-            var publisher = owned.add(new KafkaOutboxPublisher(config.kafkaBootstrapServers(),
-                    config.kafkaTopic(), config.schemaRegistryUrl()));
-            relay = new OutboxRelay(catalog, publisher);
-        }
+        OutboxRelay relay = RepoOutboxWiring.wire(catalog, config, owned);
         return new Wired(catalog, v2Uploads, relay, accession, v2Drives, effectiveSchemas, limits);
     }
 

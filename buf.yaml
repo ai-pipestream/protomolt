@@ -6,6 +6,8 @@ modules:
     name: buf.build/ai-pipestream/renderer
   - path: sink/emit/parquet/src/main/proto
     name: buf.build/ai-pipestream/emit-parquet
+  - path: sink/iggy/src/main/proto
+    name: buf.build/ai-pipestream/iggy
   - path: transform/workflow/authoring/src/main/proto
     name: buf.build/ai-pipestream/workflow-authoring
   - path: apps/correction/src/main/proto

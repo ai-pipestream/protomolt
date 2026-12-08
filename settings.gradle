@@ -284,6 +284,9 @@ project(':protomolt-kafka-serde').projectDir = file('sink/kafka/serde')
 include 'protomolt-kafka-serde-micrometer'
 project(':protomolt-kafka-serde-micrometer').projectDir = file('sink/kafka/serde-micrometer')
 
+include 'protomolt-iggy'
+project(':protomolt-iggy').projectDir = file('sink/iggy')
+
 // surface/ — protocol endpoints over the toolkit.
 
 include 'protomolt-skos'
