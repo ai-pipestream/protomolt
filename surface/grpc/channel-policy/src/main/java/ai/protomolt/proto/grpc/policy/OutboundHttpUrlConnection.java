@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ProtocolException;
+import java.net.Proxy;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -31,6 +32,7 @@ import java.util.Objects;
 public final class OutboundHttpUrlConnection extends HttpsURLConnection {
 
     private OutboundHttpClient client;
+    private final Proxy explicitProxy;
     private SSLSocketFactory customSslFactory;
     private HostnameVerifier customVerifier;
     private final Map<String, List<String>> requestHeaders = new LinkedHashMap<>();
@@ -40,8 +42,13 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
     private OutboundHttpClient.Response response;
 
     public OutboundHttpUrlConnection(OutboundHttpClient client, URL url) {
+        this(client, url, null);
+    }
+
+    public OutboundHttpUrlConnection(OutboundHttpClient client, URL url, Proxy proxy) {
         super(Objects.requireNonNull(url, "url"));
         this.client = Objects.requireNonNull(client, "client");
+        this.explicitProxy = proxy;
     }
 
     @Override
@@ -58,7 +65,17 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
 
     @Override
     public boolean usingProxy() {
-        return false;
+        if (response != null) {
+            return response.proxied();
+        }
+        if (explicitProxy != null) {
+            return explicitProxy.type() != Proxy.Type.DIRECT;
+        }
+        try {
+            return client.selectsProxy(url.toURI());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     @Override
@@ -236,7 +253,8 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
                 .builder(method, targetUri)
                 .headers(requestHeaders)
                 .connectTimeout(connectTimeoutDuration)
-                .followRedirects(getInstanceFollowRedirects());
+                .followRedirects(getInstanceFollowRedirects())
+                .proxy(explicitProxy);
         if (readTimeoutDuration != null) {
             req.defaultTimeout(readTimeoutDuration);
         }
