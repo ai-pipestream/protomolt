@@ -80208,19 +80208,6 @@
           "stability" : "STABLE"
         },
         {
-          "name" : "decodeLogicalSourceKey",
-          "parameterTypes" : [
-            "byte[]"
-          ],
-          "returnType" : "ai.protomolt.proto.repo.v1.NodeAddress",
-          "visibility" : "PUBLIC",
-          "staticMethod" : true,
-          "finalMethod" : false,
-          "abstractMethod" : false,
-          "defaultMethod" : false,
-          "stability" : "STABLE"
-        },
-        {
           "name" : "isInternalExternalAddress",
           "parameterTypes" : [
             "ai.protomolt.proto.repo.v1.NodeAddress"

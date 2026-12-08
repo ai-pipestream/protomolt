@@ -55,23 +55,23 @@ class ExternalLedgerCapacityTest {
 
     @Test
     void aNewOperationIsRefusedWhenItOrItsOutcomeCouldNotBeRecorded() {
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForNewOperation(ledger(1023, 511)))
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForNewOperation(ledger(1023, 511)))
                 .doesNotThrowAnyException();
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForNewOperation(ledger(1024, 0)),
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForNewOperation(ledger(1024, 0)),
                 "1024 operations");
         // Settling a publication can add one historical link; at 512 there is nowhere to put it.
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForNewOperation(ledger(1, 512)),
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForNewOperation(ledger(1, 512)),
                 "512 historical links");
     }
 
     @Test
     void aRetryIsRefusedWhenOnlyTheSettlingAttemptSlotIsLeft() {
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForRetry(operation(254)))
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForRetry(operation(254)))
                 .doesNotThrowAnyException();
-        assertThat(ExternalLedgerStore.hasRoomForUnsettledAttempt(operation(254))).isTrue();
+        assertThat(ExternalLedgerCapacity.hasRoomForUnsettledAttempt(operation(254))).isTrue();
         // 255 attempts: the 256th is kept for the receipt that settles the operation.
-        assertThat(ExternalLedgerStore.hasRoomForUnsettledAttempt(operation(255))).isFalse();
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForRetry(operation(255)),
+        assertThat(ExternalLedgerCapacity.hasRoomForUnsettledAttempt(operation(255))).isFalse();
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForRetry(operation(255)),
                 "can only be reconciled");
     }
 
@@ -85,10 +85,10 @@ class ExternalLedgerCapacityTest {
                     .setOperationId("pending-" + i)
                     .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_PENDING));
         }
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForNewOperation(nearFull.build()),
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForNewOperation(nearFull.build()),
                 "512 historical links");
         // With one in flight there is room for exactly one more.
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForNewOperation(
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForNewOperation(
                 nearFull.clone().removeOperations(1).build()))
                 .doesNotThrowAnyException();
     }
@@ -141,12 +141,12 @@ class ExternalLedgerCapacityTest {
         var binding = ai.protomolt.proto.repo.external.v1.ExternalSystemBinding.getDefaultInstance();
         var almostFull = ledger(512, 511).toBuilder()
                 .setCurrentLink(ExternalLink.newBuilder().setExternalObjectId("current")).build();
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForPublication(almostFull, binding, "next"),
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForPublication(almostFull, binding, "next"),
                 "cleanup");
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForDeletion(almostFull)).doesNotThrowAnyException();
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForDeletion(almostFull)).doesNotThrowAnyException();
         // After retiring the current link, cleanup of historical targets changes them in place.
         var historyOnly = ledger(513, 512);
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForDeletion(historyOnly)).doesNotThrowAnyException();
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForDeletion(historyOnly)).doesNotThrowAnyException();
     }
 
     @Test
@@ -155,12 +155,12 @@ class ExternalLedgerCapacityTest {
         var oneTarget = ledger(1022, 0).toBuilder()
                 .setCurrentLink(ExternalLink.newBuilder().setExternalObjectId("current")).build();
         // Another publication of that object fits (1023 operations plus one eventual deletion).
-        assertThatCode(() -> ExternalLedgerStore.requireRoomForPublication(oneTarget, binding, "current"))
+        assertThatCode(() -> ExternalLedgerCapacity.requireRoomForPublication(oneTarget, binding, "current"))
                 .doesNotThrowAnyException();
         // A different object would leave two objects owed deletion, with only one slot left.
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForPublication(oneTarget, binding, "new-object"),
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForPublication(oneTarget, binding, "new-object"),
                 "cleanup");
-        assertExhausted(() -> ExternalLedgerStore.requireRoomForLocalFailure(
+        assertExhausted(() -> ExternalLedgerCapacity.requireRoomForLocalFailure(
                 oneTarget.toBuilder().addOperations(oneTarget.getOperations(0)).build()), "cleanup");
     }
 
@@ -177,7 +177,7 @@ class ExternalLedgerCapacityTest {
         var defaultBinding =
                 ai.protomolt.proto.repo.external.v1.ExternalSystemBinding.getDefaultInstance();
         assertExhausted(
-                () -> ExternalLedgerStore.requireRoomForPublication(pending, defaultBinding, "next"),
+                () -> ExternalLedgerCapacity.requireRoomForPublication(pending, defaultBinding, "next"),
                 "cleanup");
     }
 }

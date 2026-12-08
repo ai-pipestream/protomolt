@@ -104,7 +104,8 @@ class ExternalLedgerPurgeTest {
         repository.refusals.add(Status.FAILED_PRECONDITION
                 .withDescription("No writer grant covers this owner in the account"));
 
-        assertThatThrownBy(() -> ledgers.updateLedgerWithCas(LEDGER, SOURCE, "search",
+        assertThatThrownBy(() -> ledgers.updateLedgerWithCas(
+                new ExternalLedgerStore.LedgerTarget(LEDGER, SOURCE, "search"),
                 LedgerAccess.keep(), "test", withPendingDeletion()))
                 .isInstanceOfSatisfying(StatusRuntimeException.class, refused -> {
                     assertThat(refused.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
@@ -118,7 +119,8 @@ class ExternalLedgerPurgeTest {
         repository.store(purgedLedger(ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_PURGE_WITH_SOURCE));
         repository.refusals.add(Status.ABORTED.withDescription("Expected revision is stale"));
 
-        ExternalPublicationLedger saved = ledgers.updateLedgerWithCas(LEDGER, SOURCE, "search",
+        ExternalPublicationLedger saved = ledgers.updateLedgerWithCas(
+                new ExternalLedgerStore.LedgerTarget(LEDGER, SOURCE, "search"),
                 LedgerAccess.keep(), "test", withPendingDeletion());
 
         assertThat(saved.getOperationsCount()).isEqualTo(2);
@@ -130,7 +132,8 @@ class ExternalLedgerPurgeTest {
         repository.store(purgedLedger(ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_PURGE_WITH_SOURCE)
                 .toBuilder().setPurgeWithSourceStartedAt(T0).build());
 
-        assertThatThrownBy(() -> ledgers.updateLedgerWithCas(LEDGER, SOURCE, "search",
+        assertThatThrownBy(() -> ledgers.updateLedgerWithCas(
+                new ExternalLedgerStore.LedgerTarget(LEDGER, SOURCE, "search"),
                 LedgerAccess.keep(), "test", withPendingDeletion()))
                 .isInstanceOfSatisfying(StatusRuntimeException.class, refused ->
                         assertThat(refused.getStatus().getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION));
@@ -246,9 +249,17 @@ class ExternalLedgerPurgeTest {
                 purgeBinding, profile, endpoint, new io.grpc.Metadata(), SHA);
 
         ExternalPublicationCoordinator.OperationResult reconciled = settlement.applyProviderReceipt(
-                LEDGER, SOURCE, "search", LedgerAccess.keep(), "op-pub-1", 2,
-                ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_RECONCILIATION, T0,
-                pubSha, auth, rejected);
+                new ExternalReceiptSettlement.ReceiptContext(
+                        new ExternalLedgerStore.LedgerTarget(LEDGER, SOURCE, "search"),
+                        LedgerAccess.keep(),
+                        "op-pub-1",
+                        pubSha,
+                        auth),
+                new ExternalReceiptSettlement.AttemptTiming(
+                        2,
+                        ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_RECONCILIATION,
+                        T0),
+                rejected);
         assertThat(reconciled.operation().getOutcome())
                 .isEqualTo(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_FAILED);
         assertThat(reconciled.ledgerPurged()).isTrue();
@@ -286,7 +297,12 @@ class ExternalLedgerPurgeTest {
                 .build();
 
         assertThatThrownBy(() -> attempts.failBeforeDispatch(
-                LEDGER, LedgerAccess.keep(), "op-missing", pubIntent,
+                new ExternalPublishAttempts.PublishOperationContext(
+                        new ExternalLedgerStore.LedgerTarget(LEDGER, SOURCE, "search"),
+                        LedgerAccess.keep(),
+                        "op-missing",
+                        pubIntent,
+                        ExternalOperationKeys.intentSha256(pubIntent)),
                 "SOURCE_REMOVED_BEFORE_DISPATCH", "Source removed"))
                 .isInstanceOfSatisfying(StatusRuntimeException.class, refused -> {
                     assertThat(refused.getStatus().getCode())

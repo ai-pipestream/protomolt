@@ -6,19 +6,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link ExternalPublicationCoordinates}: bijective binary source keys,
+ * Unit tests for {@link ExternalPublicationCoordinates}: injective binary source keys,
  * collision-free ledger document IDs, circular-loop graph guards, and zero-regex
  * display URL / non-secret label sanitizers.
  */
 class ExternalPublicationCoordinatesTest {
 
     @Test
-    void logicalSourceKeyIsBijectiveAcrossDelimitersUnicodeAndNuls() {
+    void logicalSourceKeyEncodesVersionAndLengthDelimitedCoordinatesWithoutCollision() {
         List<NodeAddress> samples = List.of(
                 NodeAddress.newBuilder()
                         .setAccountId("tenant-alpha")
@@ -45,12 +46,29 @@ class ExternalPublicationCoordinatesTest {
                         .setDocId("")
                         .build());
 
-        for (NodeAddress address : samples) {
+        for (int i = 0; i < samples.size(); i++) {
+            NodeAddress address = samples.get(i);
             byte[] encoded = ExternalPublicationCoordinates.logicalSourceKey(address);
-            assertThat(encoded[0]).isEqualTo(ExternalPublicationCoordinates.LOGICAL_SOURCE_KEY_VERSION);
-            NodeAddress roundTrip = ExternalPublicationCoordinates.decodeLogicalSourceKey(encoded);
-            assertThat(roundTrip).isEqualTo(address);
+            ByteBuffer buffer = ByteBuffer.wrap(encoded);
+            assertThat(buffer.get()).isEqualTo(ExternalPublicationCoordinates.LOGICAL_SOURCE_KEY_VERSION);
+            assertSegment(buffer, address.getAccountId());
+            assertSegment(buffer, address.getGraphId());
+            assertSegment(buffer, address.getGraphAddressId());
+            assertSegment(buffer, address.getDocId());
+            assertThat(buffer.hasRemaining()).isFalse();
+            for (int j = i + 1; j < samples.size(); j++) {
+                assertThat(encoded).isNotEqualTo(
+                        ExternalPublicationCoordinates.logicalSourceKey(samples.get(j)));
+            }
         }
+    }
+
+    private static void assertSegment(ByteBuffer buffer, String expectedCoordinate) {
+        byte[] expectedBytes = expectedCoordinate.getBytes(StandardCharsets.UTF_8);
+        assertThat(buffer.getInt()).isEqualTo(expectedBytes.length);
+        byte[] actualBytes = new byte[expectedBytes.length];
+        buffer.get(actualBytes);
+        assertThat(actualBytes).isEqualTo(expectedBytes);
     }
 
     @Test
@@ -74,44 +92,6 @@ class ExternalPublicationCoordinatesTest {
                 .isNotEqualTo(ExternalPublicationCoordinates.ledgerDocId(right));
         assertThat(ExternalPublicationCoordinates.ledgerAddress("acct", "search-prod", left))
                 .isNotEqualTo(ExternalPublicationCoordinates.ledgerAddress("acct", "search-prod", right));
-    }
-
-    @Test
-    void decodeLogicalSourceKeyRejectsCorruptVersionShortAndTrailingBytes() {
-        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(new byte[10]))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("too short");
-
-        NodeAddress valid = NodeAddress.newBuilder()
-                .setAccountId("acct")
-                .setGraphId("intake:acct")
-                .setGraphAddressId("ds")
-                .setDocId("doc")
-                .build();
-        byte[] encoded = ExternalPublicationCoordinates.logicalSourceKey(valid);
-
-        byte[] wrongVersion = encoded.clone();
-        wrongVersion[0] = 2;
-        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(wrongVersion))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("version");
-
-        byte[] trailing = new byte[encoded.length + 1];
-        System.arraycopy(encoded, 0, trailing, 0, encoded.length);
-        trailing[encoded.length] = 0x7f;
-        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(trailing))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("trailing");
-
-        ByteBuffer badLen = ByteBuffer.allocate(17);
-        badLen.put((byte) 1);
-        badLen.putInt(-1);
-        badLen.putInt(0);
-        badLen.putInt(0);
-        badLen.putInt(0);
-        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(badLen.array()))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("segment length");
     }
 
     @Test

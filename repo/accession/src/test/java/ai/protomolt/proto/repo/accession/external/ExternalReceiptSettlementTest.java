@@ -105,18 +105,22 @@ class ExternalReceiptSettlementTest {
     /** Settles a deletion against the ledger exactly as given. */
     private static ExternalPublicationLedger settled(ExternalPublicationLedger ledger,
             ExternalPublicationOperationRecord deleteOp) {
-        return ExternalReceiptSettlement.settleConfirmedDeletion(
-                ledger, deleteOp, 1, ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL,
-                T0, T1, true,
+        return ExternalProjectionSettlement.settleConfirmedDeletion(
+                ledger,
+                deleteOp,
+                new ExternalProjectionSettlement.VerifiedSettlement(
+                        1, ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL, T0, T1, true),
                 evidence(ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_DELETED,
                         deleteOp.getIntent().getExternalObjectId()));
     }
 
     private static ExternalPublicationLedger published(ExternalPublicationLedger ledger,
             ExternalPublicationOperationRecord publishOp) {
-        return ExternalReceiptSettlement.settleConfirmedPublication(
-                ledger, publishOp, 1, ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL,
-                T0, T1, true,
+        return ExternalProjectionSettlement.settleConfirmedPublication(
+                ledger,
+                publishOp,
+                new ExternalProjectionSettlement.VerifiedSettlement(
+                        1, ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL, T0, T1, true),
                 evidence(ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_PUBLISHED,
                         publishOp.getIntent().getExternalObjectId()));
     }
@@ -433,7 +437,7 @@ class ExternalReceiptSettlementTest {
                 .setCurrentLink(link("object-a", 1L, 3L,
                         ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_DELETION_PENDING))
                 .build();
-        ExternalDeletionLifecycle.DeletionRegistration retry =
+        ExternalDeletionRegistration.DeletionRegistration retry =
                 register(withLatePublication, purgeDelete);
         assertThat(retry.attemptNumber()).isEqualTo(2);
         assertThat(retry.ledger().getCurrentLink().getDeletionClaimedByOperationIdsList()).isEmpty();
@@ -455,7 +459,7 @@ class ExternalReceiptSettlementTest {
                 .addHistoricalLinks(link("object-b", 1L, 2L,
                         ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_SUPERSEDED))
                 .build();
-        ExternalDeletionLifecycle.DeletionRegistration first = register(onRecord, purgeDelete);
+        ExternalDeletionRegistration.DeletionRegistration first = register(onRecord, purgeDelete);
         assertThat(first.attemptNumber()).isEqualTo(1);
         assertThat(first.ledger().getCurrentLink().getDeletionClaimedByOperationIdsList()).containsExactly("op-purge-del");
         assertThat(first.ledger().getCurrentLink().getProjectionLifecycle()).isEqualTo(
@@ -574,7 +578,7 @@ class ExternalReceiptSettlementTest {
             ExternalPublicationLedger ledger, String operationId, String objectId, ExternalSystemBinding target) {
         return deletedOperation(operationId, objectId, target).toBuilder()
                 .addAllCoversUncertainPublicationIds(
-                        ExternalLedgerStore.uncertainPublicationsCoveredBy(ledger, target, objectId))
+                        ExternalLedgerCapacity.uncertainPublicationsCoveredBy(ledger, target, objectId))
                 .build();
     }
 
@@ -648,9 +652,16 @@ class ExternalReceiptSettlementTest {
                 .addHistoricalLinks(link("object-a", 1L, 3L,
                         ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_SUPERSEDED))
                 .build();
-        ExternalPublicationLedger registered = ExternalDeletionLifecycle.registerDeletionAttempt(ledger,
-                deleteA.getOperationId(), "intent-sha-a", deleteA.getIntent(), deleteA.getBindingSnapshot(),
-                java.util.Optional.of(6L), java.util.Optional.empty(), T0).ledger();
+        ExternalPublicationLedger registered = ExternalDeletionRegistration.registerDeletionAttempt(
+                ledger,
+                new ExternalDeletionRegistration.DeletionAttemptSpec(
+                        deleteA.getOperationId(),
+                        "intent-sha-a",
+                        deleteA.getIntent(),
+                        deleteA.getBindingSnapshot(),
+                        new ExternalDeletionRegistration.DeletionFence(
+                                java.util.Optional.of(6L), java.util.Optional.empty(), T0)))
+                .ledger();
         assertThat(registered.getCurrentLink().getProjectionLifecycle())
                 .isEqualTo(ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_ACTIVE);
         assertThat(registered.getCurrentLink().getDeletionClaimedByOperationIdsList()).isEmpty();
@@ -659,12 +670,17 @@ class ExternalReceiptSettlementTest {
     }
 
     /** Registers an attempt of a purge deletion, as the lifecycle does before sending it. */
-    private static ExternalDeletionLifecycle.DeletionRegistration register(
+    private static ExternalDeletionRegistration.DeletionRegistration register(
             ExternalPublicationLedger ledger, ExternalPublicationOperationRecord deleteOp) {
-        return ExternalDeletionLifecycle.registerDeletionAttempt(ledger,
-                deleteOp.getOperationId(), "intent-sha-" + deleteOp.getOperationId(),
-                deleteOp.getIntent(), deleteOp.getBindingSnapshot(),
-                java.util.Optional.empty(), java.util.Optional.of("purge-1"), T0);
+        return ExternalDeletionRegistration.registerDeletionAttempt(
+                ledger,
+                new ExternalDeletionRegistration.DeletionAttemptSpec(
+                        deleteOp.getOperationId(),
+                        "intent-sha-" + deleteOp.getOperationId(),
+                        deleteOp.getIntent(),
+                        deleteOp.getBindingSnapshot(),
+                        new ExternalDeletionRegistration.DeletionFence(
+                                java.util.Optional.empty(), java.util.Optional.of("purge-1"), T0)));
     }
 
     @Test

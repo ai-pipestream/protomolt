@@ -7,9 +7,9 @@ import static ai.protomolt.proto.repo.accession.external.ExternalLedgerStore.san
 import ai.protomolt.proto.repo.external.v1.ExternalLink;
 import ai.protomolt.proto.repo.external.v1.ExternalProviderEvidence;
 import ai.protomolt.proto.repo.external.v1.ExternalProviderSettlement;
-import ai.protomolt.proto.repo.external.v1.ManagedSearchIdentity;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationLedger;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOperationRecord;
+import ai.protomolt.proto.repo.external.v1.ManagedSearchIdentity;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -28,8 +28,11 @@ final class ExternalServingObservation {
     private final ExternalProviderGateway gateway;
     private final ExternalProviderVerifier verifier;
 
-    ExternalServingObservation(ExternalLedgerStore ledgers, ExternalBindingStore bindingStore,
-            ExternalProviderGateway gateway, ExternalProviderVerifier verifier) {
+    ExternalServingObservation(
+            ExternalLedgerStore ledgers,
+            ExternalBindingStore bindingStore,
+            ExternalProviderGateway gateway,
+            ExternalProviderVerifier verifier) {
         this.ledgers = ledgers;
         this.bindingStore = bindingStore;
         this.gateway = gateway;
@@ -41,9 +44,60 @@ final class ExternalServingObservation {
             LedgerAccess security,
             ExternalPublicationLedger ledger,
             ExternalPublicationOperationRecord op) {
+        ExternalProviderEvidence verifiedEvidence = queryAndVerifyServingEvidence(op);
+        ExternalLedgerStore.LedgerTarget targetSlot = new ExternalLedgerStore.LedgerTarget(
+                ledgerAddr, ledger.getSourceAddress(), ledger.getBindingId());
+
+        AtomicBoolean applied = new AtomicBoolean();
+        ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
+                targetSlot,
+                security,
+                "ext-serving-obs:" + op.getOperationId() + ":" + UUID.randomUUID(),
+                current -> {
+                    applied.set(false);
+                    if (!current.hasCurrentLink()
+                            || !current.getCurrentLink()
+                                    .getConfirmedByOperationId()
+                                    .equals(op.getOperationId())) {
+                        return current;
+                    }
+                    if (!current.getCurrentLink().hasManagedSearch()) {
+                        return current;
+                    }
+                    ExternalLink updatedLink = current.getCurrentLink().toBuilder()
+                            .setManagedSearch(withServingObservation(
+                                    current.getCurrentLink().getManagedSearch(),
+                                    verifiedEvidence))
+                            .build();
+                    applied.set(true);
+                    return current.toBuilder().setCurrentLink(updatedLink).build();
+                });
+        if (!applied.get()) {
+            boolean movedOn = !updated.hasCurrentLink()
+                    || !updated.getCurrentLink()
+                            .getConfirmedByOperationId()
+                            .equals(op.getOperationId());
+            throw Status.FAILED_PRECONDITION
+                    .withDescription(movedOn
+                            ? "Serving observation not recorded: the current link is no longer "
+                                    + "the one operation '" + op.getOperationId() + "' confirmed"
+                            : "Serving observation not recorded: the current link carries no "
+                                    + "managed-search identity for operation '"
+                                    + op.getOperationId() + "'")
+                    .asRuntimeException();
+        }
+        return new ExternalPublicationCoordinator.OperationResult(
+                findOperation(updated, op.getOperationId()).orElse(op),
+                optionalCurrentLink(updated),
+                true,
+                false);
+    }
+
+    private ExternalProviderEvidence queryAndVerifyServingEvidence(
+            ExternalPublicationOperationRecord op) {
         ExternalProviderGateway.OutboundAuthContext outboundAuth =
                 bindingStore.resolveOutboundAuth(op.getBindingSnapshot());
-        ExternalDeletionLifecycle.requireEndpointUnmoved(op.getBindingSnapshot(), outboundAuth);
+        ExternalDeletionRegistration.requireEndpointUnmoved(op.getBindingSnapshot(), outboundAuth);
         ExternalProviderGateway.ProviderStatusResult statusResult;
         try {
             statusResult = gateway.queryStatus(new ExternalProviderGateway.ProviderStatusQuery(
@@ -77,8 +131,6 @@ final class ExternalServingObservation {
         }
         ExternalProviderGateway.ProviderStatusResult.Receipt receipt =
                 (ExternalProviderGateway.ProviderStatusResult.Receipt) statusResult;
-        // Every receipt is verified, including one that carries no serving identity: a
-        // receipt that does not verify is not a successful refresh of anything.
         try {
             verifier.verifyRecordedEvidence(receipt.evidence(), op, outboundAuth);
         } catch (ExternalProviderVerifier.ProviderVerificationException invalid) {
@@ -89,56 +141,7 @@ final class ExternalServingObservation {
                     .withCause(invalid)
                     .asRuntimeException();
         }
-
-        AtomicBoolean applied = new AtomicBoolean();
-        ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
-                ledgerAddr,
-                ledger.getSourceAddress(),
-                ledger.getBindingId(),
-                security,
-                "ext-serving-obs:" + op.getOperationId() + ":" + UUID.randomUUID(),
-                current -> {
-                    applied.set(false);
-                    if (!current.hasCurrentLink()
-                            || !current.getCurrentLink()
-                                    .getConfirmedByOperationId()
-                                    .equals(op.getOperationId())) {
-                        return current;
-                    }
-                    if (!current.getCurrentLink().hasManagedSearch()) {
-                        // The link was confirmed without a managed-search identity, so there
-                        // is no confirmed identity for a serving observation to belong to.
-                        return current;
-                    }
-                    ExternalLink updatedLink = current.getCurrentLink().toBuilder()
-                            .setManagedSearch(withServingObservation(
-                                    current.getCurrentLink().getManagedSearch(),
-                                    receipt.evidence()))
-                            .build();
-                    applied.set(true);
-                    return current.toBuilder().setCurrentLink(updatedLink).build();
-                });
-        if (!applied.get()) {
-            // The verified observation had nowhere to land: say so instead of answering
-            // with the unchanged ledger as if the refresh had taken effect.
-            boolean movedOn = !updated.hasCurrentLink()
-                    || !updated.getCurrentLink()
-                            .getConfirmedByOperationId()
-                            .equals(op.getOperationId());
-            throw Status.FAILED_PRECONDITION
-                    .withDescription(movedOn
-                            ? "Serving observation not recorded: the current link is no longer "
-                                    + "the one operation '" + op.getOperationId() + "' confirmed"
-                            : "Serving observation not recorded: the current link carries no "
-                                    + "managed-search identity for operation '"
-                                    + op.getOperationId() + "'")
-                    .asRuntimeException();
-        }
-        return new ExternalPublicationCoordinator.OperationResult(
-                findOperation(updated, op.getOperationId()).orElse(op),
-                optionalCurrentLink(updated),
-                true,
-                false);
+        return receipt.evidence();
     }
 
     /**

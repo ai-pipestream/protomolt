@@ -1,20 +1,15 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
 import ai.protomolt.proto.grpc.profile.ServiceProfileValidation;
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
-import ai.protomolt.proto.grpc.profile.v1.Transport;
 import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
 import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.repo.external.v1.ExternalBindingLifecycle;
-import ai.protomolt.proto.repo.external.v1.ExternalEndpointSummary;
 import ai.protomolt.proto.repo.external.v1.ExternalIdentityProof;
 import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
-import ai.protomolt.proto.repo.v1.Access;
-import ai.protomolt.proto.repo.v1.AccessRule;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.NodeAddress;
@@ -41,22 +36,13 @@ import ai.protomolt.proto.repo.v2.SaveOwner;
 import ai.protomolt.proto.repo.v2.UnchangedPolicy;
 import ai.protomolt.proto.repo.v2.ValidationMode;
 import ai.protomolt.proto.repo.v2.WriteAction;
-import ai.protomolt.proto.validate.ProtoValidator;
-import ai.protomolt.proto.validate.ValidationResult;
-import ai.protomolt.proto.validate.protovalidate.ProtovalidateRuleSource;
-import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
 import com.google.protobuf.Any;
-import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Timestamp;
 import io.grpc.Channel;
-import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,9 +61,6 @@ import java.util.UUID;
  */
 public final class ExternalBindingStore {
 
-    private static final ProtoValidator VALIDATOR = ProtoValidator.create(
-            List.of(new ProtomoltRuleSource(), new ProtovalidateRuleSource()));
-
     private static final PartSelector CORE_SELECTOR =
             PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE).build();
 
@@ -89,9 +72,10 @@ public final class ExternalBindingStore {
             .setAction(WriteAction.WRITE_ACTION_PUT)
             .build();
 
+    private static final int MAX_RETIRED_REASON_LEN = 512;
+
     private final DocumentServiceGrpc.DocumentServiceBlockingStub documents;
-    private final ServiceProfileRepository profiles;
-    private final ProfileCredentialResolver credentials;
+    private final ExternalBindingProfileProbe profileProbe;
     private final ExternalBindingConfigLane configLane;
     private final String drive;
     private final SaveOwner saveOwner;
@@ -159,50 +143,21 @@ public final class ExternalBindingStore {
             Clock clock) {
         this.documents = DocumentServiceGrpc.newBlockingStub(
                 Objects.requireNonNull(documents, "documents"));
-        this.profiles = Objects.requireNonNull(profiles, "profiles");
-        this.credentials = Objects.requireNonNull(credentials, "credentials");
+        this.profileProbe = new ExternalBindingProfileProbe(profiles, credentials);
         this.configLane = new ExternalBindingConfigLane(configStore);
         ExternalPublicationCoordinates.requireNonBlankCoordinate(drive, "drive");
         this.drive = drive;
         this.saveOwner = Objects.requireNonNull(saveOwner, "saveOwner");
-        this.bindingSecurity = bindingSecurity(bindingWriters);
+        this.bindingSecurity = ExternalBindingProfileProbe.bindingSecurity(bindingWriters);
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
-    /**
-     * The ACL written on every binding revision: READ for account members, WRITE only for
-     * the named writers. A {@code public} writer would hand routing control to every account
-     * member and is refused, as is an empty writer set.
-     */
     static DocumentSecurity bindingSecurity(Set<Principal> bindingWriters) {
-        Objects.requireNonNull(bindingWriters, "bindingWriters");
-        if (bindingWriters.isEmpty()) {
-            throw new IllegalArgumentException("bindingWriters must name at least one identity");
-        }
-        DocumentSecurity.Builder security = DocumentSecurity.newBuilder()
-                .addPermissions(AccessRule.newBuilder()
-                        .setIdentityType("public")
-                        .setIdentity("public")
-                        .setAccess(Access.ACCESS_READ));
-        List<Principal> ordered = new ArrayList<>(bindingWriters);
-        ordered.sort((a, b) -> {
-            int byType = a.getIdentityType().compareTo(b.getIdentityType());
-            return byType != 0 ? byType : a.getIdentity().compareTo(b.getIdentity());
-        });
-        for (Principal writer : ordered) {
-            if (writer.getIdentityType().isBlank() || writer.getIdentity().isBlank()) {
-                throw new IllegalArgumentException("binding writer identity must not be blank");
-            }
-            if (writer.getIdentityType().equalsIgnoreCase("public")) {
-                throw new IllegalArgumentException(
-                        "binding writers cannot be public: every account member would control routing");
-            }
-            security.addPermissions(AccessRule.newBuilder()
-                    .setIdentityType(writer.getIdentityType())
-                    .setIdentity(writer.getIdentity())
-                    .setAccess(Access.ACCESS_WRITE));
-        }
-        return security.build();
+        return ExternalBindingProfileProbe.bindingSecurity(bindingWriters);
+    }
+
+    static void validateBindingContract(ExternalSystemBinding binding) {
+        ExternalBindingProfileProbe.validateBindingContract(binding);
     }
 
     /**
@@ -263,17 +218,7 @@ public final class ExternalBindingStore {
      * @return the persisted {@link ExternalSystemBinding} revision
      */
     public ExternalSystemBinding saveBinding(BindingSpec spec) {
-        Objects.requireNonNull(spec, "spec");
-        ExternalPublicationCoordinates.requireBindingId(spec.bindingId());
-        ExternalPublicationCoordinates.requireNonBlankCoordinate(spec.accountId(), "accountId");
-        ExternalPublicationCoordinates.requireNonBlankCoordinate(
-                spec.operationId(), "operationId");
-        ExternalPublicationCoordinates.requireNonSecretText(spec.dataset(), "dataset", 256);
-        ExternalPublicationCoordinates.requireNonSecretText(spec.namespace(), "namespace", 256);
-        ExternalPublicationCoordinates.requireNonSecretText(
-                spec.contractVersion(), "contractVersion", 128);
-        ExternalPublicationCoordinates.validateNonSecretLabels(spec.labels());
-
+        ExternalBindingProfileProbe.validateSpecInputs(spec);
         NodeAddress address = ExternalPublicationCoordinates.bindingAddress(
                 spec.accountId(), spec.bindingId());
         ExternalSystemBinding request = requestedBinding(spec);
@@ -281,8 +226,9 @@ public final class ExternalBindingStore {
         if (replay.isPresent()) {
             return replay.get();
         }
-        ResolvedEndpoint resolvedEndpoint = validateAndProbeProfile(
-                spec.serviceProfileId(), spec.serviceEndpointId());
+        ExternalBindingProfileProbe.ResolvedEndpoint resolvedEndpoint =
+                profileProbe.validateAndProbeProfile(
+                        spec.serviceProfileId(), spec.serviceEndpointId());
         Optional<LoadedBinding> existing = loadOptionalCurrent(address);
         long nextRevision;
         ExpectedRevision expected;
@@ -291,52 +237,19 @@ public final class ExternalBindingStore {
             expected = ExpectedRevision.newBuilder().setNone(true).build();
         } else {
             ExternalSystemBinding current = existing.get().binding();
-            if (current.getLifecycle() == ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_RETIRED) {
-                throw Status.FAILED_PRECONDITION
-                        .withDescription(
-                                "Retired binding '" + spec.bindingId()
-                                        + "' cannot be reactivated; create a new binding_id")
-                        .asRuntimeException();
-            }
-            if (!current.getProvider().equals(spec.provider())) {
-                throw Status.FAILED_PRECONDITION
-                        .withDescription(
-                                "Binding '" + spec.bindingId()
-                                        + "' cannot change provider from '" + current.getProvider()
-                                        + "' to '" + spec.provider() + "'")
-                        .asRuntimeException();
-            }
-            if (current.getRetentionPolicy() != spec.retentionPolicy()) {
-                // Every ledger under this binding was recorded under the policy it has now. A
-                // later revision with another policy would leave a ledger's fate at purge to
-                // whichever deletion settled last.
-                throw Status.FAILED_PRECONDITION
-                        .withDescription(
-                                "Binding '" + spec.bindingId()
-                                        + "' cannot change retention policy from "
-                                        + current.getRetentionPolicy() + " to "
-                                        + spec.retentionPolicy() + "; create a new binding_id")
-                        .asRuntimeException();
-            }
+            ExternalBindingProfileProbe.validateRotationAllowed(current, spec);
             nextRevision = current.getBindingRevision() + 1L;
             expected = ExpectedRevision.newBuilder()
                     .setRevision(existing.get().documentRevision())
                     .build();
         }
 
-        ExternalEndpointSummary summary = ExternalEndpointSummary.newBuilder()
-                .setHost(resolvedEndpoint.endpoint().getHost())
-                .setPort(resolvedEndpoint.endpoint().getPort())
-                .setTlsEnabled(
-                        resolvedEndpoint.endpoint().getTransport() == Transport.TRANSPORT_TLS)
-                .build();
-
         ExternalSystemBinding candidate = request.toBuilder()
-                .setEndpointSummary(summary)
+                .setEndpointSummary(resolvedEndpoint.toSummary())
                 .setBindingRevision(nextRevision)
                 .setCreatedAt(timestamp(clock.instant()))
                 .build();
-        validateBindingContract(candidate);
+        ExternalBindingProfileProbe.validateBindingContract(candidate);
         configLane.gate(candidate);
         try {
             persistBindingDocument(address, expected, candidate, spec.operationId());
@@ -345,7 +258,8 @@ public final class ExternalBindingStore {
                 throw persistFailure;
             }
             // A concurrent save can commit after the initial outcome lookup.
-            return replayCommittedSave(address, request, spec.operationId()).orElseThrow(() -> persistFailure);
+            return replayCommittedSave(address, request, spec.operationId())
+                    .orElseThrow(() -> persistFailure);
         }
         configLane.mirror(candidate);
         return candidate;
@@ -422,7 +336,8 @@ public final class ExternalBindingStore {
         ExternalPublicationCoordinates.requireNonBlankCoordinate(accountId, "accountId");
         ExternalPublicationCoordinates.requireBindingId(bindingId);
         ExternalPublicationCoordinates.requireNonBlankCoordinate(retiredReason, "retiredReason");
-        ExternalPublicationCoordinates.requireNonSecretText(retiredReason, "retiredReason", 512);
+        ExternalPublicationCoordinates.requireNonSecretText(
+                retiredReason, "retiredReason", MAX_RETIRED_REASON_LEN);
         ExternalPublicationCoordinates.requireNonBlankCoordinate(operationId, "operationId");
 
         NodeAddress address = ExternalPublicationCoordinates.bindingAddress(accountId, bindingId);
@@ -432,11 +347,6 @@ public final class ExternalBindingStore {
                         .asRuntimeException());
         ExternalSystemBinding current = existing.binding();
         if (current.getLifecycle() == ExternalBindingLifecycle.EXTERNAL_BINDING_LIFECYCLE_RETIRED) {
-            // Retired already. Only a repeat of that retirement succeeds: another reason is a
-            // different request. The repeat saves the identical document again, so the
-            // repository authorizes it as a write on the binding (a reader is refused) and
-            // leaves the document unchanged. An earlier call may have saved the revision and
-            // then failed to mirror it, so the mirror is written again before success.
             if (!current.getRetiredReason().equals(retiredReason)) {
                 throw Status.ALREADY_EXISTS
                         .withDescription("External binding '" + bindingId
@@ -457,7 +367,7 @@ public final class ExternalBindingStore {
                 .setCreatedAt(now)
                 .build();
 
-        validateBindingContract(retired);
+        ExternalBindingProfileProbe.validateBindingContract(retired);
         configLane.gate(retired);
         ExpectedRevision expected = ExpectedRevision.newBuilder()
                 .setRevision(existing.documentRevision())
@@ -502,7 +412,8 @@ public final class ExternalBindingStore {
                                     .setRevision(bindingRevision))
                             .setSelection(CORE_SELECTION)
                             .build());
-            ExternalSystemBinding unpacked = unpackBinding(response.getDocument());
+            ExternalSystemBinding unpacked = ExternalBindingProfileProbe.unpackBinding(
+                    response.getDocument());
             if (unpacked.getBindingRevision() != bindingRevision) {
                 throw Status.DATA_LOSS
                         .withDescription("Stored binding revision number mismatch")
@@ -578,98 +489,7 @@ public final class ExternalBindingStore {
      */
     public ExternalProviderGateway.OutboundAuthContext resolveOutboundAuth(
             ExternalSystemBinding binding) {
-        Objects.requireNonNull(binding, "binding");
-        ResolvedEndpoint resolved = validateAndProbeProfile(
-                binding.getServiceProfileId(), binding.getServiceEndpointId());
-        return new ExternalProviderGateway.OutboundAuthContext(
-                binding,
-                resolved.profile(),
-                resolved.endpoint(),
-                resolved.headers(),
-                resolved.credentialBindingSha256());
-    }
-
-    private record LoadedBinding(ExternalSystemBinding binding, long documentRevision) {
-    }
-
-    private record ResolvedEndpoint(
-            ServiceProfile profile,
-            ServiceEndpoint endpoint,
-            Metadata headers,
-            String credentialBindingSha256) {
-    }
-
-    private ResolvedEndpoint validateAndProbeProfile(
-            String serviceProfileId, String serviceEndpointId) {
-        ServiceProfile profile;
-        try {
-            profile = profiles.find(serviceProfileId)
-                    .orElseThrow(() -> Status.FAILED_PRECONDITION
-                            .withDescription(
-                                    "Referenced ServiceProfile not found: " + serviceProfileId)
-                            .asRuntimeException());
-        } catch (IOException ioError) {
-            throw Status.UNAVAILABLE
-                    .withDescription("ServiceProfileRepository unavailable")
-                    .withCause(ioError)
-                    .asRuntimeException();
-        }
-        try {
-            ServiceProfileValidation.validateConnectionProfile(profile);
-        } catch (IllegalArgumentException invalid) {
-            throw Status.FAILED_PRECONDITION
-                    .withDescription("Invalid ServiceProfile '" + serviceProfileId
-                            + "': " + invalid.getMessage())
-                    .withCause(invalid)
-                    .asRuntimeException();
-        }
-
-        ServiceEndpoint selected = null;
-        for (ServiceEndpoint candidate : profile.getEndpointsList()) {
-            if (candidate.getName().equals(serviceEndpointId)) {
-                selected = candidate;
-                break;
-            }
-        }
-        if (selected == null) {
-            throw Status.FAILED_PRECONDITION
-                    .withDescription("ServiceEndpoint '" + serviceEndpointId
-                            + "' not found in profile '" + serviceProfileId + "'")
-                    .asRuntimeException();
-        }
-
-        Metadata resolvedHeaders = new Metadata();
-        try {
-            if (!selected.getCredentialRef().isEmpty()) {
-                Metadata headers = credentials.headers(profile, selected);
-                if (headers == null) {
-                    throw Status.FAILED_PRECONDITION
-                            .withDescription("ProfileCredentialResolver returned null headers")
-                            .asRuntimeException();
-                }
-                resolvedHeaders = headers;
-            }
-            if (!selected.getTrustRef().isEmpty()
-                    || !selected.getClientCertificateRef().isEmpty()) {
-                credentials.channelCredentials(profile, selected);
-            }
-        } catch (ActionException credFailure) {
-            throw Status.FAILED_PRECONDITION
-                    .withDescription("Failed to resolve credentials for profile '"
-                            + serviceProfileId + "': " + credFailure.getMessage())
-                    .withCause(credFailure)
-                    .asRuntimeException();
-        }
-
-        String nonSecretRefMaterial = "v1\0"
-                + profile.getName() + "\0"
-                + selected.getName() + "\0"
-                + selected.getCredentialRef() + "\0"
-                + selected.getTrustRef() + "\0"
-                + selected.getClientCertificateRef();
-        String credentialBindingSha256 = ExternalOperationKeys.sha256Hex(
-                nonSecretRefMaterial.getBytes(StandardCharsets.UTF_8));
-        return new ResolvedEndpoint(profile, selected, resolvedHeaders, credentialBindingSha256);
+        return profileProbe.resolveOutboundAuth(binding);
     }
 
     /**
@@ -695,10 +515,15 @@ public final class ExternalBindingStore {
                         .withDescription("ExternalSystemBinding '" + bindingId + "' revision "
                                 + bindingRevision + " not found")
                         .asRuntimeException());
-        return mirrorWithWriteAccess(ExternalPublicationCoordinates.bindingAddress(accountId, bindingId), committed);
+        return mirrorWithWriteAccess(
+                ExternalPublicationCoordinates.bindingAddress(accountId, bindingId), committed);
     }
 
-    private ExternalSystemBinding mirrorWithWriteAccess(NodeAddress address, ExternalSystemBinding committed) {
+    private record LoadedBinding(ExternalSystemBinding binding, long documentRevision) {
+    }
+
+    private ExternalSystemBinding mirrorWithWriteAccess(
+            NodeAddress address, ExternalSystemBinding committed) {
         LoadedBinding current = loadOptionalCurrent(address)
                 .orElseThrow(() -> Status.NOT_FOUND
                         .withDescription("External binding not found: " + committed.getBindingId())
@@ -708,14 +533,6 @@ public final class ExternalBindingStore {
         return committed;
     }
 
-    /**
-     * Proves the caller may write the binding by saving its current document again, unchanged,
-     * at its current revision, under {@code UNCHANGED_POLICY_RECORD_OUTCOME}: the repository
-     * checks WRITE on the binding, records the outcome and writes no new revision, so binding
-     * revision N stays at repository revision N. A reader is refused with PERMISSION_DENIED.
-     * The save has an operation ID of its own; the caller's operation ID stays bound to the
-     * save it first named, so a retry with it is not a different request.
-     */
     private void requireWriteBySavingUnchanged(NodeAddress address, LoadedBinding current) {
         SaveDocumentRequest request = bindingSaveRequest(address,
                 ExpectedRevision.newBuilder().setRevision(current.documentRevision()).build(),
@@ -726,7 +543,8 @@ public final class ExternalBindingStore {
         SaveDocumentResponse response = documents.saveDocument(request);
         if (!response.getUnchanged()) {
             throw Status.INTERNAL
-                    .withDescription("An authorization save of binding '" + current.binding().getBindingId()
+                    .withDescription("An authorization save of binding '"
+                            + current.binding().getBindingId()
                             + "' changed the document; it must leave it unchanged")
                     .asRuntimeException();
         }
@@ -740,7 +558,7 @@ public final class ExternalBindingStore {
                             .setSelection(CORE_SELECTION)
                             .build());
             return Optional.of(new LoadedBinding(
-                    unpackBinding(response.getDocument()),
+                    ExternalBindingProfileProbe.unpackBinding(response.getDocument()),
                     response.getManifest().getRevision()));
         } catch (StatusRuntimeException e) {
             if (e.getStatus().getCode() == Status.Code.NOT_FOUND) {
@@ -790,46 +608,6 @@ public final class ExternalBindingStore {
                 .setDrive(drive)
                 .setOwner(saveOwner)
                 .build();
-    }
-
-    private static ExternalSystemBinding unpackBinding(Document document) {
-        if (!document.hasStructuredData()) {
-            throw Status.DATA_LOSS
-                    .withDescription("Stored binding document is missing structured_data")
-                    .asRuntimeException();
-        }
-        try {
-            ExternalSystemBinding unpacked = document.getStructuredData()
-                    .unpack(ExternalSystemBinding.class);
-            validateBindingContract(unpacked);
-            return unpacked;
-        } catch (InvalidProtocolBufferException corrupt) {
-            throw Status.DATA_LOSS
-                    .withDescription("Stored binding payload failed to unpack")
-                    .withCause(corrupt)
-                    .asRuntimeException();
-        }
-    }
-
-    static void validateBindingContract(ExternalSystemBinding binding) {
-        // A binding is readable by every account member and copied into source-readable
-        // snapshots, so no field of it may carry text that reads as a credential.
-        ExternalCredentialTextScan.firstCredentialField(binding, "binding").ifPresent(path -> {
-            throw Status.INVALID_ARGUMENT
-                    .withDescription("Invalid ExternalSystemBinding: " + path
-                            + " carries text that reads as a credential")
-                    .asRuntimeException();
-        });
-        ValidationResult result = VALIDATOR.validate(binding);
-        if (!result.valid()) {
-            throw Status.INVALID_ARGUMENT
-                    .withDescription("Invalid ExternalSystemBinding: " + result.violations())
-                    .asRuntimeException();
-        }
-        ExternalPublicationCoordinates.validateNonSecretLabels(binding.getLabelsMap());
-        ExternalPublicationCoordinates.requireNonSecretText(binding.getDataset(), "dataset", 256);
-        ExternalPublicationCoordinates.requireNonSecretText(
-                binding.getNamespace(), "namespace", 256);
     }
 
     private static Timestamp timestamp(Instant instant) {
