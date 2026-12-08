@@ -85,10 +85,12 @@ class MavenDescriptorPublisherTest {
     private int port;
     private final Map<String, byte[]> remoteStorage = new ConcurrentHashMap<>();
     private final AtomicReference<String> lastAuthHeader = new AtomicReference<>();
+    private final Set<String> failGetPaths = ConcurrentHashMap.newKeySet();
 
     @BeforeEach
     void setUp() throws IOException {
         remoteStorage.clear();
+        failGetPaths.clear();
         lastAuthHeader.set(null);
         httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         httpServer.createContext("/maven2/", this::handleMavenExchange);
@@ -108,6 +110,11 @@ class MavenDescriptorPublisherTest {
         String path = exchange.getRequestURI().getRawPath();
         String method = exchange.getRequestMethod();
         if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
+            if (failGetPaths.contains(path)) {
+                exchange.sendResponseHeaders(500, -1);
+                exchange.close();
+                return;
+            }
             byte[] existing = remoteStorage.get(path);
             if (existing == null) {
                 exchange.sendResponseHeaders(404, -1);
@@ -302,6 +309,49 @@ class MavenDescriptorPublisherTest {
                         .doesNotContain("super-secret-publish-token"));
         assertThat(remoteStorage.get("/maven2/" + coord.jarRelativePath()))
                 .isEqualTo(v1Artifact.jarBytes().toByteArray());
+    }
+
+    @Test
+    void remoteMetadataAndPomReadsFailClosedOnANon404Response() {
+        InMemorySchemaRegistryStore store = new InMemorySchemaRegistryStore();
+        store.register("shop/common/v1/money.proto", COMMON_PROTO, List.of());
+        MavenCoordinate published = new MavenCoordinate("com.example", "money-proto", "1.0.0");
+        MavenCoordinate next = new MavenCoordinate("com.example", "money-proto", "1.0.1");
+        MavenCoordinate classified = new MavenCoordinate("com.example", "money-proto", "1.0.2", "sources");
+        MavenDescriptorArtifact publishedArtifact =
+                MavenDescriptorArtifact.fromSubject(store, published, "shop/common/v1/money.proto");
+        MavenDescriptorArtifact nextArtifact =
+                MavenDescriptorArtifact.fromSubject(store, next, "shop/common/v1/money.proto");
+        MavenDescriptorArtifact classifiedArtifact =
+                MavenDescriptorArtifact.fromSubject(store, classified, "shop/common/v1/money.proto");
+
+        OutboundChannelPolicy allowLoopback = OutboundChannelPolicy.builder()
+                .allowCidr("127.0.0.1/32")
+                .build();
+        MavenDescriptorPublisher publisher = MavenDescriptorPublisher.builder()
+                .outboundPolicy(allowLoopback)
+                .build();
+        URI remoteUri = URI.create("http://127.0.0.1:" + port + "/maven2/");
+        assertThat(publisher.publishToRemote(remoteUri, publishedArtifact).replayed()).isFalse();
+        String metadataPath = "/maven2/" + published.metadataRelativePath();
+        byte[] metadataBefore = remoteStorage.get(metadataPath);
+        assertThat(metadataBefore).isNotNull();
+
+        failGetPaths.add(metadataPath);
+        assertThatThrownBy(() -> publisher.publishToRemote(remoteUri, nextArtifact))
+                .isInstanceOf(RegistryStoreException.class)
+                .hasMessageContaining("HTTP 500")
+                .hasMessageContaining("maven-metadata.xml");
+        assertThat(remoteStorage.get(metadataPath)).isEqualTo(metadataBefore);
+        assertThat(remoteStorage).doesNotContainKey("/maven2/" + next.jarRelativePath());
+
+        failGetPaths.clear();
+        failGetPaths.add("/maven2/" + classified.pomRelativePath());
+        assertThatThrownBy(() -> publisher.publishToRemote(remoteUri, classifiedArtifact))
+                .isInstanceOf(RegistryStoreException.class)
+                .hasMessageContaining("HTTP 500")
+                .hasMessageContaining("POM");
+        assertThat(remoteStorage).doesNotContainKey("/maven2/" + classified.jarRelativePath());
     }
 
     @Test

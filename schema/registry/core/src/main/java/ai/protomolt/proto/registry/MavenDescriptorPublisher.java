@@ -242,8 +242,26 @@ public final class MavenDescriptorPublisher {
         boolean publishPom = coord.classifier().isEmpty();
         if (!publishPom) {
             OutboundHttpClient.Response existingPom = executeGet(pomUri, safeRepo);
-            publishPom = existingPom.statusCode() == 404;
+            if (existingPom.statusCode() == 404) {
+                publishPom = true;
+            } else if (existingPom.statusCode() == 200) {
+                publishPom = false;
+            } else {
+                throw remoteReadFailure(safeRepo, existingPom.statusCode(), coord, "POM");
+            }
         }
+
+        URI metadataUri = resolveRelativeUri(baseUri, coord.metadataRelativePath());
+        OutboundHttpClient.Response existingMeta = executeGet(metadataUri, safeRepo);
+        final String priorXml;
+        if (existingMeta.statusCode() == 200) {
+            priorXml = existingMeta.bodyUtf8();
+        } else if (existingMeta.statusCode() == 404) {
+            priorXml = "";
+        } else {
+            throw remoteReadFailure(safeRepo, existingMeta.statusCode(), coord, "maven-metadata.xml");
+        }
+
         if (publishPom) {
             byte[] pomBytes = artifact.pomXml().getBytes(StandardCharsets.UTF_8);
             putWithChecksums(
@@ -269,9 +287,6 @@ public final class MavenDescriptorPublisher {
                 coord,
                 safeRepo);
 
-        URI metadataUri = resolveRelativeUri(baseUri, coord.metadataRelativePath());
-        OutboundHttpClient.Response existingMeta = executeGet(metadataUri, safeRepo);
-        String priorXml = existingMeta.statusCode() == 200 ? existingMeta.bodyUtf8() : "";
         byte[] metadataBytes = buildMavenMetadataXml(coord, priorXml)
                 .getBytes(StandardCharsets.UTF_8);
         putWithChecksums(
@@ -316,6 +331,14 @@ public final class MavenDescriptorPublisher {
             throw new RegistryStoreException(
                     "Failed reading from remote Maven repository " + safeRepo, e);
         }
+    }
+
+    private static RegistryStoreException remoteReadFailure(
+            String safeRepo, int status, MavenCoordinate coord, String artifactName) {
+        return new RegistryStoreException("Remote Maven repository " + safeRepo
+                + " returned HTTP " + status
+                + " while reading " + artifactName
+                + " for coordinate '" + coord.toCanonicalString() + "'");
     }
 
     private void putWithChecksums(
