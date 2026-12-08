@@ -75,4 +75,6 @@ rebalance-safe delivery, use the Connect source instead.
 
 Unit tests run without infrastructure. `KafkaSourceLiveIntegrationTest` starts
 its own Redpanda broker as a Testcontainer and skips when Docker is
-unavailable.
+unavailable. `KafkaSourceIggyGatewayIT` runs the same contract against Apache
+Iggy behind its Kafka gateway when `PROTOMOLT_INTEGRATION_IGGY=true`
+(`.forgejo/workflows/iggy-integration.yml`).
