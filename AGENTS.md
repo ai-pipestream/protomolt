@@ -158,10 +158,10 @@ production code. Reuse these mature modules and keep expanding their test suites
   and an API or auth failure do not waive `build (25)`, `console`,
   `conformance`, and `integration`. Contexts configured on protection or
   branch rules are required as well.
-- **Forgejo runs no build CI.** Its two workflows are
+- **Forgejo runs no build CI.** Its publishing and opt-in integration workflows are
   `publish-registry.yml` (snapshot publish to the instance's Maven
-  registry — consumers like `knn-node` resolve `ai.pipestream.*` from it)
-  and `tei-integration.yml`. Do not add a forgejo ci.yml; the user decided
+  registry: consumers like `knn-node` resolve `ai.pipestream.*` from it),
+  `tei-integration.yml`, and `iggy-integration.yml`. Do not add a forgejo ci.yml; the user decided
   GitHub covers build verification.
 - **Forgejo lints protos before the merge.** `.forgejo/workflows/buf-lint.yml`
   runs the same `buf lint` as GitHub's `build (25)`, with the Buf version read

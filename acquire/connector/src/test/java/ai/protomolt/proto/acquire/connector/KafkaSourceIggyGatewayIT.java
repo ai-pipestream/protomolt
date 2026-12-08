@@ -14,7 +14,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * schema registry, so the Confluent-format test registers against protomolt's own
  * {@link SchemaRegistryServer} over an in-memory store; on this lane that test shows the
  * gateway carries Confluent-framed bytes, not registry interoperability.
- * Opt-in with {@code PROTOMOLT_INTEGRATION_IGGY=true}.
+ * Opt-in with {@code PROTOMOLT_INTEGRATION_IGGY=true}
+ * ({@code .forgejo/workflows/iggy-integration.yml}).
  */
 @Testcontainers
 class KafkaSourceIggyGatewayIT extends KafkaSourceLiveContract {
