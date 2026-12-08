@@ -64,6 +64,7 @@ dependencies {
     implementation project(':protomolt-schema-confluent')
     implementation project(':protomolt-sources')
     implementation project(':protomolt-grpc-service-profile')
+    implementation project(':protomolt-grpc-service-workspace')
     implementation libs.grpc.netty.shaded
     implementation libs.grpc.stub
     implementation libs.grpc.inprocess
