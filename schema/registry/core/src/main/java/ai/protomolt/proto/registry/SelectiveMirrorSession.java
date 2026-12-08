@@ -148,7 +148,14 @@ final class SelectiveMirrorSession {
             if (!visited.add(subject)) {
                 continue;
             }
-            List<FederatedVersion> rawHistory = source.history(subject);
+            List<FederatedVersion> rawHistory;
+            try {
+                rawHistory = source.history(subject);
+            } catch (RegistryStoreException e) {
+                errors.add("failed to read source history for '" + subject + "' from "
+                        + source.target() + ": " + e.getMessage());
+                continue;
+            }
             if (rawHistory.isEmpty()) {
                 if (!sourcePlan.containsKey(subject)) {
                     preFailures.put(
@@ -276,7 +283,14 @@ final class SelectiveMirrorSession {
 
     private boolean initializeDestinationState(SubjectState state) {
         state.initialized = true;
-        List<FederatedVersion> existing = destination.history(state.targetSubject);
+        List<FederatedVersion> existing;
+        try {
+            existing = destination.history(state.targetSubject);
+        } catch (RegistryStoreException e) {
+            state.conflicts.add("failed to read target history for '" + state.targetSubject
+                    + "' from " + destination.target() + ": " + e.getMessage());
+            return false;
+        }
         for (FederatedVersion v : existing) {
             destLookup.put(new VersionCoord(state.targetSubject, v.versionLabel()), v);
             state.destVersions.add(v);
@@ -448,6 +462,10 @@ final class SelectiveMirrorSession {
         } catch (InvalidSchemaException | OperationConflictException e) {
             state.conflicts.add("v" + candidate.versionLabel()
                     + ": destination rejected schema: " + e.getMessage());
+            return false;
+        } catch (ConcurrentRegistrationConflictException e) {
+            state.conflicts.add("v" + candidate.versionLabel()
+                    + ": destination registration raced: " + e.getMessage());
             return false;
         }
     }

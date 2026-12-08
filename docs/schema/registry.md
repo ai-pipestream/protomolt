@@ -92,8 +92,11 @@ configured native path prefix (`/protomolt` by default):
   consumers, runtime loaders, and reflection all speak descriptor sets, in any
   language.
 - `POST /protomolt/subjects/{subject}/versions/descriptor-set[?file={entry}&operation_id={id}]`:
-  registers a binary `google.protobuf.FileDescriptorSet` (`application/x-protobuf`)
-  for `subject`, gated by `schema-write` and caller scope budgets. The store
+  registers a binary `google.protobuf.FileDescriptorSet` for `subject`, gated by
+  `schema-write` and caller scope budgets. The request `Content-Type` may be
+  `application/x-protobuf`, `application/protobuf`,
+  `application/vnd.google.protobuf`, or `application/octet-stream` (a missing
+  `Content-Type` is also accepted). The store
   validates wire framing, transitive import closure, `FileDescriptor` linkage,
   and compatibility against prior versions of the subject, commits the exact
   `FileDescriptorSet` bytes under `descriptors/sha256/<sha256>.pb`, and records

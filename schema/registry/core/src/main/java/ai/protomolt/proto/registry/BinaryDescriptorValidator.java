@@ -44,9 +44,14 @@ import java.util.Set;
  *
  * <p>Rejects empty or oversized payloads, malformed wire bytes, structural unknown fields outside
  * {@code *Options} extension containers, missing or unsafe file names, duplicate file names,
- * illegal protobuf identifiers, duplicate or cyclic imports, missing transitive imports, linkage
- * failures under {@code FileDescriptor.buildFrom(..., false)}, cross-file FQN redefinition
- * conflicts, and ambiguous multi-root entry files.</p>
+ * illegal protobuf identifiers, proto2 {@code group} fields, duplicate or cyclic imports,
+ * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
+ * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files.</p>
+ *
+ * <p>Proto2 {@code group} fields are refused rather than rendered: the deterministic
+ * {@code .proto} renderer cannot emit them without silent field loss (the text toolchain's
+ * linker rejects {@code group} syntax), so accepting them would corrupt the binary-to-text
+ * decomposition path used when federating to text-only peers.</p>
  */
 public final class BinaryDescriptorValidator {
 
@@ -177,6 +182,7 @@ public final class BinaryDescriptorValidator {
             }
             rejectStructuralUnknownFields(subject, name, file);
             validateIdentifiers(subject, name, file);
+            rejectGroups(subject, name, file);
             validateDependencyDeclarations(subject, file);
         }
         return files;
@@ -298,6 +304,46 @@ public final class BinaryDescriptorValidator {
             BinaryProtobufIdentifierValidator.validate(fileName, file);
         } catch (ProtoSchemaValidationException e) {
             throw new InvalidSchemaException(subject, e.getMessage(), e);
+        }
+    }
+
+    private static void rejectGroups(
+            String subject,
+            String fileName,
+            FileDescriptorProto file) throws InvalidSchemaException {
+        for (DescriptorProto message : file.getMessageTypeList()) {
+            rejectMessageGroups(subject, fileName, message);
+        }
+        for (FieldDescriptorProto ext : file.getExtensionList()) {
+            rejectGroupField(subject, fileName, ext);
+        }
+    }
+
+    private static void rejectMessageGroups(
+            String subject,
+            String fileName,
+            DescriptorProto message) throws InvalidSchemaException {
+        for (FieldDescriptorProto field : message.getFieldList()) {
+            rejectGroupField(subject, fileName, field);
+        }
+        for (FieldDescriptorProto ext : message.getExtensionList()) {
+            rejectGroupField(subject, fileName, ext);
+        }
+        for (DescriptorProto nested : message.getNestedTypeList()) {
+            rejectMessageGroups(subject, fileName, nested);
+        }
+    }
+
+    private static void rejectGroupField(
+            String subject,
+            String fileName,
+            FieldDescriptorProto field) throws InvalidSchemaException {
+        if (field.getType() == FieldDescriptorProto.Type.TYPE_GROUP) {
+            throw new InvalidSchemaException(
+                    subject,
+                    "proto2 'group' fields are not supported (field '" + field.getName()
+                            + "' in '" + fileName
+                            + "'); remove the group or register a group-free equivalent");
         }
     }
 

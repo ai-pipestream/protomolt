@@ -130,8 +130,10 @@ final class NativeArtifactHandler {
 
     /**
      * Serves {@code POST {nativePrefix}/subjects/{subject}/versions/descriptor-set}, accepting
-     * binary {@code application/x-protobuf} {@link FileDescriptorSet} bytes with optional entry
-     * file selection and operation-id idempotency.
+     * binary {@link FileDescriptorSet} bytes with optional entry file selection and operation-id
+     * idempotency. Accepted request media types are {@code application/x-protobuf},
+     * {@code application/protobuf}, {@code application/vnd.google.protobuf}, and
+     * {@code application/octet-stream} (a missing {@code Content-Type} is also accepted).
      *
      * @param exchange active HTTP exchange
      * @param subject  decoded subject name
@@ -140,7 +142,9 @@ final class NativeArtifactHandler {
     void registerDescriptorSet(HttpExchange exchange, String subject) throws IOException {
         if (!isAcceptedProtobufMediaType(exchange.getRequestHeaders().getFirst(HEADER_CONTENT_TYPE))) {
             http.writeError(exchange, 415, 415,
-                    "Unsupported Content-Type; expected application/x-protobuf");
+                    "Unsupported Content-Type; expected application/x-protobuf,"
+                            + " application/protobuf, application/vnd.google.protobuf,"
+                            + " or application/octet-stream");
             return;
         }
         byte[] raw = http.readBinaryBody(exchange);

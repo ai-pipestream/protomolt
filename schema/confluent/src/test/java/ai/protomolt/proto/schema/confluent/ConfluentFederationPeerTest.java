@@ -4,6 +4,7 @@ import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
+import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoreFederationPeer;
@@ -17,10 +18,14 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -77,6 +82,42 @@ class ConfluentFederationPeerTest {
                 .satisfies(err -> assertThat(err.getMessage())
                         .doesNotContain("top-secret-pass")
                         .doesNotContain("hidden-api-token"));
+    }
+
+    @Test
+    void compatibilityReadFailsClosedUnlessTheConfigIsMissing() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("/config/orders".equals(path)) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            if ("/config".equals(path)) {
+                byte[] body = "{\"compatibilityLevel\":\"FULL\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(body);
+                }
+                return;
+            }
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ConfluentFederationPeer peer = ConfluentFederationPeer.builder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                    .outboundPolicy(LOOPBACK_POLICY)
+                    .build();
+            assertThat(peer.compatibilityMode("orders")).contains("FULL");
+            assertThatThrownBy(() -> peer.compatibilityMode("broken"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("503");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
