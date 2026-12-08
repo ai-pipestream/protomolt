@@ -36,10 +36,12 @@ final class PostgresCatalogAuthorities {
     static Optional<WriteDenied> recheckAuthority(
             Connection connection, List<String> grantIds, Optional<CredentialCheck> credentialCheck)
             throws SQLException {
-        // Every grant authorizing this write, in unsigned UTF-8 order so two commits
+        // Every grant authorizing this write, in unsigned UTF-8 order so two writes
         // naming the same grants take their share locks in one order.
+        var ordered = new ArrayList<>(grantIds);
+        ordered.sort(CatalogRecords::compareUtf8);
         try (var lock = connection.prepareStatement("SELECT snapshot_sha256, revoked FROM lock_catalog_writer_grant(?)")) {
-            for (var grantId : grantIds) {
+            for (var grantId : ordered) {
                 lock.setString(1, grantId);
                 try (var rows = lock.executeQuery()) {
                     if (!rows.next()) return Optional.of(new WriteDenied("writer grant " + grantId + " no longer exists"));

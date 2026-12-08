@@ -131,7 +131,8 @@ final class PostgresCatalogMutations {
                 }
             } catch (SQLException failure) {
                 PostgresCatalog.rollbackQuietly(connection, failure);
-                if (!"23505".equals(failure.getSQLState()) || !failure.getMessage().contains(OUTCOME_KEY)) {
+                var message = failure.getMessage();
+                if (!"23505".equals(failure.getSQLState()) || message == null || !message.contains(OUTCOME_KEY)) {
                     throw CatalogException.from("Catalog commit", failure);
                 }
                 // The same operation ID committed concurrently elsewhere.
