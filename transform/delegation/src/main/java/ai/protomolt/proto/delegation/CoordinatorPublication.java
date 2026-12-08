@@ -1,0 +1,212 @@
+package ai.protomolt.proto.delegation;
+
+import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Event;
+import ai.protomolt.proto.delegation.contract.DelegationValidation;
+import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
+import ai.protomolt.proto.delegation.v1.DelegateResponse;
+import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.Transcript;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * The coordinator's durable transcript publication, frame emission, and cursor-addressable
+ * event watch surface.
+ *
+ * <p>Every append reduces the candidate transcript with {@link DelegationReducer} and persists
+ * it to {@link TranscriptRepository} before mutating {@link DelegationCoordinatorState} or
+ * signaling waiting event consumers. Any persistence failure permanently fences publication on
+ * this coordinator instance and wakes blocked watchers immediately.
+ */
+final class CoordinatorPublication {
+
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
+
+    private final ReentrantLock lock;
+    private final Condition eventAvailable;
+    private final DelegationCoordinatorState state;
+    private final DelegationReducer reducer;
+    private final TranscriptRepository transcripts;
+    private final Clock clock;
+
+    CoordinatorPublication(ReentrantLock lock, DelegationCoordinatorState state,
+            DelegationReducer reducer, TranscriptRepository transcripts, Clock clock) {
+        this.lock = Objects.requireNonNull(lock, "lock");
+        this.eventAvailable = lock.newCondition();
+        this.state = Objects.requireNonNull(state, "state");
+        this.reducer = Objects.requireNonNull(reducer, "reducer");
+        this.transcripts = Objects.requireNonNull(transcripts, "transcripts");
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /** Returns the shared single-monitor coordinator lock. */
+    ReentrantLock lock() {
+        return lock;
+    }
+
+    /** Returns the coordinator's mutable projection guarded by {@link #lock()}. */
+    DelegationCoordinatorState state() {
+        return state;
+    }
+
+    /** Returns the coordinator clock used for timestamps and lease checks. */
+    Clock clock() {
+        return clock;
+    }
+
+    /**
+     * Sequences, validates, persists, and delivers one coordinator frame with no follow-up
+     * projection mutation. Callers hold the coordinator monitor.
+     */
+    void emit(Session session, String taskId, int attempt,
+            DelegateResponse.Builder payload) {
+        emit(session, taskId, attempt, payload, () -> { });
+    }
+
+    /**
+     * Sequences, validates, persists, and delivers one coordinator frame, running
+     * {@code afterPersist} once the entry is durably recorded. Callers hold the monitor.
+     */
+    void emit(Session session, String taskId, int attempt,
+            DelegateResponse.Builder payload, Runnable afterPersist) {
+        long seq = session.peekNextCoordinatorSeq(taskId, attempt);
+        DelegateResponse response = payload
+                .setFrameId(UUID.randomUUID().toString())
+                .setTaskId(taskId)
+                .setSeq(seq)
+                .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
+                .build();
+        DelegationValidation.validate(response);
+        append(TranscriptEntry.newBuilder()
+                .setWorkerId(session.workerId)
+                .setLane(Lane.LANE_COORDINATOR)
+                .setCoordinatorFrame(response)
+                .build());
+        session.commitCoordinatorSeq(taskId, attempt, seq);
+        afterPersist.run();
+        deliver(session, response);
+    }
+
+    /**
+     * Delivers an already-committed coordinator frame to a live worker stream. A stream
+     * delivery failure disconnects the live observer without rolling back the persisted entry.
+     * Callers hold the coordinator monitor.
+     */
+    void deliver(Session session, DelegateResponse response) {
+        if (session.connected) {
+            try {
+                session.responses.onNext(response);
+            } catch (RuntimeException deliveryFailure) {
+                // The transcript and live projection have already committed. A broken
+                // stream cannot undo the decision; the worker can replay the event feed.
+                session.connected = false;
+                LOG.log(System.Logger.Level.WARNING,
+                        "worker response stream failed for worker " + session.workerId
+                                + "; recorded frame remains available for replay");
+            }
+        }
+        // A dead stream gets nothing; the recorded frame is on the event feed and the
+        // next stream for this worker continues the coordinator sequence past it.
+    }
+
+    /** Validates, persists, and records a single transcript entry. Callers hold the monitor. */
+    void append(TranscriptEntry entry) {
+        appendAll(List.of(entry));
+    }
+
+    /**
+     * Validates, reduces, persists, and records a batch of transcript entries atomically under
+     * the coordinator monitor, fencing publication if persistence fails.
+     */
+    void appendAll(List<TranscriptEntry> batch) {
+        state.requireOpen();
+        Transcript candidate = state.transcriptBuilder().addAllEntries(batch).build();
+        DelegationReducer.Result result = reducer.reduce(candidate);
+        if (!result.clean()) {
+            DelegationReducer.Finding finding = result.findings().getFirst();
+            throw new IllegalArgumentException(finding.kind() + ": " + finding.error());
+        }
+        try {
+            transcripts.save(candidate);
+        } catch (RuntimeException uncertain) {
+            fencePublication();
+            throw new IllegalStateException("transcript publication is unavailable", uncertain);
+        } catch (Error uncertain) {
+            fencePublication();
+            throw uncertain;
+        }
+        for (TranscriptEntry entry : batch) {
+            state.record(entry);
+        }
+        eventAvailable.signalAll();
+    }
+
+    /** Signals all blocked event watchers when the coordinator closes. Callers hold the monitor. */
+    void signalWatchers() {
+        eventAvailable.signalAll();
+    }
+
+    /** Returns all events after a cursor, optionally restricted to one task. */
+    List<Event> eventsAfter(String taskId, long afterCursor) {
+        lock.lock();
+        try {
+            state.requireOpen();
+            return state.events.stream()
+                    .filter(event -> event.cursor() > afterCursor)
+                    .filter(event -> taskId == null || taskId.isEmpty()
+                            || event.taskId().equals(taskId))
+                    .toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Blocks until a matching event appears after {@code afterCursor} or the timeout elapses.
+     */
+    Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
+            throws InterruptedException {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("timeout must not be negative");
+        }
+        long remaining = timeout.toNanos();
+        lock.lock();
+        try {
+            while (true) {
+                state.requireOpen();
+                Optional<Event> event = firstEvent(taskId, afterCursor);
+                if (event.isPresent() || remaining <= 0) {
+                    return event;
+                }
+                remaining = eventAvailable.awaitNanos(remaining);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void fencePublication() {
+        state.publicationFailed = true;
+        eventAvailable.signalAll();
+    }
+
+    private Optional<Event> firstEvent(String taskId, long afterCursor) {
+        return state.events.stream()
+                .filter(event -> event.cursor() > afterCursor)
+                .filter(event -> taskId == null || taskId.isEmpty()
+                        || event.taskId().equals(taskId))
+                .findFirst();
+    }
+}
