@@ -449,13 +449,13 @@ async function loadBindingsAndLedgers() {
     } catch (error) {
       if (isOwnCancellation(error, signal)) return
       const code = ConnectError.from(error).code
-      if (code === Code.NotFound) return
       if (code === Code.Unimplemented) {
         unconfigured.value = true
-        return
+      } else if (code !== Code.NotFound) {
+        failures.push({ bindingId: binding.bindingId, failure: rpcFailure(error) })
       }
-      failures.push({ bindingId: binding.bindingId, failure: rpcFailure(error) })
     }
+    if (signal.aborted) return
     await fetchNextLedger()
   }
   await Promise.all(

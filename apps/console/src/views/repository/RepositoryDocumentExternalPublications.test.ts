@@ -346,4 +346,30 @@ describe('RepositoryDocumentView external publications', () => {
     expect(alertText).toContain('READ denied on ledger')
     wrapper.unmount()
   })
+
+  it('still loads ledgers past the concurrency cap when earlier bindings have no ledger', async () => {
+    const missing = Array.from({ length: 8 }, (_, i) => bindingFixture(`missing-${i}`))
+    const present = bindingFixture('search-ninth')
+    const { wrapper } = await mountRepositoryView(RepositoryDocumentView, DOC_EXTERNAL, (routes) => {
+      registerDocumentsAtHead(routes, 4n)
+      routes.service(ExternalPublicationService, {
+        listExternalBindings: () =>
+          create(ListExternalBindingsResponseSchema, { bindings: [...missing, present] }),
+        getExternalPublicationLedger(request) {
+          if (request.bindingId !== 'search-ninth') {
+            throw new ConnectError('ledger absent', Code.NotFound)
+          }
+          return create(GetExternalPublicationLedgerResponseSchema, {
+            sourceAddress: request.source,
+            bindingId: 'search-ninth',
+            currentLink: linkFixture(present, 4n),
+            highestFencedSourceRevision: 4n,
+          })
+        },
+      })
+    })
+    await settle()
+    expect(wrapper.find('[data-testid="binding-group-search-ninth"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })
