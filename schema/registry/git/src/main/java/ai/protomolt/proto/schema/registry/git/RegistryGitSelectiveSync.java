@@ -1,6 +1,7 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.registry.BinaryDescriptorValidator;
 import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
@@ -44,7 +45,7 @@ import java.util.TreeMap;
  * {@link RegistryFederation}.
  *
  * <p>Reads and constructs Git trees directly from JGit object storage and routes every fetch and
- * push operation through {@link RegistryGitTransport} so {@code OutboundChannelPolicy} is enforced
+ * push operation through {@link OutboundJGitTransport} so {@code OutboundChannelPolicy} is enforced
  * on both directions while unselected subjects, workflows, and configuration documents remain
  * untouched.</p>
  */
@@ -58,7 +59,7 @@ final class RegistryGitSelectiveSync {
 
     static SelectiveRegistryFederation.SyncReport pullSelected(
             GitSchemaRegistryStore localStore,
-            RegistryGitTransport transport,
+            OutboundJGitTransport transport,
             String remoteName,
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(localStore, "localStore");
@@ -88,7 +89,7 @@ final class RegistryGitSelectiveSync {
 
     static SelectiveRegistryFederation.SyncReport pushSelected(
             GitSchemaRegistryStore localStore,
-            RegistryGitTransport transport,
+            OutboundJGitTransport transport,
             String remoteName,
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(localStore, "localStore");
@@ -150,7 +151,7 @@ final class RegistryGitSelectiveSync {
 
     private static void validateRemoteUrls(
             GitSchemaRegistryStore store,
-            RegistryGitTransport transport,
+            OutboundJGitTransport transport,
             String remoteName) {
         try {
             for (RemoteConfig config : store.git().remoteList().call()) {
@@ -212,7 +213,7 @@ final class RegistryGitSelectiveSync {
 
     private static void pushFastForward(
             GitSchemaRegistryStore store,
-            RegistryGitTransport transport,
+            OutboundJGitTransport transport,
             String remoteName,
             String branch,
             ObjectId commitId) {
@@ -246,7 +247,7 @@ final class RegistryGitSelectiveSync {
         } catch (OutboundChannelPolicyException | RegistryStoreException e) {
             throw e;
         } catch (Exception e) {
-            OutboundChannelPolicyException policyCause = RegistryGitTransport.findPolicyCause(e);
+            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
             if (policyCause != null) {
                 throw policyCause;
             }
