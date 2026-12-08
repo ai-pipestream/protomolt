@@ -58,14 +58,22 @@ final class RepoCallerBindings {
     }
 
     /**
+     * The raw account binding of one authenticated scoped caller; empty for process authority
+     * and for a principal the bindings do not name.
+     */
+    Optional<AccountBinding> accountBindingOf(AuthenticatedCaller authentication) {
+        Objects.requireNonNull(authentication, "authentication");
+        if (authentication.caller().unrestricted()) return Optional.empty();
+        return accounts.bindingOf(authentication);
+    }
+
+    /**
      * The accounts one authenticated caller is bound to, in binding order; empty for a
      * principal the bindings do not name. Process authority is bound to every account and
      * answers empty here too, because the console never signs the operator in.
      */
     List<String> boundAccountIds(AuthenticatedCaller authentication) {
-        Objects.requireNonNull(authentication, "authentication");
-        if (authentication.caller().unrestricted()) return List.of();
-        return accounts.bindingOf(authentication).map(found -> List.copyOf(found.getAccountIdsList())).orElse(List.of());
+        return accountBindingOf(authentication).map(found -> List.copyOf(found.getAccountIdsList())).orElse(List.of());
     }
 
     /**
@@ -73,9 +81,26 @@ final class RepoCallerBindings {
      * process authority (which the console never signs in) and for an unbound principal.
      */
     List<IntakeWriterScope> boundIntakeWriters(AuthenticatedCaller authentication) {
-        Objects.requireNonNull(authentication, "authentication");
-        if (authentication.caller().unrestricted()) return List.of();
-        return accounts.bindingOf(authentication).map(found -> List.copyOf(found.getIntakeWritersList())).orElse(List.of());
+        return accountBindingOf(authentication).map(found -> List.copyOf(found.getIntakeWritersList())).orElse(List.of());
+    }
+
+    /**
+     * The bound accounts one authenticated caller's binding authorizes it to administer through
+     * {@code RepositoryAdminService}; empty for process authority and for non-admin principals.
+     */
+    List<String> boundAdminAccountIds(AuthenticatedCaller authentication) {
+        return accountBindingOf(authentication).map(found -> List.copyOf(found.getAdminAccountIdsList())).orElse(List.of());
+    }
+
+    /**
+     * The writer credential issuers one authenticated caller's binding authorizes it to
+     * administer through {@code RepositoryAdminService}; empty for process authority and for
+     * non-admin principals.
+     */
+    List<String> boundAdminCredentialIssuers(AuthenticatedCaller authentication) {
+        return accountBindingOf(authentication)
+                .map(found -> List.copyOf(found.getAdminCredentialIssuersList()))
+                .orElse(List.of());
     }
 
     /**
