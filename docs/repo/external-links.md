@@ -405,7 +405,7 @@ publications tab (`?tab=external` on `/console/repository/document`) reports
 that external publications are not enabled on the host.
 
 When enabled, `DocumentExternalPublications.vue` and
-`externalLinksViewCore.ts` spend `externalLinkRows` from
+`externalLinksViewCore.ts` use `externalLinkRows` from
 [linksCore.ts](../../apps/console/src/repository/linksCore.ts) to group current
 and historical `ExternalLink` projections by binding, preserve rotated binding
 snapshots alongside current binding headers, display guarded `display_url`

@@ -267,7 +267,7 @@ function compareProjections(a: ExternalProjectionDto, b: ExternalProjectionDto):
 
 /**
  * Groups `GetExternalPublicationLedger` answers against `ListExternalBindings`
- * definitions, spending `externalLinkRows` for every confirmed projection and
+ * definitions, using `externalLinkRows` for every confirmed projection and
  * attaching source-vs-current revision navigation metadata.
  */
 export function buildExternalPublicationsView(
