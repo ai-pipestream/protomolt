@@ -369,15 +369,28 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             printf '%s' "$digest"
           }
-          ALPINE_TAG=$(cd deploy/agents && docker compose -f compose.yml -f compose.kimi.yml --profile kimi config --no-interpolate --format json |
-            jq -er '.services | select(.bootstrap.image == .["kimi-init"].image) | .bootstrap.image
-              | select(startswith("${PROTOMOLT_ALPINE_IMAGE:-alpine:") and endswith("}"))
-              | ltrimstr("${PROTOMOLT_ALPINE_IMAGE:-") | rtrimstr("}")')
+          COMPOSE_SPEC=$(cd deploy/agents && docker compose -f compose.yml -f compose.kimi.yml --profile kimi config --no-interpolate --format json)
+          compose_default_tag() {
+            local service="$1" var="$2" repo="$3" open
+            open="\${${var}:-"
+            printf '%s\n' "$COMPOSE_SPEC" | jq -er \
+              --arg service "$service" --arg open "$open" --arg repo "$repo" '
+              .services[$service].image
+              | select(type == "string" and startswith($open + $repo + ":") and endswith("}"))
+              | ltrimstr($open) | rtrimstr("}")
+              | select((ltrimstr($repo + ":") | length > 0) and (contains("$") | not) and (contains("}") | not) and (contains("@") | not) and (contains(" ") | not))'
+          }
+          ALPINE_TAG=$(compose_default_tag bootstrap PROTOMOLT_ALPINE_IMAGE alpine)
+          [ "$ALPINE_TAG" = "$(compose_default_tag kimi-init PROTOMOLT_ALPINE_IMAGE alpine)" ]
+          RUSTFS_TAG=$(compose_default_tag rustfs PROTOMOLT_RUSTFS_IMAGE rustfs/rustfs)
+          CURL_TAG=$(compose_default_tag rustfs-init PROTOMOLT_CURL_IMAGE curlimages/curl)
+          POSTGRES_TAG=$(compose_default_tag repo-postgres PROTOMOLT_POSTGRES_IMAGE postgres)
+          GRPCURL_TAG=$(compose_default_tag repo-init PROTOMOLT_GRPCURL_IMAGE fullstorydev/grpcurl)
           ALPINE_DIGEST=$(multiarch_digest "$ALPINE_TAG")
-          RUSTFS_DIGEST=$(multiarch_digest rustfs/rustfs:1.0.0-beta.11-preview.1)
-          CURL_DIGEST=$(multiarch_digest curlimages/curl:8.22.0)
-          POSTGRES_DIGEST=$(multiarch_digest postgres:18.6-alpine)
-          GRPCURL_DIGEST=$(multiarch_digest fullstorydev/grpcurl:v1.9.3-alpine)
+          RUSTFS_DIGEST=$(multiarch_digest "$RUSTFS_TAG")
+          CURL_DIGEST=$(multiarch_digest "$CURL_TAG")
+          POSTGRES_DIGEST=$(multiarch_digest "$POSTGRES_TAG")
+          GRPCURL_DIGEST=$(multiarch_digest "$GRPCURL_TAG")
           ./gradlew :protomolt-record-verifier:jar --no-daemon
           DIR="$RUNNER_TEMP/protomolt-agents-starter-$VERSION"
           mkdir -p "$DIR/contracts"
@@ -420,8 +433,32 @@ jobs:
               imageDigests:{serve:$serve, repoService:$repo, agentHost:$agent, acpAgent:$acp,
                 alpine:$alpine, rustfs:$rustfs, curl:$curl,
                 postgres:$postgres, grpcurl:$grpcurl}}' > "$DIR/SOURCE.json"
-          (cd "$DIR" && KIMI_AGENT_UID=1000 KIMI_AGENT_GID=1000 KIMI_CODE_DIR="$DIR" docker compose -f compose.yml -f compose.kimi.yml --profile kimi config --format json |
-            jq -e --arg expected "alpine@$ALPINE_DIGEST" '.services | select(.bootstrap.image == .["kimi-init"].image) | .bootstrap.image == $expected' >/dev/null)
+          (cd "$DIR" && KIMI_AGENT_UID=1000 KIMI_AGENT_GID=1000 KIMI_CODE_DIR="$DIR" \
+            docker compose -f compose.yml -f compose.kimi.yml --profile kimi --profile acp config --format json |
+            jq -e \
+              --arg serve "ghcr.io/${{ github.repository_owner }}/protomolt-serve@$SERVE_DIGEST" \
+              --arg repo "ghcr.io/${{ github.repository_owner }}/protomolt-repo-service@$REPO_DIGEST" \
+              --arg agent "ghcr.io/${{ github.repository_owner }}/protomolt-agent-host@$AGENT_DIGEST" \
+              --arg acp "ghcr.io/${{ github.repository_owner }}/protomolt-acp-agent@$ACP_DIGEST" \
+              --arg alpine "alpine@$ALPINE_DIGEST" \
+              --arg rustfs "rustfs/rustfs@$RUSTFS_DIGEST" \
+              --arg curl "curlimages/curl@$CURL_DIGEST" \
+              --arg postgres "postgres@$POSTGRES_DIGEST" \
+              --arg grpcurl "fullstorydev/grpcurl@$GRPCURL_DIGEST" '
+              .services
+              | all(.[]; .image | test("^[^:@]+@sha256:[0-9a-f]{64}$"))
+              and .serve.image == $serve
+              and .["signing-init"].image == $serve
+              and .["repo-service"].image == $repo
+              and .["fixture-worker"].image == $agent
+              and .["kimi-worker"].image == $agent
+              and .["acp-agent"].image == $acp
+              and .bootstrap.image == $alpine
+              and .["kimi-init"].image == $alpine
+              and .rustfs.image == $rustfs
+              and .["rustfs-init"].image == $curl
+              and .["repo-postgres"].image == $postgres
+              and .["repo-init"].image == $grpcurl' >/dev/null)
           (cd "$DIR" && docker compose --profile acp config --quiet)
           (cd "$RUNNER_TEMP" && zip -qr "protomolt-agents-starter-$VERSION.zip" "protomolt-agents-starter-$VERSION")
           ASSET_SHA=$(sha256sum "$RUNNER_TEMP/protomolt-agents-starter-$VERSION.zip" | cut -d ' ' -f1)
