@@ -1,8 +1,14 @@
 package ai.protomolt.proto.shapes;
 
 import ai.protomolt.proto.formats.Formats;
+import ai.protomolt.proto.meta.MetadataPropagation;
+import ai.protomolt.proto.meta.MetadataProto;
+import ai.protomolt.proto.meta.PropagationOperation;
+import ai.protomolt.proto.meta.PropagationProto;
+import ai.protomolt.proto.validate.ValidateProto;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.OneofDescriptorProto;
@@ -129,8 +135,32 @@ public final class ShapeSynthesizer {
         }
     }
 
+    /** Internal planned field carrying synthesized transferable or derived field options. */
+    record PlannedField(String name, FieldDescriptor typedBy, FieldOptions options) {
+        PlannedField {
+            requireIdentifier(name, "field name");
+            Objects.requireNonNull(typedBy, "typedBy");
+            Objects.requireNonNull(options, "options");
+        }
+    }
+
     /** Builds a flat message from named fields, each typed by a source field descriptor. */
     public SynthesizedShape fromFields(String fullName, List<NamedField> fields,
+                                       List<String> impliedRules) {
+        if (fields.isEmpty()) {
+            throw new IllegalArgumentException("A shape needs at least one field");
+        }
+        List<PlannedField> planned = new ArrayList<>(fields.size());
+        for (NamedField named : fields) {
+            FieldOptions options = MetadataPropagation.synthesizeSingleOriginOptions(
+                    PropagationOperation.PROPAGATION_OPERATION_PROJECTION, named.typedBy());
+            planned.add(new PlannedField(named.name(), named.typedBy(), options));
+        }
+        return fromPlannedFields(fullName, planned, impliedRules);
+    }
+
+    /** Builds a flat message from planned fields with resolved propagation options. */
+    SynthesizedShape fromPlannedFields(String fullName, List<PlannedField> fields,
                                        List<String> impliedRules) {
         if (fields.isEmpty()) {
             throw new IllegalArgumentException("A shape needs at least one field");
@@ -139,7 +169,7 @@ public final class ShapeSynthesizer {
                 .setName(simpleName(fullName));
         List<FileDescriptor> dependencies = new ArrayList<>();
         int number = 1;
-        for (NamedField named : fields) {
+        for (PlannedField named : fields) {
             FieldDescriptor typedBy = named.typedBy();
             if (typedBy.isMapField()) {
                 throw new IllegalArgumentException("Map field '" + typedBy.getName()
@@ -159,9 +189,30 @@ public final class ShapeSynthesizer {
                 field.setTypeName("." + typedBy.getEnumType().getFullName());
                 dependencies.add(typedBy.getEnumType().getFile());
             }
+            FieldOptions options = named.options();
+            if (!options.equals(FieldOptions.getDefaultInstance())) {
+                field.setOptions(options);
+                addOptionDependencies(options, dependencies);
+            }
             message.addField(field);
         }
         return link(fullName, message, dependencies, impliedRules);
+    }
+
+    private static void addOptionDependencies(
+            FieldOptions options, List<FileDescriptor> dependencies) {
+        if (options.hasExtension(MetadataProto.field)) {
+            dependencies.add(MetadataProto.getDescriptor());
+        }
+        if (options.hasExtension(PropagationProto.fieldPropagation)) {
+            dependencies.add(PropagationProto.getDescriptor());
+        }
+        if (options.hasExtension(ValidateProto.field)) {
+            dependencies.add(ValidateProto.getDescriptor());
+        }
+        if (options.hasExtension(build.buf.validate.ValidateProto.field)) {
+            dependencies.add(build.buf.validate.ValidateProto.getDescriptor());
+        }
     }
 
     /** Protobuf's native union: a {@code oneof} over the source types. */
@@ -301,14 +352,18 @@ public final class ShapeSynthesizer {
             if (field.toProto().hasJsonName()) {
                 brackets.add("json_name = \"" + field.toProto().getJsonName() + "\"");
             }
-            if (field.toProto().getOptions().hasExtension(
-                    ai.protomolt.proto.meta.MetadataProto.field)) {
-                String original = field.toProto().getOptions()
-                        .getExtension(ai.protomolt.proto.meta.MetadataProto.field)
-                        .getJsonName();
-                if (!original.isEmpty()) {
-                    brackets.add("(ai.protomolt.proto.meta.v1.field) = {json_name: \""
-                            + original + "\"}");
+            if (field.toProto().getOptions().hasExtension(MetadataProto.field)) {
+                var meta = field.toProto().getOptions().getExtension(MetadataProto.field);
+                List<String> metaParts = new ArrayList<>(2);
+                if (!meta.getJsonName().isEmpty()) {
+                    metaParts.add("json_name: \"" + meta.getJsonName() + "\"");
+                }
+                if (!meta.getSensitivity().isEmpty()) {
+                    metaParts.add("sensitivity: \"" + meta.getSensitivity() + "\"");
+                }
+                if (!metaParts.isEmpty()) {
+                    brackets.add("(ai.protomolt.proto.meta.v1.field) = {"
+                            + String.join(", ", metaParts) + "}");
                 }
             }
             if (!brackets.isEmpty()) {

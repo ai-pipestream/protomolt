@@ -24,6 +24,7 @@ export function repositoryRouter(): Router {
       { path: '/repository/upload', name: 'repository-upload', component: stub },
       { path: '/repository/archive', name: 'repository-archive', component: stub },
       { path: '/repository/archive-entry', name: 'repository-archive-entry', component: stub },
+      { path: '/repository/admin', name: 'repository-admin', component: stub },
     ],
   })
 }

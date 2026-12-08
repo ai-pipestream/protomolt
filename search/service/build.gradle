@@ -10,6 +10,7 @@ dependencies {
     api project(':protomolt-composer')
     api project(':protomolt-search-proto')
     api project(':protomolt-search-index-spi')
+    api project(':protomolt-search-index-shape')
     // The document gate's validator and the TaxonomyCatalog seam are API:
     // hosts hand the module a catalog and the builder a validator.
     api project(':protomolt-protobuf-validation')

@@ -83,6 +83,9 @@ final class GrpcErrors {
             };
 
             case IllegalArgumentException _ -> Status.INVALID_ARGUMENT;
+            case ai.protomolt.proto.repo.accession.external.ExternalProviderVerifier
+                            .ProviderVerificationException
+                    _ -> Status.FAILED_PRECONDITION;
             case BlobStore.BlobNotFoundException _ -> Status.NOT_FOUND;
             default -> {
                 LOG.error("Unhandled handler failure", t);

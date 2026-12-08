@@ -64,6 +64,39 @@ final class SourcePathSupport {
     }
 
     /**
+     * Resolves {@code path} against {@code type} into the traversed sequence of concrete
+     * {@link FieldDescriptor}s, stopping before any dynamic {@code Struct}, {@code Any}, or map
+     * key segment. Returns empty when {@code path} does not resolve on {@code type}.
+     */
+    static Optional<List<FieldDescriptor>> resolveFieldChain(Descriptor type, String path) {
+        if (!resolves(type, path)) {
+            return Optional.empty();
+        }
+        String trimmed = path.trim();
+        Descriptor current = type;
+        List<FieldDescriptor> chain = new ArrayList<>();
+        int start = 0;
+        while (true) {
+            int dot = trimmed.indexOf('.', start);
+            String segment = dot < 0 ? trimmed.substring(start) : trimmed.substring(start, dot);
+            FieldDescriptor field = current.findFieldByName(segment);
+            if (field == null) {
+                return Optional.empty();
+            }
+            chain.add(field);
+            if (dot < 0
+                    || field.isMapField()
+                    || (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                            && (isStructDescriptor(field.getMessageType())
+                                    || isAnyDescriptor(field.getMessageType())))) {
+                return Optional.of(List.copyOf(chain));
+            }
+            current = field.getMessageType();
+            start = dot + 1;
+        }
+    }
+
+    /**
      * Returns the valid {@link com.google.protobuf.FieldMask} path covering {@code path} on
      * {@code type}, or empty when {@code path} does not resolve.
      *

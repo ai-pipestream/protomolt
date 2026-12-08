@@ -1,7 +1,9 @@
 package ai.protomolt.proto.account.service;
 
 import ai.protomolt.proto.account.service.events.AccountEventRelay;
+import ai.protomolt.proto.account.service.events.IggyAccountEventPublisher;
 import ai.protomolt.proto.account.service.events.JdbcAccountEventOutbox;
+import ai.protomolt.proto.account.service.events.KafkaAccountEventPublisher;
 import ai.protomolt.proto.account.service.identity.DirectAccountIdentityResolver;
 import ai.protomolt.proto.account.service.identity.IdentityResolver;
 import ai.protomolt.proto.account.service.provision.DriveProvisioner;
@@ -11,8 +13,8 @@ import ai.protomolt.proto.account.service.store.JdbcAccountStore;
 import ai.protomolt.proto.authz.AccountBindingResolver;
 import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.grpc.ApiTokenServerInterceptor;
+import ai.protomolt.proto.iggy.IggyTransportChoice;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
-import com.google.protobuf.Message;
 import io.grpc.BindableService;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
@@ -27,7 +29,6 @@ import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.HealthStatusManager;
 import io.grpc.protobuf.services.ProtoReflectionServiceV1;
 import io.grpc.stub.MetadataUtils;
-import org.apache.kafka.clients.producer.KafkaProducer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,7 +91,7 @@ public final class AccountServices implements AutoCloseable {
     private final DriveProvisioner driveProvisioner;
     private final JdbcAccountEventOutbox eventOutbox;
     private final AccountEventRelay eventRelay;
-    private final KafkaProducer<String, Message> eventProducer;
+    private final AccountEventRelay.CloseablePublisher eventPublisher;
     private final AccountGrpcService accountService;
     private final List<BindableService> services;
 
@@ -105,7 +106,7 @@ public final class AccountServices implements AutoCloseable {
         requireRepoCredential(config, repoApiToken);
         AccountDatabase openedDatabase = new AccountDatabase(config.store());
         ManagedChannel openedRepoChannel = null;
-        KafkaProducer<String, Message> openedEventProducer = null;
+        AccountEventRelay.CloseablePublisher openedEventPublisher = null;
         try {
             this.database = openedDatabase;
             this.store = new JdbcAccountStore();
@@ -114,21 +115,16 @@ public final class AccountServices implements AutoCloseable {
             this.repoChannel = openedRepoChannel;
             this.driveProvisioner =
                     new DriveProvisioner(DriveServiceGrpc.newBlockingStub(repoChannel));
-            // Kafka eventing (DOCUMENT_PLATFORM_ACCOUNT_KAFKA_BOOTSTRAP_SERVERS):
-            // the transactional outbox. Unset = no outbox, no relay, no producer,
-            // and the commit points skip the outbox entirely (zero overhead).
-            this.eventOutbox = config.kafkaEnabled() ? new JdbcAccountEventOutbox(database) : null;
+            this.eventOutbox = config.eventingEnabled() ? new JdbcAccountEventOutbox(database) : null;
             this.eventRelay = eventOutbox != null ? new AccountEventRelay(eventOutbox) : null;
-            openedEventProducer = eventOutbox != null
-                    ? AccountEventRelay.newProducer(config.kafkaBootstrapServers(),
-                            config.schemaRegistryUrl()) : null;
-            this.eventProducer = openedEventProducer;
+            openedEventPublisher = openEventPublisher(config);
+            this.eventPublisher = openedEventPublisher;
             this.accountService = new AccountGrpcService(database, store, eventOutbox, driveProvisioner);
             this.services = List.of(accountService);
         } catch (RuntimeException | Error failure) {
-            if (openedEventProducer != null) {
+            if (openedEventPublisher != null) {
                 try {
-                    openedEventProducer.close();
+                    openedEventPublisher.close();
                 } catch (RuntimeException | Error suppressed) {
                     failure.addSuppressed(suppressed);
                 }
@@ -350,15 +346,13 @@ public final class AccountServices implements AutoCloseable {
             return;
         }
         if (eventRelay == null) {
-            LOG.info("account event relay not configured ({} unset)",
-                    AccountServiceConfig.ENV_KAFKA_BOOTSTRAP_SERVERS);
+            LOG.info("account event relay not configured");
             return;
         }
         Thread thread = Thread.ofVirtual().name("account-event-relay").start(() -> {
             while (!lifecycleClosed) {
                 try {
-                    int published = eventRelay.relayOnce(eventProducer, config.kafkaTopic(),
-                            RELAY_BATCH_SIZE);
+                    int published = eventRelay.relayOnce(eventPublisher, RELAY_BATCH_SIZE);
                     // Idle backoff: work left → drain again immediately;
                     // empty → wait.
                     if (published == 0) {
@@ -413,12 +407,25 @@ public final class AccountServices implements AutoCloseable {
             }
         }
         servers.clear();
-        if (eventProducer != null) {
-            eventProducer.close();
+        if (eventPublisher != null) {
+            eventPublisher.close();
         }
         repoChannel.shutdownNow();
         database.close();
         LOG.info("account-service stopped");
+    }
+
+    private static AccountEventRelay.CloseablePublisher openEventPublisher(
+            AccountServiceConfig config) {
+        return switch (config.outbox().choice()) {
+            case IggyTransportChoice.Off() -> null;
+            case IggyTransportChoice.Kafka() -> new KafkaAccountEventPublisher(
+                    config.kafkaBootstrapServers(),
+                    config.kafkaTopic(),
+                    config.schemaRegistryUrl());
+            case IggyTransportChoice.Iggy(var endpoint, var topic) ->
+                    new IggyAccountEventPublisher(endpoint, topic);
+        };
     }
 
     // Package-private accessors: the IT asserts on store/outbox state through

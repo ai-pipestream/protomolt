@@ -1,7 +1,24 @@
+plugins {
+    alias(libs.plugins.protobuf)
+}
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}" }
+    plugins { grpc { artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}" } }
+    generateProtoTasks { all().configureEach { plugins { grpc {} } } }
+}
+
 description = 'Project delegation transcripts into signed-work-record manifests'
 dependencies {
     api project(':protomolt-delegation-lifecycle')
     api project(':protomolt-receipt')
+    implementation project(':protomolt-formats')
+    compileOnly libs.javax.annotation.api
+
+    testImplementation project(':protomolt-delegation')
+    testImplementation project(':protomolt-delegation-repository')
+    testImplementation project(':protomolt-record-verifier')
+    testImplementation project(':protomolt-sources')
 }
 ext.forbiddenRuntimeModules = ['protomolt-delegation', 'protomolt-actions', 'protomolt-repo-proto', 'protomolt-delegation-repository']
 apply from: rootProject.file('gradle/runtime-boundaries.gradle')

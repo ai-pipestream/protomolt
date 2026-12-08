@@ -426,6 +426,15 @@ the procedures the screens call, listed in `ConsoleProcedures` in
   the signed-in principal's `admin_account_ids` and `admin_credential_issuers`
   from `AccountBinding`; callers without explicit administrative authority on
   the target account or credential issuer receive HTTP 403 (`PERMISSION_DENIED`).
+  The `/console/repository/admin` view renders per-account outbox pending counts
+  and relay lag (`GetOutboxSummary`), paginated active and revoked M2M writer
+  grants with install and revoke workflows (`ListWriterGrants`,
+  `InstallWriterGrant`, `RevokeWriterGrant`), issuer-scoped writer credential
+  registration, rotation, and revocation (`ListWriterCredentials`,
+  `RegisterWriterCredential`, `RotateWriterCredential`,
+  `RevokeWriterCredential`), and seek-paginated recent operation outcomes and
+  rejections (`ListRecentOperationOutcomes`) with one-click drill-down into the
+  operation outcome inspector.
 
 Every failed call shows its gRPC status name and the server's message; a
 response the console refuses (a stream that breaks its contract, a digest that

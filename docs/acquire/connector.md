@@ -1,9 +1,9 @@
 # Stream connectors
 
-A connector is a streaming input for a pipeline: a gRPC server stream or a
-Kafka topic, opened once and then pushed to a listener until it ends, fails,
-or is closed. The Kafka Connect runtime (`protomolt-kafka-connect`) and a pipeline
-executor both build on this SPI.
+A connector is a streaming input for a pipeline: a gRPC server stream, a
+Kafka topic, or a native Apache Iggy stream/topic, opened once and then pushed
+to a listener until it ends, fails, or is closed. The Kafka Connect runtime
+(`protomolt-kafka-connect`) and a pipeline executor both build on this SPI.
 
 ## The SPI
 
@@ -14,8 +14,10 @@ Handle handle = source.open(plan, listener);
 ```
 
 - The plan is a plain record per source kind: `GrpcSourcePlan` (channel,
-  server-streaming method, request) or `KafkaSourcePlan` (bootstrap servers,
-  topic, consumer group, payload parser, raw consumer-property overrides).
+  server-streaming method, request), `KafkaSourcePlan` (bootstrap servers,
+  topic, consumer group, payload parser, raw consumer-property overrides), or
+  `IggySourcePlan` (Iggy TCP endpoint, consumer-group subscription spec,
+  record decoder).
 - The listener receives `onMessage` calls in order from one source thread,
   then exactly one terminal signal: `onComplete` or `onError`.
 - The handle is the only flow control: `pause()`, `resume()`, `close()`.
@@ -71,10 +73,46 @@ One caveat: a full pump blocks the poll thread, and a stall longer than
 resumes from the last committed offsets. For managed offset ownership and
 rebalance-safe delivery, use the Connect source instead.
 
+## Apache Iggy streams
+
+`IggySource` speaks Apache Iggy's native binary TCP protocol through
+`protomolt-iggy` (`org.apache.iggy:iggy`). Records carry bare binary protobuf
+bytes in the Iggy message payload (never JSON and never Confluent wire
+framing) alongside a binary protobuf `IggySchemaHeader` (`message_type`,
+raw 32-byte canonical descriptor-closure SHA-256, and optional `uint32`
+`schema_id`) in the `protomolt.schema.v1` typed user header (`HeaderKind.Raw`).
+
+```java
+IggySourcePlan plan = new IggySourcePlan(
+        endpoint,
+        "document-events",
+        "indexer-group",
+        IggyRecordDecoder.forGenerated(DocumentEvent.getDefaultInstance()));
+try (SourcePump pump = new SourcePump()) {
+    pump.attach(new IggySource().open(plan, pump));
+    Message first = pump.take(Duration.ofSeconds(5));
+}
+```
+
+`IggyRecordDecoder` verifies the `protomolt.schema.v1` user header against
+either a pinned `Descriptor` (`forDescriptor`, `forGenerated`) or a
+multi-type `DescriptorRegistry` (`forRegistry`), parses the bare protobuf
+payload, and enforces declared `validate.v1` and `buf.validate` schema rules.
+In the default `AFTER_DELIVERY` commit mode, `IggySource` commits each
+record's consumer-group checkpoint only after `Listener.onMessage` completes,
+so a restarted consumer in the same group resumes from the next uncommitted
+offset.
+
 ## Testing
 
 Unit tests run without infrastructure. `KafkaSourceLiveIntegrationTest` starts
 its own Redpanda broker as a Testcontainer and skips when Docker is
-unavailable. `KafkaSourceIggyGatewayIT` runs the same contract against Apache
-Iggy behind its Kafka gateway when `PROTOMOLT_INTEGRATION_IGGY=true`
-(`.forgejo/workflows/iggy-integration.yml`).
+unavailable. Setting `PROTOMOLT_INTEGRATION_IGGY=true`
+(`.forgejo/workflows/iggy-integration.yml`) enables the opt-in Apache Iggy
+Testcontainers suites across the repository: `IggySourceLiveIT` and
+`KafkaSourceIggyGatewayIT` in `:protomolt-acquire-connector`,
+`IggyTransportLiveIT` in `:protomolt-iggy`, `IggyOutboxPublisherIT` in
+`:protomolt-repo-service`, `AccountEventRelayIggyIT` in
+`:protomolt-account-service`, `WorkflowRunEventRelayIggyIT` in
+`:protomolt-jobs-service`, and `OutboxIggyGatewayIT` in
+`:protomolt-repo-accession`.
