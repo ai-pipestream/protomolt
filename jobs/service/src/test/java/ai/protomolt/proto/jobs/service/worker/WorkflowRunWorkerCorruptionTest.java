@@ -158,9 +158,7 @@ class WorkflowRunWorkerCorruptionTest {
                 + " \"response\": {\"ids\": \"not-an-array\"}}]";
         UUID jobId = insert(workflows.twoStepWorkflow("in-process", null).toString(),
                 "{\"text\": \"hi\"}", checkpoints);
-        assertThat(runOnce(jobId).error).startsWith(
-                "WORKFLOW: checkpoint 'tokenize' response is not valid proto3 JSON for"
-                        + " jobs.test.Tokens:");
+        assertThat(runOnce(jobId).error).contains("missing responseBase64");
     }
 
     @Test

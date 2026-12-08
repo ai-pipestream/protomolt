@@ -145,10 +145,7 @@ public final class CompleteStepAction implements ProtoAction {
         ObjectNode entry = JsonNodeFactory.instance.objectNode();
         entry.put("name", stepName);
         entry.put("skipped", false);
-        // Preserve the submitted JSON after parsing/validation. Older checkpoints
-        // used this representation, so normalizing only new requests would turn
-        // identical retries (quoted numbers, explicit defaults) into conflicts.
-        entry.set("response", response);
+        entry.put("responseBase64", java.util.Base64.getEncoder().encodeToString(parsed.toByteArray()));
         // ParkedCompletion is sealed: the switch is exhaustive, so the last
         // verdict needs no cast and a new one would not compile.
         return renderCompletion(store.completeParkedStep(jobId, stepName, entry.toString(),

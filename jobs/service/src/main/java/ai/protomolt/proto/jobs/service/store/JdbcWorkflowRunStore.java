@@ -611,9 +611,10 @@ public final class JdbcWorkflowRunStore implements WorkflowRunStore {
                 != candidate.path("skipped").asBoolean(false)) {
             return false;
         }
-        if (!stored.path("response").equals(candidate.path("response"))) {
-            return false;
-        }
-        return true;
+        JsonNode storedWire = stored.get("responseBase64");
+        JsonNode candidateWire = candidate.get("responseBase64");
+        return storedWire != null && candidateWire != null
+                && storedWire.isTextual() && candidateWire.isTextual()
+                && storedWire.asText().equals(candidateWire.asText());
     }
 }

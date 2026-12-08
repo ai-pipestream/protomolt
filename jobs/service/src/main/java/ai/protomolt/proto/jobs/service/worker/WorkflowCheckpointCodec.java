@@ -1,7 +1,6 @@
 package ai.protomolt.proto.jobs.service.worker;
 
 import ai.protomolt.proto.actions.ActionContext;
-import ai.protomolt.proto.http.json.MalformedProtobufJsonException;
 import ai.protomolt.proto.http.json.ProtobufJsonException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import ai.protomolt.proto.workflow.WorkflowRunner;
@@ -15,11 +14,11 @@ import java.util.Base64;
 /**
  * Binary-faithful encoding and decoding for persisted {@link WorkflowRunner.Checkpoint} entries.
  *
- * <p>Stores canonical protobuf wire bytes in {@code responseBase64} alongside human-inspectable
- * proto3 JSON in {@code response}. Rebuilding checkpoints prefers {@code responseBase64} so step
- * outputs retain unknown fields, raw {@code bytes}, full-range {@code uint64}/{@code fixed64}
- * values, and {@code google.protobuf.Any} payloads across worker restarts and retries without lossy
- * JSON round-tripping, while remaining backward-compatible with legacy JSON-only checkpoints.
+ * <p>Stores canonical protobuf wire bytes in {@code responseBase64}. A human-inspectable
+ * proto3 JSON copy may sit in {@code response} for the get-job reply. Reconstruction parses
+ * {@code responseBase64} only, so unknown fields, raw {@code bytes}, full-range
+ * {@code uint64}/{@code fixed64} values, and {@code google.protobuf.Any} payloads survive
+ * a restart. A checkpoint with no decodable wire bytes is corrupt.
  */
 final class WorkflowCheckpointCodec {
     static final String RESPONSE_FIELD = "response";
@@ -57,55 +56,38 @@ final class WorkflowCheckpointCodec {
             String name,
             boolean skipped,
             JsonNode entry,
-            Descriptors.Descriptor outputType,
-            ActionContext context)
+            Descriptors.Descriptor outputType)
             throws CorruptCheckpointException {
         if (skipped) {
             return new WorkflowRunner.Checkpoint(name, true, null);
         }
+        if (!entry.has(RESPONSE_BASE64_FIELD) || entry.get(RESPONSE_BASE64_FIELD).isNull()) {
+            throw new CorruptCheckpointException(
+                    "checkpoint '" + name + "' is missing responseBase64");
+        }
         JsonNode base64Node = entry.get(RESPONSE_BASE64_FIELD);
-        if (base64Node != null && !base64Node.isNull()) {
-            if (!base64Node.isTextual()) {
-                throw new CorruptCheckpointException(
-                        "checkpoint '" + name + "' responseBase64 is not a base64 string");
-            }
-            byte[] wire;
-            try {
-                wire = Base64.getDecoder().decode(base64Node.asText());
-            } catch (IllegalArgumentException e) {
-                throw new CorruptCheckpointException(
-                        "checkpoint '"
-                                + name
-                                + "' responseBase64 is not valid base64: "
-                                + e.getMessage());
-            }
-            try {
-                return new WorkflowRunner.Checkpoint(
-                        name, false, DynamicMessage.parseFrom(outputType, wire));
-            } catch (InvalidProtocolBufferException e) {
-                throw new CorruptCheckpointException(
-                        "checkpoint '"
-                                + name
-                                + "' responseBase64 is not valid protobuf wire for "
-                                + outputType.getFullName()
-                                + ": "
-                                + e.getMessage());
-            }
+        if (!base64Node.isTextual()) {
+            throw new CorruptCheckpointException(
+                    "checkpoint '" + name + "' responseBase64 is not a base64 string");
         }
-        JsonNode response = entry.get(RESPONSE_FIELD);
-        if (response == null || response.isNull()) {
-            return new WorkflowRunner.Checkpoint(name, false, null);
-        }
+        byte[] wire;
         try {
-            return new WorkflowRunner.Checkpoint(
-                    name,
-                    false,
-                    context.transcoder().fromJsonDynamic(response.toString(), outputType));
-        } catch (MalformedProtobufJsonException e) {
+            wire = Base64.getDecoder().decode(base64Node.asText());
+        } catch (IllegalArgumentException e) {
             throw new CorruptCheckpointException(
                     "checkpoint '"
                             + name
-                            + "' response is not valid proto3 JSON for "
+                            + "' responseBase64 is not valid base64: "
+                            + e.getMessage());
+        }
+        try {
+            return new WorkflowRunner.Checkpoint(
+                    name, false, DynamicMessage.parseFrom(outputType, wire));
+        } catch (InvalidProtocolBufferException e) {
+            throw new CorruptCheckpointException(
+                    "checkpoint '"
+                            + name
+                            + "' responseBase64 is not valid protobuf wire for "
                             + outputType.getFullName()
                             + ": "
                             + e.getMessage());
