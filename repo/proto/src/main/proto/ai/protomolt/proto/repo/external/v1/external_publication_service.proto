@@ -10,13 +10,10 @@ import "buf/validate/validate.proto";
 option java_multiple_files = true;
 option java_package = "ai.protomolt.proto.repo.external.v1";
 
-// Administration and read surface for external-system bindings and their
-// publication ledgers. The host registers this service only when external
+// Administration, execution, and read surface for external-system bindings and
+// their publication ledgers. The host registers this service only when external
 // publication is configured (PROTOMOLT_EXTERNAL_*); a deployment without that
-// configuration does not serve it at all. Publication execution itself is not
-// exposed here until a production provider gateway exists: bindings can be
-// saved, rotated and retired, and ledgers recorded by a gateway-equipped
-// composition can be read, but nothing in this surface calls a provider.
+// configuration does not serve it at all.
 service ExternalPublicationService {
   // Saves (creates or rotates) an external-system binding revision.
   rpc SaveExternalBinding(SaveExternalBindingRequest)
@@ -39,6 +36,15 @@ service ExternalPublicationService {
   // Lists a page of a binding's currently active external links across its sources.
   rpc ListActiveExternalLinks(ListActiveExternalLinksRequest)
       returns (ListActiveExternalLinksResponse);
+  // Publishes or retries publication of an exact positive source revision through a binding.
+  rpc PublishExternalDocument(PublishExternalDocumentRequest)
+      returns (PublishExternalDocumentResponse);
+  // Deletes an external projection for a tombstoned source, prepares a source purge, or settles a completed purge.
+  rpc DeleteExternalPublication(DeleteExternalPublicationRequest)
+      returns (DeleteExternalPublicationResponse);
+  // Reconciles an operation against the provider's read-only status endpoint or refreshes serving visibility.
+  rpc ReconcileExternalPublication(ReconcileExternalPublicationRequest)
+      returns (ReconcileExternalPublicationResponse);
 }
 
 // Saves a binding revision. The host resolves the endpoint summary from the
@@ -537,4 +543,337 @@ message ListActiveExternalLinksResponse {
   // Opaque scope-bound continuation token for the next page; empty only when
   // the listing is exhausted.
   string next_page_token = 2;
+}
+
+// Publishes or retries publication of an exact positive source revision through
+// an active external-system binding. Requires WRITE access to the source document.
+message PublishExternalDocumentRequest {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "publish-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+  option (buf.validate.message).cel = {
+    id: "publish-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "publish-request-safe-display-url"
+    message: "display_url must be an http/https URL without userinfo or secret query or fragment parameters"
+    expression: "!has(this.display_url) || (this.display_url.matches('^https?://[A-Za-z0-9._\\\\-:\\\\[\\\\]]+([/?#].*)?$') && !this.display_url.contains('@') && !this.display_url.lowerAscii().matches('[?&#](access_token|bearer|token|id_token|api_key|apikey|client_secret|password|secret|sig|x-amz-signature|x-amz-credential|x-goog-signature)='))"
+  };
+  option (buf.validate.message).cel = {
+    id: "publish-request-safe-display-url"
+    message: "display_url must be an http/https URL without userinfo or secret query or fragment parameters"
+    expression: "!has(this.display_url) || (this.display_url.matches('^https?://[A-Za-z0-9._\\\\-:\\\\[\\\\]]+([/?#].*)?$') && !this.display_url.contains('@') && !this.display_url.lowerAscii().matches('[?&#](access_token|bearer|token|id_token|api_key|apikey|client_secret|password|secret|sig|x-amz-signature|x-amz-credential|x-goog-signature)='))"
+  };
+
+  // Optional stable operation key; derived deterministically from the canonical intent when omitted.
+  optional string operation_id = 1 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"},
+    (buf.validate.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+  ];
+  // Canonical repository address of the source document to publish.
+  ai.protomolt.proto.repo.v1.NodeAddress source = 2 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Exact positive source revision to publish.
+  int64 source_revision = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gt: 0}
+    }
+  ];
+  // Target external-system binding identifier within the source document's account.
+  string binding_id = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
+  ];
+  // Exact 1-based binding configuration revision to publish under.
+  int64 binding_revision = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gt: 0}
+    }
+  ];
+  // Canonical external object identity within the binding's dataset and namespace.
+  string external_object_id = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    }
+  ];
+  // Optional verified source part, schema, mapping, and stateless NLP processing identities.
+  optional ExternalProcessingIdentity processing = 7;
+  // Optional non-authoritative http/https display URL without credentials or userinfo.
+  optional string display_url = 8 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 8, max_len: 2048, uri: true},
+    (buf.validate.field).string = {min_len: 8, max_len: 2048, uri: true}
+  ];
+}
+
+// Durable operation outcome of PublishExternalDocument.
+message PublishExternalDocumentResponse {
+  // Durable operation record after execution or idempotent replay.
+  ExternalPublicationOperationRecord operation = 1;
+  // Active or deletion-pending link currently recorded on the ledger, when present.
+  optional ExternalLink current_link = 2;
+  // True when an already-settled or in-flight operation was replayed idempotently.
+  bool replayed = 3;
+}
+
+// Tombstone deletion parameters retiring external projections up to tombstone_revision.
+message ExternalTombstoneDeletion {
+  // Optional stable operation key; derived deterministically when omitted.
+  optional string operation_id = 1 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"},
+    (buf.validate.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+  ];
+  // Exact positive tombstone revision recorded on the source document.
+  int64 tombstone_revision = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gt: 0}
+    }
+  ];
+  // Optional 1-based binding revision override; 0 selects the current or owed link's binding revision.
+  int64 binding_revision = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      int64: {gte: 0}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Optional external object ID override; omitted selects the current or owed link's object ID.
+  optional string external_object_id = 4 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 1024, pattern: ".*\\S.*"},
+    (buf.validate.field).string = {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+  ];
+}
+
+// Pre-purge step run while the source document still exists to copy its live access rules onto the ledger.
+message ExternalPurgePreparationTarget {
+  // Repository purge correlation ID that the subsequent PurgeDocument and settle_purge calls will carry.
+  string purge_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Post-purge settlement step run after DocumentService.PurgeDocument removes the source document.
+message ExternalPurgeSettlement {
+  // Optional stable operation key; derived deterministically when omitted.
+  optional string operation_id = 1 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"},
+    (buf.validate.field).string = {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+  ];
+  // Repository purge correlation ID previously prepared on this ledger.
+  string purge_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Optional external object ID override when settling multiple historical objects on the ledger.
+  optional string external_object_id = 3 [
+    (ai.protomolt.proto.validate.v1.field).string = {min_len: 1, max_len: 1024, pattern: ".*\\S.*"},
+    (buf.validate.field).string = {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+  ];
+}
+
+// Deletes an external projection for a tombstoned source, prepares a source purge
+// before DocumentService.PurgeDocument, or settles external deletion and retention
+// policy after DocumentService.PurgeDocument completes. Requires WRITE access to
+// the source document's current or retained access rules.
+message DeleteExternalPublicationRequest {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "delete-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+  option (buf.validate.message).cel = {
+    id: "delete-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "delete-target-required"
+    message: "DeleteExternalPublicationRequest requires tombstone, prepare_purge, or settle_purge"
+    expression: "has(this.tombstone) || has(this.prepare_purge) || has(this.settle_purge)"
+  };
+  option (buf.validate.message).cel = {
+    id: "delete-target-required"
+    message: "DeleteExternalPublicationRequest requires tombstone, prepare_purge, or settle_purge"
+    expression: "has(this.tombstone) || has(this.prepare_purge) || has(this.settle_purge)"
+  };
+
+  // Canonical repository address of the tombstoned or purged source document.
+  ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Target external-system binding identifier within the source document's account.
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
+  ];
+  // Exactly one deletion or purge lifecycle transition.
+  oneof target {
+    // Dispatches or retries external deletion for a tombstoned source revision.
+    ExternalTombstoneDeletion tombstone = 3;
+    // Copies live source access rules onto the ledger and records purge_id before PurgeDocument.
+    ExternalPurgePreparationTarget prepare_purge = 4;
+    // Settles external deletion and retention policy (RETAIN_HISTORY or PURGE_WITH_SOURCE) after PurgeDocument.
+    ExternalPurgeSettlement settle_purge = 5;
+  }
+}
+
+// Durable outcome of DeleteExternalPublication.
+message DeleteExternalPublicationResponse {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "delete-response-exclusive"
+    message: "purge_preparation cannot be combined with operation, current_link, replayed, or ledger_purged"
+    expression: "!(has(this.operation) && has(this.purge_preparation)) && (!has(this.purge_preparation) || (!has(this.current_link) && !this.replayed && !this.ledger_purged))"
+  };
+  option (buf.validate.message).cel = {
+    id: "delete-response-exclusive"
+    message: "purge_preparation cannot be combined with operation, current_link, replayed, or ledger_purged"
+    expression: "!(has(this.operation) && has(this.purge_preparation)) && (!has(this.purge_preparation) || (!has(this.current_link) && !this.replayed && !this.ledger_purged))"
+  };
+
+  // Durable deletion operation record when target was tombstone or settle_purge.
+  optional ExternalPublicationOperationRecord operation = 1;
+  // Active or deletion-pending link remaining on the ledger, when present.
+  optional ExternalLink current_link = 2;
+  // True when an already-settled deletion operation was replayed idempotently.
+  bool replayed = 3;
+  // True when PURGE_WITH_SOURCE purged the ledger document after external deletion settled.
+  bool ledger_purged = 4;
+  // Recorded purge preparation when target was prepare_purge.
+  optional ExternalPurgePreparation purge_preparation = 5;
+}
+
+// Reconciles an operation against the external provider's read-only status
+// endpoint without re-executing a mutating write, or refreshes advisory
+// serving-layer visibility when include_serving_observation is true.
+message ReconcileExternalPublicationRequest {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "reconcile-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+  option (buf.validate.message).cel = {
+    id: "reconcile-source-address-complete"
+    message: "source coordinates must all be nonblank"
+    expression: "this.source.account_id.matches('.*\\\\S.*') && this.source.graph_id.matches('.*\\\\S.*') && this.source.graph_address_id.matches('.*\\\\S.*') && this.source.doc_id.matches('.*\\\\S.*')"
+  };
+
+  // Canonical repository address of the source document whose ledger holds operation_id.
+  ai.protomolt.proto.repo.v1.NodeAddress source = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // External-system binding identifier whose ledger holds operation_id.
+  string binding_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
+  ];
+  // Operation ID to reconcile or refresh serving visibility for.
+  string operation_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Whether to request advisory serving-layer visibility on the provider status lookup.
+  bool include_serving_observation = 4;
+}
+
+// Durable operation outcome of ReconcileExternalPublication.
+message ReconcileExternalPublicationResponse {
+  // Updated or settled operation record.
+  ExternalPublicationOperationRecord operation = 1;
+  // Current active or deletion-pending link on the ledger, when present.
+  optional ExternalLink current_link = 2;
+  // True when a terminal operation was replayed or serving visibility was refreshed in place.
+  bool replayed = 3;
+  // True when PURGE_WITH_SOURCE purged the ledger document upon settling or replaying the final operation.
+  bool ledger_purged = 4;
 }

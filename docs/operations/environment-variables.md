@@ -76,11 +76,12 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_CONSOLE_OIDC_REDIRECT_URI` | required with the issuer | the host's `/console/session/callback` as the provider reaches it, registered at the provider exactly |
 | `PROTOMOLT_CONSOLE_SESSION_TTL` | required with the issuer | ISO-8601 duration, one second to seven days (`PT8H`) |
 | `PROTOMOLT_IDENTITY_LINKS` | unset = no caller identity expansion | path to a regular file (up to 64 MiB and 500,000 entries) of length-delimited `IdentityLink` protobuf messages; trimmed, blank or unreadable/malformed files fail startup, and runtime changes reload when file metadata stabilizes; a file that later becomes unreadable or malformed fails every caller-bound request (logged once) until fixed, and one caller's expansion past 10,000 identities fails that request |
-| `PROTOMOLT_EXTERNAL_DRIVE` | unset = external publication off | non-blank repository drive name for external binding and ledger documents; all five `PROTOMOLT_EXTERNAL_*` variables are required once any is set (composed `RepoServiceModule` only; `RepoServiceMain` refuses them) |
+| `PROTOMOLT_EXTERNAL_DRIVE` | unset = external publication off | non-blank repository drive name for external binding and ledger documents; the five base `PROTOMOLT_EXTERNAL_*` variables are all required once any `PROTOMOLT_EXTERNAL_*` variable is set (composed `RepoServiceModule` only; `RepoServiceMain` refuses them) |
 | `PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external binding saves act as |
 | `PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external publication ledger saves act as |
 | `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
-| `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode; currently `unsigned` |
+| `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode: `unsigned` (structural receipt verification; verifies `SignedWorkRecord` envelopes when present if `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` is set) or `signed` (requires `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` and demands a verified Ed25519 `SignedWorkRecord` on every provider receipt; never falls back to `unsigned`) |
+| `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` | required when `PROTOMOLT_EXTERNAL_VERIFIER=signed`; optional under `unsigned` | path to a `.json`, `.binpb`, or `.pb` `TrustSnapshot` file loaded via `TrustSnapshots.load`; blank, missing, unreadable, or invalid files fail startup |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
 default authoritative streaming store; the bounded Valkey/Redis adapter does not
@@ -302,7 +303,7 @@ naming the variable on a malformed value.
 | `PROTOMOLT_JOBS_WORKERS` | the jobs default worker count | integer |
 | `PROTOMOLT_JOBS_TARGET_CONCURRENCY` | the jobs default | integer |
 | `PROTOMOLT_SERVICE_WORKSPACE` | unset = in-memory profiles | profile store directory |
-| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve` and `protomolt-mcp` |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve`, `protomolt-mcp`, and `RepoServiceModule` external provider profiles |
 | `PROTOMOLT_WORKFLOW_WORKSPACE` | unset | workflow workspace directory |
 | `PROTOMOLT_WORKFLOW_AUTHORING_POLICY_SHA256` | unset | hex digest pinning the authoring policy |
 | `PROTOMOLT_WORKFLOW_AUTHORING_AUTHORIZATION_DIR` | unset | directory |
