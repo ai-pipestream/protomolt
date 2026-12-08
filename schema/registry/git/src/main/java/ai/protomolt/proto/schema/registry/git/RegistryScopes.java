@@ -457,6 +457,9 @@ final class RegistryScopes {
                     }
                 }
                 if (targetVer == null) {
+                    // Registry versions are append-only and immutable, so a main-branch version with the
+                    // same number carries the same content; do not reuse this fallback if versions ever
+                    // become mutable.
                     if (version(ref.subject(), ref.version()).isPresent()) {
                         targetVer = ref.version();
                     } else {
