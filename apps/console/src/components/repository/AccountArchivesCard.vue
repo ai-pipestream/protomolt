@@ -193,8 +193,11 @@ async function submitCreateArchive() {
   }
 }
 
+let currentArchiveLoad: AbortSignal | null = null
+
 async function loadArchives() {
   const signal = archivesScope.next()
+  currentArchiveLoad = signal
   archivesLoading.value = true
   archivesFailure.value = null
   archives.value = []
@@ -217,7 +220,7 @@ async function loadArchives() {
   } catch (error) {
     if (!isOwnCancellation(error, signal) && !signal.aborted) archivesFailure.value = rpcFailure(error)
   } finally {
-    if (!signal.aborted) archivesLoading.value = false
+    if (currentArchiveLoad === signal) archivesLoading.value = false
   }
 }
 

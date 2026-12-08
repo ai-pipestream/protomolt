@@ -333,8 +333,11 @@ async function submitCreateDrive() {
   }
 }
 
+let currentDriveLoad: AbortSignal | null = null
+
 async function loadDrives(first: boolean) {
   const signal = drivesScope.next()
+  currentDriveLoad = signal
   drivesLoading.value = true
   drivesFailure.value = null
   try {
@@ -349,7 +352,7 @@ async function loadDrives(first: boolean) {
   } catch (error) {
     if (!isOwnCancellation(error, signal) && !signal.aborted) drivesFailure.value = rpcFailure(error)
   } finally {
-    if (!signal.aborted) drivesLoading.value = false
+    if (currentDriveLoad === signal) drivesLoading.value = false
   }
 }
 

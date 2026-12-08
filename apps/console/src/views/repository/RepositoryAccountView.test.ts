@@ -695,4 +695,80 @@ describe('Drive inspection navigation', () => {
       wrapper.unmount()
     }
   })
+
+  it('clears drive and archive loading when the in-flight list is cancelled and nothing replaces it', async () => {
+    const created: AbortController[] = []
+    const listenCount = new WeakMap<AbortSignal, number>()
+    const RealAbortController = globalThis.AbortController
+    const realAddEventListener = AbortSignal.prototype.addEventListener
+    globalThis.AbortController = class extends RealAbortController {
+      constructor() {
+        super()
+        created.push(this)
+      }
+    }
+    AbortSignal.prototype.addEventListener = function (
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) {
+      if (type === 'abort' && this instanceof AbortSignal) {
+        listenCount.set(this, (listenCount.get(this) ?? 0) + 1)
+      }
+      return realAddEventListener.call(this, type, listener, options)
+    }
+    const abortOwnedCall = (handlerSignal: AbortSignal) => {
+      for (const controller of created) {
+        if (controller.signal === handlerSignal || controller.signal.aborted) continue
+        if ((listenCount.get(controller.signal) ?? 0) < 2) continue
+        controller.abort()
+        if (handlerSignal.aborted) return
+      }
+      throw new Error('in-flight call signal was not aborted')
+    }
+    let releaseDrives: () => void = () => {}
+    let releaseArchives: () => void = () => {}
+    let driveSignal: AbortSignal | undefined
+    let archiveSignal: AbortSignal | undefined
+    let wrapper: Awaited<ReturnType<typeof mountRepositoryView>>['wrapper'] | undefined
+    try {
+      ;({ wrapper } = await mountRepositoryView(RepositoryAccountView, '/repository/accounts/acct-a', (r) => {
+        r.service(DriveService, {
+          async listDrives(_req, ctx) {
+            driveSignal = ctx.signal
+            await new Promise<void>((resolve) => { releaseDrives = resolve })
+            return create(ListDrivesResponseSchema, {
+              drives: [create(DriveSchema, { driveId: 'late', name: 'should-not-appear', accountId: 'acct-a', provider: 's3' })],
+            })
+          },
+        })
+        r.service(ArchiveService, {
+          async listArchives(_req, ctx) {
+            archiveSignal = ctx.signal
+            await new Promise<void>((resolve) => { releaseArchives = resolve })
+            return create(ListArchivesResponseSchema, {
+              archives: [create(ArchiveSchema, { name: 'should-not-appear', accountId: 'acct-a', driveName: 'late' })],
+            })
+          },
+        })
+        r.service(DocumentService, { listDocuments: () => create(ListDocumentsResponseSchema) })
+      }))
+      expect(driveSignal).toBeDefined()
+      expect(archiveSignal).toBeDefined()
+      abortOwnedCall(driveSignal!)
+      abortOwnedCall(archiveSignal!)
+      releaseDrives()
+      releaseArchives()
+      await settle()
+      expect(wrapper!.get('[data-testid="no-drives"]').exists()).toBe(true)
+      expect(wrapper!.get('[data-testid="no-archives"]').exists()).toBe(true)
+      expect(wrapper!.text()).not.toContain('should-not-appear')
+    } finally {
+      globalThis.AbortController = RealAbortController
+      AbortSignal.prototype.addEventListener = realAddEventListener
+      releaseDrives()
+      releaseArchives()
+      wrapper?.unmount()
+    }
+  })
 })
