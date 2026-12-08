@@ -239,10 +239,6 @@ final class LuceneSubject {
         }
     }
 
-    String name() {
-        return name;
-    }
-
     ServedMapping served() {
         return served;
     }
