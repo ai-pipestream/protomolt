@@ -72,17 +72,9 @@ final class RepositorySinkUpload {
                         provisionalProvenance, retainedDescriptors)
                 : Map.of();
 
-        DocumentArchive.SinkUploadCustomization customization =
-                new DocumentArchive.SinkUploadCustomization(
-                        dest.getCreateOnly(),
-                        intentSha256,
-                        dest.getTitle(),
-                        dest.getContentType(),
-                        dest.getSourceUri(),
-                        dest.getMetadataMap(),
-                        dest.hasSecurity() ? dest.getSecurity() : null,
-                        blobMetadataFields,
-                        systemSearchMetadata);
+        DocumentArchiveUploads.SinkUploadCustomization customization =
+                DocumentArchiveUploads.SinkUploadCustomization.of(
+                        dest, intentSha256, blobMetadataFields, systemSearchMetadata);
 
         CompletableFuture<UploadRenditionResponse> responseFuture = new CompletableFuture<>();
         RenditionUploads.FlowControlledUpload call =
