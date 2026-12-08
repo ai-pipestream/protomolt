@@ -9,19 +9,18 @@ code. An item with nothing left open does not belong here at all.
 
 ## Service connectivity
 
-### Profile credentials and parser TLS from host configuration
+### Profile credentials from host configuration
 
-Let an operator configure general profile bearer bindings and parser-profile TLS
-from host configuration, not only in code. Bearer references (`env:`) and TLS
-references (`trust_ref`, `client_certificate_ref`) resolve on every service
-workspace gRPC path through `EnvProfileCredentialResolver` and
-`FileProfileTlsResolver`, and `protomolt-serve` and `protomolt-mcp` load
-`ProfileTlsConfig` mounts from `--profile-tls-config` /
+Let an operator configure general profile bearer bindings from host
+configuration, not only in code. Bearer references (`env:`) and TLS references
+(`trust_ref`, `client_certificate_ref`) resolve on every service workspace gRPC
+path through `EnvProfileCredentialResolver` and `FileProfileTlsResolver`, and
+`protomolt-serve`, `protomolt-mcp`, `DocumentPlatform`, and the standalone
+parse coordinator load `ProfileTlsConfig` mounts from `--profile-tls-config` /
 `PROTOMOLT_PROFILE_TLS_CONFIG`, as described in the
 [service workspace guide](../surface/service-workspace.md). Still open:
 general launcher configuration for arbitrary `env:` bearer bindings outside the
-correction starter, and `DocumentPlatform` parser-profile TLS
-(`ParserRegistry.fromProfiles` still requires plaintext parser endpoints).
+correction starter.
 
 ### Shared outbound policy
 

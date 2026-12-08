@@ -137,4 +137,37 @@ class ParseCoordinatorEnvironmentTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage(expected);
     }
+
+    @Test
+    void profileTlsConfigFlagOverridesEnvironmentAndRefusesMalformedArguments(@TempDir Path dir) {
+        Path envFile = dir.resolve("env-tls.json");
+        Path flagFile = dir.resolve("flag-tls.json");
+
+        assertThat(ParseCoordinatorMain.profileTlsConfigPath(new String[0], null)).isNull();
+        assertThat(ParseCoordinatorMain.profileTlsConfigPath(new String[0], "  ")).isNull();
+        assertThat(ParseCoordinatorMain.profileTlsConfigPath(
+                new String[0], " " + envFile + " ")).isEqualTo(envFile);
+        assertThat(ParseCoordinatorMain.profileTlsConfigPath(
+                new String[] {"--profile-tls-config", flagFile.toString()},
+                envFile.toString())).isEqualTo(flagFile);
+
+        assertThatThrownBy(() -> ParseCoordinatorMain.profileTlsConfigPath(
+                new String[] {"--profile-tls-config"}, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("--profile-tls-config requires a path");
+        assertThatThrownBy(() -> ParseCoordinatorMain.profileTlsConfigPath(
+                new String[] {"--unknown"}, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("unknown argument: --unknown");
+    }
+
+    @Test
+    void missingProfileTlsConfigFileFailsFastNamingTheEnvironmentVariable(@TempDir Path dir) {
+        Path missing = dir.resolve("absent-profile-tls.json");
+        assertThatThrownBy(() -> ParseCoordinatorMain.registryFromEnvironment(
+                dir.toString(), "local", null, missing.toString()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG)
+                .hasMessageContaining(missing.toString());
+    }
 }

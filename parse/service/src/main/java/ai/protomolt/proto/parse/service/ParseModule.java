@@ -4,6 +4,7 @@ import ai.protomolt.proto.composer.NodeContext;
 import ai.protomolt.proto.composer.ServiceModule;
 import ai.protomolt.proto.composer.ServiceMount;
 import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsResolver;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import com.google.protobuf.Descriptors;
 import io.grpc.Server;
@@ -60,6 +61,7 @@ public final class ParseModule implements ServiceModule {
     }
 
     private final Config config;
+    private final ProfileTlsResolver profileTlsResolver;
     private final java.util.concurrent.atomic.AtomicReference<RoutingRules> liveRules =
             new java.util.concurrent.atomic.AtomicReference<>();
     private ParseCoordinatorServices coordinator;
@@ -67,15 +69,27 @@ public final class ParseModule implements ServiceModule {
     private Server netty;
 
     /**
-     * Creates the module.
+     * Creates the module without custom profile TLS mounts.
      *
      * @param config the module configuration
      */
     public ParseModule(Config config) {
+        this(config, null);
+    }
+
+    /**
+     * Creates the module with an optional host TLS resolver for service-profile
+     * {@code trust_ref} and {@code client_certificate_ref} bindings.
+     *
+     * @param config the module configuration
+     * @param profileTlsResolver host TLS material resolver, or {@code null}
+     */
+    public ParseModule(Config config, ProfileTlsResolver profileTlsResolver) {
         if (config == null) {
             throw new IllegalArgumentException("config must not be null");
         }
         this.config = config;
+        this.profileTlsResolver = profileTlsResolver;
     }
 
     @Override
@@ -96,7 +110,8 @@ public final class ParseModule implements ServiceModule {
         if (config.profilesDir() != null) {
             parsers = ParserRegistry.fromProfiles(
                     new FileSystemServiceProfileRepository(config.profilesDir()),
-                    config.profileEndpoint());
+                    config.profileEndpoint(),
+                    profileTlsResolver);
         } else {
             Map<String, String> targets = new LinkedHashMap<>();
             for (Map.Entry<String, String> parser : config.parserRolesByName().entrySet()) {

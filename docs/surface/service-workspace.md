@@ -93,10 +93,11 @@ before a channel opens.
 
 Custom trust and client-certificate references need a TLS endpoint and a host
 TLS resolver; otherwise every path refuses them with `unsupported-transport`
-before a channel opens. `FileProfileTlsResolver` is the bundled one, and both
-runnable servers mount it from a `ProfileTlsConfig` file (`.json`, `.binpb`, or
-`.pb`) when `--profile-tls-config <path>` or `PROTOMOLT_PROFILE_TLS_CONFIG` is
-set:
+before a channel opens. `FileProfileTlsResolver` is the bundled one.
+`protomolt-serve`, `protomolt-mcp`, `DocumentPlatform`, and the standalone parse
+coordinator (`ParseCoordinatorMain`) mount it from a `ProfileTlsConfig` file
+(`.json`, `.binpb`, or `.pb`) when `--profile-tls-config <path>` or
+`PROTOMOLT_PROFILE_TLS_CONFIG` is set:
 
 ```shell
 protomolt-serve --service-workspace /srv/protomolt-services \
@@ -104,6 +105,13 @@ protomolt-serve --service-workspace /srv/protomolt-services \
 protomolt-mcp --service-workspace /srv/protomolt-services \
   --profile-tls-config /etc/protomolt/profile-tls.json
 ```
+
+`DocumentPlatform` and `ParseCoordinatorMain` resolve parser service profiles
+(`DOCUMENT_PLATFORM_PARSE_PROFILES` + `DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT`)
+through the same `PROTOMOLT_PROFILE_TLS_CONFIG` document (and
+`--profile-tls-config <path>` on `ParseCoordinatorMain`) eagerly at coordinator
+startup, so missing or malformed PEM material fails boot before any parse
+request runs.
 
 Relative PEM paths in `trust_bundles` and `client_certificates` resolve against
 `root_directory` when declared, or against the configuration file's parent
