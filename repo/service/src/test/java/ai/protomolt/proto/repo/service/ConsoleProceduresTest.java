@@ -12,12 +12,14 @@ import io.grpc.ServerServiceDefinition;
 import io.grpc.ServiceDescriptor;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Pins the procedures the console reaches through the Connect gateway. A change to the list
@@ -89,16 +91,31 @@ class ConsoleProceduresTest {
 
     @Test
     void mountedInOmitsOptionalExternalPublicationOnlyWhenUnmountedAndKeepsRequiredProcedures() {
-        Set<String> withoutExternal = ConsoleProcedures.mountedIn(List.of());
+        List<ServerServiceDefinition> required = List.of(
+                new DocumentServiceGrpc.DocumentServiceImplBase() {}.bindService(),
+                new DriveServiceGrpc.DriveServiceImplBase() {}.bindService(),
+                new ArchiveServiceGrpc.ArchiveServiceImplBase() {}.bindService(),
+                new ArchiveMutationServiceGrpc.ArchiveMutationServiceImplBase() {}.bindService(),
+                new RepositorySinkServiceGrpc.RepositorySinkServiceImplBase() {}.bindService(),
+                new RepositoryAdminServiceGrpc.RepositoryAdminServiceImplBase() {}.bindService());
+
+        Set<String> withoutExternal = ConsoleProcedures.mountedIn(required);
         assertThat(withoutExternal)
                 .doesNotContain(
                         "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/ListExternalBindings",
                         "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/GetExternalPublicationLedger")
                 .hasSize(ConsoleProcedures.ALL.size() - 2);
 
-        ServerServiceDefinition externalDef =
-                new ExternalPublicationServiceGrpc.ExternalPublicationServiceImplBase() {}.bindService();
-        assertThat(ConsoleProcedures.mountedIn(List.of(externalDef)))
-                .isEqualTo(ConsoleProcedures.ALL);
+        var withExternal = new ArrayList<>(required);
+        withExternal.add(
+                new ExternalPublicationServiceGrpc.ExternalPublicationServiceImplBase() {}.bindService());
+        assertThat(ConsoleProcedures.mountedIn(withExternal)).isEqualTo(ConsoleProcedures.ALL);
+    }
+
+    @Test
+    void mountedInFailsFastWhenARequiredServiceIsNotMounted() {
+        assertThatThrownBy(() -> ConsoleProcedures.mountedIn(List.of()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("required console procedure is not mounted");
     }
 }

@@ -8,6 +8,7 @@ import ai.protomolt.proto.repo.sink.v1.RepositorySinkServiceGrpc;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import io.grpc.MethodDescriptor;
+import io.grpc.ServerMethodDefinition;
 import io.grpc.ServerServiceDefinition;
 
 import java.util.HashSet;
@@ -80,13 +81,20 @@ public final class ConsoleProcedures {
      *
      * @param services registered gRPC service definitions for this host
      * @return immutable procedure set to expose on {@code /connect}
+     * @throws IllegalStateException if a required procedure has no mounted method, preserving
+     *         the startup failure {@code ConnectGateway} raised when it received {@link #ALL}
+     *         directly
      */
     static Set<String> mountedIn(List<ServerServiceDefinition> services) {
         Objects.requireNonNull(services, "services");
         Set<String> mountedNames = new HashSet<>();
+        Set<String> mountedProcedures = new HashSet<>();
         for (ServerServiceDefinition service : services) {
             Objects.requireNonNull(service, "service");
             mountedNames.add(service.getServiceDescriptor().getName());
+            for (ServerMethodDefinition<?, ?> method : service.getMethods()) {
+                mountedProcedures.add(method.getMethodDescriptor().getFullMethodName());
+            }
         }
         Set<String> exposed = new HashSet<>();
         for (String procedure : ALL) {
@@ -95,6 +103,9 @@ public final class ConsoleProcedures {
                     && OPTIONAL_SERVICES.contains(serviceName)
                     && !mountedNames.contains(serviceName)) {
                 continue;
+            }
+            if (!mountedProcedures.contains(procedure)) {
+                throw new IllegalStateException("required console procedure is not mounted: " + procedure);
             }
             exposed.add(procedure);
         }
