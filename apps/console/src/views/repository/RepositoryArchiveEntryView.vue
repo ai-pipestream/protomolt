@@ -166,12 +166,12 @@ import {
   entryAddress,
   entryCallNumber,
   parseVersion,
-  readRendition,
   renditionRows,
   versionRow,
   type RenditionRow,
   type VersionRow,
 } from '@/repository/archiveCore'
+import { readRendition } from '@/repository/archiveRenditionReadCore'
 import type { ByteRead } from '@/repository/byteReadCore'
 import { useRepositoryClients, useRepositorySession } from '@/repository/clients'
 import { documentRoute } from '@/repository/linksCore'

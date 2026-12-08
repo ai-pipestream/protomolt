@@ -71,7 +71,12 @@ ordering. Rules are service configuration, not mutable RPC resources.
 
 The coordinator invokes selected parser services concurrently on bounded
 virtual threads. Each parser produces a named `ParserResult`. Failure is
-stored as a failed result with an error instead of being omitted.
+stored as a failed result with an error instead of being omitted. Parser
+service profiles (`DOCUMENT_PLATFORM_PARSE_PROFILES` plus
+`DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT`) dial plaintext, system-trust TLS,
+or custom CA and client-certificate mTLS endpoints configured through
+`PROTOMOLT_PROFILE_TLS_CONFIG`, resolving referenced PEM material eagerly at
+coordinator startup.
 
 The result fingerprint covers parser configuration and routing-rule identity.
 A changed fingerprint identifies stale output that needs another parse.

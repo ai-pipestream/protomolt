@@ -43,7 +43,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -62,8 +61,7 @@ import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 @Testcontainers
 class UploadHttpServerV2DelegationIT {
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
 
     private static final String TOKEN = "synthetic-http-operator-key";
     private static final String BUCKET = "upload-v2-delegation";
