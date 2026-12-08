@@ -358,6 +358,36 @@ class OutboundChannelPolicyTest {
             } finally {
                 imdsChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
             }
+
+            // Even with 127.0.0.1/32 admitting the proxy, a proxied RFC 6761 *.localhost target
+            // fails closed without ::1/128 because the proxy could resolve localhost to ::1.
+            ProxyDetector localhostDetector = target -> target instanceof InetSocketAddress
+                    ? HttpConnectProxiedSocketAddress.newBuilder()
+                            .setProxyAddress(proxyAddress)
+                            .setTargetAddress(
+                                    InetSocketAddress.createUnresolved("api.LOCALHOST.", 443))
+                            .build()
+                    : null;
+            ManagedChannel localhostRefused = admittedPolicy.open("service.example:443", false,
+                    target -> ManagedChannelBuilder.forTarget(target)
+                            .proxyDetector(localhostDetector)
+                            .usePlaintext()
+                            .build());
+            try {
+                assertThatThrownBy(() -> ClientCalls.blockingUnaryCall(
+                        localhostRefused, ping,
+                        CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS),
+                        new byte[] {1}))
+                        .isInstanceOfSatisfying(StatusRuntimeException.class, failure -> {
+                            assertThat(failure.getStatus().getCode())
+                                    .isEqualTo(Status.Code.UNAVAILABLE);
+                            assertThat(failure.getStatus().getDescription())
+                                    .contains("(proxied target loopback)");
+                        });
+                assertThat(proxy.connections.get()).isEqualTo(1);
+            } finally {
+                localhostRefused.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            }
         } finally {
             backend.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
         }
