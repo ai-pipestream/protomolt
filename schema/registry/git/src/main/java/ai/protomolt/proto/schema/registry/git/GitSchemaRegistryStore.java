@@ -14,7 +14,6 @@ import ai.protomolt.proto.registry.StoredSchema;
 
 import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
 import ai.protomolt.proto.grpc.workflow.v1.VersionedWorkflow;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import org.eclipse.jgit.api.Git;
@@ -29,8 +28,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -79,7 +76,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * <h2>Concurrency and failures</h2>
  * <p>Writes and initial index loads are serialized with a JVM lock (shared per lock-file path,
  * so two stores in one JVM never race or hit {@code OverlappingFileLockException}) plus a file
- * lock on {@code registry.lock} — the same idiom as the gather module's {@code GitCloneCache} —
+ * lock on {@code registry.lock} (the same idiom as the gather module's {@code GitCloneCache}),
  * so two stores on one repository, in the same JVM or different processes, cannot corrupt it.
  * Cached reads are lock-free off an immutable in-memory index built from one pinned commit.
  * Validation and compilation during {@link #register} run against a private read-only view of
@@ -93,7 +90,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * the external commit is never overwritten, and the store drops its cached index under the lock
  * so the next read reloads HEAD. A failure before the ref update leaves HEAD untouched; the
  * unreachable objects a failed write inserted are harmless and left for normal Git GC. A failure
- * after the ref update is an ambiguous outcome — the commit may or may not have landed — so the
+ * after the ref update is an ambiguous outcome (the commit may or may not have landed), so the
  * store drops its cached index and recovery is to {@link #refresh()} (re-read HEAD) before
  * retrying, never to force or reset.</p>
  */
@@ -107,114 +104,13 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
     private final ReentrantLock jvmLock;
     private final Git git;
     private final Repository repository;
+    private final RegistryDocuments documents;
     private final WriteGate writeGate;
     private final PersonIdent author;
     private final ObjectMapper json = new ObjectMapper();
 
-    private volatile Index index;
+    private volatile RegistryIndex index;
     private volatile RegistryGitObjects.WriteHook writeHook = RegistryGitObjects.WriteHook.NONE;
-
-    private record Index(Map<String, SubjectEntry> subjects,
-                         Map<Integer, StoredSchema> byGlobalId,
-                         String globalMode,
-                         int nextGlobalId) {
-        private Index {
-            subjects = Map.copyOf(subjects);
-            byGlobalId = Map.copyOf(byGlobalId);
-        }
-    }
-
-    private record SubjectEntry(Map<Integer, StoredSchema> versions, String mode) {
-        private SubjectEntry {
-            versions = Map.copyOf(versions);
-        }
-    }
-
-    /**
-     * Private read-only {@link SchemaRegistryStore} view over a single pinned {@link Index}
-     * snapshot so {@link #register} can run reference checks, write-gate enforcement and
-     * candidate compilation without publishing pre-commit state to {@link #index}.
-     */
-    private final class IndexView implements SchemaRegistryStore {
-
-        private final Index snapshot;
-
-        private IndexView(Index snapshot) {
-            this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
-        }
-
-        @Override
-        public List<String> subjects() {
-            return subjectsOf(snapshot);
-        }
-
-        @Override
-        public List<Integer> versions(String subject) {
-            return versionsOf(snapshot, subject);
-        }
-
-        @Override
-        public Optional<StoredSchema> version(String subject, int version) {
-            return versionOf(snapshot, subject, version);
-        }
-
-        @Override
-        public Optional<StoredSchema> latest(String subject) {
-            return latestOf(snapshot, subject);
-        }
-
-        @Override
-        public Optional<StoredSchema> byGlobalId(int globalId) {
-            return byGlobalIdOf(snapshot, globalId);
-        }
-
-        @Override
-        public boolean supportsDescriptorSets() {
-            return GitSchemaRegistryStore.this.supportsDescriptorSets();
-        }
-
-        @Override
-        public Optional<ByteString> descriptorSet(String fingerprint) {
-            return GitSchemaRegistryStore.this.descriptorSet(fingerprint);
-        }
-
-        @Override
-        public Optional<StoredSchema> findByContent(
-                String subject, String schemaText, List<SchemaReference> references) {
-            return findByContentOf(snapshot, subject, schemaText, references);
-        }
-
-        @Override
-        public Optional<String> compatibilityMode(String subject) {
-            return compatibilityModeOf(snapshot, subject);
-        }
-
-        @Override
-        public String globalCompatibilityMode() {
-            return snapshot.globalMode();
-        }
-
-        @Override
-        public StoredSchema register(
-                String subject, String schemaText, List<SchemaReference> references) {
-            throw new UnsupportedOperationException("IndexView is read-only");
-        }
-
-        @Override
-        public void setCompatibilityMode(String subject, String mode) {
-            throw new UnsupportedOperationException("IndexView is read-only");
-        }
-
-        @Override
-        public void setGlobalCompatibilityMode(String mode) {
-            throw new UnsupportedOperationException("IndexView is read-only");
-        }
-
-        @Override
-        public void close() {
-            // Read-only view over an in-memory snapshot.
-        }
-    }
 
     private GitSchemaRegistryStore(Builder builder) {
         this.repoDir = builder.repositoryDir.toAbsolutePath().normalize();
@@ -225,6 +121,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         this.author = new PersonIdent(builder.authorName, builder.authorEmail);
         this.git = openOrInit(repoDir, builder.bareInit);
         this.repository = git.getRepository();
+        this.documents = new RegistryDocuments(git, layout);
     }
 
     public static Builder builder() {
@@ -256,77 +153,27 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
 
     @Override
     public List<String> subjects() {
-        return subjectsOf(index());
+        return index().subjects();
     }
 
     @Override
     public List<Integer> versions(String subject) {
-        return versionsOf(index(), subject);
+        return index().versions(subject);
     }
 
     @Override
     public Optional<StoredSchema> version(String subject, int version) {
-        return versionOf(index(), subject, version);
+        return index().version(subject, version);
     }
 
     @Override
     public Optional<StoredSchema> latest(String subject) {
-        return latestOf(index(), subject);
+        return index().latest(subject);
     }
 
     @Override
     public Optional<StoredSchema> byGlobalId(int globalId) {
-        return byGlobalIdOf(index(), globalId);
-    }
-
-    private static List<String> subjectsOf(Index snapshot) {
-        // Map.copyOf drops iteration order; sort on the way out.
-        return snapshot.subjects().entrySet().stream()
-                .filter(entry -> !entry.getValue().versions().isEmpty())
-                .map(Map.Entry::getKey)
-                .sorted()
-                .toList();
-    }
-
-    private static List<Integer> versionsOf(Index snapshot, String subject) {
-        SubjectEntry entry = snapshot.subjects().get(subject);
-        return entry == null ? List.of() : entry.versions().keySet().stream().sorted().toList();
-    }
-
-    private static Optional<StoredSchema> versionOf(Index snapshot, String subject, int version) {
-        SubjectEntry entry = snapshot.subjects().get(subject);
-        return entry == null ? Optional.empty() : Optional.ofNullable(entry.versions().get(version));
-    }
-
-    private static Optional<StoredSchema> latestOf(Index snapshot, String subject) {
-        SubjectEntry entry = snapshot.subjects().get(subject);
-        if (entry == null || entry.versions().isEmpty()) {
-            return Optional.empty();
-        }
-        int highest = entry.versions().keySet().stream().mapToInt(Integer::intValue).max().orElseThrow();
-        return Optional.of(entry.versions().get(highest));
-    }
-
-    private static Optional<StoredSchema> byGlobalIdOf(Index snapshot, int globalId) {
-        return Optional.ofNullable(snapshot.byGlobalId().get(globalId));
-    }
-
-    private static Optional<StoredSchema> findByContentOf(
-            Index snapshot, String subject, String schemaText, List<SchemaReference> references) {
-        List<SchemaReference> refs = references == null ? List.of() : List.copyOf(references);
-        SubjectEntry entry = snapshot.subjects().get(subject);
-        if (entry == null) {
-            return Optional.empty();
-        }
-        return entry.versions().keySet().stream().sorted()
-                .map(entry.versions()::get)
-                .filter(stored -> SchemaContents.sameContent(stored, schemaText, refs))
-                .findFirst();
-    }
-
-    private static Optional<String> compatibilityModeOf(Index snapshot, String subject) {
-        SubjectEntry entry = snapshot.subjects().get(subject);
-        return entry == null ? Optional.empty() : Optional.ofNullable(entry.mode());
+        return index().byGlobalId(globalId);
     }
 
     @Override
@@ -336,65 +183,27 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
 
     @Override
     public Optional<ByteString> descriptorSet(String fingerprint) {
-        DescriptorSetArtifacts.requireFingerprint(fingerprint);
-        String relative = layout.descriptorRelPath(fingerprint);
-        byte[] bytes;
-        try {
-            bytes = RegistryGitObjects.headBlob(repository, relative, DescriptorSetArtifacts.MAX_BYTES);
-        } catch (RegistryGitObjects.ObjectTooLargeException invalid) {
-            throw new IllegalArgumentException("descriptor set exceeds the 16 MiB limit", invalid);
-        } catch (RegistryGitObjects.CorruptTreeException corrupt) {
-            throw new RegistryStoreException("Failed to read descriptor " + fingerprint, corrupt);
-        } catch (IOException unavailable) {
-            throw unavailableDescriptors(unavailable);
-        }
-        if (bytes == null) {
-            // An absent artifact is meaningful only while the backing repository is readable:
-            // a vanished object database (moved or deleted repository) is unavailability.
-            if (!repository.getObjectDatabase().exists()) {
-                throw unavailableDescriptors(new IOException("object database is not readable"));
-            }
-            return Optional.empty();
-        }
-        ByteString descriptorSet = ByteString.copyFrom(bytes);
-        DescriptorSetArtifacts.validate(fingerprint, descriptorSet);
-        return Optional.of(descriptorSet);
+        return documents.descriptorSet(fingerprint);
     }
 
     @Override
     public void putDescriptorSet(String fingerprint, ByteString descriptorSet) {
         DescriptorSetArtifacts.validate(fingerprint, descriptorSet);
         locked(() -> {
-            ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            String relative = layout.descriptorRelPath(fingerprint);
-            byte[] committed;
-            try {
-                committed = RegistryGitObjects.blob(
-                        repository, expectedHead, relative, DescriptorSetArtifacts.MAX_BYTES);
-            } catch (RegistryGitObjects.ObjectTooLargeException invalid) {
-                throw new IllegalArgumentException("descriptor set exceeds the 16 MiB limit", invalid);
-            } catch (IOException e) {
-                throw new RegistryStoreException("Failed to read descriptor " + fingerprint, e);
-            }
-            if (committed != null) {
-                DescriptorSetArtifacts.validate(fingerprint, ByteString.copyFrom(committed));
-                return null;
-            }
-            commitChanges(expectedHead, "Store descriptor " + fingerprint,
-                    Map.of(relative, Optional.of(descriptorSet.toByteArray())));
+            documents.commitDescriptorSet(fingerprint, descriptorSet, this::commitChanges);
             return null;
         });
     }
 
     @Override
-    public Optional<StoredSchema> findByContent(String subject, String schemaText,
-                                                List<SchemaReference> references) {
-        return findByContentOf(index(), subject, schemaText, references);
+    public Optional<StoredSchema> findByContent(
+            String subject, String schemaText, List<SchemaReference> references) {
+        return index().findByContent(subject, schemaText, references);
     }
 
     @Override
     public Optional<String> compatibilityMode(String subject) {
-        return compatibilityModeOf(index(), subject);
+        return index().compatibilityMode(subject);
     }
 
     @Override
@@ -423,8 +232,8 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         List<SchemaReference> refs = references == null ? List.of() : List.copyOf(references);
         return locked(() -> {
             ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            Index fresh = loadIndex(expectedHead); // see commits other stores made since our last read
-            SchemaRegistryStore view = new IndexView(fresh);
+            RegistryIndex fresh = RegistryIndex.load(repository, json, expectedHead);
+            SchemaRegistryStore view = fresh.readOnlyView(this);
             RegistrationSupport.verifyReferences(view, refs);
             Optional<StoredSchema> existing = view.findByContent(subject, schemaText, refs);
             if (existing.isPresent()) {
@@ -450,8 +259,9 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
                     json, fresh.globalMode(), fresh.nextGlobalId() + 1)
                     .getBytes(StandardCharsets.UTF_8)));
 
-            String commitId = commitChanges(expectedHead, "Register " + subject + " v" + version, changes);
-            index = loadIndex(ObjectId.fromString(commitId));
+            String commitId = commitChanges(
+                    expectedHead, "Register " + subject + " v" + version, changes);
+            index = RegistryIndex.load(repository, json, ObjectId.fromString(commitId));
             return stored;
         });
     }
@@ -461,31 +271,26 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
      * per put under {@code workflows/<name>.json}. The registry server gates writes with
      * {@code check-workflow}; the store only persists and versions via Git history.
      */
+    @Override
     public void putWorkflow(String name, String workflowJson) throws RegistryStoreException {
         RegistryLayout.requireWorkflowName(name);
         Objects.requireNonNull(workflowJson, "workflowJson");
         locked(() -> {
-            ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            String path = RegistryLayout.WORKFLOWS_DIR + "/" + RegistryLayout.encode(name) + ".json";
-            commitChanges(expectedHead, "Put workflow " + name,
-                    Map.of(path, Optional.of(workflowJson.getBytes(StandardCharsets.UTF_8))));
+            documents.commitWorkflowJson(name, workflowJson, this::commitChanges);
             return null;
         });
     }
 
     /** The named workflow's JSON document from HEAD, when present. */
+    @Override
     public Optional<String> workflow(String name) throws RegistryStoreException {
-        RegistryLayout.requireWorkflowName(name);
-        String path = RegistryLayout.WORKFLOWS_DIR + "/" + RegistryLayout.encode(name) + ".json";
-        byte[] bytes = headBlobOrThrow("Failed to read workflow " + name, path);
-        return bytes == null
-                ? Optional.empty()
-                : Optional.of(new String(bytes, StandardCharsets.UTF_8));
+        return documents.workflow(name);
     }
 
     /** Every stored workflow name from HEAD, sorted. */
+    @Override
     public List<String> workflows() throws RegistryStoreException {
-        return documentNames(RegistryLayout.WORKFLOWS_DIR, "Failed to list workflows");
+        return documents.workflows();
     }
 
     // ---------------------------------------------------------------- promoted workflows
@@ -509,20 +314,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         Objects.requireNonNull(workflow, "workflow");
         WorkflowValidation.validate(workflow);
         locked(() -> {
-            ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            String path = layout.workflowPath(workflow.getWorkflow().getName(), workflow.getVersion());
-            byte[] bytes = workflow.toByteArray();
-            byte[] committed = committedWorkflowBytes(expectedHead, path);
-            if (committed != null) {
-                if (Arrays.equals(committed, bytes)) {
-                    return null; // idempotent re-promotion of identical content
-                }
-                throw new IllegalArgumentException("workflow " + workflow.getWorkflow().getName()
-                        + " version " + workflow.getVersion()
-                        + " is immutable: the stored content differs");
-            }
-            commitChanges(expectedHead, "Promote workflow " + workflow.getWorkflow().getName()
-                    + " " + workflow.getVersion(), Map.of(path, Optional.of(bytes)));
+            documents.commitPromotedWorkflow(workflow, this::commitChanges);
             return null;
         });
     }
@@ -530,93 +322,17 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
     /** One exact promoted workflow version, when present; stored bytes are re-validated. */
     public Optional<VersionedWorkflow> workflow(String name, String version)
             throws RegistryStoreException {
-        WorkflowValidation.validateName(name, "workflow.name");
-        WorkflowValidation.validateName(version, "versioned_workflow.version");
-        String relative = layout.workflowPath(name, version);
-        byte[] committed = committedWorkflowBytes(relative);
-        if (committed == null) {
-            return Optional.empty();
-        }
-        try {
-            return Optional.of(readWorkflow(committed));
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed to read workflow " + name, e);
-        }
+        return documents.workflow(name, version);
     }
 
     /** All promoted versions of one workflow, ascending by version name. */
     public List<VersionedWorkflow> workflowVersions(String name) throws RegistryStoreException {
-        WorkflowValidation.validateName(name, "workflow.name");
-        try {
-            return workflowVersions(RegistryGitObjects.headCommit(repository), name);
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed to list workflow versions for " + name, e);
-        }
-    }
-
-    private List<VersionedWorkflow> workflowVersions(ObjectId head, String name) throws IOException {
-        String dir = RegistryLayout.WORKFLOW_VERSIONS_DIR + "/" + RegistryLayout.encode(name);
-        List<VersionedWorkflow> versions = new ArrayList<>();
-        for (RegistryGitObjects.TreeChild child
-                : RegistryGitObjects.children(repository, head, dir)) {
-            if (!child.name().endsWith(".pb") || !child.isBlob()) {
-                continue;
-            }
-            String relative = dir + "/" + child.name();
-            byte[] committed = committedWorkflowBytes(head, relative);
-            if (committed == null) {
-                continue;
-            }
-            versions.add(readWorkflow(committed));
-        }
-        return List.copyOf(versions);
+        return documents.workflowVersions(name);
     }
 
     /** Every workflow holding at least one promoted version, sorted. */
     public List<String> workflowNames() throws RegistryStoreException {
-        try {
-            ObjectId head = RegistryGitObjects.headCommit(repository);
-            List<String> names = new ArrayList<>();
-            for (RegistryGitObjects.TreeChild child
-                    : RegistryGitObjects.children(repository, head, RegistryLayout.WORKFLOW_VERSIONS_DIR)) {
-                if (!child.isTree()) {
-                    continue;
-                }
-                String name = RegistryLayout.decode(child.name());
-                if (!workflowVersions(head, name).isEmpty()) {
-                    names.add(name);
-                }
-            }
-            return names.stream().sorted().toList();
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed to list workflows", e);
-        }
-    }
-
-    private static VersionedWorkflow readWorkflow(byte[] bytes) throws IOException {
-        VersionedWorkflow workflow = VersionedWorkflow.parseFrom(bytes);
-        // Stored bytes answer to the same contract as fresh promotions: a corrupted or
-        // hand-edited commit fails loudly here instead of serving an invalid workflow.
-        WorkflowValidation.validate(workflow);
-        return workflow;
-    }
-
-    /** HEAD, rather than a working-tree file, is the durable promotion boundary. */
-    private byte[] committedWorkflowBytes(String relative) {
-        try {
-            return committedWorkflowBytes(RegistryGitObjects.headCommit(repository), relative);
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed to verify committed workflow " + relative, e);
-        }
-    }
-
-    private byte[] committedWorkflowBytes(ObjectId commit, String relative) {
-        try {
-            return RegistryGitObjects.blob(
-                    repository, commit, relative, WorkflowValidation.MAX_WORKFLOW_BYTES);
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed to verify committed workflow " + relative, e);
-        }
+        return documents.workflowNames();
     }
 
     /**
@@ -630,50 +346,32 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
      * @param envelopeJson the envelope document
      * @return the commit id: the document's version
      */
+    @Override
     public String putConfig(String name, String envelopeJson) throws RegistryStoreException {
         RegistryLayout.requireDocumentName(name, "Config");
         Objects.requireNonNull(envelopeJson, "envelopeJson");
-        return locked(() -> {
-            ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            String path = RegistryLayout.CONFIGS_DIR + "/" + RegistryLayout.encode(name) + ".json";
-            return commitChanges(expectedHead, "Put config " + name,
-                    Map.of(path, Optional.of(envelopeJson.getBytes(StandardCharsets.UTF_8))));
-        });
+        return locked(() -> documents.commitConfig(name, envelopeJson, this::commitChanges));
     }
 
     /** The named config document's envelope JSON from HEAD, when present. */
+    @Override
     public Optional<String> config(String name) throws RegistryStoreException {
-        RegistryLayout.requireDocumentName(name, "Config");
-        String path = RegistryLayout.CONFIGS_DIR + "/" + RegistryLayout.encode(name) + ".json";
-        byte[] bytes = headBlobOrThrow("Failed to read config " + name, path);
-        return bytes == null
-                ? Optional.empty()
-                : Optional.of(new String(bytes, StandardCharsets.UTF_8));
+        return documents.config(name);
     }
 
     /**
      * The named config document's version: the last commit that touched
      * it, or empty when the document does not exist.
      */
+    @Override
     public Optional<String> configVersion(String name) throws RegistryStoreException {
-        RegistryLayout.requireDocumentName(name, "Config");
-        String path = RegistryLayout.CONFIGS_DIR + "/" + RegistryLayout.encode(name) + ".json";
-        if (headBlobOrThrow("Failed to read config version " + name, path) == null) {
-            return Optional.empty();
-        }
-        try {
-            for (var commit : git.log().addPath(path).setMaxCount(1).call()) {
-                return Optional.of(commit.getName());
-            }
-            return Optional.empty();
-        } catch (Exception e) {
-            throw new RegistryStoreException("Failed to read config version " + name, e);
-        }
+        return documents.configVersion(name);
     }
 
     /** Every stored config subject from HEAD, sorted. */
+    @Override
     public List<String> configs() throws RegistryStoreException {
-        return documentNames(RegistryLayout.CONFIGS_DIR, "Failed to list configs");
+        return documents.configs();
     }
 
     @Override
@@ -682,14 +380,14 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         CompatibilityModes.requireValid(mode);
         locked(() -> {
             ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            loadIndex(expectedHead);
+            RegistryIndex.load(repository, json, expectedHead);
             String subjectDir = layout.subjectDir(subject);
             String configPath = subjectDir + "/" + RegistryLayout.CONFIG_FILE;
             String commitId = commitChanges(expectedHead,
                     "Set compatibility " + subject + " " + mode, Map.of(configPath,
                             Optional.of(json.createObjectNode().put("compatibility", mode)
                                     .toPrettyString().getBytes(StandardCharsets.UTF_8))));
-            index = loadIndex(ObjectId.fromString(commitId));
+            index = RegistryIndex.load(repository, json, ObjectId.fromString(commitId));
             return null;
         });
     }
@@ -699,11 +397,11 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         CompatibilityModes.requireValid(mode);
         locked(() -> {
             ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
-            Index fresh = loadIndex(expectedHead);
+            RegistryIndex fresh = RegistryIndex.load(repository, json, expectedHead);
             String commitId = commitChanges(expectedHead, "Set global compatibility " + mode,
                     Map.of(RegistryLayout.REGISTRY_FILE, Optional.of(RegistryMetadata.registryJson(
                             json, mode, fresh.nextGlobalId()).getBytes(StandardCharsets.UTF_8))));
-            index = loadIndex(ObjectId.fromString(commitId));
+            index = RegistryIndex.load(repository, json, ObjectId.fromString(commitId));
             return null;
         });
     }
@@ -740,7 +438,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         jvmLock.lock();
         try (FileChannel channel = FileChannel.open(lockFile,
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                FileLock ignored = channel.lock()) {
+                FileLock _ = channel.lock()) {
             return runUnderHeldLock(action);
         } catch (RegistryStoreException | IllegalArgumentException e) {
             throw e;
@@ -786,139 +484,21 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         }
     }
 
-    private byte[] headBlobOrThrow(String message, String path) throws RegistryStoreException {
-        try {
-            return RegistryGitObjects.headBlob(repository, path);
-        } catch (IOException e) {
-            throw new RegistryStoreException(message, e);
-        }
-    }
-
-    private static RegistryStoreException unavailableDescriptors(IOException cause) {
-        return new RegistryStoreException("Descriptor repository is unavailable", cause);
-    }
-
-    private List<String> documentNames(String dir, String failureMessage) {
-        try {
-            return RegistryGitObjects.headChildren(repository, dir).stream()
-                    .filter(child -> child.name().endsWith(".json") && child.isBlob())
-                    .map(child -> RegistryLayout.decode(
-                            child.name().substring(0, child.name().length() - ".json".length())))
-                    .sorted()
-                    .toList();
-        } catch (IOException e) {
-            throw new RegistryStoreException(failureMessage, e);
-        }
-    }
-
-    // ---------------------------------------------------------------- files <-> model
-
-    private Index index() {
-        Index current = index;
+    private RegistryIndex index() {
+        RegistryIndex current = index;
         if (current != null) {
             return current;
         }
         return locked(() -> {
-            Index cached = index;
+            RegistryIndex cached = index;
             if (cached != null) {
                 return cached;
             }
-            Index loaded = loadIndex(RegistryGitObjects.headCommit(repository));
+            RegistryIndex loaded = RegistryIndex.load(
+                    repository, json, RegistryGitObjects.headCommit(repository));
             index = loaded;
             return loaded;
         });
-    }
-
-    /** Rebuilds the whole in-memory view from one pinned commit (or empty defaults when unborn). */
-    private Index loadIndex(ObjectId head) throws IOException {
-        String globalMode = CompatibilityModes.DEFAULT_GLOBAL;
-        int nextGlobalId = 1;
-        byte[] registryBytes = RegistryGitObjects.blob(repository, head, RegistryLayout.REGISTRY_FILE);
-        if (registryBytes != null) {
-            JsonNode node = RegistryMetadata.readMetadata(json, RegistryLayout.REGISTRY_FILE,
-                    registryBytes);
-            globalMode = RegistryMetadata.readCompatibility(node, RegistryLayout.REGISTRY_FILE);
-            JsonNode counter = node.path("nextGlobalId");
-            if (!counter.isIntegralNumber() || !counter.canConvertToInt() || counter.intValue() < 1) {
-                throw new RegistryStoreException(
-                        "Invalid nextGlobalId in " + RegistryLayout.REGISTRY_FILE);
-            }
-            nextGlobalId = counter.intValue();
-        }
-
-        // Subject files of the whole tree in one walk: subjects/<encoded>/<file> -> bytes.
-        Map<String, byte[]> files =
-                RegistryGitObjects.blobsUnder(repository, head, RegistryLayout.SUBJECTS_DIR);
-        Map<String, Map<String, byte[]>> bySubjectDir = new TreeMap<>();
-        for (Map.Entry<String, byte[]> file : files.entrySet()) {
-            List<String> parts = splitOnSlash(file.getKey());
-            if (parts.size() != 3 || !parts.get(0).equals(RegistryLayout.SUBJECTS_DIR)) {
-                continue; // the layout is subjects/<encoded>/<file>; anything else is noise
-            }
-            bySubjectDir.computeIfAbsent(parts.get(1), key -> new TreeMap<>())
-                    .put(parts.get(2), file.getValue());
-        }
-
-        Map<String, SubjectEntry> subjects = new TreeMap<>();
-        Map<Integer, StoredSchema> byGlobalId = new TreeMap<>();
-        for (Map.Entry<String, Map<String, byte[]>> subjectDir : bySubjectDir.entrySet()) {
-            String subject = RegistryLayout.decode(subjectDir.getKey());
-            SubjectEntry entry = loadSubject(subject, subjectDir.getKey(), subjectDir.getValue());
-            subjects.put(subject, entry);
-            entry.versions().values().forEach(s -> byGlobalId.put(s.globalId(), s));
-        }
-        // Guard against a stale counter after external commits: never reuse a globalId.
-        for (int globalId : byGlobalId.keySet()) {
-            nextGlobalId = Math.max(nextGlobalId, globalId + 1);
-        }
-        return new Index(subjects, byGlobalId, globalMode, nextGlobalId);
-    }
-
-    private SubjectEntry loadSubject(String subject, String encodedDir, Map<String, byte[]> files)
-            throws IOException {
-        TreeMap<Integer, StoredSchema> versions = new TreeMap<>();
-        String mode = null;
-        byte[] config = files.get(RegistryLayout.CONFIG_FILE);
-        if (config != null) {
-            String source = RegistryLayout.SUBJECTS_DIR + "/" + encodedDir + "/"
-                    + RegistryLayout.CONFIG_FILE;
-            mode = RegistryMetadata.readCompatibility(
-                    RegistryMetadata.readMetadata(json, source, config), source);
-        }
-        for (Map.Entry<String, byte[]> file : files.entrySet()) {
-            int version = RegistryLayout.versionNumber(file.getKey());
-            if (version < 0) {
-                continue;
-            }
-            String schemaText = new String(file.getValue(), StandardCharsets.UTF_8);
-            byte[] metaBytes = files.get("v" + version + ".json");
-            if (metaBytes == null) {
-                throw new RegistryStoreException("Missing metadata for " + subject + " v" + version);
-            }
-            JsonNode meta = json.readTree(new String(metaBytes, StandardCharsets.UTF_8));
-            versions.put(version, RegistryMetadata.storedSchema(subject, version, schemaText, meta));
-        }
-        return new SubjectEntry(versions, mode);
-    }
-
-    /**
-     * {@link String#split} on {@code '/'} without regex: one entry per segment, with
-     * trailing empty segments dropped and all others retained.
-     */
-    private static List<String> splitOnSlash(String path) {
-        List<String> parts = new ArrayList<>();
-        int start = 0;
-        int slash;
-        while ((slash = path.indexOf('/', start)) >= 0) {
-            parts.add(path.substring(start, slash));
-            start = slash + 1;
-        }
-        parts.add(path.substring(start));
-        int end = parts.size();
-        while (end > 0 && parts.get(end - 1).isEmpty()) {
-            end--;
-        }
-        return parts.subList(0, end);
     }
 
     // ---------------------------------------------------------------- builder
