@@ -6,9 +6,13 @@ the tags it needs on the first line of `spec.constraints`. The vocabulary is our
 extend: add a row here in the same change that first uses the tag, and keep names as
 slugs (lower-case, digits, hyphens).
 
-Routing is by hand for now: a coordinator reads `delegation-worker-list` and picks a
-worker whose capabilities cover the tier and tags. Capability-based routing is on the
-list in [planned-work.md](planned-work.md); it will match on these same names.
+Workers register `ModelProfile` entries holding their rated tier tags and skill tags
+(and advertise matching `WorkerCapability` entries). A coordinator can route offers
+directly through `delegation-route` (`DelegationService.RouteTask`) or enforce a poster
+`RoutingPolicy` at offer and acceptance time, matching the offer's declared tier and
+required tags against each registered profile and its empirical per-tag `profile.score[tag]`
+scorecard. Manual target selection through `delegation-offer` remains supported alongside
+policy-routed offers.
 
 ## Tiers
 

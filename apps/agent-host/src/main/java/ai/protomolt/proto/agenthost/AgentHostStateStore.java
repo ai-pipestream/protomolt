@@ -23,6 +23,10 @@ final class AgentHostStateStore {
         this.path = path.toAbsolutePath().normalize();
     }
 
+    Path path() {
+        return path;
+    }
+
     AgentHostState loadOrCreate(String identity, AgentRole role, String provider,
                                 Path workspace) {
         AgentHostState state;

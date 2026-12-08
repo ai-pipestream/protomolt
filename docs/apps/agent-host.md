@@ -189,50 +189,87 @@ in the normal Codex and Kimi configuration directories. The MCP bearer token
 is read from the environment named by `--token-env`; token material is not
 accepted as a command-line option or written to host state.
 
-## OpenAI-compatible local worker
+## Provider registry and host bid routing
 
-`--provider openai` attaches a local OpenAI-compatible chat-completions
-endpoint, such as an Intel llm-scaler-vllm sidecar on the same machine. This
-provider requires `--provider-endpoint` with the server base URL and `--model`
-with the served model id; both options are rejected for the Kimi and Codex
-providers.
+`WorkerProviderRegistry` discovers `WorkerProviderFactory` implementations
+through `ServiceLoader` and programmatic registration, pre-registering the
+built-in `codex`, `kimi`, `openai`, `cursor`, `antigravity`, `muse`, and
+`fixture` adapters while keeping provider authentication and process lifecycle
+strictly inside each adapter.
+
+A worker host can advertise one or more `ModelProfile` declarations with
+`--profiles <profiles.json>` (`PROTOMOLT_AGENT_PROFILES`) and apply a host bid
+`RoutingPolicy` with `--routing-policy <policy.json>`
+(`PROTOMOLT_AGENT_ROUTING_POLICY`). When an offer arrives, the host runs the
+shared `RoutingEvaluator` over the profiles it can serve (intersected with any
+`allowed_profile_ids` set by the poster's policy):
+
+- if no local profile survives the `REQUIRE` and `EXCLUDE` rules, the host
+  emits `delegation-reject` naming the refusal diagnostics;
+- otherwise it switches the provider to the winning profile, stamps the chosen
+  `profileId` onto `delegation-accept`, and records measured `modelUsed`,
+  `inputTokens`, and `outputTokens` onto `delegation-candidate` for transcript
+  settlement and empirical `profile.score[tag]` updates.
+
+Selected task profiles and accumulated token counters persist in an atomic
+owner-only `.routing.json` sidecar beside `--state` so host restarts preserve
+profile binding and usage accounting.
+
+## OpenAI-compatible worker
+
+`--provider openai` attaches a local or remote OpenAI-compatible
+chat-completions endpoint, such as an Intel llm-scaler-vllm sidecar or a
+hosted OpenAI-compatible inference gateway. This provider requires
+`--provider-endpoint` with the server base URL and `--model` (or `--profiles`)
+with the served model id; `--provider-endpoint` and `--provider-token-env` are
+rejected for other providers.
+
+When the endpoint requires bearer authentication, pass
+`--provider-token-env <ENV_NAME>` (or `PROTOMOLT_AGENT_PROVIDER_TOKEN_ENV`)
+naming the environment variable that holds the token:
 
 ```shell
+export OPENAI_GATEWAY_TOKEN='replace-with-provider-token'
+
 apps/agent-host/build/install/protomolt-agent-host/bin/protomolt-agent-host \
   --endpoint https://protomolt.rokkon.com/mcp \
   --role worker \
   --identity glimmer-worker \
   --provider openai \
   --provider-endpoint http://127.0.0.1:8011/v1 \
+  --provider-token-env OPENAI_GATEWAY_TOKEN \
   --model muse-glimmer-30b \
   --workspace /work/worktrees/protomolt/glimmer \
   --state /var/lib/protomolt/agents/glimmer-worker.json \
   --token-env PROTOMOLT_MCP_TOKEN
 ```
 
-The provider posts each turn to `<base>/chat/completions` with a JSON object
-response request, so the host-side check against the request messages still
-validates every reply and a malformed reply gets the same single repair turn as the
-process providers. A bounded in-memory conversation lets the repair turn see
-the rejected answer. The client sends no bearer credential and no arbitrary
-headers, which matches a loopback sidecar; endpoint response bodies are never
-copied into error messages.
+The provider posts each turn to `<base>/chat/completions` with a strict JSON
+schema response request, so the host-side check against the request messages
+still validates every reply and a malformed reply gets the same single repair
+turn as the process providers. A bounded in-memory conversation lets the repair
+turn see the rejected answer. When `--provider-token-env` is omitted, no
+`Authorization` header is sent, matching a loopback sidecar. When set, the
+named variable is resolved at call time to send `Authorization: Bearer <token>`,
+fails fast with a secret-free error if unset or blank, and is never stored in
+host state, echoed in `toString()`, or copied into exceptions. Endpoint
+response bodies are never copied into error messages, and response `model` and
+`usage` fields feed settlement telemetry.
 
 [deploy/krick-1/](../../deploy/krick-1/README.md) runs a Muse Glimmer sidecar
 and one worker per provider on the krick-1 workstation.
 
 ## Cursor worker
 
-`--provider cursor` runs one long-lived `agent acp` child process, the ACP
-server the Cursor CLI ships, and drives it the way the Kimi provider drives
-`kimi acp`. Cursor advertises the `cursor_login` authentication method, which
-the provider runs after the handshake; the credential itself is the CLI's
-existing login or `CURSOR_API_KEY` in the host's environment. Cursor also
-raises two blocking extension requests during a turn, and an unattended host
-answers both without a person: a multiple-choice question is skipped with a
-reason that sends the agent to the coordinator through `delegation-message`,
-and a plan is accepted. The ACP session id is saved and reloaded across host
-restarts.
+`--provider cursor` runs a dedicated `CursorAgentProvider` over `agent acp`,
+the ACP server the Cursor CLI ships. Cursor advertises the `cursor_login`
+authentication method, which the provider runs after the handshake; the
+credential itself stays in the CLI's existing login or `CURSOR_API_KEY` in the
+host's environment. Cursor also raises two blocking extension requests during a
+turn, and an unattended host answers both without a person: a multiple-choice
+question is skipped with a reason that sends the agent to the coordinator
+through `delegation-message`, and a plan is accepted. The ACP session id is
+saved and reloaded across host restarts.
 
 ```shell
 apps/agent-host/build/install/protomolt-agent-host/bin/protomolt-agent-host \
@@ -240,15 +277,21 @@ apps/agent-host/build/install/protomolt-agent-host/bin/protomolt-agent-host \
   --role worker \
   --identity cursor-worker \
   --provider cursor \
+  --model auto \
   --workspace /work/worktrees/protomolt/cursor \
   --state /var/lib/protomolt/agents/cursor-worker.json \
   --token-env PROTOMOLT_MCP_TOKEN
 ```
 
-Two things to know before relying on it. A Cursor team administrator can
-disable headless use for the whole organisation, which stops `agent acp` as
-well; check that setting first. And the model is chosen in the CLI's own
-configuration, not through `--model`, because ACP has no model parameter.
+Cursor supports both explicit model profiles (passing `--model <id>` to
+`agent acp`, for example `claude-4-sonnet`) and Cursor's provider-selected
+`auto` profile (`--model auto` or a `ModelProfile` with
+`provider_selected = true`). When running under `auto`, the adapter captures
+the concrete model identifier reported by the ACP session updates or prompt
+result and records it as `model_used` in candidate settlement evidence so the
+transcript ledger records which concrete model executed the turn. A Cursor team
+administrator can disable headless use for the whole organisation, which stops
+`agent acp` as well; check that setting before relying on unattended runs.
 
 ## Antigravity worker
 
