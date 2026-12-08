@@ -14,6 +14,7 @@ import ai.protomolt.proto.authz.AccountBindings;
 import ai.protomolt.proto.authz.AclIdentity;
 import ai.protomolt.proto.authz.IntakeWriterScope;
 import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.http.connect.ConnectGateway;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationSchemas;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
@@ -22,9 +23,11 @@ import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
 import ai.protomolt.proto.repo.external.v1.GetExternalBindingRequest;
 import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerRequest;
+import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerResponse;
 import ai.protomolt.proto.repo.external.v1.GetExternalPublicationOperationRequest;
 import ai.protomolt.proto.repo.external.v1.ListActiveExternalLinksRequest;
 import ai.protomolt.proto.repo.external.v1.ListExternalBindingsRequest;
+import ai.protomolt.proto.repo.external.v1.ListExternalBindingsResponse;
 import ai.protomolt.proto.repo.external.v1.RetireExternalBindingRequest;
 import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
 import ai.protomolt.proto.repo.v1.Access;
@@ -45,14 +48,22 @@ import ai.protomolt.proto.repo.v2.StreamedPart;
 import ai.protomolt.proto.repo.v2.DeleteDocumentRequest;
 import ai.protomolt.proto.repo.v2.ExpectedRevision;
 import ai.protomolt.proto.repo.v2.PurgeDocumentRequest;
+import com.google.protobuf.Message;
 import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.AbstractStub;
 import io.grpc.stub.MetadataUtils;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -90,6 +101,7 @@ class ExternalPublicationHostIT {
 
     private static final String ACCOUNT_A = "acct-external-a";
     private static final String ACCOUNT_LINKS = "acct-external-links";
+    private static final String ACCOUNT_CONNECT = "acct-external-connect";
     private static final String ACCOUNT_B = "acct-external-b";
     private static final String DRIVE = "ext-drive";
     private static final String BINDINGS_DS = "ds-external-bindings";
@@ -104,6 +116,8 @@ class ExternalPublicationHostIT {
 
     static RepoServices services;
     static ManagedChannel channel;
+    static String httpBase;
+    static final HttpClient HTTP = HttpClient.newHttpClient();
 
     @BeforeAll
     static void boot() {
@@ -146,6 +160,7 @@ class ExternalPublicationHostIT {
                         .setPrincipal("alice")
                         .addAccountIds(ACCOUNT_A)
                         .addAccountIds(ACCOUNT_LINKS)
+                        .addAccountIds(ACCOUNT_CONNECT)
                         .addAclIdentities(AclIdentity.newBuilder()
                                 .setIdentityType("user")
                                 .setIdentity(ALICE_EMAIL))
@@ -156,6 +171,10 @@ class ExternalPublicationHostIT {
                         .addIntakeWriters(IntakeWriterScope.newBuilder()
                                 .setAccountId(ACCOUNT_LINKS)
                                 .setDatasourceId(BINDINGS_DS)
+                                .setAllowCreate(true))
+                        .addIntakeWriters(IntakeWriterScope.newBuilder()
+                                .setAccountId(ACCOUNT_CONNECT)
+                                .setDatasourceId(BINDINGS_DS)
                                 .setAllowCreate(true)))
                 // bob is in ACCOUNT_A and ACCOUNT_LINKS and even holds an intake grant on
                 // BINDINGS_DS, but is NOT in hostConfig.bindingWriters().
@@ -163,6 +182,7 @@ class ExternalPublicationHostIT {
                         .setPrincipal("bob")
                         .addAccountIds(ACCOUNT_A)
                         .addAccountIds(ACCOUNT_LINKS)
+                        .addAccountIds(ACCOUNT_CONNECT)
                         .addAclIdentities(AclIdentity.newBuilder()
                                 .setIdentityType("user")
                                 .setIdentity(BOB_EMAIL))
@@ -181,11 +201,19 @@ class ExternalPublicationHostIT {
         services = RepoServices.buildWithExternalPublications(
                         config, hostConfig, PROFILES, credentials, null)
                 .withAccountBindings(AccountBindingResolver.of(bindings));
-        int port = services.startNetty(0, OPERATOR, new AccessPolicyCallers(policy)).getPort();
+        var callers = new AccessPolicyCallers(policy);
+        int port = services.startNetty(0, OPERATOR, callers).getPort();
+        UploadHttpServer http = services.startHttp(
+                0,
+                OPERATOR,
+                RepositoryConsole.notConfigured(),
+                Map.of(),
+                RepoServices.requestCallers(OPERATOR, callers, Optional.empty()));
+        httpBase = "http://127.0.0.1:" + http.port();
         channel = NettyChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().build();
 
         var operatorDrives = as(OPERATOR, DriveServiceGrpc.newBlockingStub(channel));
-        for (String account : List.of(ACCOUNT_A, ACCOUNT_LINKS, ACCOUNT_B)) {
+        for (String account : List.of(ACCOUNT_A, ACCOUNT_LINKS, ACCOUNT_CONNECT, ACCOUNT_B)) {
             operatorDrives.createDrive(CreateDriveRequest.newBuilder()
                     .setName(DRIVE)
                     .setAccountId(account)
@@ -511,6 +539,92 @@ class ExternalPublicationHostIT {
         assertCode(() -> alice.listActiveExternalLinks(ListActiveExternalLinksRequest.newBuilder()
                 .setAccountId(ACCOUNT_A).setBindingId("links-binding").setPageSize(201).build()),
                 Status.Code.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void connectGatewayExposesOnlyConsoleExternalPublicationReadRpcsAndEnforcesCallerAcls() throws Exception {
+        var aliceGrpc = as(ALICE_TOKEN, ExternalPublicationServiceGrpc.newBlockingStub(channel));
+        var operatorDocs = as(OPERATOR, DocumentServiceGrpc.newBlockingStub(channel));
+        ExternalSystemBinding binding = aliceGrpc.saveExternalBinding(
+                saveRequest(ACCOUNT_CONNECT, "connect-ext-binding", "op-connect-ext-b", "ns-connect"))
+                .getBinding();
+        NodeAddress sharedDoc = sourceAddress(ACCOUNT_CONNECT, "connect-doc-shared");
+        NodeAddress privateDoc = sourceAddress(ACCOUNT_CONNECT, "connect-doc-private");
+        DocumentSecurity bothRead = DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .addPermissions(userRule(BOB_EMAIL, Access.ACCESS_READ))
+                .build();
+        DocumentSecurity aliceOnly = DocumentSecurity.newBuilder()
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_READ))
+                .addPermissions(userRule(ALICE_EMAIL, Access.ACCESS_WRITE))
+                .build();
+        seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, sharedDoc, bothRead);
+        seedSourceDocument(operatorDocs, DRIVE, SOURCE_DS, privateDoc, aliceOnly);
+        var documents = services.services().stream().map(io.grpc.BindableService::bindService)
+                .filter(service -> service.getServiceDescriptor().getName().equals(DocumentServiceGrpc.SERVICE_NAME))
+                .findFirst().orElseThrow();
+        var ledgerDocs = DocumentServiceGrpc.newBlockingStub(services.privateDocumentChannel(
+                io.grpc.ServerInterceptors.intercept(documents,
+                        new ai.protomolt.proto.repo.accession.ExternalRecordAuthority())));
+        seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, sharedDoc, binding, "op-c-shared", bothRead);
+        seedConfirmedLedger(ledgerDocs, DRIVE, PUBLICATIONS_DS, privateDoc, binding, "op-c-priv", bothRead);
+
+        String listBindingsProc = ExternalPublicationServiceGrpc.getListExternalBindingsMethod().getFullMethodName();
+        String getLedgerProc = ExternalPublicationServiceGrpc.getGetExternalPublicationLedgerMethod().getFullMethodName();
+
+        HttpResponse<byte[]> listed = connectUnary(BOB_TOKEN, listBindingsProc,
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_CONNECT).setPageSize(50).build());
+        assertThat(listed.statusCode()).isEqualTo(200);
+        assertThat(ListExternalBindingsResponse.parseFrom(listed.body()).getBindingsList())
+                .extracting(ExternalSystemBinding::getBindingId)
+                .contains("connect-ext-binding");
+
+        HttpResponse<byte[]> sharedLedger = connectUnary(BOB_TOKEN, getLedgerProc,
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(sharedDoc).setBindingId("connect-ext-binding").build());
+        assertThat(sharedLedger.statusCode()).isEqualTo(200);
+        assertThat(GetExternalPublicationLedgerResponse.parseFrom(sharedLedger.body())
+                .getCurrentLink().getExternalObjectId()).isEqualTo("ext:connect-doc-shared");
+
+        HttpResponse<byte[]> deniedLedger = connectUnary(BOB_TOKEN, getLedgerProc,
+                GetExternalPublicationLedgerRequest.newBuilder()
+                        .setSource(privateDoc).setBindingId("connect-ext-binding").build());
+        assertThat(deniedLedger.statusCode()).isEqualTo(403);
+        assertThat(new String(deniedLedger.body(), StandardCharsets.UTF_8))
+                .contains("\"code\":\"permission_denied\"");
+
+        HttpResponse<byte[]> unboundCaller = connectUnary(CAROL_TOKEN, listBindingsProc,
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT_CONNECT).build());
+        assertThat(unboundCaller.statusCode()).isEqualTo(403);
+        assertThat(new String(unboundCaller.body(), StandardCharsets.UTF_8))
+                .contains("bound to no account");
+
+        for (String unexposed : List.of(
+                ExternalPublicationServiceGrpc.getSaveExternalBindingMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getRetireExternalBindingMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getGetExternalBindingMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getGetExternalPublicationOperationMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getListActiveExternalLinksMethod().getFullMethodName())) {
+            HttpResponse<byte[]> refused = connectUnary(OPERATOR, unexposed,
+                    ListExternalBindingsRequest.getDefaultInstance());
+            assertThat(refused.statusCode()).as(unexposed).isEqualTo(404);
+            assertThat(new String(refused.body(), StandardCharsets.UTF_8))
+                    .contains("\"code\":\"unimplemented\"", unexposed);
+        }
+    }
+
+    private static HttpResponse<byte[]> connectUnary(
+            String credential, String procedure, Message request) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(
+                        URI.create(httpBase + ConnectGateway.PATH + "/" + procedure))
+                .header("Content-Type", ConnectGateway.UNARY_CONTENT_TYPE)
+                .header("Connect-Protocol-Version", "1")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(request.toByteArray()));
+        if (credential != null) {
+            builder.header("Authorization", "Bearer " + credential);
+        }
+        return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static List<NodeAddress> collectPaginatedLinks(

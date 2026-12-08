@@ -3,20 +3,31 @@ package ai.protomolt.proto.repo.service;
 import ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveMutationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkServiceGrpc;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
+import io.grpc.MethodDescriptor;
+import io.grpc.ServerServiceDefinition;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * The procedures the repository host exposes to the console through the Connect gateway:
  * exactly the calls the console's screens make, and nothing else. Every other method of the
- * six services stays reachable over gRPC and answers {@code unimplemented} at
- * {@code /connect}. A screen that needs a new call adds it here, and the pinning test fails
+ * seven services stays reachable over gRPC and answers {@code unimplemented} at
+ * {@code /connect}. When optional {@code ExternalPublicationService} is not configured on a
+ * host, its procedures stay unmounted at {@code /connect} and answer {@code unimplemented}
+ * there as well. A screen that needs a new call adds it here, and the pinning test fails
  * until the list matches.
  */
 public final class ConsoleProcedures {
+
+    private static final Set<String> OPTIONAL_SERVICES =
+            Set.of(ExternalPublicationServiceGrpc.SERVICE_NAME);
 
     /** The exposed procedures, as {@code package.Service/Method}. */
     public static final Set<String> ALL = Set.of(
@@ -55,8 +66,38 @@ public final class ConsoleProcedures {
             RepositoryAdminServiceGrpc.getRotateWriterCredentialMethod().getFullMethodName(),
             RepositoryAdminServiceGrpc.getRevokeWriterCredentialMethod().getFullMethodName(),
             RepositoryAdminServiceGrpc.getListRecentOperationOutcomesMethod().getFullMethodName(),
-            RepositoryAdminServiceGrpc.getGetOutboxSummaryMethod().getFullMethodName());
+            RepositoryAdminServiceGrpc.getGetOutboxSummaryMethod().getFullMethodName(),
+            ExternalPublicationServiceGrpc.getListExternalBindingsMethod().getFullMethodName(),
+            ExternalPublicationServiceGrpc.getGetExternalPublicationLedgerMethod().getFullMethodName());
 
     private ConsoleProcedures() {
+    }
+
+    /**
+     * Returns the procedures in {@link #ALL} whose service is mounted in {@code services},
+     * omitting only optional services when unconfigured so {@code ConnectGateway} still fails
+     * fast if any required service method is missing.
+     *
+     * @param services registered gRPC service definitions for this host
+     * @return immutable procedure set to expose on {@code /connect}
+     */
+    static Set<String> mountedIn(List<ServerServiceDefinition> services) {
+        Objects.requireNonNull(services, "services");
+        Set<String> mountedNames = new HashSet<>();
+        for (ServerServiceDefinition service : services) {
+            Objects.requireNonNull(service, "service");
+            mountedNames.add(service.getServiceDescriptor().getName());
+        }
+        Set<String> exposed = new HashSet<>();
+        for (String procedure : ALL) {
+            String serviceName = MethodDescriptor.extractFullServiceName(procedure);
+            if (serviceName != null
+                    && OPTIONAL_SERVICES.contains(serviceName)
+                    && !mountedNames.contains(serviceName)) {
+                continue;
+            }
+            exposed.add(procedure);
+        }
+        return Set.copyOf(exposed);
     }
 }

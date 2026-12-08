@@ -24,6 +24,9 @@ import ai.protomolt.proto.repo.archive.v1.RenditionContent;
 import ai.protomolt.proto.repo.archive.v1.RenditionDescriptor;
 import ai.protomolt.proto.repo.archive.v1.VersioningPolicy;
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerRequest;
+import ai.protomolt.proto.repo.external.v1.ListExternalBindingsRequest;
 import ai.protomolt.proto.repo.v1.CreateDriveRequest;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
 import ai.protomolt.proto.repo.v1.DriveType;
@@ -218,7 +221,9 @@ class RepoConnectGatewayIT {
     @Test
     void everyConsoleProcedureRunsUnderTheResolvedCaller() throws Exception {
         Map<String, Message> requests = consoleRequests();
-        assertThat(requests.keySet()).isEqualTo(ConsoleProcedures.ALL);
+        Set<String> mounted = ConsoleProcedures.mountedIn(
+                services.services().stream().map(io.grpc.BindableService::bindService).toList());
+        assertThat(requests.keySet()).isEqualTo(mounted);
         Set<String> streaming = Set.of(
                 DocumentServiceGrpc.getReadDocumentMethod().getFullMethodName(),
                 DocumentServiceGrpc.getReadBlobMethod().getFullMethodName(),
@@ -236,6 +241,20 @@ class RepoConnectGatewayIT {
                 assertThat(refused.statusCode()).as(procedure + " " + text(refused)).isEqualTo(403);
                 assertThat(text(refused)).as(procedure).contains("bound to no account");
             }
+        }
+    }
+
+    @Test
+    void externalPublicationProceduresAnswerUnimplementedWhenHostHasNoExternalPublications() throws Exception {
+        for (Map.Entry<String, Message> call : Map.<String, Message>of(
+                ExternalPublicationServiceGrpc.getListExternalBindingsMethod().getFullMethodName(),
+                ListExternalBindingsRequest.newBuilder().setAccountId(ACCOUNT).build(),
+                ExternalPublicationServiceGrpc.getGetExternalPublicationLedgerMethod().getFullMethodName(),
+                GetExternalPublicationLedgerRequest.newBuilder().setSource(address()).setBindingId("b1").build())
+                .entrySet()) {
+            HttpResponse<byte[]> refused = unary(OPERATOR, call.getKey(), call.getValue());
+            assertThat(refused.statusCode()).as(call.getKey()).isEqualTo(404);
+            assertThat(text(refused)).contains("\"code\":\"unimplemented\"", call.getKey());
         }
     }
 

@@ -89,7 +89,7 @@ export function parseRevision(raw: string | null | undefined): bigint | null {
   return value
 }
 
-export const DOCUMENT_TABS = ['parts', 'metadata', 'validation', 'links', 'history', 'files'] as const
+export const DOCUMENT_TABS = ['parts', 'metadata', 'validation', 'links', 'external', 'history', 'files'] as const
 export type DocumentTab = (typeof DOCUMENT_TABS)[number] | 'compare'
 
 /** Parses a bookmarkable document tab from a route query; null when absent or unknown. */

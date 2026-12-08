@@ -7,6 +7,7 @@ import { inject, type InjectionKey } from 'vue'
 import { RepositoryAdminService } from '@/gen/ai/protomolt/proto/repo/admin/v1/repository_admin_service_pb'
 import { ArchiveMutationService } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_mutation_service_pb'
 import { ArchiveService } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_service_pb'
+import { ExternalPublicationService } from '@/gen/ai/protomolt/proto/repo/external/v1/external_publication_service_pb'
 import { RepositorySinkService } from '@/gen/ai/protomolt/proto/repo/sink/v1/repository_sink_pb'
 import { DriveService } from '@/gen/ai/protomolt/proto/repo/v1/drive_pb'
 import { DocumentService } from '@/gen/ai/protomolt/proto/repo/v2/document_service_pb'
@@ -21,6 +22,7 @@ export interface RepositoryClients {
   archiveMutations: Client<typeof ArchiveMutationService>
   repositorySink: Client<typeof RepositorySinkService>
   admin: Client<typeof RepositoryAdminService>
+  externalPublications: Client<typeof ExternalPublicationService>
 }
 
 /** Clients for every repository service over one transport. */
@@ -32,6 +34,7 @@ export function repositoryClients(transport: Transport): RepositoryClients {
     archiveMutations: createClient(ArchiveMutationService, transport),
     repositorySink: createClient(RepositorySinkService, transport),
     admin: createClient(RepositoryAdminService, transport),
+    externalPublications: createClient(ExternalPublicationService, transport),
   }
 }
 

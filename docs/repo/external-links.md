@@ -66,10 +66,10 @@ parameters, or private key material:
    and secret-bearing query parameter names or values (including percent-encoded
    variants such as `%74%6F%6B%65%6E`, `access_token`, `api_key`, `sig`,
    `X-Amz-Signature`, `Bearer `, and PEM headers) without regular expressions.
-3. Console rendering (`safeExternalLinkHref` in
+3. Console rendering (`safeExternalHref` in
    [linksCore.ts](../../apps/console/src/repository/linksCore.ts)) re-validates
-   `display_url` before emitting an anchor `href`, rendering unsafe values as
-   non-navigable text.
+   `display_url` before emitting an anchor `href`, refusing unsafe or
+   credential-bearing values without rendering an anchor.
 4. Keys the caller supplies, operation IDs and purge IDs, are checked the same
    way and refused with `INVALID_ARGUMENT`.
 5. An operation's intent is checked the same way before it is first saved:
@@ -393,3 +393,23 @@ infinite re-publication loop. Storing publication state in
    binding/ledger commits, and `ExternalPublicationCoordinates.requireSourceAddress`
    refuses any call that attempts to publish an internal binding or ledger
    document as a source document.
+
+## Console document view
+
+When `ExternalPublicationService` is mounted on a repository host,
+`ConsoleProcedures` exposes `ListExternalBindings` and
+`GetExternalPublicationLedger` on `/connect` alongside gRPC (leaving binding
+mutations on gRPC only). On a host without `PROTOMOLT_EXTERNAL_*`, `/connect`
+answers `UNIMPLEMENTED` for those procedures and the console's External
+publications tab (`?tab=external` on `/console/repository/document`) reports
+that external publications are not enabled on the host.
+
+When enabled, `DocumentExternalPublications.vue` and
+`externalLinksViewCore.ts` spend `externalLinkRows` from
+[linksCore.ts](../../apps/console/src/repository/linksCore.ts) to group current
+and historical `ExternalLink` projections by binding, preserve rotated binding
+snapshots alongside current binding headers, display guarded `display_url`
+links with `rel="noopener noreferrer"`, keep unsettled or failed operations
+distinct from confirmed projections, and offer one-click revision navigation
+between each projection's locked `source_revision` and the document's current
+revision.
