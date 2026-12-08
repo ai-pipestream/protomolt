@@ -189,7 +189,7 @@ The action catalog, gRPC invocation, HTTP gateways, MCP, ACP and authorization.
 | `protomolt-http-jsonschema` | `surface/http/jsonschema` | JSON Schema draft 2020-12 from descriptors plus the neutral constraint model, so `buf.validate` and `validate.v1` feed it identically. Collisions conjoin into `allOf` rather than overwrite. | `surface/http/jsonschema/src/main/java/ai/protomolt/proto/http/jsonschema/ProtoJsonSchemaGenerator.java` |
 | `protomolt-mcp` | `surface/mcp` | An MCP server over the action catalog and registry: JSON-RPC 2.0 on stdio, no framework, plus `protomolt://` resources for the workspace, registry, service profiles and delegation. `McpMain` is a standalone launcher registering its own verb set. | `surface/mcp/src/main/java/ai/protomolt/proto/mcp/McpServer.java` |
 | `protomolt-acp-agent` | `surface/acp` | The action catalog as an Agent Client Protocol agent, so an ACP-capable IDE (JetBrains AI chat, Zed) runs any verb over stdio. | `surface/acp/src/main/java/ai/protomolt/proto/acp/agent/ProtoMoltAcpAgent.java` |
-| `protomolt-actions` | `surface/actions` | The action catalog: registration, forkable layering, a machine-readable manifest, and one dispatch point that gates on scope and budget. Also 17 of the built-in verbs, the `Caller` record, the scope vocabulary and `ScopeBudgets`. | `surface/actions/src/main/java/ai/protomolt/proto/actions/ActionCatalog.java` |
+| `protomolt-actions` | `surface/actions` | The action catalog: registration, forkable layering, a machine-readable manifest, and one dispatch point that gates on scope and budget, plus the `Caller` record, the scope vocabulary and `ScopeBudgets`. Built-in verbs are contributed by `protomolt-actions-toolkit` and `protomolt-actions-index`. | `surface/actions/src/main/java/ai/protomolt/proto/actions/ActionCatalog.java` |
 | `protomolt-authz` | `surface/authz` | The access-policy document validator and loader, the credential-digest caller store, an RFC 7662 OIDC introspection resolver, the first-match-wins resolver chain, and `ConsoleSessions` for browser surfaces. | `surface/authz/src/main/java/ai/protomolt/proto/authz/CallerResolver.java` |
 | `protomolt-authz-grpc` | `surface/authz-grpc` | Authorization for gRPC surfaces: the credential interceptor (`api_token` metadata or bearer), the caller `Context` glue, and the per-service and per-method scope table with budget spend. | `surface/authz-grpc/src/main/java/ai/protomolt/proto/authz/grpc/ScopeServerInterceptor.java` |
 | `protomolt-authz-jdbc` | `surface/authz-jdbc` | Authorization principals in the operator's own PostgreSQL, for air-gapped deployments with no identity provider. HikariCP plus Flyway, fail-fast, no localhost fallback. | `surface/authz-jdbc/src/main/java/ai/protomolt/proto/authz/jdbc/JdbcCallerResolver.java` |
@@ -224,7 +224,7 @@ Registry storage, the git-backed store and third-party registry clients.
 |---|---|---|---|
 | `protomolt-registry-proto` | `schema/registry/proto` | Defines the protobuf contract for content-addressed descriptor-set exchange. | `schema/registry/proto/src/main/proto/ai/protomolt/proto/schema/registry/v1/descriptor_exchange.proto` |
 | `protomolt-registry` | `schema/registry/core` | The subject and version store SPI, its provider lookup and an in-memory store, with a monotonic global id, a compatibility write gate and transitive reference resolution. The git-backed store, one commit per registration with path-traversal guards, is `GitSchemaRegistryStore` in `schema/registry/git` (`protomolt-schema-registry-git`). | `schema/registry/core/src/main/java/ai/protomolt/proto/registry/SchemaRegistryStore.java` |
-| `protomolt-registry-service` | `schema/registry/service` | The registry's HTTP surface: a JDK `HttpServer` on virtual threads speaking the Confluent subjects protocol, plus native routes for descriptor-set and Parquet-schema derivation and `GET/POST {prefix}/actions`, which is the only HTTP home for contributed verbs. Mounts as role `registry` on port 8081 and ships `registry-remotes`, `registry-sync` and `publish-config`. | `schema/registry/service/src/main/java/ai/protomolt/proto/registry/service/SchemaRegistryServer.java` |
+| `protomolt-registry-service` | `schema/registry/service` | The registry's HTTP surface: a JDK `HttpServer` on virtual threads speaking the Confluent subjects protocol, plus native routes for descriptor-set and Parquet-schema derivation and `GET/POST {prefix}/actions`, which is the only HTTP home for contributed verbs. Mounts as role `registry` on port 8081 and ships `publish-config`. | `schema/registry/service/src/main/java/ai/protomolt/proto/registry/service/SchemaRegistryServer.java` |
 | `protomolt-schema-apicurio` | `schema/apicurio/runtime` | A descriptor loader and publisher for Apicurio Registry v3's native API, with references first-class. Is packaged as a Quarkus extension runtime. | `schema/apicurio/runtime/src/main/java/ai/protomolt/proto/schema/apicurio/ApicurioDescriptorLoader.java` |
 | `protomolt-schema-apicurio-deployment` | `schema/apicurio/deployment` | The Quarkus build-time half of that extension. | `schema/apicurio/deployment/src/main/java/ai/protomolt/proto/schema/apicurio/deployment/ProtoToolsApicurioProcessor.java` |
 | `protomolt-schema-confluent` | `schema/confluent` | A read client over the Confluent subjects REST API, a pre-compiled descriptor-set source, and a publisher that registers in reverse-topological import order. | `schema/confluent/src/main/java/ai/protomolt/proto/schema/confluent/ConfluentSchemaRegistryLoader.java` |
@@ -386,23 +386,23 @@ generated by `CatalogInventoryGenerator` in `tests/system`. See
 
 | Action | Scope | Owning module | Front | Purpose |
 |---|---|---|---|---|
-| `compile` | `SCHEMA_READ` | `protomolt-actions` | Typed | Compile inline `.proto` sources into a base64 `FileDescriptorSet` |
-| `list-types` | `SCHEMA_READ` | `protomolt-actions` | Typed | Enumerate messages, enums and services with field shapes |
-| `validate-message` | `SCHEMA_READ` | `protomolt-actions` | Typed | Validate a JSON message against rules declared on its descriptor |
-| `diff-schemas` | `SCHEMA_READ` | `protomolt-actions` | Typed | Typed change list between two schema versions with stable rule ids |
-| `check-compat` | `SCHEMA_READ` | `protomolt-actions` | Typed | Compatibility verdict under a named mode |
-| `render-json-schema` | `SCHEMA_READ` | `protomolt-actions` | Typed | JSON Schema for a message type, folding in validation rules |
-| `render-prompt` | `SCHEMA_READ` | `protomolt-actions` | Typed | Descriptor-grounded LLM prompt packet plus the decoder constraint |
-| `render-index-mappings` | `SCHEMA_READ` | `protomolt-actions` | Typed | OpenSearch, Solr, Lucene or Qdrant index artifact from declared hints |
-| `eval-cel` | `SCHEMA_READ` | `protomolt-actions` | Typed | Evaluate a CEL expression against a typed JSON message |
-| `map-message` | `SCHEMA_READ` | `protomolt-actions` | Typed | Apply text and CEL mapping rules to a message |
-| `synthesize-shape` | `SCHEMA_READ` | `protomolt-actions` | Typed | Derive envelope, projection or tagged-union types from named sources |
-| `join-messages` | `SCHEMA_READ` | `protomolt-actions` | Typed | Join named source messages into one output with scoped rules |
-| `merge-schemas` | `SCHEMA_READ` | `protomolt-actions` | Typed | Merge top-level fields of two or more types with clash analysis |
-| `check-rules` | `SCHEMA_READ` | `protomolt-actions` | Typed | Statically type-check mapping rules and CEL against descriptors |
-| `infer-schema` | `SCHEMA_READ` | `protomolt-actions` | Typed | Reverse-engineer a proto definition from JSON samples |
-| `mask-message` | `SCHEMA_READ` | `protomolt-actions` | Typed | Mask fields by declared sensitivity class (remove, redact, encrypt, decrypt) |
-| `extract-metadata` | `SCHEMA_READ` | `protomolt-actions` | Typed | Flat bag of declared `meta.v1` metadata for a type |
+| `compile` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Compile inline `.proto` sources into a base64 `FileDescriptorSet` |
+| `list-types` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Enumerate messages, enums and services with field shapes |
+| `validate-message` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Validate a JSON message against rules declared on its descriptor |
+| `diff-schemas` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Typed change list between two schema versions with stable rule ids |
+| `check-compat` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Compatibility verdict under a named mode |
+| `render-json-schema` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | JSON Schema for a message type, folding in validation rules |
+| `render-prompt` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Descriptor-grounded LLM prompt packet plus the decoder constraint |
+| `render-index-mappings` | `SCHEMA_READ` | `protomolt-actions-index` | Typed | OpenSearch, Solr, Lucene or Qdrant index artifact from declared hints |
+| `eval-cel` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Evaluate a CEL expression against a typed JSON message |
+| `map-message` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Apply text and CEL mapping rules to a message |
+| `synthesize-shape` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Derive envelope, projection or tagged-union types from named sources |
+| `join-messages` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Join named source messages into one output with scoped rules |
+| `merge-schemas` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Merge top-level fields of two or more types with clash analysis |
+| `check-rules` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Statically type-check mapping rules and CEL against descriptors |
+| `infer-schema` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Reverse-engineer a proto definition from JSON samples |
+| `mask-message` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Mask fields by declared sensitivity class (remove, redact, encrypt, decrypt) |
+| `extract-metadata` | `SCHEMA_READ` | `protomolt-actions-toolkit` | Typed | Flat bag of declared `meta.v1` metadata for a type |
 | `reflect` | `SERVICE_INVOKE` | `protomolt-grpc-invoke` | Typed | Fetch a live server's schema over server reflection |
 | `grpc-invoke` | `SERVICE_INVOKE` | `protomolt-grpc-invoke` | Typed | Invoke a unary or server-streaming method with no generated stubs (streaming) |
 | `generate-stubs` | `SCHEMA_READ` | `protomolt-codegen` | Typed | Generate code in 8 languages plus grpc-java through protoc as WebAssembly |
@@ -454,8 +454,8 @@ generated by `CatalogInventoryGenerator` in `tests/system`. See
 | `rebuild-rollup` | `METRICS_REBUILD` | `protomolt-metric-service` | Contributed | Rebuild a declared rollup, atomically replacing the lake table |
 | `search` | `SEARCH_QUERY` | `protomolt-search-service` | Contributed | Search a mapping subject: lexical, vector or hybrid lane |
 | `replay-documents` | `SEARCH_INDEX` | `protomolt-search-service` | Contributed | Re-run a stored workflow over every matching repository document |
-| `registry-remotes` | `SCHEMA_WRITE` | `protomolt-registry-service` | Contributed | Manage the git remotes this registry federates from |
-| `registry-sync` | `SCHEMA_WRITE` | `protomolt-registry-service` | Contributed | Fetch a configured remote registry and import its subjects |
+| `registry-remotes` | `SCHEMA_WRITE` | `protomolt-schema-registry-git-service` | Contributed | Manage the git remotes this registry federates from |
+| `registry-sync` | `SCHEMA_WRITE` | `protomolt-schema-registry-git-service` | Contributed | Fetch a configured remote registry and import its subjects |
 | `publish-config` | `SCHEMA_WRITE` | `protomolt-registry-service` | Contributed | Publish one typed config document to the registry config gate |
 | `pull-s3` | `SERVICE_INVOKE` | `protomolt-acquire-s3` | Contributed | Pull changed S3 objects past a watermark through intake |
 | `pull-jdbc` | `SERVICE_INVOKE` | `protomolt-acquire-jdbc` | Contributed | Run a watermark query and feed rows through intake |

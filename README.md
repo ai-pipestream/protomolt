@@ -213,7 +213,7 @@ strings, so a renamed role renames them with it.
 | `parse-text` | `parse/text` `TextParserModule` | in-process | `ParserPluginService`, the reference parser |
 | `search` | `search/service` `SearchServiceModule` | 9094 gRPC | `SearchService`, `SearchIndexService` |
 | `metric` | `metric/lucene` `MetricServiceModule` | 9095 gRPC | `MetricService` |
-| `registry` | `schema/registry/service` `RegistryModule` | 8081 HTTP | Confluent subjects protocol plus `/protomolt/actions` |
+| `registry` | `schema/registry/git/service` `RegistryModule` | 8081 HTTP | Confluent subjects protocol plus `/protomolt/actions` |
 | `jobs` | `jobs/service` `JobsModule` | in-process plus Kafka and Postgres | The durable workflow worker and outbox relay; the five job verbs |
 | `playground` | `parse/playground` `PlaygroundModule` | 8095 HTTP | The streaming parser playground |
 | `search-console` | `search/console` `SearchConsoleModule` | 8096 HTTP | The search console |
