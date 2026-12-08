@@ -143,6 +143,16 @@ class AccountBindingPoliciesTest {
         assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(controlCharIssuer))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("principal 'ops@example.com' lists an admin credential issuer containing control characters");
+
+        AccountBindings c1ControlIssuer = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAdminCredentialIssuers("issuer\u0085bad"))
+                .build();
+        assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(c1ControlIssuer))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("principal 'ops@example.com' lists an admin credential issuer containing control characters");
     }
 
     @Test

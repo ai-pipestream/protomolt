@@ -45,6 +45,11 @@ public interface CatalogAdministration {
      * @param grantId identifier of the grant to revoke
      * @return the revoked grant snapshot, or empty when {@code accountId} holds no such grant
      * @throws CatalogDataLoss if the stored grant snapshot fails decoding, digest or identity checks
+     *
+     * <p>The default fallback for non-{@code PostgresCatalog} implementations is best-effort
+     * and non-atomic: it scans with {@link #listGrants} and revokes through the unscoped
+     * {@code Catalog.revokeGrant}, so concurrent or cross-account changes can interleave with
+     * the scan. Prefer an explicit account-scoped per-implementation override.
      */
     default Optional<Grant> revokeGrant(String accountId, String grantId) {
         if (this instanceof PostgresCatalog postgres) {

@@ -35,6 +35,8 @@ final class RepositoryAdminAuthorizer {
             "Writer credentials cannot invoke repository administration";
     static final String ADMIN_AUTHORITY_REQUIRED_MESSAGE =
             "The caller holds no repository administration authority";
+    static final String ACCOUNT_ADMIN_DENIED_MESSAGE =
+            "The caller is not an administrator of the requested account";
     static final String ISSUER_ADMIN_DENIED_MESSAGE =
             "The caller is not authorized to administer credentials for the requested issuer";
 
@@ -81,7 +83,7 @@ final class RepositoryAdminAuthorizer {
         }
         if (!binding.getAdminAccountIdsList().contains(accountId)) {
             throw Status.PERMISSION_DENIED
-                    .withDescription("The caller is not an administrator of account '" + accountId + "'")
+                    .withDescription(ACCOUNT_ADMIN_DENIED_MESSAGE)
                     .asRuntimeException();
         }
     }
