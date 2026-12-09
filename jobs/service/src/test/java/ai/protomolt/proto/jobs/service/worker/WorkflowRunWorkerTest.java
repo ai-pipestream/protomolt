@@ -13,6 +13,8 @@ import ai.protomolt.proto.jobs.v1.WorkflowRunRequest;
 import ai.protomolt.proto.workflow.WorkflowRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import org.junit.jupiter.api.AfterAll;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -167,13 +170,8 @@ class WorkflowRunWorkerTest {
                 WorkflowRunEventRecord.TYPE_STEP_CHECKPOINT,
                 WorkflowRunEventRecord.TYPE_WAITING);
 
-        // The human-in-the-loop lane supplies the review's response.
-        ObjectMapper mapper = MAPPER;
-        var entry = mapper.createObjectNode();
-        entry.put("name", "review");
-        entry.put("skipped", false);
-        entry.putObject("response").put("notes", "looks good");
-        assertThat(store.completeParkedStep(jobId, "review", entry.toString(),
+        // The human-in-the-loop lane supplies the review's protobuf wire.
+        assertThat(store.completeParkedStep(jobId, "review", reviewCheckpoint("looks good"),
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
                 .isInstanceOf(ai.protomolt.proto.jobs.service.store.ParkedCompletion.Completed.class);
 
@@ -183,11 +181,26 @@ class WorkflowRunWorkerTest {
         JsonNode checkpoints = MAPPER.readTree(done.checkpoints);
         assertThat(checkpoints).hasSize(3);
         assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("review");
-        assertThat(checkpoints.get(1).get("response").get("notes").asText())
-                .isEqualTo("looks good");
+        Descriptor review = workflows.file().findMessageTypeByName("Review");
+        DynamicMessage restored = DynamicMessage.parseFrom(
+                review,
+                Base64.getDecoder().decode(checkpoints.get(1).get("responseBase64").asText()));
+        assertThat(restored.getField(review.findFieldByName("notes"))).isEqualTo("looks good");
         JsonNode result = MAPPER.readTree(done.result);
         assertThat(result.get("notes").asText()).isEqualTo("looks good");
         assertThat(done.verdict).isEqualTo("3 steps, output jobs.test.Embedding");
+    }
+
+    private static String reviewCheckpoint(String notes) {
+        Descriptor review = workflows.file().findMessageTypeByName("Review");
+        DynamicMessage message = DynamicMessage.newBuilder(review)
+                .setField(review.findFieldByName("notes"), notes)
+                .build();
+        var entry = MAPPER.createObjectNode();
+        entry.put("name", "review");
+        entry.put("skipped", false);
+        entry.put("responseBase64", Base64.getEncoder().encodeToString(message.toByteArray()));
+        return entry.toString();
     }
 
     @Test

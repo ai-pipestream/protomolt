@@ -267,8 +267,8 @@ class WorkflowRunActionsTest {
         WorkflowRunRecord job = store.get(UUID.fromString(jobId)).orElseThrow();
         JsonNode checkpoints = MAPPER.readTree(job.checkpoints);
         assertThat(checkpoints).hasSize(2);
-        assertThat(checkpoints.get(1).get("response").get("notes").asText())
-                .isEqualTo("ship it");
+        assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("review");
+        assertThat(checkpoints.get(1).get("responseBase64").asText()).isNotBlank();
         assertThat(store.events().stream().map(e -> e.eventType))
                 .contains(WorkflowRunEventRecord.TYPE_STEP_CHECKPOINT);
 
