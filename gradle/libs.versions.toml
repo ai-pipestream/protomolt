@@ -17,7 +17,7 @@ kafka = "4.4.0"
 confluent = "8.4.1"
 # Container image for the Redpanda broker and registry integration suites and
 # docker-compose.integration.yml.
-redpanda-image = "docker.redpanda.com/redpandadata/redpanda:v26.3.1"
+redpanda-image = "docker.redpanda.com/redpandadata/redpanda:v26.3.2"
 testcontainers = "2.0.5"
 opensearch-testcontainers = "4.1.1"
 micrometer = "1.18.0"
