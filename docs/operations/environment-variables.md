@@ -58,9 +58,19 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `DOCUMENT_PLATFORM_RECONCILE_ENABLED` | `false` | strict flag |
 | `DOCUMENT_PLATFORM_RECONCILE_DRY_RUN` | `true` | strict flag |
 | `DOCUMENT_PLATFORM_RECONCILE_MIN_AGE_MS` | `3600000` | integer >= 0 |
-| `DOCUMENT_PLATFORM_KAFKA_BOOTSTRAP_SERVERS` | unset = eventing off (no outbox, no relay) | text |
+| `DOCUMENT_PLATFORM_KAFKA_BOOTSTRAP_SERVERS` | unset = eventing off unless Apache Iggy is explicitly selected | text; conflicts with `DOCUMENT_PLATFORM_OUTBOX_TRANSPORT=off` or `iggy` unless `DOCUMENT_PLATFORM_PURGE_QUEUE=kafka` |
 | `DOCUMENT_PLATFORM_KAFKA_TOPIC` | `document-events` | non-blank text |
 | `DOCUMENT_PLATFORM_SCHEMA_REGISTRY_URL` | unset = registry-free (frames stamp schema id 0) | URL |
+| `DOCUMENT_PLATFORM_OUTBOX_TRANSPORT` | unset = `kafka` when `DOCUMENT_PLATFORM_KAFKA_BOOTSTRAP_SERVERS` is set with no `DOCUMENT_PLATFORM_IGGY_*` variables, else `off` | `off`, `kafka`, or `iggy`; unknown or blank values fail fast, and setting any `DOCUMENT_PLATFORM_IGGY_*` variable without `DOCUMENT_PLATFORM_OUTBOX_TRANSPORT=iggy` fails fast with zero fallback to Kafka |
+| `DOCUMENT_PLATFORM_IGGY_HOST` | required when `DOCUMENT_PLATFORM_OUTBOX_TRANSPORT=iggy` | non-blank hostname or IP address of the Apache Iggy TCP server |
+| `DOCUMENT_PLATFORM_IGGY_PORT` | `8090` | integer 1..65535; Apache Iggy native binary TCP port |
+| `DOCUMENT_PLATFORM_IGGY_USERNAME` | paired with `DOCUMENT_PLATFORM_IGGY_PASSWORD` | non-blank username; mutually exclusive with `DOCUMENT_PLATFORM_IGGY_TOKEN` |
+| `DOCUMENT_PLATFORM_IGGY_PASSWORD` | paired with `DOCUMENT_PLATFORM_IGGY_USERNAME` | non-empty password, redacted from `toString()` and diagnostics |
+| `DOCUMENT_PLATFORM_IGGY_TOKEN` | alternative to username/password | non-blank personal access token, redacted from `toString()` and diagnostics |
+| `DOCUMENT_PLATFORM_IGGY_STREAM` | `protomolt` | non-blank Iggy stream identifier (at most 255 UTF-8 bytes) |
+| `DOCUMENT_PLATFORM_IGGY_TOPIC` | `document-events` | non-blank Iggy topic identifier (at most 255 UTF-8 bytes) |
+| `DOCUMENT_PLATFORM_IGGY_TLS` | `false` | strict flag enabling TLS on the Apache Iggy TCP connection |
+| `DOCUMENT_PLATFORM_IGGY_TLS_CA_FILE` | unset = system trust when TLS is enabled | PEM CA certificate bundle path; requires `DOCUMENT_PLATFORM_IGGY_TLS=true` |
 | `DOCUMENT_PLATFORM_CONCEPT_SCHEMES` | unset = no startup concept schemes, unless the alias below is set | comma- or semicolon-separated files, directories, or `schemeId=path` entries; trims whitespace and ignores empty entries; a nonblank value takes precedence over `PROTOMOLT_REPO_CONCEPT_SCHEME_PATHS` |
 | `PROTOMOLT_REPO_CONCEPT_SCHEME_PATHS` | unset = no startup concept schemes | same syntax as `DOCUMENT_PLATFORM_CONCEPT_SCHEMES`; used only when that variable is absent or blank |
 | `DOCUMENT_PLATFORM_SEED_ACCOUNT_ID` | unset = no boot-time drive seeding | text; treat as permanent once used |
@@ -76,11 +86,13 @@ naming the missing ones. `IdentityLinkFile.fromEnvironment` reads
 | `PROTOMOLT_CONSOLE_OIDC_REDIRECT_URI` | required with the issuer | the host's `/console/session/callback` as the provider reaches it, registered at the provider exactly |
 | `PROTOMOLT_CONSOLE_SESSION_TTL` | required with the issuer | ISO-8601 duration, one second to seven days (`PT8H`) |
 | `PROTOMOLT_IDENTITY_LINKS` | unset = no caller identity expansion | path to a regular file (up to 64 MiB and 500,000 entries) of length-delimited `IdentityLink` protobuf messages; trimmed, blank or unreadable/malformed files fail startup, and runtime changes reload when file metadata stabilizes; a file that later becomes unreadable or malformed fails every caller-bound request (logged once) until fixed, and one caller's expansion past 10,000 identities fails that request |
-| `PROTOMOLT_EXTERNAL_DRIVE` | unset = external publication off | non-blank repository drive name for external binding and ledger documents; all five `PROTOMOLT_EXTERNAL_*` variables are required once any is set (composed `RepoServiceModule` only; `RepoServiceMain` refuses them) |
+| `PROTOMOLT_EXTERNAL_DRIVE` | unset = external publication off | non-blank repository drive name for external binding and ledger documents; the five base `PROTOMOLT_EXTERNAL_*` variables are all required once any `PROTOMOLT_EXTERNAL_*` variable is set (composed `RepoServiceModule` only; `RepoServiceMain` refuses them) |
 | `PROTOMOLT_EXTERNAL_BINDINGS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external binding saves act as |
 | `PROTOMOLT_EXTERNAL_PUBLICATIONS_DATASOURCE_ID` | required with `PROTOMOLT_EXTERNAL_DRIVE` | non-blank intake datasource ID that external publication ledger saves act as |
 | `PROTOMOLT_EXTERNAL_BINDING_WRITERS` | required with `PROTOMOLT_EXTERNAL_DRIVE` | comma-separated non-public `type:id` ACL principals authorized to save or retire external bindings and granted WRITE on external binding documents |
-| `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode; currently `unsigned` |
+| `PROTOMOLT_EXTERNAL_VERIFIER` | required with `PROTOMOLT_EXTERNAL_DRIVE` | receipt verifier mode: `unsigned` (structural receipt verification; verifies `SignedWorkRecord` envelopes when present if `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` is set) or `signed` (requires `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` and demands a verified Ed25519 `SignedWorkRecord` on every provider receipt; never falls back to `unsigned`) |
+| `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` | required when `PROTOMOLT_EXTERNAL_VERIFIER=signed`; optional under `unsigned` | path to a `.json`, `.binpb`, or `.pb` `TrustSnapshot` file loaded via `TrustSnapshots.load`; blank, missing, unreadable, or invalid files fail startup |
+| `PROTOMOLT_EXTERNAL_CURSOR_KEY` | unset = ephemeral per-instance AES-256 key | optional shared 32-byte AES-256 key (64 ASCII hex digits or 32-byte Base64/Base64url) sealing `ListExternalBindings` and `ListActiveExternalLinks` continuation tokens across restarts and replicas; blank or wrong-length values fail boot without echoing the key |
 
 Valkey is the preferred Redis-compatible server, selected explicitly. S3 stays the
 default authoritative streaming store; the bounded Valkey/Redis adapter does not
@@ -149,9 +161,19 @@ blank text falls back to the default (unlike the repo service's helper).
 |---|---|---|
 | `DOCUMENT_PLATFORM_ACCOUNT_GRPC_PORT` | `9091` | integer |
 | `DOCUMENT_PLATFORM_REPO_GRPC_TARGET` | `localhost:9090` | `host:port` or `inprocess:<name>` |
-| `DOCUMENT_PLATFORM_ACCOUNT_KAFKA_BOOTSTRAP_SERVERS` | unset = eventing off | text |
+| `DOCUMENT_PLATFORM_ACCOUNT_KAFKA_BOOTSTRAP_SERVERS` | unset = eventing off unless Apache Iggy is explicitly selected | text |
 | `DOCUMENT_PLATFORM_ACCOUNT_KAFKA_TOPIC` | `account-events` | text |
 | `DOCUMENT_PLATFORM_ACCOUNT_SCHEMA_REGISTRY_URL` | unset = registry-free | URL |
+| `DOCUMENT_PLATFORM_ACCOUNT_OUTBOX_TRANSPORT` | unset = `kafka` when `DOCUMENT_PLATFORM_ACCOUNT_KAFKA_BOOTSTRAP_SERVERS` is set with no `DOCUMENT_PLATFORM_ACCOUNT_IGGY_*` variables, else `off` | `off`, `kafka`, or `iggy`; unknown values, conflicting broker settings, or partial Iggy settings fail fast with zero fallback to Kafka |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_HOST` | required when `DOCUMENT_PLATFORM_ACCOUNT_OUTBOX_TRANSPORT=iggy` | non-blank Apache Iggy TCP hostname or IP |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_PORT` | `8090` | integer 1..65535 |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_USERNAME` | paired with `DOCUMENT_PLATFORM_ACCOUNT_IGGY_PASSWORD` | non-blank username; mutually exclusive with `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TOKEN` |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_PASSWORD` | paired with `DOCUMENT_PLATFORM_ACCOUNT_IGGY_USERNAME` | non-empty password, redacted from diagnostics |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TOKEN` | alternative to username/password | non-blank personal access token, redacted from diagnostics |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_STREAM` | `protomolt` | non-blank Iggy stream identifier |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TOPIC` | `account-events` | non-blank Iggy topic identifier |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TLS` | `false` | boolean flag (`true`/`false`) |
+| `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TLS_CA_FILE` | unset | PEM CA certificate bundle path; requires `DOCUMENT_PLATFORM_ACCOUNT_IGGY_TLS=true` |
 | `DOCUMENT_PLATFORM_ACCOUNT_LIFECYCLE_ENABLED` | `true` | `true`/`false`/`1`/`0`, case-insensitive, trimmed; unset or blank keeps the default, anything else fails fast naming the variable |
 | `DOCUMENT_PLATFORM_ACCOUNT_RELAY_INTERVAL_MS` | `5000` | integer; non-positive falls back to the default |
 | `DOCUMENT_PLATFORM_ACCOUNT_JDBC_URL` | `jdbc:postgresql://localhost:5432/accounts` | JDBC URL |
@@ -198,6 +220,7 @@ the variable.
 | `DOCUMENT_PLATFORM_PARSE_PARSERS` | unset = embedded reference parser | comma-separated parser targets |
 | `DOCUMENT_PLATFORM_PARSE_PROFILES` | unset | service-profile store directory for parser discovery |
 | `DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT` | unset | endpoint name each profile must carry; required exactly when the profiles directory is set |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for parser profile `trust_ref` and `client_certificate_ref` bindings; `--profile-tls-config` overrides on `ParseCoordinatorMain` |
 
 ## Document platform launcher (`apps/document-platform`)
 
@@ -227,6 +250,7 @@ both.
 | `DOCUMENT_PLATFORM_PARSE_RULES_JSON` | unset | CEL routing rules as JSON (shared with the parse coordinator) |
 | `DOCUMENT_PLATFORM_PARSE_PROFILES` | unset | profile store directory (shared) |
 | `DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT` | unset | endpoint name (shared) |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for parser profile TLS and mTLS bindings (shared) |
 | `DOCUMENT_PLATFORM_WORKER_COUNT` | jobs worker default | integer |
 | `DOCUMENT_PLATFORM_JOBS_JDBC_URL` | required on a jobs node | JDBC URL |
 | `DOCUMENT_PLATFORM_JOBS_USERNAME` | unset | text |
@@ -299,10 +323,20 @@ naming the variable on a malformed value.
 | `PROTOMOLT_JOBS_PASSWORD` | unset | text |
 | `PROTOMOLT_JOBS_KAFKA` | unset | bootstrap servers |
 | `PROTOMOLT_JOBS_REQUEST_TOPIC` | unset | topic name |
+| `PROTOMOLT_JOBS_EVENTS_TRANSPORT` | unset = `kafka` when `PROTOMOLT_JOBS_KAFKA` is set with no `PROTOMOLT_JOBS_IGGY_*` variables, else `off` | `off`, `kafka`, or `iggy`; unknown values, conflicting broker settings, or partial Iggy settings fail fast with zero fallback to Kafka |
+| `PROTOMOLT_JOBS_IGGY_HOST` | required when `PROTOMOLT_JOBS_EVENTS_TRANSPORT=iggy` | non-blank Apache Iggy TCP hostname or IP |
+| `PROTOMOLT_JOBS_IGGY_PORT` | `8090` | integer 1..65535 |
+| `PROTOMOLT_JOBS_IGGY_USERNAME` | paired with `PROTOMOLT_JOBS_IGGY_PASSWORD` | non-blank username; mutually exclusive with `PROTOMOLT_JOBS_IGGY_TOKEN` |
+| `PROTOMOLT_JOBS_IGGY_PASSWORD` | paired with `PROTOMOLT_JOBS_IGGY_USERNAME` | non-empty password, redacted from diagnostics |
+| `PROTOMOLT_JOBS_IGGY_TOKEN` | alternative to username/password | non-blank personal access token, redacted from diagnostics |
+| `PROTOMOLT_JOBS_IGGY_STREAM` | `protomolt` | non-blank Iggy stream identifier |
+| `PROTOMOLT_JOBS_IGGY_TOPIC` | `workflow-run-events` | non-blank Iggy topic identifier |
+| `PROTOMOLT_JOBS_IGGY_TLS` | `false` | boolean flag (`true`/`false`) |
+| `PROTOMOLT_JOBS_IGGY_TLS_CA_FILE` | unset | PEM CA certificate bundle path; requires `PROTOMOLT_JOBS_IGGY_TLS=true` |
 | `PROTOMOLT_JOBS_WORKERS` | the jobs default worker count | integer |
 | `PROTOMOLT_JOBS_TARGET_CONCURRENCY` | the jobs default | integer |
 | `PROTOMOLT_SERVICE_WORKSPACE` | unset = in-memory profiles | profile store directory |
-| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve` and `protomolt-mcp` |
+| `PROTOMOLT_PROFILE_TLS_CONFIG` | unset = custom TLS refs refused | `ProfileTlsConfig` path (`.json`, `.binpb`, or `.pb`) for `protomolt-serve`, `protomolt-mcp`, `DocumentPlatform`, `ParseCoordinatorMain`, and `RepoServiceModule` external provider profiles |
 | `PROTOMOLT_WORKFLOW_WORKSPACE` | unset | workflow workspace directory |
 | `PROTOMOLT_WORKFLOW_AUTHORING_POLICY_SHA256` | unset | hex digest pinning the authoring policy |
 | `PROTOMOLT_WORKFLOW_AUTHORING_AUTHORIZATION_DIR` | unset | directory |

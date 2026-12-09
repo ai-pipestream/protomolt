@@ -85,6 +85,11 @@ export const router = createRouter({
           name: 'repository-lookup',
           component: () => import('./views/repository/RepositoryLookupView.vue'),
         },
+        {
+          path: 'admin',
+          name: 'repository-admin',
+          component: () => import('./views/repository/RepositoryAdminView.vue'),
+        },
       ],
     },
     // Pre-section paths that may live in bookmarks and shared links.

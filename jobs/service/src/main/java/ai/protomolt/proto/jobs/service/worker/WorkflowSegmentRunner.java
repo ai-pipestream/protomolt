@@ -174,7 +174,7 @@ final class WorkflowSegmentRunner {
             boolean skipped = entry.path("skipped").asBoolean(false);
             try {
                 prior.add(WorkflowCheckpointCodec.readCheckpoint(
-                        name, skipped, entry, step.method().getOutputType(), context));
+                        name, skipped, entry, step.method().getOutputType()));
             } catch (WorkflowCheckpointCodec.CorruptCheckpointException e) {
                 throw new CorruptJobException(e.getMessage());
             }
@@ -226,7 +226,7 @@ final class WorkflowSegmentRunner {
             ObjectNode entry = array.addObject();
             entry.put("name", checkpoint.name());
             entry.put("skipped", checkpoint.skipped());
-            WorkflowCheckpointCodec.writeResponse(entry, checkpoint, context);
+            WorkflowCheckpointCodec.writeResponse(entry, checkpoint);
         }
         return array.toString();
     }

@@ -10,8 +10,10 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -389,7 +391,7 @@ class JdbcWorkflowRunStoreIT {
                 WorkflowRunEventFactory.waiting(first, "review"));
         WorkflowRunRecord parked = store.get(job.jobId).orElseThrow();
         assertThat(store.completeParkedStep(job.jobId, "review",
-                "{\"name\":\"review\",\"skipped\":false,\"response\":{}}",
+                "{\"name\":\"review\",\"skipped\":false,\"responseBase64\":\"\"}",
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
                 .isInstanceOf(ParkedCompletion.Completed.class);
 
@@ -545,7 +547,7 @@ class JdbcWorkflowRunStoreIT {
         WorkflowRunRecord job = insert("embed-text");
         WorkflowRunRecord claimed = store.claim("worker-1", Duration.ofMinutes(1)).orElseThrow();
         String checkpoints = "[{\"name\": \"tokenize\", \"skipped\": false,"
-                + " \"response\": {\"ids\": [\"104\"]}}]";
+                + " \"responseBase64\": \"" + completionWire("104") + "\"}]";
         store.saveCheckpoint(WorkerClaim.from(claimed), checkpoints,
                 WorkflowRunEventFactory.stepCheckpoint(claimed, "tokenize"));
 
@@ -614,7 +616,7 @@ class JdbcWorkflowRunStoreIT {
         WorkflowRunRecord job = insert("embed-text");
         WorkflowRunRecord claimed = store.claim("worker-1", Duration.ofMinutes(1)).orElseThrow();
         String prefix = "[{\"name\": \"tokenize\", \"skipped\": false,"
-                + " \"response\": {\"ids\": [\"104\"]}}]";
+                + " \"responseBase64\": \"" + completionWire("104") + "\"}]";
         store.markWaiting(WorkerClaim.from(claimed), "review", prefix,
                 WorkflowRunEventFactory.waiting(claimed, "review"));
         WorkflowRunRecord parked = store.get(job.jobId).orElseThrow();
@@ -626,7 +628,7 @@ class JdbcWorkflowRunStoreIT {
 
         // The wrong step is refused with the state.
         ParkedCompletion wrong = store.completeParkedStep(job.jobId, "embed",
-                "{\"name\": \"embed\", \"skipped\": false, \"response\": {}}",
+                "{\"name\": \"embed\", \"skipped\": false, \"responseBase64\": \"\"}",
                 WorkflowRunEventFactory.stepCheckpoint(parked, "embed"));
         assertThat(wrong).isInstanceOf(ParkedCompletion.WrongState.class);
         assertThat(((ParkedCompletion.WrongState) wrong).currentStatus()).isEqualTo("WAITING");
@@ -634,7 +636,7 @@ class JdbcWorkflowRunStoreIT {
 
         // The right step appends and requeues.
         ParkedCompletion accepted = store.completeParkedStep(job.jobId, "review",
-                "{\"name\": \"review\", \"skipped\": false, \"response\": {\"notes\": \"ok\"}}",
+                completion("ok"),
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
         assertThat(accepted).isInstanceOf(ParkedCompletion.Completed.class);
         WorkflowRunRecord resumed = store.get(job.jobId).orElseThrow();
@@ -644,10 +646,21 @@ class JdbcWorkflowRunStoreIT {
 
         // The redelivery is idempotent.
         ParkedCompletion again = store.completeParkedStep(job.jobId, "review",
-                "{\"name\": \"review\", \"skipped\": false, \"response\": {\"notes\": \"ok\"}}",
+                completion("ok"),
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
         assertThat(again).isInstanceOf(ParkedCompletion.AlreadyDone.class);
         assertThat(((ParkedCompletion.AlreadyDone) again).currentStatus()).isEqualTo("QUEUED");
+        assertThat(store.get(job.jobId).orElseThrow().checkpoints)
+                .isEqualTo(resumed.checkpoints);
+
+        ParkedCompletion jsonOnly = store.completeParkedStep(job.jobId, "review",
+                "{\"name\": \"review\", \"skipped\": false, \"response\": {\"notes\": \"ok\"}}",
+                WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
+        assertThat(jsonOnly).isInstanceOf(ParkedCompletion.Conflict.class);
+        ParkedCompletion nonText = store.completeParkedStep(job.jobId, "review",
+                "{\"name\": \"review\", \"skipped\": false, \"responseBase64\": 1}",
+                WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
+        assertThat(nonText).isInstanceOf(ParkedCompletion.Conflict.class);
         assertThat(store.get(job.jobId).orElseThrow().checkpoints)
                 .isEqualTo(resumed.checkpoints);
     }
@@ -695,7 +708,7 @@ class JdbcWorkflowRunStoreIT {
         store.markCompleted(WorkerClaim.from(completedClaim), "{}", "accepted",
                 WorkflowRunEventFactory.completed(completedClaim, "accepted"));
         var restarted = new JdbcWorkflowRunStore(database);
-        String response = stored.checkpoints.contains("first") ? "first" : "second";
+        String response = stored.checkpoints.contains(completionWire("first")) ? "first" : "second";
         assertThat(restarted.completeParkedStep(job.jobId, "review", completion(response),
                 WorkflowRunEventFactory.stepCheckpoint(stored, "review")))
                 .isInstanceOf(ParkedCompletion.AlreadyDone.class);
@@ -714,7 +727,8 @@ class JdbcWorkflowRunStoreIT {
         if (results.stream().anyMatch(ParkedCompletion.Completed.class::isInstance)) {
             assertThat(results.stream().filter(ParkedCompletion.Conflict.class::isInstance)).hasSize(1);
             assertThat(stored.status).isEqualTo("QUEUED");
-            assertThat(stored.checkpoints).contains("first").doesNotContain("second");
+            assertThat(stored.checkpoints).contains(completionWire("first"))
+                    .doesNotContain(completionWire("second"));
             assertThat(stored.error).isNull();
         } else {
             assertThat(results.stream().filter(ParkedCompletion.Rejected.class::isInstance)).hasSize(1);
@@ -746,8 +760,13 @@ class JdbcWorkflowRunStoreIT {
         return store.get(job.jobId).orElseThrow();
     }
 
+    private static String completionWire(String notes) {
+        return Base64.getEncoder().encodeToString(notes.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static String completion(String notes) {
-        return "{\"name\":\"review\",\"skipped\":false,\"response\":{\"notes\":\"" + notes + "\"}}";
+        return "{\"name\":\"review\",\"skipped\":false,\"responseBase64\":\""
+                + completionWire(notes) + "\"}";
     }
 
     private List<ParkedCompletion> raceCompletion(WorkflowRunRecord job, boolean rejectSecond)
