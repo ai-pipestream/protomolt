@@ -54,6 +54,8 @@ final class HostBidRouter {
     private final Path sidecarPath;
     private final Map<String, String> selectedProfiles = new LinkedHashMap<>();
     private final Map<String, AgentProvider.Usage> accumulatedUsage = new LinkedHashMap<>();
+    // A failed sidecar write must be retried even when replay removes no further entries.
+    private boolean routingDirty;
 
     HostBidRouter(HostRoutingConfig config, Path statePath) {
         this.config = Objects.requireNonNull(config, "config");
@@ -116,7 +118,7 @@ final class HostBidRouter {
         ArrayNode promptEvents = MAPPER.createArrayNode();
         List<Long> promptCursors = new ArrayList<>();
         Map<Long, AgentTurn.Command> autoRejected = new LinkedHashMap<>();
-        if (role != AgentRole.WORKER || !config.hasProfiles()) {
+        if (role != AgentRole.WORKER) {
             for (JsonNode event : relevantEvents) {
                 promptEvents.add(event);
                 promptCursors.add(event.path("cursor").asLong());
@@ -124,17 +126,18 @@ final class HostBidRouter {
             return List.of(new BatchRoutingPlan(promptEvents, promptCursors, autoRejected,
                     null));
         }
-        List<ModelProfile> hostProfiles = servableProfiles(provider.name());
+        // Workers without bid profiles still accumulate usage and must clear it on close.
+        List<ModelProfile> hostProfiles = config.hasProfiles()
+                ? servableProfiles(provider.name()) : List.of();
         record IncludedEvent(JsonNode event, long cursor, String profileId) {
         }
         List<IncludedEvent> included = new ArrayList<>();
         Map<Long, String> terminalOwnerByCursor = new LinkedHashMap<>();
-        boolean dirty = false;
         for (JsonNode event : relevantEvents) {
             long cursor = event.path("cursor").asLong();
             String taskId = event.path("taskId").asText("");
             JsonNode frame = event.path("entry").path("coordinatorFrame");
-            if (frame.has("offer")) {
+            if (config.hasProfiles() && frame.has("offer")) {
                 TaskOffer offer = parseOffer(taskId, frame.path("offer"));
                 List<ModelProfile> candidates = filterByOfferAllowed(hostProfiles, offer);
                 RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
@@ -153,27 +156,25 @@ final class HostBidRouter {
                     continue;
                 }
                 selectedProfiles.put(taskId, winner.get().getProfileId());
-                dirty = true;
+                routingDirty = true;
                 included.add(new IncludedEvent(event, cursor, winner.get().getProfileId()));
             } else if (!taskId.isEmpty()) {
                 if (isTerminalFrame(frame)) {
-                    terminalOwnerByCursor.put(cursor, selectedProfiles.get(taskId));
-                    selectedProfiles.remove(taskId);
-                    accumulatedUsage.remove(taskId);
-                    dirty = true;
+                    String owner = selectedProfiles.remove(taskId);
+                    terminalOwnerByCursor.put(cursor, owner);
+                    AgentProvider.Usage removed = accumulatedUsage.remove(taskId);
+                    routingDirty |= owner != null || removed != null;
                     included.add(new IncludedEvent(event, cursor, null));
                 } else {
-                    ModelProfile continuing = config.profilesById()
-                            .get(selectedProfiles.get(taskId));
-                    included.add(new IncludedEvent(event, cursor,
-                            continuing == null ? null : continuing.getProfileId()));
+                    included.add(new IncludedEvent(event, cursor, selectedProfiles.get(taskId)));
                 }
             } else {
                 included.add(new IncludedEvent(event, cursor, null));
             }
         }
-        if (dirty) {
+        if (routingDirty) {
             saveSidecar();
+            routingDirty = false;
         }
         Map<String, ModelProfile> byId = config.profilesById();
         LinkedHashMap<String, List<IncludedEvent>> groups = new LinkedHashMap<>();
@@ -241,23 +242,29 @@ final class HostBidRouter {
         if (deltaInput == 0L && deltaOutput == 0L) {
             return;
         }
-        Set<String> tasksInTurn = new LinkedHashSet<>();
+        String taskId = null;
         for (JsonNode event : promptEvents) {
-            String taskId = event.path("taskId").asText("");
-            if (!taskId.isEmpty()) {
-                tasksInTurn.add(taskId);
+            String id = event.path("taskId").asText("");
+            if (id.isEmpty()) {
+                continue;
             }
+            if (taskId != null && !taskId.equals(id)) {
+                // A provider reports one total, with no breakdown across tasks.
+                return;
+            }
+            JsonNode frame = event.path("entry").path("coordinatorFrame");
+            if (isTerminalFrame(frame)) {
+                return;
+            }
+            // A settlement reply can arrive after acceptance and even after restart.
+            // A routed worker has no live attempt to charge once its binding is gone.
+            if (frame.has("taskMessage") && config.hasProfiles()
+                    && !selectedProfiles.containsKey(id)) {
+                return;
+            }
+            taskId = id;
         }
-        // A provider call reports one measured total. A turn that names several tasks
-        // does not say how that total splits, so those tokens stay unattributed.
-        if (tasksInTurn.size() != 1) {
-            return;
-        }
-        String taskId = tasksInTurn.iterator().next();
-        if (closesTask(promptEvents, taskId)) {
-            // The attempt is over: no later candidate can carry these tokens, and
-            // banking them would resurrect a dead entry for a closed task in the
-            // routing sidecar that planning just removed.
+        if (taskId == null) {
             return;
         }
         AgentProvider.Usage prev = accumulatedUsage.getOrDefault(
@@ -268,16 +275,6 @@ final class HostBidRouter {
 
     private static boolean isTerminalFrame(JsonNode frame) {
         return frame.has("accepted") || frame.has("cancellation") || frame.has("expired");
-    }
-
-    private static boolean closesTask(ArrayNode promptEvents, String taskId) {
-        for (JsonNode event : promptEvents) {
-            if (taskId.equals(event.path("taskId").asText(""))
-                    && isTerminalFrame(event.path("entry").path("coordinatorFrame"))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     List<AgentTurn.Command> assembleAndEnrich(
