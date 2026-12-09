@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.repo.external.v1;
+
+import "ai/protomolt/proto/repo/external/v1/external_publication.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.repo.external.v1";
+
+// Typed binary protobuf gRPC surface implemented by external publication
+// providers and search or graph projection adapters. The repository host calls
+// this service over resolved ServiceProfile endpoints and ephemeral outbound
+// credentials; secret material travels only in transport or call credentials,
+// never inside these protobuf messages.
+service ExternalPublicationProviderService {
+  // Executes one idempotent publication or deletion attempt for a durable operation key.
+  rpc ExecuteExternalOperation(ExecuteExternalOperationRequest)
+      returns (ExecuteExternalOperationResponse);
+  // Queries the provider's durable outcome for an existing operation without mutating state.
+  rpc QueryExternalOperationStatus(QueryExternalOperationStatusRequest)
+      returns (QueryExternalOperationStatusResponse);
+}
+
+// Outbound publication or deletion invocation dispatched to an external provider.
+message ExecuteExternalOperationRequest {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "provider-execute-binding-match"
+    message: "intent account_id, binding_id, and binding_revision must match the binding snapshot"
+    expression: "this.intent.account_id == this.binding.account_id && this.intent.binding_id == this.binding.binding_id && this.intent.binding_revision == this.binding.binding_revision"
+  };
+  option (buf.validate.message).cel = {
+    id: "provider-execute-binding-match"
+    message: "intent account_id, binding_id, and binding_revision must match the binding snapshot"
+    expression: "this.intent.account_id == this.binding.account_id && this.intent.binding_id == this.binding.binding_id && this.intent.binding_revision == this.binding.binding_revision"
+  };
+
+  // Stable repository operation identifier for provider-side idempotency.
+  string operation_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Lowercase hex SHA-256 of the canonical ExternalPublicationIntent bytes.
+  string intent_sha256 = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {len: 64, sha256_hex: true, pattern: "^[0-9a-f]{64}$"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+  // Canonical publication or deletion intent bound to operation_id.
+  ExternalPublicationIntent intent = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Non-secret snapshot of the ExternalSystemBinding revision governing this call.
+  ExternalSystemBinding binding = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Non-secret SHA-256 over the resolved outbound credential reference tuple.
+  string credential_binding_sha256 = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {len: 64, sha256_hex: true, pattern: "^[0-9a-f]{64}$"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+}
+
+// Structured refusal returned when a provider turns down a request before acting on it.
+message ExternalProviderRefusal {
+  // Bounded machine diagnostic code identifying why the request was refused.
+  string diagnostic_code = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9._:-]+$"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128, pattern: "^[A-Za-z0-9._:-]+$"}
+    }
+  ];
+  // Non-secret diagnostic summary sanitized before persistence.
+  string diagnostic_message = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Outcome of one ExecuteExternalOperation invocation.
+message ExecuteExternalOperationResponse {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "provider-execute-result-required"
+    message: "ExecuteExternalOperationResponse requires either evidence or refused"
+    expression: "has(this.evidence) || has(this.refused)"
+  };
+  option (buf.validate.message).cel = {
+    id: "provider-execute-result-required"
+    message: "ExecuteExternalOperationResponse requires either evidence or refused"
+    expression: "has(this.evidence) || has(this.refused)"
+  };
+
+  // Exactly one execution outcome arm.
+  oneof result {
+    // Candidate provider receipt subject to coordinator verification.
+    ExternalProviderEvidence evidence = 1;
+    // Pre-execution provider refusal leaving external state unchanged.
+    ExternalProviderRefusal refused = 2;
+  }
+}
+
+// Read-only status reconciliation query dispatched to an external provider.
+message QueryExternalOperationStatusRequest {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "provider-status-binding-match"
+    message: "intent account_id, binding_id, and binding_revision must match the binding snapshot"
+    expression: "this.intent.account_id == this.binding.account_id && this.intent.binding_id == this.binding.binding_id && this.intent.binding_revision == this.binding.binding_revision"
+  };
+  option (buf.validate.message).cel = {
+    id: "provider-status-binding-match"
+    message: "intent account_id, binding_id, and binding_revision must match the binding snapshot"
+    expression: "this.intent.account_id == this.binding.account_id && this.intent.binding_id == this.binding.binding_id && this.intent.binding_revision == this.binding.binding_revision"
+  };
+
+  // Stable repository operation identifier being reconciled.
+  string operation_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+    }
+  ];
+  // Lowercase hex SHA-256 of the canonical ExternalPublicationIntent bytes.
+  string intent_sha256 = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {len: 64, sha256_hex: true, pattern: "^[0-9a-f]{64}$"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+  // Canonical publication or deletion intent bound to operation_id.
+  ExternalPublicationIntent intent = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Non-secret snapshot of the ExternalSystemBinding revision recorded on the operation.
+  ExternalSystemBinding binding = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Non-secret SHA-256 over the live outbound credential reference tuple.
+  string credential_binding_sha256 = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {len: 64, sha256_hex: true, pattern: "^[0-9a-f]{64}$"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {len: 64, pattern: "^[0-9a-f]{64}$"}
+    }
+  ];
+  // Whether advisory serving-layer visibility is requested on the returned receipt.
+  bool include_serving_observation = 6;
+}
+
+// Reports that a provider status lookup succeeded and found no recorded outcome for operation_id.
+message ExternalProviderNoRecordedOutcome {
+  // Non-secret status detail explaining that no durable outcome is on record yet.
+  string diagnostic_message = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Outcome of one read-only QueryExternalOperationStatus lookup.
+message QueryExternalOperationStatusResponse {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "provider-status-result-required"
+    message: "QueryExternalOperationStatusResponse requires either evidence or no_recorded_outcome"
+    expression: "has(this.evidence) || has(this.no_recorded_outcome)"
+  };
+  option (buf.validate.message).cel = {
+    id: "provider-status-result-required"
+    message: "QueryExternalOperationStatusResponse requires either evidence or no_recorded_outcome"
+    expression: "has(this.evidence) || has(this.no_recorded_outcome)"
+  };
+
+  // Exactly one status lookup outcome arm.
+  oneof status {
+    // Durable provider receipt subject to coordinator verification.
+    ExternalProviderEvidence evidence = 1;
+    // Provider lookup succeeded and found no recorded outcome for the operation key.
+    ExternalProviderNoRecordedOutcome no_recorded_outcome = 2;
+  }
+}

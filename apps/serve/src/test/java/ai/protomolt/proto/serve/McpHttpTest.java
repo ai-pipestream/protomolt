@@ -152,7 +152,7 @@ class McpHttpTest {
                 "delegation-worker-register", "delegation-offer", "delegation-route",
                 "delegation-watch",
                 "delegation-message", "delegation-reject", "delegation-review", "delegation-review-retry",
-                "delegation-transcript",
+                "delegation-transcript", "export-delegation-work-record",
                 "mesh-node-register", "mesh-node-heartbeat", "mesh-processor-register",
                 "mesh-capacity-update", "mesh-snapshot", "mesh-sweep");
     }

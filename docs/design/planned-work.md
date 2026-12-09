@@ -167,31 +167,17 @@ one two-score type is OpenSearch-module-local and unwired). Offsets are the
 cheapest first step, because the value already exists and only needs
 carrying.
 
-### Metadata propagation
-
-Classify protobuf field options as transferable, contextual, derived, or
-prohibited. Apply the rules to projection, merge, join, inference, fan-out,
-and indexing. Reject conflicting sensitivity, validation, or indexing policy
-instead of dropping it.
-
-### Index shapes
-
-Define a protobuf `IndexShape` for one-to-many document projection and map
-carving. A shape should declare the target index, field definitions, protobuf
-or CEL value sources, split rules, and metadata propagation behavior.
-
 ## Evidence and receipts
 
 ### Signed work records
 
-The receipt layer is implemented — canonical signed records, the strict
-offline verifier and conformance corpus, the projector and its three
+The receipt layer is implemented: canonical signed records, the strict
+offline verifier and conformance corpus, the workflow-run and
+delegation-transcript projectors with their export, verify, and evaluate
 verbs, the trust-snapshot mount, the transparency log document, disclosure
 projections, and the evaluation sidecar. Design of record:
 [signed work records](receipts.md). Still open:
 
-- **A second projector.** The delegation transcript, once the workflow-run
-  corpus has aged.
 - **Composable later, deliberately not in v1:** trusted timestamps
   (RFC 3161), transparency receipts (SCITT), environment attestation
   (RATS/EAT), countersignatures beyond the issuer.

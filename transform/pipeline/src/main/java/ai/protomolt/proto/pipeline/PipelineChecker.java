@@ -260,9 +260,12 @@ public final class PipelineChecker {
             // Structural validation already reports this; nothing further to check.
             return;
         }
-        Descriptor delivered = EdgeChecks.verifyEdge(step.getName(), call.getEdge(),
-                call.hasFanOut() ? call.getFanOut() : null, method.getOutputType(), registry,
-                checker, types(scope), findings);
+        Descriptor delivered = EdgeChecks.verifyEdge(
+                step.getName(),
+                call.getEdge(),
+                call.hasFanOut() ? call.getFanOut() : null,
+                method.getOutputType(),
+                new EdgeChecks.CheckContext(registry, checker, types(scope), findings));
         if (delivered == null) {
             return;
         }
@@ -377,12 +380,20 @@ public final class PipelineChecker {
                                     + " first"));
                 }
             }
-            Descriptor delivered = EdgeChecks.verifyEdge(step.getName(),
+            Descriptor delivered = EdgeChecks.verifyEdge(
+                    step.getName(),
                     structured.getEdge(),
-                    structured.hasFanOut() ? structured.getFanOut() : null, targetType,
-                    registry, checker, types(scope), findings);
+                    structured.hasFanOut() ? structured.getFanOut() : null,
+                    targetType,
+                    new EdgeChecks.CheckContext(registry, checker, types(scope), findings));
             if (delivered == null) {
                 return;
+            }
+            try {
+                ai.protomolt.proto.meta.MetadataPropagation.verifyInferenceGrounding(
+                        delivered, targetType);
+            } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                findings.add(new Finding(step.getName(), "structured", e.getMessage()));
             }
             if (structured.hasFanOut()) {
                 Descriptor collectType = registry.findDescriptorByFullName(
@@ -415,7 +426,9 @@ public final class PipelineChecker {
         }
         Descriptor element;
         try {
-            element = StreamPaths.elementType(source.type(), unnest.getPath());
+            List<FieldDescriptor> chain = StreamPaths.repeatedChain(source.type(), unnest.getPath());
+            element = chain.getLast().getMessageType();
+            ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(chain, element, null, null);
         } catch (IllegalArgumentException e) {
             findings.add(new Finding(step.getName(), "unnest", e.getMessage()));
             return;
@@ -474,6 +487,12 @@ public final class PipelineChecker {
                             + " but the stream '" + collect.getSource()
                             + "' carries " + source.type().getFullName()));
             return;
+        }
+        try {
+            ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(
+                    List.of(), source.type(), source.type(), field);
+        } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+            findings.add(new Finding(step.getName(), "collect", e.getMessage()));
         }
         // Collect is a linear stream transition: the source is consumed and replaced by
         // the single collected binding. This is what makes a final output mapping legal

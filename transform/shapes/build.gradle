@@ -3,9 +3,10 @@ description = 'Joins, unions, and derived shapes: multi-source mapping scopes an
 dependencies {
     implementation project(':protomolt-formats')
     api project(':protomolt-mapper-cel')
-    implementation project(':protomolt-protobuf-metadata')
+    api project(':protomolt-protobuf-metadata')
     api libs.protobuf.java
 
     testImplementation project(':protomolt-sources')
+    testImplementation project(':protomolt-search-index-spi')
     testImplementation libs.protobuf.java.util
 }

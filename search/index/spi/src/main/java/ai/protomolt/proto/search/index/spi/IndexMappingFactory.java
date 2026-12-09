@@ -1,6 +1,7 @@
 package ai.protomolt.proto.search.index.spi;
 
-import ai.protomolt.proto.meta.DescriptorMetadata;
+import ai.protomolt.proto.meta.MetadataPropagation;
+import ai.protomolt.proto.meta.MetadataPropagationException;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 
@@ -53,21 +54,26 @@ public final class IndexMappingFactory {
         return hints;
     }
 
+    private record WalkFrame(
+            String pathPrefix,
+            String namePrefix,
+            int depth,
+            boolean underRepeated,
+            List<FieldDescriptor> ancestorChain) {
+    }
+
     public IndexMapping create(Descriptor descriptor) {
         List<IndexMapping.IndexedField> fields = new ArrayList<>();
-        walk(descriptor, "", "", 0, fields, new HashSet<>(), false);
+        walk(descriptor, new WalkFrame("", "", 0, false, List.of()), fields, new HashSet<>());
         return new IndexMapping(descriptor.getFullName(), fields);
     }
 
     private void walk(
             Descriptor descriptor,
-            String pathPrefix,
-            String namePrefix,
-            int depth,
+            WalkFrame frame,
             List<IndexMapping.IndexedField> out,
-            Set<String> visiting,
-            boolean underRepeated) {
-        if (depth > maxDepth || !visiting.add(descriptor.getFullName())) {
+            Set<String> visiting) {
+        if (frame.depth() > maxDepth || !visiting.add(descriptor.getFullName())) {
             return;
         }
         for (FieldDescriptor field : descriptor.getFields()) {
@@ -80,32 +86,45 @@ public final class IndexMappingFactory {
             // Paths always use proto field names (the field-mapper vocabulary); engine field
             // names use one naming mode for every segment, prefix and leaf alike.
             String segment = preservingProtoFieldNames ? field.getName() : field.getJsonName();
-            String path = pathPrefix.isEmpty() ? field.getName() : pathPrefix + "." + field.getName();
+            String path = frame.pathPrefix().isEmpty()
+                    ? field.getName() : frame.pathPrefix() + "." + field.getName();
             validate(field, hint, path);
-            String qualified = namePrefix.isEmpty() ? segment : namePrefix + "_" + segment;
+            String qualified = frame.namePrefix().isEmpty()
+                    ? segment : frame.namePrefix() + "_" + segment;
             String fieldName = hint.nameOverride().orElse(qualified);
+
+            List<FieldDescriptor> chain = new ArrayList<>(frame.ancestorChain().size() + 1);
+            chain.addAll(frame.ancestorChain());
+            chain.add(field);
 
             // A child under any repeated ancestor is multi-valued at write time (the engines
             // fan out over the elements), whatever the child's own cardinality.
-            boolean childUnderRepeated = underRepeated || field.isRepeated();
-            if (shouldExpand(field, hint) && depth < maxDepth) {
+            boolean childUnderRepeated = frame.underRepeated() || field.isRepeated();
+            if (shouldExpand(field, hint) && frame.depth() < maxDepth) {
                 // A name override on an expanded message replaces that segment's contribution to
                 // every child name, which is what an override does on a leaf as well: it stands in
                 // for the qualified name the walk would otherwise have built.
-                walk(field.getMessageType(), path, fieldName, depth + 1, out,
-                        new HashSet<>(visiting), childUnderRepeated);
+                walk(field.getMessageType(),
+                        new WalkFrame(path, fieldName, frame.depth() + 1, childUnderRepeated, chain),
+                        out,
+                        new HashSet<>(visiting));
                 continue;
             }
+            boolean active = !hint.isSkip()
+                    && (!field.isMapField() || hint.mapMode() != MapMode.SKIP);
+            String sensitivity = resolveSensitivityOrFail(chain, active, path);
             out.add(new IndexMapping.IndexedField(
-                    path, fieldName, hint, field.isRepeated() || underRepeated,
-                    sensitivityOf(field)));
-            if (hint.blockRole() == BlockRole.CHUNKS && depth < maxDepth) {
+                    path, fieldName, hint, field.isRepeated() || frame.underRepeated(),
+                    sensitivity));
+            if (hint.blockRole() == BlockRole.CHUNKS && frame.depth() < maxDepth) {
                 // The chunk scope keeps its container entry (block engines key on it) AND
                 // expands its children into dotted paths, unlike plain NESTED which stays
                 // a single entry. Child names are unprefixed: within a block the children
                 // are their own documents, not properties of the parent.
-                walk(field.getMessageType(), path, "", depth + 1, out,
-                        new HashSet<>(visiting), childUnderRepeated);
+                walk(field.getMessageType(),
+                        new WalkFrame(path, "", frame.depth() + 1, childUnderRepeated, chain),
+                        out,
+                        new HashSet<>(visiting));
             }
         }
         visiting.remove(descriptor.getFullName());
@@ -154,11 +173,15 @@ public final class IndexMappingFactory {
         }
     }
 
-    /** The field's declared {@code meta.v1} sensitivity class, empty when it declares none. */
-    private static String sensitivityOf(FieldDescriptor field) {
-        return DescriptorMetadata.field(field)
-                .map(meta -> meta.getSensitivity())
-                .orElse("");
+    private static String resolveSensitivityOrFail(
+            List<FieldDescriptor> chain, boolean active, String path) {
+        try {
+            return MetadataPropagation.verifyAndResolveIndexingSensitivity(chain, active);
+        } catch (MetadataPropagationException e) {
+            IndexMappingException ex = new IndexMappingException(e.getMessage(), path);
+            ex.initCause(e);
+            throw ex;
+        }
     }
 
     private static boolean shouldExpand(FieldDescriptor field, ResolvedFieldHint hint) {
