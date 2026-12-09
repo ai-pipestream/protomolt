@@ -2,6 +2,7 @@ package ai.protomolt.proto.meta;
 
 import ai.protomolt.proto.validate.DoubleRules;
 import ai.protomolt.proto.validate.FieldRules;
+import ai.protomolt.proto.validate.FloatRules;
 import ai.protomolt.proto.validate.Int64Rules;
 import ai.protomolt.proto.validate.ValidateProto;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -37,7 +38,25 @@ class NumericPolicyPropagationTest {
                         FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setGt(2.5)).build()),
                 Arguments.of(FieldDescriptorProto.Type.TYPE_DOUBLE,
                         FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setLte(1.5)).build(),
-                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setLt(0.5)).build()));
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setLt(0.5)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_DOUBLE,
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setGte(1.5)).build(),
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setGt(1.5)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_DOUBLE,
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setLte(1.5)).build(),
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setLt(1.5)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_FLOAT,
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setGte(1.5f)).build(),
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setGt(1.5f)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_FLOAT,
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setLte(1.5f)).build(),
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setLt(1.5f)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_DOUBLE,
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setGte(0.0)).build(),
+                        FieldRules.newBuilder().setDouble(DoubleRules.newBuilder().setGt(-0.0)).build()),
+                Arguments.of(FieldDescriptorProto.Type.TYPE_FLOAT,
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setLte(-0.0f)).build(),
+                        FieldRules.newBuilder().setFloat(FloatRules.newBuilder().setLt(0.0f)).build()));
     }
 
     @ParameterizedTest
@@ -58,6 +77,8 @@ class NumericPolicyPropagationTest {
         FieldDescriptor wideField = ranges.findFieldByName("wider");
         FieldDescriptor narrowField = ranges.findFieldByName("narrower");
 
+        MetadataPropagation.verifyPathToTarget(PROPAGATION_OPERATION_PROJECTION, List.of(wideField), wideField);
+        MetadataPropagation.verifyPathToTarget(PROPAGATION_OPERATION_PROJECTION, List.of(narrowField), narrowField);
         MetadataPropagation.verifyPathToTarget(PROPAGATION_OPERATION_PROJECTION, List.of(wideField), narrowField);
 
         assertThatThrownBy(() -> MetadataPropagation.verifyPathToTarget(
