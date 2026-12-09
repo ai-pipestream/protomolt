@@ -1,11 +1,13 @@
 package ai.protomolt.proto.repo.accession.external;
 
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalLink;
 import ai.protomolt.proto.repo.external.v1.ExternalProjectionLifecycle;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOperationRecord;
@@ -32,8 +34,8 @@ class ExternalPurgeRetentionIT {
     @Test
     void aPurgeIsRefusedWhileTheSourceDocumentStillExists(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -69,8 +71,8 @@ class ExternalPurgeRetentionIT {
     @Test
     void anOlderRevisionIsNotPublishedOnceTheSourceIsTombstoned(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -113,8 +115,8 @@ class ExternalPurgeRetentionIT {
     @Test
     void tombstoneDeletionAndRevisionZeroPurgeFenceStaleRetriesAndHonorRetentionPolicies(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             // Binding 1: RETAIN_HISTORY
             h.saveActiveBinding(
                     "tenant-alpha",
@@ -232,8 +234,8 @@ class ExternalPurgeRetentionIT {
     @Test
     void aBindingRevisionCannotChangeTheRetentionPolicyItsLedgersWereWrittenUnder(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -268,8 +270,8 @@ class ExternalPurgeRetentionIT {
     @Test
     void aRejectedRetryAfterALostReplyKeepsTheObjectADeletionTarget(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",

@@ -1,13 +1,16 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SECRET_TOKEN_V1;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SECRET_TOKEN_V2;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.serviceProfile;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.serviceProfile;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import ai.protomolt.proto.grpc.profile.v1.Transport;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalBindingLifecycle;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOperationRecord;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;
@@ -31,7 +34,7 @@ class ExternalBindingLifecycleIT {
 
     @Test
     void aBindingSaveReplaysItsCommittedEndpointAfterTheServiceProfileMoves(@TempDir Path tempDir) throws Exception {
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, new ExternalPublicationFixture.SimulatedManagedSearchProvider())) {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
             ExternalSystemBinding original = h.saveActiveBinding(
                     "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
                     ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
@@ -48,7 +51,7 @@ class ExternalBindingLifecycleIT {
 
     @Test
     void aBindingSaveReplaysItsCommittedRevisionAfterRetirement(@TempDir Path tempDir) throws Exception {
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, new ExternalPublicationFixture.SimulatedManagedSearchProvider())) {
+        try (Harness h = Harness.boot(tempDir, new SimulatedManagedSearchProvider())) {
             ExternalSystemBinding original = h.saveActiveBinding(
                     "tenant-alpha", "rust-search", "search-profile-v1", "ingest", "corpus-main", "ns-alpha",
                     ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY, "save-original");
@@ -69,8 +72,8 @@ class ExternalBindingLifecycleIT {
     @Test
     void aSaveBindingRetriedUnderTheSameOperationIdReplaysTheFirstRevision(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             ExternalSystemBinding saved = h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -115,8 +118,8 @@ class ExternalBindingLifecycleIT {
     @Test
     void aReplayedOperationIdIsCheckedAgainstWhatThatOperationCommitted(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             String mirrorA = ExternalPublicationCoordinates.configRevisionDocumentName(
                     "tenant-alpha", "rust-search", 1L);
             String mirrorB = ExternalPublicationCoordinates.configRevisionDocumentName(
@@ -176,8 +179,8 @@ class ExternalBindingLifecycleIT {
     @Test
     void anOlderBindingRevisionIsNotSentForAnObjectANewerRevisionHoldsAtTheSamePlace(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -221,8 +224,8 @@ class ExternalBindingLifecycleIT {
     @Test
     void bindingRotationAndRetirementPreserveHistoricalSnapshotAndExcludeAllSecrets(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             ExternalSystemBinding v1 = h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",

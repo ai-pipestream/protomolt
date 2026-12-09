@@ -1,10 +1,13 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_MANIFEST;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertRefusedAsUnprepared;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationOutcome;
 import ai.protomolt.proto.repo.external.v1.ExternalPurgePreparation;
 import ai.protomolt.proto.repo.external.v1.ExternalRetentionPolicy;
@@ -28,8 +31,8 @@ class ExternalAccessRevocationIT {
     @Test
     void publishingAnOlderRevisionDoesNotRestoreAccessTheCurrentRevisionRevoked(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -88,8 +91,8 @@ class ExternalAccessRevocationIT {
     @Test
     void aRevocationBeforeTheSourceWasDeletedStillHoldsForItsPublications(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -125,8 +128,8 @@ class ExternalAccessRevocationIT {
     @Test
     void aPurgeKeepsTheAccessTheSourceHadWhenItWasPreparedNotWhenItWasLastPublished(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -203,8 +206,8 @@ class ExternalAccessRevocationIT {
     @Test
     void aPublicationThatSettlesAfterThePurgeWasPreparedKeepsThePreparedAccess(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -253,8 +256,8 @@ class ExternalAccessRevocationIT {
     @Test
     void aWriterDemotedToReaderCannotDeleteThePublicationsOfTheDeletedSource(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",

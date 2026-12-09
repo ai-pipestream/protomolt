@@ -1,13 +1,17 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SECRET_TOKEN_V2;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_MANIFEST;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.serviceProfile;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertRefusedAsMoved;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.serviceProfile;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+
 import ai.protomolt.proto.grpc.profile.v1.Transport;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.CallerIdentity;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalPendingPhase;
 import ai.protomolt.proto.repo.external.v1.ExternalProcessingIdentity;
 import ai.protomolt.proto.repo.external.v1.ExternalProjectionLifecycle;
@@ -33,8 +37,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void credentialRotationPreservesLostReplyReconciliationAndServingRefresh(@TempDir Path tempDir)
             throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding("tenant-alpha", "rust-search", "search-profile-v1", "ingest",
                     "corpus-main", "ns-alpha", ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
                     "bind-rotation");
@@ -55,7 +59,7 @@ class ExternalOperationReconciliationIT {
                     new ExternalProviderVerifier(provider.trustSnapshot, true), "default",
                     () -> h.activeCaller.get().repoCaller(), Clock.systemUTC());
             provider.nextStatusBehavior = query -> {
-                assertThat(query.auth().resolvedHeaders().get(ExternalPublicationFixture.SimulatedManagedSearchProvider.AUTHORIZATION_KEY))
+                assertThat(query.auth().resolvedHeaders().get(SimulatedManagedSearchProvider.AUTHORIZATION_KEY))
                         .isEqualTo("Bearer " + SECRET_TOKEN_V2);
                 assertThat(query.auth().credentialBindingSha256()).isNotEqualTo(originalFingerprint);
                 return new ExternalProviderGateway.ProviderStatusResult.Receipt(
@@ -93,8 +97,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void lostReplyReconcilesToConfirmedOrFailedWithoutDuplicateProviderExecution(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -161,8 +165,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void retryingAFencedOperationWithAnUnknownOutcomeKeepsItReconcilable(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -214,8 +218,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void sameIntentRetryIsIdempotentWhileAlteredIntentUnderSameOperationKeyRefusesConflict(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -289,8 +293,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void concurrentSourceRevisionChangeFencesStaleRevisionWhilePreservingHistoricalLink(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -375,17 +379,17 @@ class ExternalOperationReconciliationIT {
     @Test
     void coordinatorRestartReloadsDurablePendingOperationsAndReconcilesCleanly(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
         NodeAddress sourceAddr = sourceAddress("tenant-alpha", "doc-restart");
 
         String savedJdbcUrl;
         String savedStackId;
         String savedPrefix;
-        ExternalPublicationFixture.CallerIdentity savedAlice;
-        ExternalPublicationFixture.CallerIdentity savedBob;
-        ExternalPublicationFixture.CallerIdentity savedMallory;
+        CallerIdentity savedAlice;
+        CallerIdentity savedBob;
+        CallerIdentity savedMallory;
 
-        try (ExternalPublicationFixture.Harness firstHost = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        try (Harness firstHost = Harness.boot(tempDir, provider)) {
             savedJdbcUrl = firstHost.jdbcUrl;
             savedStackId = firstHost.stackId;
             savedPrefix = firstHost.s3Prefix;
@@ -425,7 +429,7 @@ class ExternalOperationReconciliationIT {
         }
 
         // Boot a brand-new host over the exact same Postgres DB, S3 prefix, Git registry, and profile dir.
-        try (ExternalPublicationFixture.Harness restartedHost = ExternalPublicationFixture.Harness.restart(
+        try (Harness restartedHost = Harness.restart(
                 tempDir, savedJdbcUrl, savedStackId, savedPrefix,
                 savedAlice, savedBob, savedMallory, provider)) {
             ExternalPublicationOperationRecord reloadedOp = restartedHost.coordinator
@@ -451,8 +455,8 @@ class ExternalOperationReconciliationIT {
     @Test
     void nothingIsSentOrQueriedOnceTheBindingsProfileResolvesToADifferentEndpoint(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",

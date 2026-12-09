@@ -1,13 +1,5 @@
 package ai.protomolt.proto.repo.accession.external;
 
-/**
- * Shared harness for the external publication integration suites.
- *
- * <p>Holds the container lifecycle, the gRPC + catalog + S3 wiring, the
- * simulated managed-search provider, and the small assertion helpers so each
- * focused {@code *IT} suite covers one behavior without duplicating setup.
- */
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -136,6 +128,11 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
+/**
+ * The suites share PostgreSQL and LocalStack containers. Each harness boots with its own
+ * database, S3 prefix, Git schema registry and service profiles. A restart reopens the same
+ * storage through a fresh in-process DocumentService and publication coordinator.
+ */
 final class ExternalPublicationFixture {
 
     private ExternalPublicationFixture() {}

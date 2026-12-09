@@ -1,15 +1,18 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_GEN;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_MANIFEST;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_NLP_IN;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_NLP_OUT;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_NLP_RCPT;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalLink;
 import ai.protomolt.proto.repo.external.v1.ExternalPendingPhase;
 import ai.protomolt.proto.repo.external.v1.ExternalProcessingIdentity;
@@ -49,8 +52,8 @@ class ExternalPublicationLifecycleIT {
     @Test
     void successfulPublicationSeparatesNlpReceiptAcceptancePublicationAndServingVisibilityWithoutMutatingSource(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             ExternalSystemBinding binding = h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -190,8 +193,8 @@ class ExternalPublicationLifecycleIT {
 
     @Test
     void servingRefreshRefusesAnObservationForASupersededLink(@TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding("tenant-alpha", "rust-search", "search-profile-v1", "ingest",
                     "corpus-main", "ns-alpha", ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_RETAIN_HISTORY,
                     "op-bind");
@@ -224,8 +227,8 @@ class ExternalPublicationLifecycleIT {
 
     @Test
     void publicationCapacityReservesRoomForPurgeCleanup(@TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding("tenant-alpha", "rust-search", "search-profile-v1", "ingest",
                     "corpus-main", "ns-alpha", ExternalRetentionPolicy.EXTERNAL_RETENTION_POLICY_PURGE_WITH_SOURCE,
                     "bind-capacity");
@@ -270,8 +273,8 @@ class ExternalPublicationLifecycleIT {
     @Test
     void rejectedPublicationRecordsFailedOutcomeWithoutActiveExternalLink(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -310,8 +313,8 @@ class ExternalPublicationLifecycleIT {
     @Test
     void aProviderRefusalFailsThePublicationInsteadOfLeavingItPendingForever(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -358,8 +361,8 @@ class ExternalPublicationLifecycleIT {
     @Test
     void preDispatchSourceRecheckFailsCleanlyWithoutSendingToProvider(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -524,8 +527,8 @@ class ExternalPublicationLifecycleIT {
     @Test
     void endpointUnavailabilityRecordsPendingUnresolvedWithoutFalseConfirmation(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",

@@ -1,9 +1,12 @@
 package ai.protomolt.proto.repo.accession.external;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SHA_MANIFEST;
-import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
 import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.assertGrpcCode;
+import static ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.sourceAddress;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.Harness;
+import ai.protomolt.proto.repo.accession.external.ExternalPublicationFixture.SimulatedManagedSearchProvider;
 import ai.protomolt.proto.repo.external.v1.ExternalLink;
 import ai.protomolt.proto.repo.external.v1.ExternalProviderEvidence;
 import ai.protomolt.proto.repo.external.v1.ExternalProviderSettlement;
@@ -31,8 +34,8 @@ class ExternalPublicationAuthorizationIT {
     @Test
     void readingASourceIsNotEnoughToPublishItOrPrepareItsPurge(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -158,8 +161,8 @@ class ExternalPublicationAuthorizationIT {
     @Test
     void crossAccountAndUnauthorizedDocumentAclCallersAreRefused(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
@@ -260,8 +263,8 @@ class ExternalPublicationAuthorizationIT {
     @Test
     void transplantedOrUnboundSignedWorkRecordIsRefusedWithoutConfirmingExternalLink(
             @TempDir Path tempDir) throws Exception {
-        ExternalPublicationFixture.SimulatedManagedSearchProvider provider = new ExternalPublicationFixture.SimulatedManagedSearchProvider();
-        try (ExternalPublicationFixture.Harness h = ExternalPublicationFixture.Harness.boot(tempDir, provider)) {
+        SimulatedManagedSearchProvider provider = new SimulatedManagedSearchProvider();
+        try (Harness h = Harness.boot(tempDir, provider)) {
             h.saveActiveBinding(
                     "tenant-alpha",
                     "rust-search",
