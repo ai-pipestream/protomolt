@@ -1,14 +1,16 @@
 package ai.protomolt.proto.acquire.msgraph;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Request;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Response;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
@@ -68,9 +70,9 @@ public final class GraphClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_THROTTLE_RETRIES = 3;
 
-    private final String baseUrl;
+    private final URI baseUrl;
     private final Supplier<String> bearer;
-    private final HttpClient http;
+    private final OutboundHttpClient http;
 
     public GraphClient(Supplier<String> bearer) {
         this("https://graph.microsoft.com/v1.0", bearer);
@@ -78,82 +80,66 @@ public final class GraphClient {
 
     /** {@code baseUrl} is overridable for tests and national-cloud endpoints. */
     public GraphClient(String baseUrl, Supplier<String> bearer) {
-        this.baseUrl = GraphFiles.stripTrailingSlashes(Objects.requireNonNull(baseUrl, "baseUrl"));
+        this(baseUrl, bearer, new OutboundHttpClient(OutboundAllowedCidrs.policyFromEnvironment()));
+    }
+
+    public GraphClient(String baseUrl, Supplier<String> bearer, OutboundHttpClient http) {
+        this.baseUrl = URI.create(GraphFiles.stripTrailingSlashes(
+                Objects.requireNonNull(baseUrl, "baseUrl")));
         this.bearer = Objects.requireNonNull(bearer, "bearer");
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+        this.http = Objects.requireNonNull(http, "http");
     }
 
     public JsonNode get(String path) throws IOException, InterruptedException {
-        return json(send(request(path).GET().build(), HttpResponse.BodyHandlers.ofString()));
+        return json(send(request("GET", path).build()));
     }
 
     public byte[] getBytes(String path) throws IOException, InterruptedException {
-        HttpResponse<byte[]> response = send(request(path).GET().build(),
-                HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() >= 400) {
-            throw error(response.statusCode(), new String(response.body(),
-                    java.nio.charset.StandardCharsets.UTF_8));
-        }
-        return response.body();
+        return send(request("GET", path).build()).body();
     }
 
     public JsonNode post(String path, JsonNode body) throws IOException, InterruptedException {
-        return json(send(request(path)
-                        .header("content-type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
-                HttpResponse.BodyHandlers.ofString()));
+        return json(sendJson("POST", path, body));
     }
 
     /** POST that answers 202 with a Location header (Graph's async operations). */
     public Optional<String> postAsync(String path, JsonNode body)
             throws IOException, InterruptedException {
-        HttpResponse<String> response = send(request(path)
-                        .header("content-type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
-                HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() >= 400) {
-            throw error(response.statusCode(), response.body());
-        }
-        return response.headers().firstValue("Location");
+        return Optional.ofNullable(sendJson("POST", path, body).firstHeader("Location"));
     }
 
     public JsonNode patch(String path, JsonNode body) throws IOException, InterruptedException {
-        return json(send(request(path)
-                        .header("content-type", "application/json")
-                        .method("PATCH", HttpRequest.BodyPublishers.ofString(body.toString()))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString()));
+        return json(sendJson("PATCH", path, body));
     }
 
     public JsonNode put(String path, JsonNode body) throws IOException, InterruptedException {
-        return json(send(request(path)
-                        .header("content-type", "application/json")
-                        .PUT(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
-                HttpResponse.BodyHandlers.ofString()));
+        return json(sendJson("PUT", path, body));
+    }
+
+    private Response sendJson(String method, String path, JsonNode body)
+            throws IOException, InterruptedException {
+        return send(request(method, path).header("content-type", "application/json")
+                .bodyUtf8(body.toString()).build());
     }
 
     public JsonNode putBytes(String path, byte[] content, String contentType)
             throws IOException, InterruptedException {
-        return json(send(request(path)
-                        .header("content-type", contentType)
-                        .PUT(HttpRequest.BodyPublishers.ofByteArray(content)).build(),
-                HttpResponse.BodyHandlers.ofString()));
+        return json(send(request("PUT", path).header("content-type", contentType)
+                .body(Objects.requireNonNull(content, "content")).build()));
     }
 
     public void delete(String path) throws IOException, InterruptedException {
-        HttpResponse<String> response = send(request(path).DELETE().build(),
-                HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() >= 400) {
-            throw error(response.statusCode(), response.body());
-        }
+        send(request("DELETE", path).build());
     }
 
     /** Follows an async-operation URL until it reports {@code completed} (or fails). */
     public JsonNode awaitOperation(String operationUrl, Duration timeout)
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
+        // A monitor may be hosted outside Graph. Never acquire or forward a bearer for it.
+        Request monitor = unsignedRequest("GET", resolve(operationUrl)).build();
         while (true) {
-            JsonNode operation = get(operationUrl);
+            JsonNode operation = json(send(monitor));
             String status = operation.path("status").asText("");
             if (status.equalsIgnoreCase("completed")) {
                 return operation;
@@ -171,33 +157,52 @@ public final class GraphClient {
         }
     }
 
-    private HttpRequest.Builder request(String path) {
-        String url = path.startsWith("http") ? path : baseUrl + path;
-        return HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(60))
-                .header("authorization", "Bearer " + bearer.get());
+    private URI resolve(String path) {
+        URI reference = URI.create(path);
+        if (reference.isAbsolute() || reference.getRawAuthority() != null) {
+            return baseUrl.resolve(reference);
+        }
+        return URI.create(baseUrl + (path.startsWith("/") ? path : "/" + path));
+    }
+
+    private Request.Builder request(String method, String path) {
+        URI uri = resolve(path);
+        var origin = http.validateHttpUri(baseUrl);
+        var target = http.validateHttpUri(uri);
+        if (origin.tls() != target.tls() || origin.port() != target.port()
+                || !origin.host().equalsIgnoreCase(target.host())) {
+            throw new OutboundChannelPolicyException("Refusing cross-origin Graph URL");
+        }
+        return unsignedRequest(method, uri).header("authorization", "Bearer " + bearer.get());
+    }
+
+    private static Request.Builder unsignedRequest(String method, URI uri) {
+        return Request.builder(method, uri)
+                .connectTimeout(Duration.ofSeconds(20))
+                .defaultTimeout(Duration.ofSeconds(60))
+                .followRedirects(false);
     }
 
     /** Sends with Graph's throttling contract: 429/503 retried after Retry-After. */
-    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler)
-            throws IOException, InterruptedException {
-        HttpResponse<T> response = http.send(req, handler);
+    private Response send(Request req) throws IOException, InterruptedException {
+        Response response = http.execute(req);
         int retries = 0;
         while ((response.statusCode() == 429 || response.statusCode() == 503)
                 && retries < MAX_THROTTLE_RETRIES) {
-            long waitSeconds = response.headers().firstValueAsLong("Retry-After").orElse(2L);
+            long waitSeconds = Optional.ofNullable(response.firstHeader("Retry-After"))
+                    .map(Long::parseLong).orElse(2L);
             Thread.sleep(Duration.ofSeconds(Math.min(waitSeconds, 60)));
-            response = http.send(req, handler);
+            response = http.execute(req);
             retries++;
+        }
+        if (response.statusCode() >= 400) {
+            throw error(response.statusCode(), response.bodyUtf8());
         }
         return response;
     }
 
-    private static JsonNode json(HttpResponse<String> response) throws IOException {
-        String body = response.body();
-        if (response.statusCode() >= 400) {
-            throw error(response.statusCode(), body);
-        }
+    private static JsonNode json(Response response) throws IOException {
+        String body = response.bodyUtf8();
         if (body == null || body.isBlank()) {
             return JSON.createObjectNode();
         }

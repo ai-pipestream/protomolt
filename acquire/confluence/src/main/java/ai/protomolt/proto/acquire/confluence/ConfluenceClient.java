@@ -1,14 +1,16 @@
 package ai.protomolt.proto.acquire.confluence;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Request;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Response;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -68,11 +70,10 @@ public final class ConfluenceClient {
     private static final int MAX_THROTTLE_RETRIES = 5;
     private static final Duration DEFAULT_MIN_REQUEST_INTERVAL = Duration.ofMillis(100);
 
-    private final String baseUrl;
-    private final String origin;
+    private final URI tenant;
     private final String basePath;
     private final String authHeader;
-    private final HttpClient http;
+    private final OutboundHttpClient http;
     private final Duration minRequestInterval;
 
     private long lastRequestNanos;
@@ -88,16 +89,20 @@ public final class ConfluenceClient {
     /** {@code minRequestInterval} is overridable for tests (zero disables politeness). */
     public ConfluenceClient(String baseUrl, String email, String apiToken,
             Duration minRequestInterval) {
+        this(baseUrl, email, apiToken, minRequestInterval,
+                new OutboundHttpClient(OutboundAllowedCidrs.policyFromEnvironment()));
+    }
+
+    public ConfluenceClient(String baseUrl, String email, String apiToken,
+            Duration minRequestInterval, OutboundHttpClient http) {
         String normalized = stripTrailingSlashes(Objects.requireNonNull(baseUrl, "baseUrl"));
-        this.baseUrl = normalized;
-        URI uri = URI.create(normalized);
-        this.origin = uri.getScheme() + "://" + uri.getAuthority();
-        this.basePath = uri.getPath() == null ? "" : uri.getPath();
+        this.tenant = URI.create(normalized);
+        this.basePath = Objects.requireNonNullElse(tenant.getRawPath(), "");
         String credentials = Objects.requireNonNull(email, "email") + ":"
                 + Objects.requireNonNull(apiToken, "apiToken");
         this.authHeader = "Basic "
                 + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+        this.http = Objects.requireNonNull(http, "http");
         this.minRequestInterval = Objects.requireNonNull(minRequestInterval);
     }
 
@@ -111,8 +116,7 @@ public final class ConfluenceClient {
      */
     public JsonNode get(String pathOrUrl, Map<String, String> query)
             throws IOException, InterruptedException {
-        return json(send(request(url(pathOrUrl, query)).GET().build(),
-                HttpResponse.BodyHandlers.ofString()));
+        return json(send(url(pathOrUrl, query)));
     }
 
     /** GET with no query parameters. */
@@ -127,8 +131,7 @@ public final class ConfluenceClient {
      */
     public ResultPage getPage(String pathOrUrl, Map<String, String> query)
             throws IOException, InterruptedException {
-        HttpResponse<String> response = send(request(url(pathOrUrl, query)).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
+        Response response = send(url(pathOrUrl, query));
         JsonNode body = json(response);
         String next = nextPageUrl(body)
                 .or(() -> nextFromLinkHeader(response).map(this::resolveRelative))
@@ -143,12 +146,9 @@ public final class ConfluenceClient {
      */
     public byte[] downloadAttachmentBytes(String downloadUrl)
             throws IOException, InterruptedException {
-        HttpResponse<byte[]> response = send(
-                request(resolveRelative(downloadUrl)).GET().build(),
-                HttpResponse.BodyHandlers.ofByteArray());
+        Response response = send(resolveRelative(downloadUrl));
         if (response.statusCode() >= 400) {
-            throw new ConfluenceApiException(response.statusCode(),
-                    new String(response.body(), StandardCharsets.UTF_8));
+            throw new ConfluenceApiException(response.statusCode(), response.bodyUtf8());
         }
         return response.body();
     }
@@ -171,8 +171,8 @@ public final class ConfluenceClient {
      * The next-page URL a {@code Link} response header points at, when the
      * service paginates through headers instead of the body.
      */
-    static Optional<String> nextFromLinkHeader(HttpResponse<?> response) {
-        return response.headers().firstValue("Link").flatMap(header -> {
+    static Optional<String> nextFromLinkHeader(Response response) {
+        return Optional.ofNullable(response.firstHeader("Link")).flatMap(header -> {
             int start = 0;
             while (start <= header.length()) {
                 int comma = header.indexOf(',', start);
@@ -214,7 +214,7 @@ public final class ConfluenceClient {
     }
 
     private String url(String pathOrUrl, Map<String, String> query) {
-        String url = pathOrUrl.startsWith("http") ? pathOrUrl : baseUrl + pathOrUrl;
+        String url = resolveRelative(pathOrUrl);
         if (query == null || query.isEmpty()) {
             return url;
         }
@@ -239,37 +239,45 @@ public final class ConfluenceClient {
      * base URL - the same rule the mapper applies to webui links.
      */
     private String resolveRelative(String url) {
-        if (url.startsWith("http")) {
-            return url;
+        URI reference = URI.create(url);
+        URI resolved;
+        if (reference.isAbsolute() || reference.getRawAuthority() != null) {
+            resolved = tenant.resolve(reference);
+        } else {
+            String path = url.startsWith("/") ? url : "/" + url;
+            resolved = !basePath.isEmpty() && path.startsWith(basePath + "/")
+                    ? tenant.resolve(path) : URI.create(tenant + path);
         }
-        String path = url.startsWith("/") ? url : "/" + url;
-        if (!basePath.isEmpty() && path.startsWith(basePath + "/")) {
-            return origin + path;
+        var origin = http.validateHttpUri(tenant);
+        var target = http.validateHttpUri(resolved);
+        if (origin.tls() != target.tls() || origin.port() != target.port()
+                || !origin.host().equalsIgnoreCase(target.host())) {
+            throw new OutboundChannelPolicyException("Refusing cross-origin Confluence URL");
         }
-        return baseUrl + path;
-    }
-
-    private HttpRequest.Builder request(String url) {
-        return HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(60))
-                .header("authorization", authHeader)
-                .header("accept", "application/json");
+        return resolved.toString();
     }
 
     /**
      * Sends with Confluence's throttling contract: the politeness gap first,
      * then 429 retried after {@code Retry-After} seconds plus jitter.
      */
-    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler)
-            throws IOException, InterruptedException {
-        HttpResponse<T> response = null;
+    private Response send(String url) throws IOException, InterruptedException {
+        Request req = Request.builder("GET", URI.create(url))
+                .connectTimeout(Duration.ofSeconds(20))
+                .defaultTimeout(Duration.ofSeconds(60))
+                .followRedirects(false)
+                .header("authorization", authHeader)
+                .header("accept", "application/json")
+                .build();
+        Response response = null;
         for (int attempt = 0; attempt <= MAX_THROTTLE_RETRIES; attempt++) {
             throttle();
-            response = http.send(req, handler);
+            response = http.execute(req);
             if (response.statusCode() != 429 || attempt == MAX_THROTTLE_RETRIES) {
                 return response;
             }
-            long waitSeconds = response.headers().firstValueAsLong("Retry-After").orElse(2L);
+            long waitSeconds = Optional.ofNullable(response.firstHeader("Retry-After"))
+                    .map(Long::parseLong).orElse(2L);
             long jitterMillis = ThreadLocalRandom.current().nextLong(500);
             Thread.sleep(Duration.ofSeconds(Math.min(waitSeconds, 60)).plusMillis(jitterMillis));
         }
@@ -296,8 +304,8 @@ public final class ConfluenceClient {
         }
     }
 
-    private static JsonNode json(HttpResponse<String> response) throws IOException {
-        String body = response.body();
+    private static JsonNode json(Response response) throws IOException {
+        String body = response.bodyUtf8();
         if (response.statusCode() >= 400) {
             throw new ConfluenceApiException(response.statusCode(), body);
         }

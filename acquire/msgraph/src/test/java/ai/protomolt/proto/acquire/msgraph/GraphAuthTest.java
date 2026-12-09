@@ -37,7 +37,7 @@ class GraphAuthTest {
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         return new GraphAuth(
                 new GraphAuth.Config(base, "tenant-1", "client-1", "s3cret"),
-                java.net.http.HttpClient.newHttpClient());
+                FakeGraphSupport.loopbackHttp());
     }
 
     @AfterEach
@@ -124,7 +124,7 @@ class GraphAuthTest {
         // Config.delegated pins the production authority, so address the fake explicitly.
         GraphAuth auth = new GraphAuth(
                 new GraphAuth.Config(base, "tenant-1", "client-1", null),
-                java.net.http.HttpClient.newHttpClient());
+                FakeGraphSupport.loopbackHttp());
 
         GraphAuth.Token token = auth.deviceCode("Files.Read", prompt ->
                 assertThat(prompt.userCode()).isEqualTo("ABCD-1234"));
@@ -187,7 +187,7 @@ class GraphAuthTest {
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
         GraphAuth auth = new GraphAuth(
                 new GraphAuth.Config(base, "tenant-1", "client-1", "s3cret"),
-                java.net.http.HttpClient.newHttpClient(),
+                FakeGraphSupport.loopbackHttp(),
                 java.time.Duration.ofMillis(100));
 
         try {
