@@ -102,6 +102,60 @@ class AccountBindingPoliciesTest {
     }
 
     @Test
+    void adminAccountsMustBeBoundAndAdminIssuersMustBeWellFormed() {
+        AccountBindings validAdmin = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAccountIds("acct-b")
+                        .addAdminAccountIds("acct-a")
+                        .addAdminCredentialIssuers("connector-fleet"))
+                .build();
+        assertThat(AccountBindingPolicies.requireWellFormed(validAdmin)).isSameAs(validAdmin);
+
+        AccountBindings unboundAdmin = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAdminAccountIds("acct-c"))
+                .build();
+        assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(unboundAdmin))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("principal 'ops@example.com' administers account 'acct-c', which it is not bound to");
+
+        AccountBindings duplicateAdminAccount = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAdminAccountIds("acct-a")
+                        .addAdminAccountIds("acct-a"))
+                .build();
+        assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(duplicateAdminAccount))
+                .hasMessageStartingWith("account bindings are invalid: ")
+                .hasMessageContaining("admin_account_ids");
+
+        AccountBindings controlCharIssuer = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAdminCredentialIssuers("issuer\u0007bad"))
+                .build();
+        assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(controlCharIssuer))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("principal 'ops@example.com' lists an admin credential issuer containing control characters");
+
+        AccountBindings c1ControlIssuer = AccountBindings.newBuilder()
+                .addBindings(AccountBinding.newBuilder()
+                        .setPrincipal("ops@example.com")
+                        .addAccountIds("acct-a")
+                        .addAdminCredentialIssuers("issuer\u0085bad"))
+                .build();
+        assertThatThrownBy(() -> AccountBindingPolicies.requireWellFormed(c1ControlIssuer))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("principal 'ops@example.com' lists an admin credential issuer containing control characters");
+    }
+
+    @Test
     void aDuplicatePrincipalRefusesByName() {
         AccountBindings duplicate = bindings().toBuilder()
                 .addBindings(AccountBinding.newBuilder().setPrincipal("search-bot").addAccountIds("acct-c"))

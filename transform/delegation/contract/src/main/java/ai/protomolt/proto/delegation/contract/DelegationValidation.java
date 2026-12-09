@@ -17,15 +17,19 @@ import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.ModelProfileCatalog;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.ReviewDeferred;
 import ai.protomolt.proto.delegation.v1.ReviewFailed;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskReject;
+import ai.protomolt.proto.delegation.v1.TaskSettlement;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
@@ -87,6 +91,10 @@ public final class DelegationValidation {
             case ACCEPT -> {
                 ValidationChecks.requireTaskScoped(frame.getTaskId());
                 ValidationChecks.validateAttempt(frame.getAccept().getAttempt(), "accept.attempt");
+                if (!frame.getAccept().getProfileId().isEmpty()) {
+                    ValidationChecks.validateName(
+                            frame.getAccept().getProfileId(), "accept.profile_id");
+                }
             }
             case REJECT -> {
                 ValidationChecks.requireTaskScoped(frame.getTaskId());
@@ -127,6 +135,11 @@ public final class DelegationValidation {
                 validate(frame.getTaskMessage(), frame.getTaskId());
             }
             default -> ValidationChecks.require(false, "frame.payload must be set");
+        }
+        if (frame.hasSettlement()) {
+            ValidationChecks.require(!frame.hasHello(),
+                    "hello frame must not carry task settlement");
+            validate(frame.getSettlement());
         }
     }
 
@@ -251,6 +264,7 @@ public final class DelegationValidation {
             ValidationChecks.bounded(capability.getDescription(), 2_048,
                     "hello.capabilities.description");
         }
+        RoutingValidation.validateWorkerProfiles(hello.getProfileIdsList(), hello.getProfilesList());
     }
 
     /** Validates an admission decision. */
@@ -278,6 +292,8 @@ public final class DelegationValidation {
         if (offer.hasResumeFrom()) {
             validate(offer.getResumeFrom());
         }
+        RoutingValidation.validateOfferProfiles(
+                offer.getSelectedProfileId(), offer.getAllowedProfileIdsList());
     }
 
     /** Validates a task spec: objective, scope, constraints, checks, and context. */
@@ -438,6 +454,14 @@ public final class DelegationValidation {
         ValidationChecks.bounded(accepted.getVerdict(), 2_048, "accepted.verdict");
         ValidationChecks.validateOptionalCanonicalUuid(accepted.getReviewInvocationId(),
                 "accepted.review_invocation_id");
+        if (!accepted.getProfileId().isEmpty()) {
+            ValidationChecks.validateName(accepted.getProfileId(), "accepted.profile_id");
+        }
+        if (!accepted.getModelUsed().isEmpty()) {
+            ValidationChecks.require(RoutingValidation.isModelIdentifier(accepted.getModelUsed()),
+                    "accepted.model_used must be a bounded model identifier: "
+                            + accepted.getModelUsed());
+        }
     }
 
     /** Validates a candidate review identity: task, worker, attempt, revision, invocation, digests. */
@@ -527,6 +551,29 @@ public final class DelegationValidation {
         message.getArtifactsList().forEach(WorkflowValidation::validate);
         ValidationChecks.require(message.hasSentAt(), "task_message.sent_at must be set");
         ValidationChecks.validateTimestamp(message.getSentAt(), "task_message.sent_at");
+        if (message.hasSettlement()) {
+            validate(message.getSettlement());
+        }
+    }
+
+    /** Validates a model profile against work-tag vocabulary and capability bounds. */
+    public static void validate(ModelProfile profile) {
+        RoutingValidation.validate(profile);
+    }
+
+    /** Validates a catalog of model profiles. */
+    public static void validate(ModelProfileCatalog catalog) {
+        RoutingValidation.validate(catalog);
+    }
+
+    /** Validates a routing policy structurally (rule IDs, action weights, bounds). */
+    public static void validate(RoutingPolicy policy) {
+        RoutingValidation.validate(policy);
+    }
+
+    /** Validates host-reported execution and token settlement metadata. */
+    public static void validate(TaskSettlement settlement) {
+        RoutingValidation.validate(settlement);
     }
 
     /** Validates one piece of per-check evidence. */

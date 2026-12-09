@@ -6,8 +6,12 @@ import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcStream;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.meta.MetadataPropagation;
+import ai.protomolt.proto.meta.MetadataPropagationException;
+import ai.protomolt.proto.meta.PropagationOperation;
 import ai.protomolt.proto.shapes.MessageJoiner;
 import ai.protomolt.proto.shapes.MessageScope;
+import ai.protomolt.proto.shapes.RuleChecker;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
@@ -132,6 +136,7 @@ public final class StreamJoiner implements AutoCloseable {
         this.target = Objects.requireNonNull(target, "target");
         this.rules = List.copyOf(rules);
         this.celRules = List.copyOf(celRules);
+        verifyJoinPropagation(left, right, this.target, this.rules, this.celRules);
         this.keys = new ProtoFieldMapperImpl(DescriptorRegistry.create());
         this.leftStream = DynamicGrpcCalls.openServerStream(left.channel(), left.method(),
                 left.request(), CallOptions.DEFAULT, new Metadata());
@@ -186,7 +191,31 @@ public final class StreamJoiner implements AutoCloseable {
             throw new IllegalArgumentException(side.name() + " keyPath '" + side.keyPath()
                     + "' must end at a scalar field");
         }
+        MetadataPropagation.requireNotProhibited(
+                PropagationOperation.PROPAGATION_OPERATION_JOIN, field);
         return field;
+    }
+
+    private static void verifyJoinPropagation(
+            Side left,
+            Side right,
+            Descriptor target,
+            List<String> rules,
+            List<CelMappingRule> celRules) {
+        Map<String, Descriptor> scope = new LinkedHashMap<>();
+        scope.put(left.name(), left.method().getOutputType());
+        scope.put(right.name(), right.method().getOutputType());
+        List<RuleChecker.Finding> findings = new RuleChecker()
+                .checkScoped(scope, target, rules, celRules, List.of());
+        if (!findings.isEmpty()) {
+            RuleChecker.Finding first = findings.getFirst();
+            throw new MetadataPropagationException(
+                    PropagationOperation.PROPAGATION_OPERATION_JOIN,
+                    target.getFullName(),
+                    ai.protomolt.proto.meta.PropagationClass.PROPAGATION_CLASS_DERIVED,
+                    "Stream join into " + target.getFullName() + " failed validation ("
+                            + first.rule() + "): " + first.error());
+        }
     }
 
     /**

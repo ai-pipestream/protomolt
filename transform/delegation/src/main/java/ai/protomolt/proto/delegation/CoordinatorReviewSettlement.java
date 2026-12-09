@@ -136,12 +136,18 @@ final class CoordinatorReviewSettlement {
         Session session = publication.state().requireAdmittedWorker(task.workerId);
         switch (decision) {
             case ReviewDecision.Accept(String verdict) -> {
-                CompletionAccepted payload = CompletionAccepted.newBuilder()
+                CompletionAccepted.Builder accepted = CompletionAccepted.newBuilder()
                         .setAttempt(task.attempt)
                         .setRevision(task.candidate.getRevision())
                         .setVerdict(verdict)
-                        .setReviewInvocationId(invocationId)
-                        .build();
+                        .setReviewInvocationId(invocationId);
+                if (!task.acceptedProfileId.isEmpty()) {
+                    accepted.setProfileId(task.acceptedProfileId);
+                }
+                if (!task.latestModelUsed.isEmpty()) {
+                    accepted.setModelUsed(task.latestModelUsed);
+                }
+                CompletionAccepted payload = accepted.build();
                 publication.emit(session, task.taskId, task.attempt,
                         DelegateResponse.newBuilder().setAccepted(payload), () -> {
                             task.phase = DelegationReducer.Phase.ACCEPTED;

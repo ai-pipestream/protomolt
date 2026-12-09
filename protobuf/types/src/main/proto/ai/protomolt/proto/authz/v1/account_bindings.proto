@@ -57,6 +57,30 @@ message AccountBinding {
   repeated IntakeWriterScope intake_writers = 4 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 100
   ];
+  // Bound accounts in which the principal may invoke RepositoryAdminService
+  // account-scoped operations (writer grant listing/provisioning/revocation,
+  // recent operation outcome listings, and outbox health summaries). Each
+  // entry must also appear in account_ids. Empty grants no account admin
+  // authority.
+  repeated string admin_account_ids = 5 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      }
+    }
+  ];
+  // Credential issuers whose M2M writer credential authority rows the
+  // principal may list, register, rotate, and revoke through
+  // RepositoryAdminService. Empty grants no credential issuer admin authority.
+  repeated string admin_credential_issuers = 6 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      }
+    }
+  ];
 }
 
 // One intake owner a bound principal may save as: a datasource in an

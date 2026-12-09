@@ -43,6 +43,15 @@ apicurio = "3.3.6"
 # build injects both into every Test task as system properties, so the
 # Testcontainers suites track this file instead of hardcoding tags.
 opensearch-image = "3.10.1"
+iggy = "0.10.0"
+# Pinned 0.10.0 server image matching org.apache.iggy:iggy:0.10.0 on Maven Central (VSR
+# protocol 0x3002). The 0.10.1-edge.1 server below bumped VSR protocol ahead of the next
+# Maven Central SDK release and rejects 0.10.0 TCP logins with 14003.
+iggy-sdk-server-image = "apache/iggy@sha256:176125a0580f526b0fee8b98ccf4ed5f77e243066183243d87282abce4851bf3"
+# Container image tag for the LocalStack S3 integration suites. 4.14.0 is the
+# final unauthenticated Community release; unified images starting with 2026.3.0
+# require LOCALSTACK_AUTH_TOKEN at container startup.
+localstack-image = "4.14.0"
 # Container images for the opt-in Iggy Kafka-gateway lane, pinned by digest. The server is
 # 0.10.1-edge.1 and the gateway 0.2.1-edge.2, published together; the gateway needs a server
 # with the external group consumer kind.
@@ -51,7 +60,7 @@ iggy-kafka-gateway-image = "apache/iggy-kafka-gateway@sha256:0bf59e0084424bb4aa1
 spring = "7.1.0"
 # Boot line matching Spring Framework 7
 spring-boot = "4.2.0"
-vertx = "5.2.3"
+vertx = "5.2.4"
 netty = "4.2.22.Final"
 # Micronaut 5.x needs a JVM 25 runtime, which the JDK 25 baseline now supplies.
 micronaut = "5.3.0"
@@ -62,8 +71,8 @@ parquet = "1.18.2"
 hadoop = "3.5.0"
 iceberg = "1.12.0"
 duckdb = "2.0.1.0"
-sqlite-jdbc = "3.54.1.0"
-awssdk = "2.60.1"
+sqlite-jdbc = "3.55.0.0"
+awssdk = "2.60.2"
 maven-resolver = "1.9.27"
 # Pairs with the maven-resolver 1.9.x line above; 3.10.x pulls in maven-resolver 2.x,
 # which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.
@@ -99,6 +108,7 @@ slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
 kafka-connect-api = { module = "org.apache.kafka:connect-api", version.ref = "kafka" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients", version.ref = "kafka" }
+apache-iggy = { module = "org.apache.iggy:iggy", version.ref = "iggy" }
 # The reference implementation our wire format and registry protocol are pinned against;
 # resolves from https://packages.confluent.io/maven/ and is test-scoped everywhere it appears.
 confluent-kafka-protobuf-serializer = { module = "io.confluent:kafka-protobuf-serializer", version.ref = "confluent" }

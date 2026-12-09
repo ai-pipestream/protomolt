@@ -24,6 +24,13 @@ import java.util.Map;
  */
 final class EdgeChecks {
 
+    record CheckContext(
+            DescriptorRegistry registry,
+            RuleChecker checker,
+            Map<String, Descriptor> scopeTypes,
+            List<Finding> findings) {
+    }
+
     private EdgeChecks() {
     }
 
@@ -33,17 +40,21 @@ final class EdgeChecks {
      * a projection must support the value it projects, and a fan-out's items path, caps,
      * and collect target resolve against the descriptors.
      *
-     * <p>The edge reads {@code scopeTypes}, the checker's scope reduced to each binding's
+     * <p>The edge reads {@code ctx.scopeTypes()}, the checker's scope reduced to each binding's
      * type, and never changes it: binding a step's output and consuming stream sources stay
      * with the {@link PipelineChecker} step check that owns the scope.</p>
      *
      * @return the type one edge value delivers to the step (element type for stream
      *         edges), or null when the edge is too broken to reason about
      */
-    static Descriptor verifyEdge(String stepName, TypedEdge edge, FanOutSpec fanOut,
-                                 Descriptor branchOutput, DescriptorRegistry registry,
-                                 RuleChecker checker, Map<String, Descriptor> scopeTypes,
-                                 List<Finding> findings) {
+    static Descriptor verifyEdge(
+            String stepName,
+            TypedEdge edge,
+            FanOutSpec fanOut,
+            Descriptor branchOutput,
+            CheckContext ctx) {
+        DescriptorRegistry registry = ctx.registry();
+        List<Finding> findings = ctx.findings();
         Map<String, Descriptor> restricted = new LinkedHashMap<>();
         for (String source : edge.getSourcesList()) {
             if (!Formats.isIdentifier(source)) {
@@ -51,7 +62,7 @@ final class EdgeChecks {
                         "edge source '" + source + "' is not an identifier"));
                 continue;
             }
-            Descriptor known = scopeTypes.get(source);
+            Descriptor known = ctx.scopeTypes().get(source);
             if (known == null) {
                 findings.add(new Finding(stepName, "edge",
                         "edge source '" + source + "' is not 'input' or a prior step"));
@@ -68,7 +79,7 @@ final class EdgeChecks {
                             + " the descriptor set"));
             return null;
         }
-        for (RuleChecker.Finding finding : checker.checkScoped(restricted, produced,
+        for (RuleChecker.Finding finding : ctx.checker().checkScoped(restricted, produced,
                 edge.getRulesList(), CelMappingRules.toMapperRules(edge.getCelRulesList()), List.of())) {
             findings.add(new Finding(stepName, "edge",
                     finding.error() + " (" + finding.rule() + ")"));
@@ -77,14 +88,20 @@ final class EdgeChecks {
         // The value a projection reads and a fan-out iterates: the produced message,
         // or each item when fanned out.
         Descriptor projectedSource = produced;
+        List<FieldDescriptor> itemsChain = List.of();
         if (fanOut != null) {
             try {
-                projectedSource = StreamPaths.elementType(produced, fanOut.getItems());
+                itemsChain = StreamPaths.repeatedChain(produced, fanOut.getItems());
+                projectedSource = itemsChain.getLast().getMessageType();
             } catch (IllegalArgumentException e) {
                 findings.add(new Finding(stepName, "fanOut",
                         "items " + e.getMessage()));
             }
-            verifyFanOut(stepName, fanOut, branchOutput, registry, findings);
+            verifyFanOut(
+                    stepName,
+                    fanOut,
+                    new FanOutItems(itemsChain, projectedSource, branchOutput),
+                    ctx);
         }
         if (!edge.getProjectTo().isEmpty()) {
             Descriptor projectTo =
@@ -104,6 +121,8 @@ final class EdgeChecks {
                         findings.add(new Finding(stepName, "edge",
                                 "projection " + edge.getProjectTo() + " does not support "
                                         + projectedSource.getFullName() + " as a source"));
+                    } else {
+                        projection.get().fieldPolicies(projectedSource);
                     }
                 } catch (ProjectionException e) {
                     findings.add(new Finding(stepName, "edge",
@@ -122,12 +141,20 @@ final class EdgeChecks {
         return projectTo != null ? projectTo : projectedSource;
     }
 
-    private static void verifyFanOut(String stepName, FanOutSpec fanOut,
-                                     Descriptor branchOutput,
-                                     DescriptorRegistry registry,
-                                     List<Finding> findings) {
+    private record FanOutItems(
+            List<FieldDescriptor> itemsChain,
+            Descriptor itemType,
+            Descriptor branchOutput) {
+    }
+
+    private static void verifyFanOut(
+            String stepName,
+            FanOutSpec fanOut,
+            FanOutItems items,
+            CheckContext ctx) {
+        List<Finding> findings = ctx.findings();
         Descriptor collectType =
-                registry.findDescriptorByFullName(fanOut.getCollectType());
+                ctx.registry().findDescriptorByFullName(fanOut.getCollectType());
         if (collectType == null) {
             findings.add(new Finding(stepName, "fanOut",
                     "collect type " + fanOut.getCollectType() + " does not resolve"
@@ -148,12 +175,19 @@ final class EdgeChecks {
                             + fanOut.getCollectType() + " must be a repeated message"
                             + " field"));
         } else if (!collectField.getMessageType().getFullName()
-                .equals(branchOutput.getFullName())) {
+                .equals(items.branchOutput().getFullName())) {
             findings.add(new Finding(stepName, "fanOut",
                     "collect field '" + fanOut.getCollectInto() + "' takes "
                             + collectField.getMessageType().getFullName()
                             + " but the branch output type is "
-                            + branchOutput.getFullName()));
+                            + items.branchOutput().getFullName()));
+        } else {
+            try {
+                ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(
+                        items.itemsChain(), items.itemType(), items.branchOutput(), collectField);
+            } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                findings.add(new Finding(stepName, "fanOut", e.getMessage()));
+            }
         }
     }
 }

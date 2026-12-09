@@ -3,6 +3,7 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.delegation.CandidateReviewer.ReviewDecision;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
+import ai.protomolt.proto.delegation.contract.ProfileScorecards;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
@@ -12,8 +13,10 @@ import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewRequest;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewResponse;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
@@ -86,11 +89,21 @@ public final class InProcessDelegationCoordinator
         }
     };
     private final CoordinatorPublication publication;
+    private final CoordinatorRoutingRuntime routing;
     private final CoordinatorReviewRuntime reviewRuntime;
     private final CoordinatorLeaseSchedule leaseSchedule;
     private final CoordinatorReviewSettlement reviewSettlement;
     private final CoordinatorTaskDispatch taskDispatch;
     private final CoordinatorWorkerSessions workerSessions;
+
+    /** Selected worker, winning profile, and emitted offer for a policy-routed task. */
+    public record RoutedOffer(String workerId, String profileId, TaskOffer offer) {
+        public RoutedOffer {
+            Objects.requireNonNull(workerId, "workerId");
+            Objects.requireNonNull(profileId, "profileId");
+            Objects.requireNonNull(offer, "offer");
+        }
+    }
 
     /** Material for a first offer, supplied only after committed replay has been ruled out. */
     public record InitialOffer(TaskSpec spec, Duration leaseDuration,
@@ -166,19 +179,26 @@ public final class InProcessDelegationCoordinator
         }
         this.publication = new CoordinatorPublication(
                 lock, projection, reducer, transcripts, clock);
+        this.routing = new CoordinatorRoutingRuntime(
+                publication, ModelProfileStore.inMemory());
+        this.publication.onCommit(routing::syncPersistedProfiles);
         this.reviewRuntime = new CoordinatorReviewRuntime(lock, projection, reviewer, clock,
                 reviewWindow, scheduleReviewDeadlines, runtimeTasks, reducer, frames);
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
                 scheduleLeaseExpiries, runtimeTasks, frames);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
-        this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule);
+        this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
         this.workerSessions = new CoordinatorWorkerSessions(
-                admissionPolicy, publication, reviewRuntime, leaseSchedule);
+                admissionPolicy, publication, reviewRuntime, leaseSchedule, routing);
         lock.lock();
         try {
             transcripts.load().ifPresent(transcript ->
                     DelegationReplay.restore(reducer, projection, transcript));
+            projection.sessions.values().stream()
+                    .filter(s -> s.admitted)
+                    .forEach(s -> routing.recordWorkerProfiles(s.hello));
+            routing.syncPersistedProfiles();
             reviewRuntime.recordInterruptedReviews();
         } finally {
             lock.unlock();
@@ -220,6 +240,118 @@ public final class InProcessDelegationCoordinator
     public TaskOffer offer(String workerId, String taskId, TaskSpec spec,
             Duration leaseDuration, CheckpointReference resumeFrom) {
         return taskDispatch.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
+    }
+
+    /**
+     * Routes a task attempt across connected, admitted workers using the coordinator's
+     * registered poster {@link RoutingPolicy} (or {@code policyOverride} when non-null).
+     */
+    public RoutedOffer routeOffer(String taskId, TaskSpec spec, Duration leaseDuration,
+            CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+        return taskDispatch.routeOffer(new CoordinatorTaskDispatch.RouteRequest(
+                taskId, spec, leaseDuration, resumeFrom, policyOverride));
+    }
+
+    /** Attaches a backing {@link ModelProfileStore} and synchronizes empirical scorecards. */
+    public InProcessDelegationCoordinator attachProfileStore(ModelProfileStore store) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            routing.attachProfileStore(store);
+            return this;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Registers a {@link ModelProfile} in the coordinator's catalog. */
+    public void registerProfile(ModelProfile profile) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            routing.registerProfile(profile);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Registers multiple {@link ModelProfile}s in the coordinator's catalog. */
+    public void registerProfiles(java.util.Collection<ModelProfile> profiles) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            routing.registerProfiles(profiles);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Compiles and installs the poster's {@link RoutingPolicy} enforced on offers and accepts. */
+    public void setRoutingPolicy(RoutingPolicy policy) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            routing.setPosterPolicy(policy);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns the currently installed poster {@link RoutingPolicy}. */
+    public RoutingPolicy routingPolicy() {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            return routing.posterPolicy();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns all registered {@link ModelProfile}s overlaid with empirical scorecards. */
+    public List<ModelProfile> profiles() {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            return routing.profiles();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Looks up one registered {@link ModelProfile} overlaid with empirical scorecards. */
+    public Optional<ModelProfile> profile(String profileId) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            return routing.profile(profileId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns the servable {@link ModelProfile}s of one registered worker with live scores. */
+    public List<ModelProfile> workerProfiles(String workerId) {
+        Objects.requireNonNull(workerId, "workerId");
+        lock.lock();
+        try {
+            projection.requireOpen();
+            Session session = projection.sessions.get(workerId);
+            return session == null ? List.of() : routing.workerProfiles(session);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns the authoritative settlement summary for one task's latest attempt. */
+    public Optional<ProfileScorecards.SettlementSummary> settlement(String taskId) {
+        lock.lock();
+        try {
+            projection.requireOpen();
+            return routing.settlement(taskId);
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**

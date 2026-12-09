@@ -7,6 +7,7 @@ import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.service.ProtoMoltGrpcServer;
+import ai.protomolt.proto.jobs.service.WorkflowRunsOutboxConfig;
 import ai.protomolt.proto.jobs.service.events.WorkflowRunEventRelay;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunDatabase;
 import ai.protomolt.proto.jobs.service.worker.WorkflowRunWorker;
@@ -230,7 +231,17 @@ public final class ProtoMoltServe implements AutoCloseable {
     /** Workflow-runs launcher options. */
     public record JobsOptions(String jdbcUrl, String username, String password,
                               String kafkaBootstrap, String requestTopic,
-                              int workers, int targetConcurrency) {
+                              int workers, int targetConcurrency,
+                              WorkflowRunsOutboxConfig eventsOutbox) {
+
+        /** Compatibility constructor deriving outbox transport from {@code kafkaBootstrap}. */
+        public JobsOptions(String jdbcUrl, String username, String password,
+                           String kafkaBootstrap, String requestTopic,
+                           int workers, int targetConcurrency) {
+            this(jdbcUrl, username, password, kafkaBootstrap, requestTopic,
+                    workers, targetConcurrency, null);
+        }
+
         public JobsOptions {
             if (workers <= 0) {
                 throw new IllegalArgumentException("jobs workers must be positive");
@@ -238,8 +249,23 @@ public final class ProtoMoltServe implements AutoCloseable {
             if (targetConcurrency <= 0) {
                 throw new IllegalArgumentException("jobs targetConcurrency must be positive");
             }
-            if (requestTopic != null && (kafkaBootstrap == null || kafkaBootstrap.isBlank())) {
+            boolean hasKafka = kafkaBootstrap != null && !kafkaBootstrap.isBlank();
+            if (requestTopic != null && !hasKafka) {
                 throw new IllegalArgumentException("--jobs-request-topic requires --jobs-kafka");
+            }
+            if (eventsOutbox == null) {
+                eventsOutbox = hasKafka
+                        ? WorkflowRunsOutboxConfig.kafka()
+                        : WorkflowRunsOutboxConfig.off();
+            } else if (eventsOutbox.kafkaEnabled() && !hasKafka) {
+                throw new IllegalArgumentException(
+                        WorkflowRunsOutboxConfig.ENV_JOBS_KAFKA
+                                + " is required when "
+                                + WorkflowRunsOutboxConfig.ENV_EVENTS_TRANSPORT + "=kafka");
+            } else if (!eventsOutbox.kafkaEnabled() && hasKafka && requestTopic == null) {
+                throw new IllegalArgumentException(
+                        WorkflowRunsOutboxConfig.ENV_JOBS_KAFKA
+                                + " conflicts with outbox choice " + eventsOutbox.choice());
             }
         }
     }

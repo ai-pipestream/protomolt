@@ -1,7 +1,9 @@
 package ai.protomolt.proto.pipeline;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.formats.Formats;
+import ai.protomolt.proto.grpc.workflow.v1.ServiceDependency;
 import ai.protomolt.proto.pipeline.v1.CollectStep;
 import ai.protomolt.proto.pipeline.v1.EdgeCardinality;
 import ai.protomolt.proto.pipeline.v1.GrpcCallStep;
@@ -15,6 +17,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
+import com.google.protobuf.Descriptors.ServiceDescriptor;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -78,6 +81,7 @@ public final class PipelineChecker {
                             + "); check the pipeline against the exact descriptors it was"
                             + " compiled from"));
         }
+        verifyDependencyServiceClosures(pipeline, files, findings);
         DescriptorRegistry registry = DescriptorRegistry.create(false);
         for (FileDescriptor file : files) {
             registry.registerFile(file);
@@ -91,11 +95,15 @@ public final class PipelineChecker {
             return findings;
         }
 
+        Map<String, ServiceDependency> dependenciesByAlias = new LinkedHashMap<>();
+        for (ServiceDependency dependency : pipeline.getDependenciesList()) {
+            dependenciesByAlias.put(dependency.getAlias(), dependency);
+        }
         Map<String, Binding> scope = new LinkedHashMap<>();
         scope.put("input", new Binding(input, EdgeCardinality.EDGE_CARDINALITY_ONE));
         RuleChecker checker = new RuleChecker();
         for (PipelineStep step : pipeline.getStepsList()) {
-            verifyStep(step, files, registry, checker, scope, findings);
+            verifyStep(step, files, dependenciesByAlias, registry, checker, scope, findings);
         }
 
         if (pipeline.hasOutput()) {
@@ -126,7 +134,36 @@ public final class PipelineChecker {
         return findings;
     }
 
+    private static void verifyDependencyServiceClosures(
+            Pipeline pipeline,
+            List<FileDescriptor> files,
+            List<Finding> findings) {
+        for (ServiceDependency dependency : pipeline.getDependenciesList()) {
+            for (Map.Entry<String, String> entry :
+                    dependency.getServiceClosureFingerprintsMap().entrySet()) {
+                ServiceDescriptor service = DescriptorSets.resolveService(files, entry.getKey());
+                if (service == null) {
+                    findings.add(new Finding("", "pipeline",
+                            "dependency '" + dependency.getAlias()
+                                    + "' service_closure_fingerprints names unknown service '"
+                                    + entry.getKey() + "' (files: "
+                                    + DescriptorSets.fileNames(files) + ")"));
+                    continue;
+                }
+                String actual = DescriptorFingerprints.serviceClosureFingerprint(service);
+                if (!entry.getValue().equals(actual)) {
+                    findings.add(new Finding("", "pipeline",
+                            "dependency '" + dependency.getAlias()
+                                    + "' service_closure_fingerprints for '" + entry.getKey()
+                                    + "' declares " + entry.getValue()
+                                    + " but the supplied descriptor set derives " + actual));
+                }
+            }
+        }
+    }
+
     private static void verifyStep(PipelineStep step, List<FileDescriptor> files,
+                                   Map<String, ServiceDependency> dependenciesByAlias,
                                    DescriptorRegistry registry, RuleChecker checker,
                                    Map<String, Binding> scope, List<Finding> findings) {
         if (!Formats.isIdentifier(step.getName())
@@ -140,7 +177,7 @@ public final class PipelineChecker {
             return;
         }
         if (step.hasGrpcCall()) {
-            verifyGrpcCall(step, files, registry, checker, scope, findings);
+            verifyGrpcCall(step, files, dependenciesByAlias, registry, checker, scope, findings);
         } else if (step.hasStructured()) {
             verifyStructured(step, registry, checker, scope, findings);
         } else if (step.hasUnnest()) {
@@ -151,6 +188,7 @@ public final class PipelineChecker {
     }
 
     private static void verifyGrpcCall(PipelineStep step, List<FileDescriptor> files,
+                                       Map<String, ServiceDependency> dependenciesByAlias,
                                        DescriptorRegistry registry, RuleChecker checker,
                                        Map<String, Binding> scope, List<Finding> findings) {
         GrpcCallStep call = step.getGrpcCall();
@@ -170,6 +208,17 @@ public final class PipelineChecker {
                     "method '" + call.getMethod() + "' not found in the descriptor set"
                             + " (files: " + DescriptorSets.fileNames(files) + ")"));
             return;
+        }
+        if (!step.getDependency().isEmpty()) {
+            ServiceDependency dependency = dependenciesByAlias.get(step.getDependency());
+            String serviceName = method.getService().getFullName();
+            if (dependency != null
+                    && !dependency.getServiceClosureFingerprintsMap().containsKey(serviceName)) {
+                findings.add(new Finding(step.getName(), "dependency",
+                        "dependency '" + dependency.getAlias()
+                                + "' does not declare a service closure fingerprint for service '"
+                                + serviceName + "' in service_closure_fingerprints"));
+            }
         }
         MethodShape derived = WorkflowPipelineCompiler.shapeOf(method);
         if (call.getMethodShape() != derived) {
@@ -211,9 +260,12 @@ public final class PipelineChecker {
             // Structural validation already reports this; nothing further to check.
             return;
         }
-        Descriptor delivered = EdgeChecks.verifyEdge(step.getName(), call.getEdge(),
-                call.hasFanOut() ? call.getFanOut() : null, method.getOutputType(), registry,
-                checker, types(scope), findings);
+        Descriptor delivered = EdgeChecks.verifyEdge(
+                step.getName(),
+                call.getEdge(),
+                call.hasFanOut() ? call.getFanOut() : null,
+                method.getOutputType(),
+                new EdgeChecks.CheckContext(registry, checker, types(scope), findings));
         if (delivered == null) {
             return;
         }
@@ -328,12 +380,20 @@ public final class PipelineChecker {
                                     + " first"));
                 }
             }
-            Descriptor delivered = EdgeChecks.verifyEdge(step.getName(),
+            Descriptor delivered = EdgeChecks.verifyEdge(
+                    step.getName(),
                     structured.getEdge(),
-                    structured.hasFanOut() ? structured.getFanOut() : null, targetType,
-                    registry, checker, types(scope), findings);
+                    structured.hasFanOut() ? structured.getFanOut() : null,
+                    targetType,
+                    new EdgeChecks.CheckContext(registry, checker, types(scope), findings));
             if (delivered == null) {
                 return;
+            }
+            try {
+                ai.protomolt.proto.meta.MetadataPropagation.verifyInferenceGrounding(
+                        delivered, targetType);
+            } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                findings.add(new Finding(step.getName(), "structured", e.getMessage()));
             }
             if (structured.hasFanOut()) {
                 Descriptor collectType = registry.findDescriptorByFullName(
@@ -366,7 +426,9 @@ public final class PipelineChecker {
         }
         Descriptor element;
         try {
-            element = StreamPaths.elementType(source.type(), unnest.getPath());
+            List<FieldDescriptor> chain = StreamPaths.repeatedChain(source.type(), unnest.getPath());
+            element = chain.getLast().getMessageType();
+            ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(chain, element, null, null);
         } catch (IllegalArgumentException e) {
             findings.add(new Finding(step.getName(), "unnest", e.getMessage()));
             return;
@@ -425,6 +487,12 @@ public final class PipelineChecker {
                             + " but the stream '" + collect.getSource()
                             + "' carries " + source.type().getFullName()));
             return;
+        }
+        try {
+            ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(
+                    List.of(), source.type(), source.type(), field);
+        } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+            findings.add(new Finding(step.getName(), "collect", e.getMessage()));
         }
         // Collect is a linear stream transition: the source is consumed and replaced by
         // the single collected binding. This is what makes a final output mapping legal

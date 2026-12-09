@@ -9,8 +9,12 @@ import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
 import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.iggy.IggyTransportChoice;
 import ai.protomolt.proto.inference.structured.StructuredGenerator;
 import ai.protomolt.proto.jobs.service.WorkflowRunsConfig;
+import ai.protomolt.proto.jobs.service.WorkflowRunsOutboxConfig;
+import ai.protomolt.proto.jobs.service.events.IggyWorkflowRunEventPublisher;
+import ai.protomolt.proto.jobs.service.events.KafkaWorkflowRunEventPublisher;
 import ai.protomolt.proto.jobs.service.events.WorkflowRunEventRelay;
 import ai.protomolt.proto.jobs.service.store.JdbcWorkflowRunStore;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunDatabase;
@@ -108,16 +112,7 @@ final class JobsFleetMount {
             WorkflowRunner runner = new WorkflowRunner(effectivePolicy, structured);
             worker = new WorkflowRunWorker(store, context, workflows, runner, channels,
                     serviceProfiles, structured, endpointCredentials(credentials), config);
-            if (jobs.kafkaBootstrap() != null) {
-                var producer = WorkflowRunEventRelay.newProducer(jobs.kafkaBootstrap(), null);
-                try {
-                    relay = new WorkflowRunEventRelay(store, producer,
-                            config.eventsTopic(), config.pollInterval(), 100);
-                } catch (RuntimeException e) {
-                    closeQuietly(producer);
-                    throw e;
-                }
-            }
+            relay = openRelay(jobs, store, config);
             return new Prepared(database, store, config, runner, worker, relay);
         } catch (RuntimeException e) {
             closeQuietly(worker);
@@ -168,6 +163,29 @@ final class JobsFleetMount {
                 }
             }
         };
+    }
+
+    private static WorkflowRunEventRelay openRelay(
+            ProtoMoltServe.JobsOptions jobs,
+            JdbcWorkflowRunStore store,
+            WorkflowRunsConfig config) {
+        WorkflowRunsOutboxConfig outbox = jobs.eventsOutbox();
+        WorkflowRunEventRelay.CloseablePublisher publisher = switch (outbox.choice()) {
+            case IggyTransportChoice.Off() -> null;
+            case IggyTransportChoice.Kafka() ->
+                    new KafkaWorkflowRunEventPublisher(jobs.kafkaBootstrap(), config.eventsTopic(), null);
+            case IggyTransportChoice.Iggy(var endpoint, var topic) ->
+                    new IggyWorkflowRunEventPublisher(endpoint, topic);
+        };
+        if (publisher == null) {
+            return null;
+        }
+        try {
+            return WorkflowRunEventRelay.owning(store, publisher, config.pollInterval(), 100);
+        } catch (RuntimeException e) {
+            closeQuietly(publisher);
+            throw e;
+        }
     }
 
     private static void closeQuietly(AutoCloseable closeable) {

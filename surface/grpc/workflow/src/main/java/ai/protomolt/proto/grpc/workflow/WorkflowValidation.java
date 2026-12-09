@@ -216,10 +216,19 @@ public final class WorkflowValidation {
                 field + " must be a path-safe reference name");
     }
 
-    /** Computes the lowercase SHA-256 identity of serialized workflow content. */
+    /** Computes the lowercase SHA-256 identity of deterministically serialized workflow content. */
     public static String fingerprint(Workflow workflow) {
         require(workflow != null, "workflow must not be null");
-        return ServiceProfileValidation.sha256(workflow.toByteArray());
+        byte[] bytes = new byte[workflow.getSerializedSize()];
+        com.google.protobuf.CodedOutputStream out = com.google.protobuf.CodedOutputStream.newInstance(bytes);
+        out.useDeterministicSerialization();
+        try {
+            workflow.writeTo(out);
+            out.checkNoSpaceLeft();
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("in-memory workflow serialization failed", e);
+        }
+        return ServiceProfileValidation.sha256(bytes);
     }
 
     /**

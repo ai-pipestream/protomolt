@@ -1849,8 +1849,8 @@ class DocumentArchiveTest {
 
     private static final int LARGER_THAN_THE_WINDOWS = 512 * 1024;
 
-    private static DocumentArchive.DerivedRendition derivedRendition(byte[] content) {
-        return DocumentArchive.DerivedRendition.of(
+    private static DocumentArchiveBridges.DerivedRendition derivedRendition(byte[] content) {
+        return DocumentArchiveBridges.DerivedRendition.of(
                 ai.protomolt.proto.repo.archive.v1.RenditionDescriptor.newBuilder()
                         .setName("parsed-text").setMediaType("text/plain").build(),
                 new ai.protomolt.proto.asset.bridge.Bridge.Derivation(content, null, List.of()),
@@ -1863,14 +1863,14 @@ class DocumentArchiveTest {
         var item = derivedRendition(content);
 
         assertThat(item.data().toByteArray()).isEqualTo(content);
-        assertThat(DocumentArchive.derivedBlob("b", item).getData()).isSameAs(item.data());
-        assertThat(DocumentArchive.derivedBlob("b", item).build().getData()).isSameAs(item.data());
+        assertThat(DocumentArchiveBridges.derivedBlob("b", item).getData()).isSameAs(item.data());
+        assertThat(DocumentArchiveBridges.derivedBlob("b", item).build().getData()).isSameAs(item.data());
     }
 
     @Test
     void theDerivedUnchangedCheckComparesWithoutAllocatingTheBytes() {
         var item = derivedRendition(new byte[16 * 1024 * 1024]);
-        var stored = DocumentArchive.derivedBlob("b", item).clearData()
+        var stored = DocumentArchiveBridges.derivedBlob("b", item).clearData()
                 .setSizeBytes(item.data().size())
                 .setChecksum(RenditionReads.sha256Hex(item.data()))
                 .build();
@@ -1878,13 +1878,13 @@ class DocumentArchiveTest {
         long thread = Thread.currentThread().threadId();
         long before = threads.getThreadAllocatedBytes(thread);
 
-        boolean same = DocumentArchive.derivedRenditionUnchanged("b", item, List.of(stored));
+        boolean same = DocumentArchiveBridges.derivedRenditionUnchanged("b", item, List.of(stored));
 
         assertThat(threads.getThreadAllocatedBytes(thread) - before).isLessThan(1024 * 1024);
         assertThat(same).isTrue();
-        assertThat(DocumentArchive.derivedRenditionUnchanged(
+        assertThat(DocumentArchiveBridges.derivedRenditionUnchanged(
                 "b", item, List.of(stored.toBuilder().setChecksum("0".repeat(64)).build()))).isFalse();
-        assertThat(DocumentArchive.derivedRenditionUnchanged("other", item, List.of(stored))).isFalse();
+        assertThat(DocumentArchiveBridges.derivedRenditionUnchanged("other", item, List.of(stored))).isFalse();
     }
 
     private static ByteString pdfBytes(int size) {

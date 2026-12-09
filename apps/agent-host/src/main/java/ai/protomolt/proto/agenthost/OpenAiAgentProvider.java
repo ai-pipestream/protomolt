@@ -1,5 +1,6 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.delegation.v1.ModelProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -14,14 +15,15 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
- * OpenAI-compatible chat-completions provider for a local sidecar model. The client sends
- * no bearer credential and no arbitrary headers, requests a JSON object response so the
- * closed {@link AgentTurn} command schema is preserved by host-side validation, and keeps
- * a bounded in-memory conversation so one repair turn sees the rejected answer. Endpoint
- * response bodies are never copied into exceptions.
+ * OpenAI-compatible chat-completions provider for local sidecar or authenticated remote
+ * endpoints. When {@code tokenEnv} is supplied, resolves the bearer credential at call time
+ * from that named environment variable without storing, logging, or echoing token material.
+ * Endpoint response bodies are never copied into exceptions.
  */
 final class OpenAiAgentProvider implements AgentProvider {
 
@@ -29,25 +31,57 @@ final class OpenAiAgentProvider implements AgentProvider {
     private static final int MAX_RESPONSE_CHARS = 1024 * 1024;
     private static final int MAX_HISTORY_MESSAGES = 64;
 
+    record EndpointAuth(URI endpoint, String tokenEnv) {
+        EndpointAuth {
+            Objects.requireNonNull(endpoint, "endpoint");
+            if (tokenEnv != null && !McpHttpClient.isTokenEnvironmentName(tokenEnv)) {
+                throw new IllegalArgumentException(
+                        "provider token environment name is invalid");
+            }
+        }
+    }
+
+    record ModelSession(String model, AgentRole role, String savedSessionId, Duration timeout) {
+        ModelSession {
+            Objects.requireNonNull(role, "agent role");
+            Objects.requireNonNull(timeout, "turn timeout");
+        }
+    }
+
     private final URI chatCompletions;
-    private final String model;
+    private final String tokenEnv;
+    private final Function<String, String> envReader;
     private final ObjectNode responseFormat;
     private final Duration timeout;
     private final HttpClient http;
     private final List<ObjectNode> history = new ArrayList<>();
 
+    private String model;
+    private String lastModelUsed;
+    private Usage usage = new Usage(0, 0);
     private String sessionId;
 
     OpenAiAgentProvider(URI endpoint, String model, AgentRole role, String savedSessionId,
                         Duration timeout) {
-        this.chatCompletions = chatCompletions(validateEndpoint(endpoint));
-        this.model = validateModel(model);
-        Objects.requireNonNull(role, "agent role");
+        this(new EndpointAuth(endpoint, null),
+                new ModelSession(model, role, savedSessionId, timeout),
+                System::getenv);
+    }
+
+    OpenAiAgentProvider(EndpointAuth auth, ModelSession session,
+                        Function<String, String> envReader) {
+        Objects.requireNonNull(auth, "auth");
+        Objects.requireNonNull(session, "session");
+        this.chatCompletions = chatCompletions(validateEndpoint(auth.endpoint()));
+        this.tokenEnv = auth.tokenEnv();
+        this.envReader = Objects.requireNonNull(envReader, "envReader");
+        this.model = validateModel(session.model());
+        this.lastModelUsed = this.model;
         this.responseFormat = MAPPER.createObjectNode();
-        outputSchema(AgentTurn.outputSchema(role));
-        this.timeout = Objects.requireNonNull(timeout, "turn timeout");
-        this.sessionId = savedSessionId == null || savedSessionId.isBlank()
-                ? "openai-" + UUID.randomUUID() : savedSessionId;
+        outputSchema(AgentTurn.outputSchema(session.role()));
+        this.timeout = session.timeout();
+        this.sessionId = session.savedSessionId() == null || session.savedSessionId().isBlank()
+                ? "openai-" + UUID.randomUUID() : session.savedSessionId();
         this.http = HttpClient.newBuilder()
                 // OpenAI-compatible local sidecars commonly expose HTTP/1.1 only.
                 // Java's cleartext HTTP/2 upgrade is rejected by Intel vLLM before
@@ -68,6 +102,25 @@ final class OpenAiAgentProvider implements AgentProvider {
     }
 
     @Override
+    public synchronized Optional<Usage> usage() {
+        return Optional.of(usage);
+    }
+
+    @Override
+    public synchronized Optional<String> modelUsed() {
+        return lastModelUsed == null || lastModelUsed.isBlank()
+                ? Optional.empty()
+                : Optional.of(lastModelUsed);
+    }
+
+    @Override
+    public synchronized void selectProfile(ModelProfile profile) {
+        Objects.requireNonNull(profile, "profile");
+        this.model = validateModel(profile.getModelId());
+        this.lastModelUsed = this.model;
+    }
+
+    @Override
     public synchronized void outputSchema(ObjectNode schema) {
         ObjectNode jsonSchema = MAPPER.createObjectNode();
         jsonSchema.put("name", "protomolt_agent_turn");
@@ -80,6 +133,7 @@ final class OpenAiAgentProvider implements AgentProvider {
 
     @Override
     public synchronized String prompt(String prompt) {
+        String bearer = resolveBearerToken();
         ObjectNode user = message("user", prompt);
         ArrayNode messages = MAPPER.createArrayNode();
         history.forEach(messages::add);
@@ -89,14 +143,16 @@ final class OpenAiAgentProvider implements AgentProvider {
         body.set("messages", messages);
         body.put("stream", false);
         body.set("response_format", responseFormat.deepCopy());
-        HttpRequest request = HttpRequest.newBuilder(chatCompletions)
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(chatCompletions)
                 .timeout(timeout)
                 .header("content-type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
+        if (bearer != null) {
+            requestBuilder.header("Authorization", "Bearer " + bearer);
+        }
         HttpResponse<String> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            response = http.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AgentHostException("chat completions request was interrupted", e);
@@ -113,7 +169,7 @@ final class OpenAiAgentProvider implements AgentProvider {
             throw new AgentHostException(
                     "chat completions response exceeded the bounded size");
         }
-        String content = readContent(responseBody);
+        String content = readContentAndTelemetry(responseBody);
         history.add(user);
         history.add(message("assistant", content));
         while (history.size() > MAX_HISTORY_MESSAGES) {
@@ -122,13 +178,48 @@ final class OpenAiAgentProvider implements AgentProvider {
         return content.trim();
     }
 
-    private static String readContent(String responseBody) {
+    private String resolveBearerToken() {
+        if (tokenEnv == null) {
+            return null;
+        }
+        String raw = envReader.apply(tokenEnv);
+        if (raw == null || raw.isBlank()) {
+            throw new AgentHostException(
+                    "configured OpenAI provider token environment " + tokenEnv + " is unset");
+        }
+        String trimmed = raw.trim();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                throw new AgentHostException(
+                        "configured OpenAI provider token environment "
+                                + tokenEnv + " contains control characters");
+            }
+        }
+        return trimmed;
+    }
+
+    private String readContentAndTelemetry(String responseBody) {
         JsonNode parsed;
         try {
             parsed = MAPPER.readTree(responseBody);
         } catch (IOException e) {
             throw new AgentHostException(
                     "chat completions endpoint returned invalid JSON", e);
+        }
+        String servedModel = parsed.path("model").asText("");
+        if (!servedModel.isEmpty() && isModelName(servedModel)) {
+            this.lastModelUsed = servedModel;
+        } else {
+            this.lastModelUsed = this.model;
+        }
+        JsonNode usageNode = parsed.path("usage");
+        if (usageNode.isObject()) {
+            long promptTokens = Math.max(0L, usageNode.path("prompt_tokens")
+                    .asLong(usageNode.path("input_tokens").asLong(0L)));
+            long completionTokens = Math.max(0L, usageNode.path("completion_tokens")
+                    .asLong(usageNode.path("output_tokens").asLong(0L)));
+            this.usage = this.usage.plus(promptTokens, completionTokens);
         }
         String content = parsed.path("choices").path(0).path("message")
                 .path("content").asText("");
@@ -192,6 +283,13 @@ final class OpenAiAgentProvider implements AgentProvider {
             }
         }
         return true;
+    }
+
+    @Override
+    public synchronized String toString() {
+        return "OpenAiAgentProvider[endpoint=" + chatCompletions
+                + ", model=" + model
+                + ", tokenEnv=" + (tokenEnv == null ? "none" : tokenEnv) + "]";
     }
 
     @Override

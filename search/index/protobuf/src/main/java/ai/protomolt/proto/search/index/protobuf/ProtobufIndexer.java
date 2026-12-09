@@ -1,6 +1,9 @@
 package ai.protomolt.proto.search.index.protobuf;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.meta.DescriptorMetadata;
+import ai.protomolt.proto.meta.MetadataPropagation;
+import ai.protomolt.proto.meta.PropagationOperation;
 import ai.protomolt.proto.search.index.ndjson.NdjsonOptions;
 import ai.protomolt.proto.search.index.ndjson.ProtoNdjsonWriter;
 import ai.protomolt.proto.search.index.spi.AnyPayloadGate;
@@ -90,6 +93,7 @@ public final class ProtobufIndexer {
         Objects.requireNonNull(registry, "registry");
         ProtoOptionsIndexingHintSource.registerExtensions(registry);
         ValidationResult.registerExtensions(registry);
+        DescriptorMetadata.registerExtensions(registry);
     }
 
     public Optional<ProtoValidator> validator() {
@@ -116,6 +120,7 @@ public final class ProtobufIndexer {
     public String toNdjsonLine(Message message) throws MappingException {
         Objects.requireNonNull(message, "message");
         validate(message).throwIfInvalid();
+        gateIndexingPropagation(message);
         gateAnyPayloads(message);
         return writer.toJsonLine(message);
     }
@@ -126,6 +131,7 @@ public final class ProtobufIndexer {
     public void writeNdjsonLine(Appendable out, Message message) throws MappingException {
         Objects.requireNonNull(out, "out");
         validate(message).throwIfInvalid();
+        gateIndexingPropagation(message);
         gateAnyPayloads(message);
         writer.writeLine(out, message);
     }
@@ -137,8 +143,38 @@ public final class ProtobufIndexer {
             throws MappingException {
         Objects.requireNonNull(out, "out");
         validate(document).throwIfInvalid();
+        gateIndexingPropagation(document);
         gateAnyPayloads(document);
         writer.writeBulkIndex(out, index, id, document);
+    }
+
+    private void gateIndexingPropagation(Message message) {
+        mappingFactory.create(message.getDescriptorForType());
+        verifyMessageFieldsIndexable(message);
+    }
+
+    private static void verifyMessageFieldsIndexable(Message message) {
+        for (var entry : message.getAllFields().entrySet()) {
+            var field = entry.getKey();
+            MetadataPropagation.requireNotProhibited(
+                    PropagationOperation.PROPAGATION_OPERATION_INDEXING, field);
+            if (field.isMapField()) {
+                var valField = field.getMessageType().findFieldByNumber(2);
+                if (valField != null && valField.getJavaType() == com.google.protobuf.Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+                    for (Object rawEntry : (List<?>) entry.getValue()) {
+                        verifyMessageFieldsIndexable((Message) ((Message) rawEntry).getField(valField));
+                    }
+                }
+            } else if (field.getJavaType() == com.google.protobuf.Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+                if (field.isRepeated()) {
+                    for (Object elem : (List<?>) entry.getValue()) {
+                        verifyMessageFieldsIndexable((Message) elem);
+                    }
+                } else {
+                    verifyMessageFieldsIndexable((Message) entry.getValue());
+                }
+            }
+        }
     }
 
     private void gateAnyPayloads(Message message) throws MappingException {

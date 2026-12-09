@@ -257,7 +257,8 @@ public interface WorkflowRunStore {
      * @param jobId the job
      * @param stepName the step being completed
      * @param checkpointEntryJson the checkpoint entry
-     *        ({@code {"name", "skipped": false, "response"}}) as raw JSON
+     *        ({@code {"name", "skipped": false, "responseBase64"}}) as raw JSON.
+     *        {@code responseBase64} is the step output's canonical protobuf wire.
      * @param stepEvent the STEP_CHECKPOINT outbox event
      * @return the gate's verdict
      */

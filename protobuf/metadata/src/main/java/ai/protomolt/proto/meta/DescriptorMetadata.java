@@ -52,14 +52,15 @@ public final class DescriptorMetadata {
     static {
         MetadataProto.registerAllExtensions(EXTENSIONS);
         StabilityProto.registerAllExtensions(EXTENSIONS);
+        PropagationProto.registerAllExtensions(EXTENSIONS);
     }
 
     private DescriptorMetadata() {
     }
 
     /**
-     * Registers all {@code ai.protomolt.proto.meta.v1} metadata and stability extensions on
-     * the supplied registry.
+     * Registers all {@code ai.protomolt.proto.meta.v1} metadata, stability, and propagation
+     * extensions on the supplied registry.
      *
      * @param registry the extension registry to populate
      */
@@ -67,6 +68,7 @@ public final class DescriptorMetadata {
         Objects.requireNonNull(registry, "registry");
         MetadataProto.registerAllExtensions(registry);
         StabilityProto.registerAllExtensions(registry);
+        PropagationProto.registerAllExtensions(registry);
     }
 
     /**
@@ -142,6 +144,34 @@ public final class DescriptorMetadata {
                 descriptor.getOptions(), MetadataProto.message, DescriptorProtos.MessageOptions.parser());
         MESSAGE_META.put(descriptor, resolved);
         return resolved;
+    }
+
+    /**
+     * Reads the explicit {@link FieldPropagation} option on a field descriptor, including when
+     * the descriptor was loaded without propagation extensions registered.
+     *
+     * @param field the field descriptor to inspect
+     * @return the field propagation option, if present
+     */
+    public static Optional<FieldPropagation> fieldPropagation(FieldDescriptor field) {
+        Objects.requireNonNull(field, "field");
+        return readExtension(
+                field.getOptions(), PropagationProto.fieldPropagation, DescriptorProtos.FieldOptions.parser());
+    }
+
+    /**
+     * Reads the explicit {@link MessagePropagation} option on a message descriptor, including
+     * when the descriptor was loaded without propagation extensions registered.
+     *
+     * @param descriptor the message descriptor to inspect
+     * @return the message propagation option, if present
+     */
+    public static Optional<MessagePropagation> messagePropagation(Descriptor descriptor) {
+        Objects.requireNonNull(descriptor, "descriptor");
+        return readExtension(
+                descriptor.getOptions(),
+                PropagationProto.messagePropagation,
+                DescriptorProtos.MessageOptions.parser());
     }
 
     /**

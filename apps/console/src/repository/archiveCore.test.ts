@@ -38,29 +38,32 @@ import {
 import { StatusSchema } from '@/gen/google/rpc/status_pb'
 import { collector } from './blobReadCore'
 import {
-  RenditionStreamError,
   bridgeOutcomeRows,
   buildBridgeEntryRequest,
   buildClassifyEntryRequest,
-  buildCreateArchiveRequest,
   buildDeclaredFormatFact,
-  buildPutEntryRequest,
   classificationEvidenceRows,
   classificationLabel,
+} from './archiveClassifyBridgeCore'
+import { RenditionStreamError, readRendition } from './archiveRenditionReadCore'
+import {
+  buildCreateArchiveRequest,
+  buildPutEntryRequest,
+  describePutEntryOutcome,
+  suggestEntryIdFromFilename,
+} from './archiveWriteCore'
+import {
   contentProfileLabel,
   describeDriveDetails,
-  describePutEntryOutcome,
   entryAddress,
   entryCallNumber,
   entryNodeAddress,
   entryRow,
   parseVersion,
   planRenditionUpload,
-  readRendition,
   renditionDiff,
   renditionRows,
   sendRenditionUpload,
-  suggestEntryIdFromFilename,
   versionRow,
 } from './archiveCore'
 import { at, routerClients } from './repositoryTestKit'

@@ -1,0 +1,213 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.meta.v1;
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.meta";
+option java_outer_classname = "PropagationProto";
+option (file_stability) = {
+  level: STABILITY_LEVEL_STABLE
+  since: "0.1.0"
+};
+
+import "ai/protomolt/proto/meta/v1/stability.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/descriptor.proto";
+
+// Classification governing how a protobuf field or option propagates across
+// projection, merge, join, inference, fan-out, and indexing boundaries.
+enum PropagationClass {
+  // Unspecified classification; inherits the message default or the option
+  // family's standard rule.
+  PROPAGATION_CLASS_UNSPECIFIED = 0;
+  // Travels intact with a one-to-one copied or projected field value. A target
+  // that weakens declared sensitivity or indexing policy is rejected
+  // fail-closed, as is a target that keeps validation rules but weakens them.
+  // A target that drops validation rules entirely is rejected only when the
+  // source field is explicitly classified TRANSFERABLE. Validation drops on
+  // fields that are TRANSFERABLE only by default are not rejected.
+  PROPAGATION_CLASS_TRANSFERABLE = 1;
+  // Bound to the declaring message context. Cross-context projection, merge,
+  // join, inference, fan-out, or indexing is rejected unless the target
+  // explicitly rebinds the contextual source.
+  PROPAGATION_CLASS_CONTEXTUAL = 2;
+  // Computed, aggregated, merged, joined, or inferred output. Inherits the
+  // strictest sensitivity ceiling of all contributing inputs and records
+  // derived provenance.
+  PROPAGATION_CLASS_DERIVED = 3;
+  // Prohibited from crossing the governed operation boundary. Rejected
+  // fail-closed before execution.
+  PROPAGATION_CLASS_PROHIBITED = 4;
+}
+
+// Operation boundaries governed by metadata propagation checks.
+enum PropagationOperation {
+  // Unspecified operation; never valid inside an explicit operation list.
+  PROPAGATION_OPERATION_UNSPECIFIED = 0;
+  // Descriptor-driven or synthesized message-to-message projection.
+  PROPAGATION_OPERATION_PROJECTION = 1;
+  // Schema-level merge combining fields from two or more message types.
+  PROPAGATION_OPERATION_MERGE = 2;
+  // Multi-source scoped mapping or stream join.
+  PROPAGATION_OPERATION_JOIN = 3;
+  // Grounded LLM structured generation or schema inference.
+  PROPAGATION_OPERATION_INFERENCE = 4;
+  // Repeated-item fan-out, unnest, or branch collection across steps.
+  PROPAGATION_OPERATION_FAN_OUT = 5;
+  // Search index mapping, NDJSON projection, or IndexShape carving.
+  PROPAGATION_OPERATION_INDEXING = 6;
+}
+
+// Field-level propagation policy attached via the field_propagation extension.
+message FieldPropagation {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "field_propagation.derived_output_conflict"
+    message: "derived_output cannot be set on a field explicitly classified TRANSFERABLE"
+    expression: "!(this.classification == 1 && this.derived_output)"
+  };
+  option (buf.validate.message).cel = {
+    id: "field_propagation.derived_output_conflict"
+    message: "derived_output cannot be set on a field explicitly classified TRANSFERABLE"
+    expression: "!(this.classification == 1 && this.derived_output)"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "field_propagation.prohibited_rebind_conflict"
+    message: "PROHIBITED fields cannot declare allow_contextual_rebind or contextual_sources"
+    expression: "!(this.classification == 4 && (this.allow_contextual_rebind || size(this.contextual_sources) > 0))"
+  };
+  option (buf.validate.message).cel = {
+    id: "field_propagation.prohibited_rebind_conflict"
+    message: "PROHIBITED fields cannot declare allow_contextual_rebind or contextual_sources"
+    expression: "!(this.classification == 4 && (this.allow_contextual_rebind || size(this.contextual_sources) > 0))"
+  };
+
+  // Explicit propagation class for this field.
+  PropagationClass classification = 1 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Operations from which this field is prohibited. When classification is
+  // PROPAGATION_CLASS_PROHIBITED and this list is empty, every operation is
+  // prohibited.
+  repeated PropagationOperation prohibited_operations = 2 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // On a target field, explicitly authorizes rebinding any CONTEXTUAL source
+  // field into this target message context.
+  bool allow_contextual_rebind = 3;
+  // On a target field, names specific fully-qualified source message types or
+  // "package.Message.field" identities permitted to rebind contextually.
+  repeated string contextual_sources = 4 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 256
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 256
+        }
+      }
+    }
+  ];
+  // Marks a target field as carrying derived provenance. Implicitly true when
+  // classification is PROPAGATION_CLASS_DERIVED.
+  bool derived_output = 5;
+}
+
+// Message-level propagation defaults and lattice policy attached via the
+// message_propagation extension.
+message MessagePropagation {
+  // Default propagation classification inherited by fields of this message
+  // that do not declare an explicit FieldPropagation.classification.
+  PropagationClass default_field_classification = 1 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // Operations prohibited for every field of this message.
+  repeated PropagationOperation prohibited_operations = 2 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+  // Optional total sensitivity ordering from least to most restrictive for
+  // custom domain classifications used by this message.
+  repeated string sensitivity_order = 3 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    }
+  ];
+}
+
+extend google.protobuf.FieldOptions {
+  // Field-level propagation policy option.
+  FieldPropagation field_propagation = 59100561;
+}
+
+extend google.protobuf.MessageOptions {
+  // Message-level propagation policy option.
+  MessagePropagation message_propagation = 59100562;
+}

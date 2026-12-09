@@ -1,0 +1,62 @@
+plugins {
+    alias(libs.plugins.protobuf)
+    id 'java-test-fixtures'
+}
+
+description = 'Native Apache Iggy binary TCP event transport and typed protobuf schema-identity user headers'
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}"
+    }
+}
+
+dependencies {
+    api libs.protobuf.java
+    api project(':protomolt-descriptors')
+    api project(':protomolt-protobuf-validation')
+    api project(':protomolt-protobuf-validation-protovalidate')
+
+    implementation(libs.apache.iggy) {
+        // ProtoMolt speaks Iggy's binary TCP protocol only; the SDK's HTTP client and its
+        // Jackson 3 / HttpClient 5 dependencies stay off the runtime classpath.
+        exclude group: 'tools.jackson.core'
+        exclude group: 'org.apache.httpcomponents.client5'
+        exclude group: 'com.github.spotbugs'
+    }
+    implementation project(':protomolt-formats')
+    implementation libs.slf4j.api
+
+    testFixturesApi project(':protomolt-iggy')
+    testFixturesApi(libs.apache.iggy) {
+        exclude group: 'tools.jackson.core'
+        exclude group: 'org.apache.httpcomponents.client5'
+        exclude group: 'com.github.spotbugs'
+    }
+    testFixturesApi libs.testcontainers.junit.jupiter
+
+    testImplementation project(':protomolt-sources')
+    testRuntimeOnly libs.slf4j.simple
+}
+
+ext.forbiddenRuntimeModules = [
+    'kafka-clients',
+    'protomolt-kafka-serde',
+    'protomolt-kafka-wire',
+    'httpclient5',
+    'jackson-databind',
+]
+apply from: rootProject.file('gradle/runtime-boundaries.gradle')
+
+// IggyServerContainer is an internal test fixture; keep Testcontainers out of
+// protomolt-iggy's published POM and Gradle module metadata.
+components.named('java', AdhocComponentWithVariants) {
+    withVariantsFromConfiguration(configurations.testFixturesApiElements) {
+        skip()
+    }
+    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements) {
+        skip()
+    }
+}
+
+optInSuite('**/*Iggy*IT*', ['PROTOMOLT_INTEGRATION_IGGY=true'])

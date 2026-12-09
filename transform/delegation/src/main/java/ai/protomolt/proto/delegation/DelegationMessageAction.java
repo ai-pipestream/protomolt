@@ -58,9 +58,14 @@ final class DelegationMessageAction extends DelegationAction {
                         request.getTaskId(), request.getKind(), request.getText(),
                         request.getReplyTo(), request.getArtifactsList());
             } else {
-                message = bridge.sendWorkerMessage(sender, request.getTaskId(),
-                        request.getKind(), request.getText(), request.getReplyTo(),
-                        request.getArtifactsList());
+                message = bridge.sendWorkerMessage(sender,
+                        new DelegationBridge.WorkerMessageDraft(
+                                request.getTaskId(),
+                                request.getKind(),
+                                request.getText(),
+                                request.getReplyTo(),
+                                request.getArtifactsList()),
+                        request.hasSettlement() ? request.getSettlement() : null);
             }
         } catch (RuntimeException e) {
             throw failure(sender, e);

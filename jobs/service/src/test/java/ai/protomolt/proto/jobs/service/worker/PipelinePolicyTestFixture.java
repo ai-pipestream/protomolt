@@ -1,5 +1,6 @@
 package ai.protomolt.proto.jobs.service.worker;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
@@ -67,6 +68,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class PipelinePolicyTestFixture {
 
     static final String PROFILE_NAME = "echo-service";
+    static final String ECHO_SERVICE_FQN = "jobs.pipeline.policy.EchoService";
     static final Context.Key<String> OP_ID_CTX = Context.key("op-id");
 
     private static final String SCHEMA = """
@@ -108,6 +110,11 @@ final class PipelinePolicyTestFixture {
                 .build();
         return new CompiledSchema(
                 echoFile, files, ServiceProfileValidation.sha256(set.toByteArray()));
+    }
+
+    static String echoServiceClosureFingerprint(CompiledSchema schema) {
+        return DescriptorFingerprints.serviceClosureFingerprint(
+                schema.echoFile().findServiceByName("EchoService"));
     }
 
     static IssuedPki issueCertificates(Path pkiDir) throws Exception {
@@ -152,7 +159,9 @@ final class PipelinePolicyTestFixture {
         ServiceDependency.Builder dep = ServiceDependency.newBuilder()
                 .setAlias(alias)
                 .setServiceProfile(PROFILE_NAME)
-                .setDescriptorFingerprint(schema.descriptorFingerprint());
+                .setDescriptorFingerprint(schema.descriptorFingerprint())
+                .putServiceClosureFingerprints(
+                        ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema));
         if (endpointName != null && !endpointName.isEmpty()) {
             dep.setEndpoint(endpointName);
         }
@@ -201,6 +210,8 @@ final class PipelinePolicyTestFixture {
                         .setSourceRef("policy_echo.proto")
                         .setDescriptorFingerprint(schema.descriptorFingerprint())
                         .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
+                        .putServiceClosureFingerprints(
+                                ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
                         .build())
                 .addEndpoints(ServiceEndpoint.newBuilder()
                         .setName("plain")

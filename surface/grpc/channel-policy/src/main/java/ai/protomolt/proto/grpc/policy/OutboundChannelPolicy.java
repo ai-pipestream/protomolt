@@ -577,6 +577,22 @@ public final class OutboundChannelPolicy {
         return maxOutboundMessageBytes;
     }
 
+    boolean allowsScheme(String scheme) {
+        return scheme != null && allowedSchemes.contains(scheme.toLowerCase(Locale.ROOT));
+    }
+
+    long maxDeadlineMillis() {
+        return maxDeadlineMillis;
+    }
+
+    Semaphore channelSlots() {
+        return channelSlots;
+    }
+
+    OutboundAddressRule addressRule() {
+        return addressRule;
+    }
+
     private static final class LeasedChannel extends ManagedChannel {
         private final ManagedChannel delegate;
         private final Semaphore slots;

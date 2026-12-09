@@ -28,8 +28,11 @@ import ai.protomolt.proto.repo.sink.v1.RepositoryRevisionSource;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkFailure;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJob;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkJobState;
+import ai.protomolt.proto.repo.sink.v1.SaveAsCandidateOptions;
 import ai.protomolt.proto.repo.sink.v1.SaveAsCapability;
 import ai.protomolt.proto.repo.sink.v1.SaveAsCompatibilityStatus;
+import ai.protomolt.proto.repo.sink.v1.SaveAsFieldIncompatibility;
+import ai.protomolt.proto.repo.sink.v1.SaveAsOptionRemediation;
 import ai.protomolt.proto.repo.sink.v1.SinkDestination;
 import ai.protomolt.proto.repo.sink.v1.SinkSource;
 import ai.protomolt.proto.repo.sink.v1.SourcePartDigest;
@@ -218,16 +221,62 @@ class RepositorySinkContractTest {
                 .setMaxInputBytes(1_048_576)
                 .setMaxOutputBytes(4_194_304)
                 .build();
+        var fieldIncomp = SaveAsFieldIncompatibility.newBuilder()
+                .setOptionField("columns")
+                .setTopLevelField("structured_data")
+                .setFieldPath("structured_data")
+                .setReason("Opaque google.protobuf.Any field cannot be rendered directly")
+                .build();
+        checkBoth(fieldIncomp, true);
+        checkBoth(fieldIncomp.toBuilder().clearFieldPath().build(), false);
+        checkBoth(fieldIncomp.toBuilder().setReason(" ").build(), false);
+
+        var remediation = SaveAsOptionRemediation.newBuilder()
+                .setRemediable(true)
+                .setOptionField("columns")
+                .addCompatibleValues("doc_id")
+                .addCompatibleValues("title")
+                .addFieldIncompatibilities(fieldIncomp)
+                .build();
+        checkBoth(remediation, true);
+        checkBoth(SaveAsOptionRemediation.getDefaultInstance(), true);
+        checkBoth(remediation.toBuilder().clearOptionField().build(), false);
+        checkBoth(remediation.toBuilder().clearCompatibleValues().build(), false);
+        checkBoth(remediation.toBuilder().addCompatibleValues("doc_id").build(), false);
+        checkBoth(SaveAsOptionRemediation.newBuilder()
+                .setRemediable(false)
+                .addFieldIncompatibilities(fieldIncomp)
+                .build(), true);
+
         var verdict = SaveAsCapability.newBuilder()
                 .setCapability(capability)
                 .setStatus(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_COMPATIBLE)
                 .build();
         checkBoth(verdict, true);
+        var remediableVerdict = SaveAsCapability.newBuilder()
+                .setCapability(capability)
+                .setStatus(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE)
+                .setIncompatibilityReason("Opaque google.protobuf.Any field")
+                .setOptionRemediation(remediation)
+                .build();
+        checkBoth(remediableVerdict, true);
         checkBoth(verdict.toBuilder()
                 .setStatus(SaveAsCompatibilityStatus.SAVE_AS_COMPATIBILITY_STATUS_UNSPECIFIED)
                 .build(), false);
+
+        var candidateOpts = SaveAsCandidateOptions.newBuilder()
+                .setProviderId("parquet-v1")
+                .setOptionsType("example.ParquetOptions")
+                .setOptions(ByteString.copyFromUtf8("opts"))
+                .build();
+        checkBoth(candidateOpts, true);
+        checkBoth(candidateOpts.toBuilder().clearOptionsType().setOptions(ByteString.EMPTY).build(), true);
+        checkBoth(candidateOpts.toBuilder().setProviderId(" ").build(), false);
+        checkBoth(candidateOpts.toBuilder().setOptionsType("   ").build(), false);
+
         checkBoth(ListSaveAsCapabilitiesRequest.newBuilder()
                 .setSource(SinkSource.newBuilder().setProcessingState(processingSource()))
+                .addCandidateOptions(candidateOpts)
                 .build(), true);
         checkBoth(ListSaveAsCapabilitiesResponse.newBuilder()
                 .setResolvedSourceRevision(0)
@@ -235,6 +284,7 @@ class RepositorySinkContractTest {
                 .setSourceSchemaFingerprint(SHA)
                 .setSourceSizeBytes(48)
                 .addCapabilities(verdict)
+                .addCapabilities(remediableVerdict)
                 .build(), true);
 
         var jobBase = RepositorySinkJob.newBuilder()
