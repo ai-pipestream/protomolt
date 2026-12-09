@@ -2,6 +2,7 @@ package ai.protomolt.proto.serve;
 
 import ai.protomolt.proto.authz.jdbc.CallerStoreConfig;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.jobs.service.WorkflowRunsOutboxConfig;
 
 import java.net.URI;
 import java.nio.file.Path;
@@ -215,21 +216,36 @@ final class ProtoMoltServeOptionBuilders {
     }
 
     private static ProtoMoltServe.JobsOptions buildJobs(ProtoMoltServeArgs.ParsedState s) {
+        boolean hasKafka = s.jobsKafka != null && !s.jobsKafka.isBlank();
+        boolean hasRequestTopic = s.jobsRequestTopic != null && !s.jobsRequestTopic.isBlank();
+        boolean kafkaForEvents = hasKafka
+                && !(hasRequestTopic && explicitNonKafkaJobsEvents(System.getenv()));
+        WorkflowRunsOutboxConfig outbox =
+                WorkflowRunsOutboxConfig.fromEnvironment(System.getenv(), kafkaForEvents);
         if (s.jobsJdbc != null && !s.jobsJdbc.isBlank()) {
             if (s.jobsUser == null || s.jobsUser.isBlank()) {
                 System.err.println("--jobs-jdbc requires --jobs-user (or PROTOMOLT_JOBS_USER)");
                 System.exit(2);
             }
             return new ProtoMoltServe.JobsOptions(s.jobsJdbc, s.jobsUser, s.jobsPassword,
-                    s.jobsKafka, s.jobsRequestTopic, s.jobsWorkers, s.jobsTargetConcurrency);
+                    s.jobsKafka, s.jobsRequestTopic, s.jobsWorkers, s.jobsTargetConcurrency,
+                    outbox);
         }
-        if ((s.jobsKafka != null && !s.jobsKafka.isBlank())
-                || (s.jobsRequestTopic != null && !s.jobsRequestTopic.isBlank())) {
-            System.err.println("--jobs-kafka/--jobs-request-topic require --jobs-jdbc: "
+        if (hasKafka || hasRequestTopic || outbox.enabled()) {
+            System.err.println("--jobs-kafka/--jobs-request-topic/jobs event transport require --jobs-jdbc: "
                     + "the job row is the truth; the broker is propagation");
             System.exit(2);
         }
         return null;
+    }
+
+    private static boolean explicitNonKafkaJobsEvents(java.util.Map<String, String> env) {
+        String raw = env.get(WorkflowRunsOutboxConfig.ENV_EVENTS_TRANSPORT);
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        String normalized = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return "iggy".equals(normalized) || "off".equals(normalized);
     }
 
     private static ProtoMoltServe.DelegationOptions buildDelegation(

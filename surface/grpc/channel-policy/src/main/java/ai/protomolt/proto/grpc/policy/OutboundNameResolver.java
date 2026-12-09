@@ -126,9 +126,9 @@ final class OutboundNameResolver extends NameResolver {
         }
         String classes = String.join(", ", refusedClasses);
         if (admitted.isEmpty()) {
-            Status unavailable = Status.UNAVAILABLE.withDescription("outbound policy refused every"
-                    + " address resolved for " + target + " (" + classes + "); "
-                    + (judged ? rule.uncovered("them") : NOT_CHECKABLE));
+            Status unavailable = Status.UNAVAILABLE.withDescription(
+                    OutboundChannelPolicy.ALL_ADDRESSES_REFUSED_PREFIX + target + " (" + classes
+                            + "); " + (judged ? rule.uncovered("them") : NOT_CHECKABLE));
             logger.log(ChannelLogger.ChannelLogLevel.WARNING, unavailable.getDescription());
             return result.toBuilder().setAddressesOrError(StatusOr.fromStatus(unavailable)).build();
         }

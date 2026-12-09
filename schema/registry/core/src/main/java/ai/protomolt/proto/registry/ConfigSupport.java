@@ -92,6 +92,7 @@ public final class ConfigSupport {
                             .map(violation -> violation.path() + ": " + violation.message())
                             .collect(Collectors.joining("; ")));
         }
+        RoutingPolicyConfigGate.checkIfRoutingPolicy(store, descriptor, message);
         return new Gated(type.asText(), message);
     }
 

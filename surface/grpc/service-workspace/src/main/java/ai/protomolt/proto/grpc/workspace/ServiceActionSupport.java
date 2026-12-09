@@ -2,7 +2,9 @@ package ai.protomolt.proto.grpc.workspace;
 
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.Reply;
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.descriptors.GoogleDescriptorLoader;
+import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.ReflectionClient;
 import ai.protomolt.proto.grpc.invoke.ReflectionException;
@@ -146,14 +148,24 @@ final class ServiceActionSupport {
             channel.shutdownNow();
         }
 
-        byte[] descriptorBytes = reflected.descriptorSet().toByteArray();
+        java.util.List<com.google.protobuf.Descriptors.FileDescriptor> linkedFiles;
+        com.google.protobuf.DescriptorProtos.FileDescriptorSet canonicalSet;
         try {
-            GoogleDescriptorLoader.fromDescriptorSet(reflected.descriptorSet());
+            canonicalSet = DescriptorFingerprints.canonicalizeWithoutSourceInfo(
+                    reflected.descriptorSet());
+            linkedFiles = GoogleDescriptorLoader.fromDescriptorSet(canonicalSet);
         } catch (Exception e) {
             throw new ActionException("invalid-descriptor",
                     "reflected descriptor set could not be linked", null, e);
         }
+        byte[] descriptorBytes = MessageFingerprints.deterministicBytes(canonicalSet);
         String fingerprint = ServiceProfileValidation.sha256(descriptorBytes);
+        java.util.Map<String, String> serviceClosureFingerprints = new java.util.TreeMap<>();
+        DescriptorFingerprints.serviceClosureFingerprints(linkedFiles).forEach((serviceName, fp) -> {
+            if (!serviceName.startsWith("grpc.reflection.")) {
+                serviceClosureFingerprints.put(serviceName, fp);
+            }
+        });
         DescriptorArtifact artifact = DescriptorArtifact.newBuilder()
                 .setFingerprint(fingerprint)
                 .setDescriptorSet(com.google.protobuf.ByteString.copyFrom(descriptorBytes))
@@ -163,7 +175,8 @@ final class ServiceActionSupport {
                         .setKind(SourceKind.SOURCE_KIND_REFLECTION)
                         .setSourceRef("grpc-reflection:" + endpoint.getName())
                         .setDescriptorFingerprint(fingerprint)
-                        .setDescriptorArtifactRef("sha256:" + fingerprint))
+                        .setDescriptorArtifactRef("sha256:" + fingerprint)
+                        .putAllServiceClosureFingerprints(serviceClosureFingerprints))
                 .build();
         try {
             ServiceProfileValidation.validate(updated);

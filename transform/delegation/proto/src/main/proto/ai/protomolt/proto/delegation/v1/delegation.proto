@@ -4,6 +4,7 @@ package ai.protomolt.proto.delegation.v1;
 
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/delegation/v1/review.proto";
+import "ai/protomolt/proto/delegation/v1/routing.proto";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
 import "google/protobuf/any.proto";
@@ -133,6 +134,9 @@ message DelegateRequest {
     // recorded and sequenced but never moves the task lifecycle.
     TaskMessage task_message = 20 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
   }
+  // Optional host-measured execution metadata (profile_id, concrete model_used,
+  // and session token counters) recorded alongside a candidate or message frame.
+  TaskSettlement settlement = 21 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // One coordinator-to-worker frame. Same envelope discipline as the worker
@@ -258,6 +262,22 @@ message WorkerHello {
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Registered ModelProfile identifiers this worker host can serve.
+  repeated string profile_ids = 7 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {slug: true, max_len: 128}
+      }
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Full ModelProfile declarations this worker host can serve.
+  repeated ModelProfile profiles = 8 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
 }
 
 // One advertised worker capability.
@@ -365,6 +385,25 @@ message TaskOffer {
     ignore_if_zero: true
     string: {pattern: "^[0-9a-f]{64}$"}
   }];
+  // Top-ranked profile selected when the coordinator routed this offer by policy.
+  string selected_profile_id = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {slug: true, max_len: 128}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Surviving worker profile identifiers permitted by the poster routing policy.
+  repeated string allowed_profile_ids = 8 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {slug: true, max_len: 128}
+      }
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
 }
 
 // The bounded definition of one delegated task: what to achieve, where the
@@ -555,6 +594,14 @@ message TaskAccept {
     (ai.protomolt.proto.validate.v1.field).int32 = {
       gte: 1
       lte: 1024
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // ModelProfile identifier the worker host selected to execute this attempt.
+  string profile_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {slug: true, max_len: 128}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -868,6 +915,8 @@ message TaskMessage {
     (ai.protomolt.proto.validate.v1.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Optional structured token and model_used settlement note for this task.
+  TaskSettlement settlement = 10 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // What a task message is. The kind carries intent only; it never drives the
@@ -1210,6 +1259,25 @@ message CompletionAccepted {
   string review_invocation_id = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Profile identifier under which the accepted attempt ran, when recorded.
+  string profile_id = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {slug: true, max_len: 128}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Concrete model identifier reported for the accepted attempt, when recorded.
+  string model_used = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];

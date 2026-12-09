@@ -42,40 +42,62 @@ public final class RuleChecker {
     /** In-place mode: rules over one type, CEL binding it as {@code varName}. */
     public List<Finding> checkInPlace(String varName, Descriptor type, List<String> rules,
                                       List<CelMappingRule> celRules, List<String> filters) {
-        return check(Map.of(varName, type), type, true, rules, celRules, filters);
+        Map<String, Descriptor> sources = Map.of(varName, type);
+        return check(
+                new RulePropagationChecks.CheckScope(
+                        sources,
+                        type,
+                        true,
+                        environment(sources, type, true),
+                        RulePropagationChecks.operationFor(sources, true)),
+                rules,
+                celRules,
+                filters);
     }
 
     /** Scoped mode: named sources onto a target type. */
     public List<Finding> checkScoped(Map<String, Descriptor> sources, Descriptor target,
                                      List<String> rules, List<CelMappingRule> celRules,
                                      List<String> filters) {
-        return check(sources, target, false, rules, celRules, filters);
+        return check(
+                new RulePropagationChecks.CheckScope(
+                        sources,
+                        target,
+                        false,
+                        environment(sources, target, false),
+                        RulePropagationChecks.operationFor(sources, false)),
+                rules,
+                celRules,
+                filters);
     }
 
-    private List<Finding> check(Map<String, Descriptor> sources, Descriptor target,
-                                boolean inPlace, List<String> rules,
+    private List<Finding> check(RulePropagationChecks.CheckScope scope, List<String> rules,
                                 List<CelMappingRule> celRules, List<String> filters) {
         List<Finding> findings = new ArrayList<>();
         for (int i = 0; i < rules.size(); i++) {
-            String error = checkTextRule(rules.get(i), sources, target, inPlace);
+            String error = checkTextRule(
+                    rules.get(i), scope.sources(), scope.target(), scope.inPlace());
             if (error != null) {
                 findings.add(new Finding("rule", i, rules.get(i), error));
             }
         }
-        Cel cel = environment(sources, target, inPlace);
         for (int i = 0; i < celRules.size(); i++) {
             CelMappingRule rule = celRules.get(i);
             String label = rule.targetPath();
-            String error = checkCelRule(rule, cel, sources, target, inPlace);
+            String error = checkCelRule(
+                    rule, scope.cel(), scope.sources(), scope.target(), scope.inPlace());
             if (error != null) {
                 findings.add(new Finding("celRule", i, label, error));
             }
         }
         for (int i = 0; i < filters.size(); i++) {
-            String error = mustBool(cel, filters.get(i));
+            String error = mustBool(scope.cel(), filters.get(i));
             if (error != null) {
                 findings.add(new Finding("filter", i, filters.get(i), error));
             }
+        }
+        if (findings.isEmpty()) {
+            findings.addAll(RulePropagationChecks.check(scope, rules, celRules, filters));
         }
         return findings;
     }
