@@ -20,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalLong;
 
 /**
  * Compares validation constraints ({@code validate.v1} and {@code buf.validate}) and indexing
@@ -346,24 +348,33 @@ final class FieldPolicyComparison {
                 && src.constant().getAsLong() != dst.constant().getAsLong()) {
             return "conflicting integral const";
         }
-        Long srcMin = src.gte().isPresent() ? src.gte().getAsLong()
-                : (src.gt().isPresent() ? src.gt().getAsLong() + 1 : null);
-        Long dstMin = dst.gte().isPresent() ? dst.gte().getAsLong()
-                : (dst.gt().isPresent() ? dst.gt().getAsLong() + 1 : null);
-        Long srcMax = src.lte().isPresent() ? src.lte().getAsLong()
-                : (src.lt().isPresent() ? src.lt().getAsLong() - 1 : null);
-        Long dstMax = dst.lte().isPresent() ? dst.lte().getAsLong()
-                : (dst.lt().isPresent() ? dst.lt().getAsLong() - 1 : null);
-        if (srcMin != null && dstMin != null && compareIntegral(dstMin, srcMin, src.unsigned()) < 0) {
-            return "target lower bound (" + dstMin + ") weakens source (" + srcMin + ")";
+        OptionalLong srcMin = inclusiveBound(src.gte(), src.gt(), 1);
+        OptionalLong dstMin = inclusiveBound(dst.gte(), dst.gt(), 1);
+        OptionalLong srcMax = inclusiveBound(src.lte(), src.lt(), -1);
+        OptionalLong dstMax = inclusiveBound(dst.lte(), dst.lt(), -1);
+        if (srcMin.isPresent() && dstMin.isPresent()
+                && compareIntegral(dstMin.getAsLong(), srcMin.getAsLong(), src.unsigned()) < 0) {
+            return "target lower bound (" + dstMin.getAsLong()
+                    + ") weakens source (" + srcMin.getAsLong() + ")";
         }
-        if (srcMax != null && dstMax != null && compareIntegral(dstMax, srcMax, src.unsigned()) > 0) {
-            return "target upper bound (" + dstMax + ") weakens source (" + srcMax + ")";
+        if (srcMax.isPresent() && dstMax.isPresent()
+                && compareIntegral(dstMax.getAsLong(), srcMax.getAsLong(), src.unsigned()) > 0) {
+            return "target upper bound (" + dstMax.getAsLong()
+                    + ") weakens source (" + srcMax.getAsLong() + ")";
         }
-        if (srcMin != null && dstMax != null && compareIntegral(dstMax, srcMin, src.unsigned()) < 0) {
-            return "target upper bound (" + dstMax + ") is below source lower bound (" + srcMin + ")";
+        if (srcMin.isPresent() && dstMax.isPresent()
+                && compareIntegral(dstMax.getAsLong(), srcMin.getAsLong(), src.unsigned()) < 0) {
+            return "target upper bound (" + dstMax.getAsLong()
+                    + ") is below source lower bound (" + srcMin.getAsLong() + ")";
         }
         return null;
+    }
+
+    private static OptionalLong inclusiveBound(OptionalLong inclusive, OptionalLong exclusive, int adjustment) {
+        if (inclusive.isPresent() || exclusive.isEmpty()) {
+            return inclusive;
+        }
+        return OptionalLong.of(exclusive.getAsLong() + adjustment);
     }
 
     private static int compareIntegral(long a, long b, boolean unsigned) {
@@ -371,19 +382,19 @@ final class FieldPolicyComparison {
     }
 
     private static String checkFloatingConflict(FloatingConstraints src, FloatingConstraints dst) {
-        Double srcMin = src.gte().isPresent() ? src.gte().getAsDouble()
-                : (src.gt().isPresent() ? src.gt().getAsDouble() : null);
-        Double dstMin = dst.gte().isPresent() ? dst.gte().getAsDouble()
-                : (dst.gt().isPresent() ? dst.gt().getAsDouble() : null);
-        Double srcMax = src.lte().isPresent() ? src.lte().getAsDouble()
-                : (src.lt().isPresent() ? src.lt().getAsDouble() : null);
-        Double dstMax = dst.lte().isPresent() ? dst.lte().getAsDouble()
-                : (dst.lt().isPresent() ? dst.lt().getAsDouble() : null);
-        if (srcMin != null && dstMin != null && Double.compare(dstMin, srcMin) < 0) {
-            return "target floating lower bound (" + dstMin + ") weakens source (" + srcMin + ")";
+        OptionalDouble srcMin = src.gte().isPresent() ? src.gte() : src.gt();
+        OptionalDouble dstMin = dst.gte().isPresent() ? dst.gte() : dst.gt();
+        OptionalDouble srcMax = src.lte().isPresent() ? src.lte() : src.lt();
+        OptionalDouble dstMax = dst.lte().isPresent() ? dst.lte() : dst.lt();
+        if (srcMin.isPresent() && dstMin.isPresent()
+                && Double.compare(dstMin.getAsDouble(), srcMin.getAsDouble()) < 0) {
+            return "target floating lower bound (" + dstMin.getAsDouble()
+                    + ") weakens source (" + srcMin.getAsDouble() + ")";
         }
-        if (srcMax != null && dstMax != null && Double.compare(dstMax, srcMax) > 0) {
-            return "target floating upper bound (" + dstMax + ") weakens source (" + srcMax + ")";
+        if (srcMax.isPresent() && dstMax.isPresent()
+                && Double.compare(dstMax.getAsDouble(), srcMax.getAsDouble()) > 0) {
+            return "target floating upper bound (" + dstMax.getAsDouble()
+                    + ") weakens source (" + srcMax.getAsDouble() + ")";
         }
         return null;
     }
