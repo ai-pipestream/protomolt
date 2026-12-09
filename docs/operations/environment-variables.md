@@ -493,6 +493,14 @@ required set.
 | `PROTOMOLT_COORDINATOR_PLAINTEXT` | `false` (TLS) | `true`/`false`/`1`/`0`, case-insensitive, trimmed; unset or blank keeps TLS, anything else fails fast naming the variable |
 | `PROTOMOLT_KAFKA_CLIENT_PROPERTIES_FILE` | unset | path to extra Kafka client properties |
 
+## Confluence and Microsoft Graph outbound HTTP
+
+The default Confluence and Microsoft Graph clients, including Microsoft Entra
+OAuth (`GraphAuth`), read `PROTOMOLT_GRPC_ALLOWED_CIDRS` in the connector
+process. Unset or blank permits no special-use ranges. Supply comma-separated
+CIDRs only for required destinations. The [outbound policy](grpc-channel-policy.md#confluence-and-microsoft-graph)
+also applies to downloads, pagination and async operation monitors.
+
 ## Confluence connector (`acquire/confluence`)
 
 Read by `ConfluenceConnectorConfig`, `ConfluenceProxyServer`,

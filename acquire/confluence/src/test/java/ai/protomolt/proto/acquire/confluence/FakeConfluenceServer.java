@@ -1,5 +1,7 @@
 package ai.protomolt.proto.acquire.confluence;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
@@ -21,6 +23,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * exchange. No live Atlassian calls anywhere.
  */
 final class FakeConfluenceServer implements AutoCloseable {
+
+    static OutboundHttpClient loopbackHttp() {
+        return new OutboundHttpClient(OutboundChannelPolicy.builder()
+                .allowCidr("127.0.0.1/32").build());
+    }
 
     /** One canned response. */
     record Stub(int status, String body, Map<String, String> headers) {
