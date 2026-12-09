@@ -11,7 +11,7 @@
 # ~/.kimi-code from the host.
 #
 #   docker run --rm protomolt-agent-host:local --help
-FROM node:26.14.0-bookworm-slim AS node
+FROM node:26.15.0-bookworm-slim AS node
 
 FROM eclipse-temurin:25-jdk
 
