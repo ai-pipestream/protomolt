@@ -348,10 +348,18 @@ final class FieldPolicyComparison {
                 && src.constant().getAsLong() != dst.constant().getAsLong()) {
             return "conflicting integral const";
         }
-        OptionalLong srcMin = inclusiveBound(src.gte(), src.gt(), 1);
-        OptionalLong dstMin = inclusiveBound(dst.gte(), dst.gt(), 1);
-        OptionalLong srcMax = inclusiveBound(src.lte(), src.lt(), -1);
-        OptionalLong dstMax = inclusiveBound(dst.lte(), dst.lt(), -1);
+        IntegralRange source = IntegralRange.of(src);
+        IntegralRange target = IntegralRange.of(dst);
+        if (source.empty()) {
+            return "empty source integral range";
+        }
+        if (target.empty()) {
+            return "empty target integral range";
+        }
+        OptionalLong srcMin = source.min();
+        OptionalLong dstMin = target.min();
+        OptionalLong srcMax = source.max();
+        OptionalLong dstMax = target.max();
         if (srcMin.isPresent() && dstMin.isPresent()
                 && compareIntegral(dstMin.getAsLong(), srcMin.getAsLong(), src.unsigned()) < 0) {
             return "target lower bound (" + dstMin.getAsLong()
@@ -370,11 +378,40 @@ final class FieldPolicyComparison {
         return null;
     }
 
-    private static OptionalLong inclusiveBound(OptionalLong inclusive, OptionalLong exclusive, int adjustment) {
-        if (inclusive.isPresent() || exclusive.isEmpty()) {
-            return inclusive;
+    /** Inclusive limits for comparison. A missing limit leaves that side unconstrained. */
+    private record IntegralRange(OptionalLong min, OptionalLong max, boolean empty) {
+        static IntegralRange of(IntegralConstraints rules) {
+            boolean unsigned = rules.unsigned();
+            OptionalLong lower = rules.gt().isPresent() ? rules.gt() : rules.gte();
+            OptionalLong upper = rules.lt().isPresent() ? rules.lt() : rules.lte();
+
+            // ValueChecks.applyRange combines reversed limits with OR. Decide that before
+            // moving strict limits inward, since even adjacent limits can enclose no integer.
+            boolean reversed = exceeds(lower, upper, unsigned);
+            OptionalLong min = inclusiveBound(rules.gte(), rules.gt(), unsigned ? -1L : Long.MAX_VALUE, 1);
+            OptionalLong max = inclusiveBound(rules.lte(), rules.lt(), unsigned ? 0L : Long.MIN_VALUE, -1);
+            if (reversed) {
+                // A strict endpoint can remove one alternative while the other remains valid.
+                return new IntegralRange(min, max, min.isEmpty() && max.isEmpty());
+            }
+            boolean empty = (lower.isPresent() && min.isEmpty()) || (upper.isPresent() && max.isEmpty())
+                    || exceeds(min, max, unsigned);
+            return new IntegralRange(min, max, empty);
         }
-        return OptionalLong.of(exclusive.getAsLong() + adjustment);
+
+        private static boolean exceeds(OptionalLong lower, OptionalLong upper, boolean unsigned) {
+            return lower.isPresent() && upper.isPresent()
+                    && compareIntegral(lower.getAsLong(), upper.getAsLong(), unsigned) > 0;
+        }
+
+        private static OptionalLong inclusiveBound(
+                OptionalLong inclusive, OptionalLong strict, long endpoint, int adjustment) {
+            if (strict.isEmpty()) {
+                return inclusive;
+            }
+            long value = strict.getAsLong();
+            return value == endpoint ? OptionalLong.empty() : OptionalLong.of(value + adjustment);
+        }
     }
 
     private static int compareIntegral(long a, long b, boolean unsigned) {
