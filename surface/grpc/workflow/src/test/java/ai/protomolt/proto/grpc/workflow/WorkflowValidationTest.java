@@ -183,4 +183,41 @@ class WorkflowValidationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("status must be recognized");
     }
+
+    @Test
+    void validatesServiceClosureFingerprintsMapAndFingerprintsDeterministically() {
+        String fpA = "a".repeat(64);
+        String fpB = "b".repeat(64);
+
+        var depForward = TestWorkflows.dependency().toBuilder()
+                .putServiceClosureFingerprints("alpha.v1.AlphaService", fpA)
+                .putServiceClosureFingerprints("beta.v1.BetaService", fpB)
+                .build();
+        var depReverse = TestWorkflows.dependency().toBuilder()
+                .putServiceClosureFingerprints("beta.v1.BetaService", fpB)
+                .putServiceClosureFingerprints("alpha.v1.AlphaService", fpA)
+                .build();
+        WorkflowValidation.validate(depForward);
+        WorkflowValidation.validate(depReverse);
+
+        Workflow wfForward = TestWorkflows.workflow().toBuilder()
+                .clearDependencies()
+                .addDependencies(depForward)
+                .build();
+        Workflow wfReverse = TestWorkflows.workflow().toBuilder()
+                .clearDependencies()
+                .addDependencies(depReverse)
+                .build();
+        assertThat(WorkflowValidation.fingerprint(wfForward))
+                .isEqualTo(WorkflowValidation.fingerprint(wfReverse));
+
+        assertThat(ruleIds(TestWorkflows.dependency().toBuilder()
+                .putServiceClosureFingerprints("not/a/fqn", fpA)
+                .build()))
+                .contains("string.protobuf_fqn");
+        assertThat(ruleIds(TestWorkflows.dependency().toBuilder()
+                .putServiceClosureFingerprints("alpha.v1.AlphaService", "not-sha256")
+                .build()))
+                .contains("string.sha256_hex");
+    }
 }

@@ -258,58 +258,92 @@ projects `PARTIAL` saying so.
 
 ### Delegated tasks
 
-The delegation projector is the seam's peer, not its appendix. It
-reads a terminal task's transcript — the recorded frames of the
-delegation protocol, in recorded order — and emits a
-`delegation-task` manifest measured against policy
-`delegation-task-evidence`, version 1, digested the same way.
+The delegation projector (`DelegationRecordProjector`) is the seam's peer,
+not its appendix. On the authoritative path it validates and reduces the
+confirmed `Transcript` snapshot through `DelegationValidation` and
+`DelegationReducer` before emitting a `delegation-task` manifest measured
+against policy `delegation-task-evidence`, version 1, digested the same
+way. Sequence gaps, rewound frames, conflicting duplicate frame IDs,
+unadmitted sessions, invalid deliverable contracts, and stale or
+fenced-off coordinator transitions fail closed instead of projecting.
+Identical `frame_id` redeliveries deduplicate to one canonical task
+transcript slice, so at-least-once transport replay changes neither the
+milestone list nor the manifest digest.
 
-The subject is the task's identity: the task id, the worker the offer
-went to, and the offered spec's fingerprint. A transcript with no
-recorded offer is refused outright — without an offer there is no
-contract to attest, and a record whose subject cannot name what the
-work was judged against would be an assertion, not evidence.
+The subject is the settled or terminal attempt's identity: the task id,
+the worker the offer went to, and the offered spec's fingerprint. A
+transcript with no recorded offer is refused outright: without an offer
+there is no contract to attest, and a record whose subject cannot name
+what the work was judged against would be an assertion, not evidence.
 
-The steps are the task's **lifecycle milestones**, each carrying the
-words the participants actually recorded:
+The steps are the task's **lifecycle milestones** in recorded order, with
+attempt-disambiguated slugs when a task is re-offered after an earlier
+attempt ends (`offer-attempt-<n>`, `candidate-a<a>-r<r>`,
+`revision-a<a>-r<r>`, `<outcome>-attempt-<a>`), structured protocol
+coordinates in `RecordStep.method` (attempt, admitted coordinator session,
+checkpoint resume pointer, deliverable contract and result digest, review
+invocation id, and failed check names), and scrubbed recorded prose as
+summaries:
 
 | Milestone | Outcome | Summary |
 | --- | --- | --- |
-| `offer` | succeeded | the spec's objective |
-| `accept-attempt-<n>` | succeeded | — |
-| `candidate-r<n>` | succeeded | the worker's summary of the candidate |
-| `revision-r<n>` | failed | the reviewer's feedback |
+| `offer` / `offer-attempt-<n>` | succeeded | the spec's objective |
+| `accept-attempt-<n>` | succeeded | empty |
+| `checkpoint-c<seq>` / `checkpoint-a<a>-c<seq>` | succeeded | empty (`token_sha256` rides in `method`) |
+| `candidate-r<n>` / `candidate-a<a>-r<n>` | succeeded | the worker's summary of the candidate |
+| `revision-r<n>` / `revision-a<a>-r<n>` | failed | the reviewer's feedback |
 | `accepted` | succeeded | the reviewer's verdict |
-| `cancelled` | cancelled | the cancelling side's reason or note |
-| `expired` | failed | — |
+| `cancelled` / `cancelled-ack` | cancelled | the cancelling side's reason or note |
+| `expired` | failed | the lease expiry reason when recorded |
+| `rejected` | failed | the worker's decline reason |
+| `blocked` | failed | the worker's blocker report |
 | `failed` | failed | the worker's error |
 
 Those summaries are the chapter's quiet claim: a delegation record
 does not merely say a task was accepted, it carries the sentence the
 reviewer wrote when accepting it and the sentence they wrote when
-sending a revision back, bounded and signed. A judgement without a
-reason is not one a transcript can defend later, so the record carries
-the reason.
+sending a revision back, bounded, credential-scrubbed, and signed. A
+judgement without a reason is not one a transcript can defend later, so
+the record carries the reason while keeping bearer tokens, raw secrets,
+raw checkpoint resume tokens, and mid-task chat frames out of the
+manifest.
 
-Everything else on the wire — admissions, lease renewals, heartbeats,
-progress, checkpoints, free messages — is recorded context rather than
-a milestone, and none of it is dropped. The transcript's own
-deterministic bytes ride as a content-addressed artifact
-(`application/x-protobuf`, no parameters, because the manifest's
-media-type rule admits none; which message those bytes decode as is
-stated by the policy text instead). A relying party holding the
-transcript can check it against the record; one holding only the
-record still knows exactly which transcript it attests. Alongside it
-sit the accepted candidate's own artifacts by digest — the candidate
-open at the moment of acceptance, since a revision request closes the
-one before it.
+Everything else on the wire (admissions, lease renewals, heartbeats,
+progress, and non-transitioning `TaskMessage` exchanges) stays out of
+milestone summaries and rides only inside the content-addressed task
+transcript artifact (`application/x-protobuf`, no parameters, because the
+manifest's media-type rule admits none; which message those bytes decode
+as is stated by the policy text instead). Alongside it in deterministic
+canonical order sit the accepted candidate's own artifacts, its
+check-evidence artifacts ordered by check name, and any recorded
+checkpoint-state artifacts by digest. When a superseded attempt ended
+before a re-offer eventually settled, the earlier attempt's milestones
+remain in the step history while only the winning accepted candidate
+contributes deliverable artifacts.
 
 Terminality decides completeness. Acceptance projects `COMPLETE`. Each
 other terminal ending projects `PARTIAL` with the reason that fits it:
 the task was cancelled before acceptance, the lease expired before
 acceptance, the worker reported failure before acceptance, the worker
-withdrew before acceptance. A task still in flight projects nothing at
-all.
+rejected the offer before acceptance, the worker reported a blocker
+before acceptance, or the worker withdrew before acceptance. A task still
+in flight projects nothing at all.
+
+`DelegationReceiptPipeline` and the `export-delegation-work-record` verb
+(`DelegationReceiptService/ExportDelegationWorkRecord`) project from the
+coordinator's `TranscriptRepository`, derive a deterministic issuance
+timestamp from the task's latest recorded frame, sign with the node's
+`RecordSigning` identity, and append idempotently to `WorkRecordLog`
+(subject `work-records`). Replaying export after a duplicate delivery or
+process restart reproduces the exact same `manifest_digest` and signed
+bytes without appending a duplicate log entry, while reusing an existing
+`record_id` for a changed transcript fails closed unless a new
+`record_id` and `prior_manifest_sha256` link are supplied. Disclosure
+requests (`mask_classes` paired with `disclose_of`) run
+`SensitivityMasker` across deliverable `Any` payloads using the offered
+`DeliverableContract` descriptor set (refusing unresolved payload types)
+and strip `internal` conversation and prose fields before signing a
+whole, offline-verifiable disclosure record.
 
 ### What the second projector proves
 
@@ -330,10 +364,11 @@ the verification pipeline.
 > && docker compose build && docker compose up` brings up HTTP on 8080
 > (Console at `/console`, MCP at `/mcp`, Swagger at `/docs`), gRPC on
 > 9090, and the registry on 8081 (see [docker](../apps/docker.md)).
-> Workflow records come from the workbench verbs; a terminal
-> delegation hands over its receipt from the task console. An agent
-> reaches the same surface over MCP with
-> `claude mcp add --transport http protomolt http://localhost:8080/mcp`.
+> Workflow records come from `export-work-record`; a terminal
+> delegation hands over its receipt through
+> `export-delegation-work-record` (`DelegationReceiptService/ExportDelegationWorkRecord`)
+> or from the task console. An agent reaches the same surface over MCP
+> with `claude mcp add --transport http protomolt http://localhost:8080/mcp`.
 
 ## Signing and key custody
 

@@ -86,8 +86,31 @@ public final class AccountBindingPolicies {
                             + "' in account '" + writer.getAccountId() + "' twice");
                 }
             }
+            for (String adminAccountId : binding.getAdminAccountIdsList()) {
+                if (!binding.getAccountIdsList().contains(adminAccountId)) {
+                    throw new IllegalArgumentException("principal '" + binding.getPrincipal()
+                            + "' administers account '" + adminAccountId
+                            + "', which it is not bound to");
+                }
+            }
+            for (String issuer : binding.getAdminCredentialIssuersList()) {
+                if (containsControlCharacter(issuer)) {
+                    throw new IllegalArgumentException("principal '" + binding.getPrincipal()
+                            + "' lists an admin credential issuer containing control characters");
+                }
+            }
         }
         return document;
+    }
+
+    private static boolean containsControlCharacter(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c <= 0x1F || (c >= 0x7F && c <= 0x9F)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

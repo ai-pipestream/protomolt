@@ -673,6 +673,103 @@ enum SaveAsCompatibilityStatus {
   SAVE_AS_COMPATIBILITY_STATUS_INCOMPATIBLE = 2;
 }
 
+// Structured diagnostic for a source or row field that caused a capability check refusal.
+message SaveAsFieldIncompatibility {
+  // Option field name on capability.options_type controlling inclusion of this field
+  // (for example "columns"), or empty when no option controls the field.
+  string option_field = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 128}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 128
+  ];
+  // Top-level row field name whose exclusion removes this incompatibility, when applicable.
+  string top_level_field = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 128}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 128
+  ];
+  // Full dotted field path where the incompatibility was detected.
+  string field_path = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    }
+  ];
+  // Diagnostic reason explaining why this field was rejected.
+  string reason = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 1024, pattern: ".*\\S.*"}
+    }
+  ];
+}
+
+// Structured assessment indicating whether an incompatible capability verdict can be
+// resolved by supplying explicit renderer options (such as excluding unsupported columns).
+message SaveAsOptionRemediation {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "repository_sink.remediation.consistent"
+    message: "remediable option remediation must name option_field and at least one compatible value"
+    expression: "!this.remediable || (this.option_field != '' && size(this.compatible_values) > 0)"
+  };
+  option (buf.validate.message).cel = {
+    id: "repository_sink.remediation.consistent"
+    message: "remediable option remediation must name option_field and at least one compatible value"
+    expression: "!this.remediable || (this.option_field != '' && size(this.compatible_values) > 0)"
+  };
+  // True when supplying compatible_values on option_field makes the capability compatible
+  // with the inspected source.
+  bool remediable = 1;
+  // Option field name on capability.options_type that resolves the incompatibility
+  // when remediable is true (for example "columns").
+  string option_field = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 128}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string.max_len = 128
+  ];
+  // Ordered compatible option values (for example compatible top-level column names)
+  // verified against the inspected source when remediable is true.
+  repeated string compatible_values = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      repeated: {
+        max_items: 512
+        unique: true
+        items: {
+          string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 512
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      }
+    }
+  ];
+  // Per-field incompatibilities detected on the inspected source.
+  repeated SaveAsFieldIncompatibility field_incompatibilities = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      repeated: {max_items: 512}
+    },
+    (buf.validate.field).repeated.max_items = 512
+  ];
+}
+
 // One enabled renderer capability evaluated against an authorized source.
 message SaveAsCapability {
   // Advertised bounded renderer capability contract.
@@ -706,6 +803,46 @@ message SaveAsCapability {
     },
     (buf.validate.field).bytes.max_len = 4194304
   ];
+  // Optional structured remediation details when status is INCOMPATIBLE under the
+  // evaluated options, reporting field-level incompatibilities and whether explicit
+  // renderer options (such as column selection) make the source compatible.
+  SaveAsOptionRemediation option_remediation = 5;
+}
+
+// Candidate renderer options supplied during capability discovery to evaluate
+// compatibility for a specific option configuration (such as selected columns).
+message SaveAsCandidateOptions {
+  // Target renderer provider identifier matching RendererCapability.provider_id.
+  string provider_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 256, pattern: ".*\\S.*"}
+    }
+  ];
+  // Optional full protobuf message name of the renderer options type; when non-empty,
+  // must match the target capability's options_type.
+  string options_type = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      string: {max_len: 256, pattern: ".*\\S.*"}
+      ignore_if_zero: true
+    },
+    (buf.validate.field).string = {
+      max_len: 256
+      pattern: "^(|.*\\S.*)$"
+    }
+  ];
+  // Serialized binary protobuf options of the target capability's options_type;
+  // empty bytes evaluate the provider's default options.
+  bytes options = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      bytes: {max_len: 1048576}
+    },
+    (buf.validate.field).bytes.max_len = 1048576
+  ];
 }
 
 // Request to list enabled renderer capabilities compatible with an authorized source.
@@ -714,6 +851,14 @@ message ListSaveAsCapabilitiesRequest {
   SinkSource source = 1 [
     (ai.protomolt.proto.validate.v1.field).required = true,
     (buf.validate.field).required = true
+  ];
+  // Optional per-provider candidate options evaluated in place of default options.
+  // At most one entry per provider_id may be supplied.
+  repeated SaveAsCandidateOptions candidate_options = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      repeated: {max_items: 64}
+    },
+    (buf.validate.field).repeated.max_items = 64
   ];
 }
 

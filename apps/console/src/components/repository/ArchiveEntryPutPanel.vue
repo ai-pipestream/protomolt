@@ -242,7 +242,7 @@
 <script setup lang="ts">
 import RpcFailureAlert from './RpcFailureAlert.vue'
 import type { PutEntryRequest } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_service_pb'
-import type { PutEntryForm, PutEntryOutcomeSummary } from '@/repository/archiveCore'
+import type { PutEntryForm, PutEntryOutcomeSummary } from '@/repository/archiveWriteCore'
 import { byteSize } from '@/repository/formatCore'
 import type { RpcFailure } from '@/repository/rpcErrorCore'
 

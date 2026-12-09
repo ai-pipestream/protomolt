@@ -3,6 +3,9 @@ package ai.protomolt.proto.serve;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
+import ai.protomolt.proto.registry.ConfigDocumentStore;
+import ai.protomolt.proto.workflow.RecordSigning;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthorTaskActions;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthoringActions;
 import ai.protomolt.proto.workflow.authoring.WorkflowAuthoringEntryActions;
@@ -36,16 +39,24 @@ final class DelegationMount {
     }
 
     /**
-     * Registers the delegation verbs, then the authoring verbs, then the preparation verbs, in
-     * that order, and returns the explicit REST bindings of the author-task service (empty when
-     * preparation is not mounted).
+     * Registers the delegation and receipt verbs over a shared receipt pipeline, then the
+     * authoring verbs, then the preparation verbs, in that order. The shared pipeline is
+     * the same instance the task console exports through, so every surface publishes
+     * through one idempotent transparency-log publication and anti-equivocation gate,
+     * and returns the explicit REST bindings of the author-task service
+     * (empty when preparation is not mounted).
      */
     static Map<String, Map<String, String>> registerAll(ActionCatalog catalog,
                                                         DelegationRuntime delegation,
                                                         WorkflowAuthoringMount.Prepared authoring,
-                                                        WorkflowPreparationMount.Prepared preparation) {
+                                                        WorkflowPreparationMount.Prepared preparation,
+                                                        ConfigDocumentStore configStore,
+                                                        DelegationReceiptPipeline receiptPipeline) {
         DelegationBridge bridge = delegation.bridge();
         DelegationActions.register(catalog, bridge);
+        DelegationReceiptActions.register(
+                catalog, delegation.transcripts(), RecordSigning.fromEnvironment(),
+                receiptPipeline);
         if (authoring != null) {
             WorkflowAuthoringActions.register(catalog,
                     authoring.operations(delegation.transcripts()));

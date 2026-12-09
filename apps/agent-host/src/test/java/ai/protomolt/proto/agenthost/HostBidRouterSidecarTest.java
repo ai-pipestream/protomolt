@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -48,6 +49,54 @@ class HostBidRouterSidecarTest {
         assertThat(tokens(router, one, provider, "task-a"))
                 .containsEntry("inputTokens", 10L)
                 .containsEntry("outputTokens", 4L);
+    }
+
+    @Test
+    void workerWithoutProfilesClearsOnlyTheExpiredTasksUsage() {
+        Path state = temporary.resolve("host-state.json");
+        HostBidRouter router = new HostBidRouter(HostRoutingConfig.none(), state);
+        AgentProvider provider = new SilentProvider();
+        ArrayNode live = events("live");
+        router.recordTurnUsage(live, new AgentProvider.Usage(0, 0), new AgentProvider.Usage(10, 4));
+        router.recordTurnUsage(events("expired"),
+                new AgentProvider.Usage(10, 4), new AgentProvider.Usage(30, 9));
+
+        ArrayNode closing = events("expired");
+        ((ObjectNode) closing.get(0)).putObject("entry").putObject("coordinatorFrame")
+                .putObject("expired").put("attempt", 1);
+        var plan = router.planBatch(AgentRole.WORKER, closing, provider).getFirst();
+        router.recordTurnUsage(plan.promptEvents(),
+                new AgentProvider.Usage(30, 9), new AgentProvider.Usage(50, 15));
+
+        HostBidRouter restarted = new HostBidRouter(HostRoutingConfig.none(), state);
+        assertThat(tokens(restarted, closing, provider, "expired")).isEmpty();
+        assertThat(tokens(restarted, live, provider, "live"))
+                .containsEntry("inputTokens", 10L)
+                .containsEntry("outputTokens", 4L);
+    }
+
+    @Test
+    void retryPersistsTerminalCleanupAfterSidecarWriteFailure() throws Exception {
+        Path state = temporary.resolve("host-state.json");
+        HostBidRouter router = new HostBidRouter(HostRoutingConfig.none(), state);
+        AgentProvider provider = new SilentProvider();
+        ArrayNode task = events("task-a");
+        router.recordTurnUsage(task, new AgentProvider.Usage(0, 0), new AgentProvider.Usage(10, 4));
+
+        ArrayNode closing = events("task-a");
+        ((ObjectNode) closing.get(0)).putObject("entry").putObject("coordinatorFrame")
+                .putObject("cancellation").put("attempt", 1);
+        Path blocked = Files.createDirectory(temporary.resolve("host-state.json.routing.json.tmp"));
+        assertThatThrownBy(() -> router.planBatch(AgentRole.WORKER, closing, provider))
+                .isInstanceOf(AgentHostException.class)
+                .hasCauseInstanceOf(IOException.class);
+        HostBidRouter previous = new HostBidRouter(HostRoutingConfig.none(), state);
+        assertThat(tokens(previous, task, provider, "task-a")).containsEntry("inputTokens", 10L);
+
+        Files.delete(blocked);
+        router.planBatch(AgentRole.WORKER, closing, provider);
+        HostBidRouter restarted = new HostBidRouter(HostRoutingConfig.none(), state);
+        assertThat(tokens(restarted, task, provider, "task-a")).isEmpty();
     }
 
     private static ArrayNode events(String... taskIds) {

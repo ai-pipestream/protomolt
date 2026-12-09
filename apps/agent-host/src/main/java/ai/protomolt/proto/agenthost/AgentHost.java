@@ -238,7 +238,7 @@ final class AgentHost implements AutoCloseable {
         executePending();
     }
 
-    /** Performs one long poll and one model turn when the batch has relevant events. */
+    /** Polls once and runs the provider turns needed for the relevant events. */
     boolean pollOnce() {
         if (state.pending() != null) {
             // A command remains pending across process and coordinator restarts. Re-establish

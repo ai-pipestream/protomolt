@@ -175,6 +175,30 @@ class HostBidRouterProfileTurnsTest {
     }
 
     @Test
+    void settlementMessageAfterAcceptanceDoesNotRestoreUsage() {
+        Path state = temporary.resolve("settlement-state.json");
+        HostBidRouter router = new HostBidRouter(routing(), state);
+        RecordingProvider provider = new RecordingProvider();
+        router.planBatch(AgentRole.WORKER, events(offer(1, TASK_0, "p-b")), provider);
+        router.planBatch(AgentRole.WORKER, events(closed(2, TASK_0)), provider);
+
+        // The coordinator can reply to the worker's settlement note after acceptance.
+        HostBidRouter restarted = new HostBidRouter(routing(), state);
+        ObjectNode reply = MAPPER.createObjectNode().put("cursor", 3)
+                .put("workerId", "w").put("taskId", TASK_0);
+        reply.putObject("entry").putObject("coordinatorFrame")
+                .putObject("taskMessage").put("sender", "coordinator").put("recipient", "w");
+        var plan = restarted.planBatch(AgentRole.WORKER, events(reply), provider).getFirst();
+        assertThat(plan.promptCursors()).containsExactly(3L);
+        restarted.recordTurnUsage(plan.promptEvents(),
+                new AgentProvider.Usage(0, 0), new AgentProvider.Usage(12, 5));
+        ObjectNode candidate = enrichedCandidate(new HostBidRouter(routing(), state),
+                plan, provider, TASK_0);
+        assertThat(candidate.has("inputTokens")).isFalse();
+        assertThat(candidate.has("outputTokens")).isFalse();
+    }
+
+    @Test
     void eachTurnSelectsItsProfileAndStampsItsOwnTasks() throws Exception {
         Path workspace = Files.createDirectory(temporary.resolve("turns-workspace"));
         Path statePath = temporary.resolve("turns-state.json");
