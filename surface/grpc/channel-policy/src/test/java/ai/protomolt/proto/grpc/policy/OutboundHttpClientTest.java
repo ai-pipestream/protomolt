@@ -49,6 +49,49 @@ class OutboundHttpClientTest {
     }
 
     @Test
+    void aLostResponseDoesNotReplayAnAcceptedPostOnAnotherAddress() {
+        AtomicInteger accepted = new AtomicInteger();
+        server.createContext("/items", exchange -> {
+            try (exchange) {
+                if (new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8).equals("create")) {
+                    accepted.incrementAndGet();
+                }
+            }
+        });
+        server.start();
+        InetAddress loopback = InetAddress.ofLiteral("127.0.0.1");
+        OutboundHttpClient client = new OutboundHttpClient(
+                OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").build(),
+                host -> new InetAddress[]{loopback, loopback}).withProxySelector(null);
+        var request = OutboundHttpClient.Request.builder("POST", URI.create("http://api.example:" + port + "/items"))
+                .body("create".getBytes(StandardCharsets.UTF_8)).build();
+
+        assertThatThrownBy(() -> client.execute(request)).isInstanceOf(IOException.class);
+        assertThat(accepted.get()).isOne();
+    }
+
+    @Test
+    void fallsBackBeforeSendingAndPreservesUnicodeAndEscapesInTheRequestTarget() throws IOException {
+        AtomicReference<String> received = new AtomicReference<>();
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                received.set(exchange.getRequestURI().toString());
+                exchange.sendResponseHeaders(204, -1);
+            }
+        });
+        server.start();
+        OutboundHttpClient client = new OutboundHttpClient(
+                OutboundChannelPolicy.builder().allowCidr("127.0.0.0/8").build(),
+                host -> new InetAddress[]{InetAddress.ofLiteral("127.0.0.2"), InetAddress.ofLiteral("127.0.0.1")})
+                .withProxySelector(null);
+        var uri = URI.create("http://api.example:" + port + "/wiki/é?cursor=✓%2B#local");
+
+        assertThat(client.execute(OutboundHttpClient.Request.builder("GET", uri).build()).statusCode())
+                .isEqualTo(204);
+        assertThat(received.get()).isEqualTo("/wiki/%C3%A9?cursor=%E2%9C%93%2B");
+    }
+
+    @Test
     void refusesLoopbackPrivateAndMetadataAddressesByDefault() {
         OutboundHttpClient client = new OutboundHttpClient(OutboundChannelPolicy.defaults());
 

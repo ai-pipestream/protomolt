@@ -394,27 +394,25 @@ public final class OutboundHttpClient {
             OutboundHttpWire.WireRequest wireRequest, Duration connectTimeout, long deadlineNanos)
             throws IOException {
         IOException lastConnectError = null;
-        int connectMs = (int) Math.min(
-                toPositiveMillis(connectTimeout, "HTTP connect timeout"),
-                OutboundHttpWire.remainingMillis(deadlineNanos));
+        long timeoutMillis = toPositiveMillis(connectTimeout, "HTTP connect timeout");
         for (InetAddress address : admitted) {
-            Socket raw = new Socket(Proxy.NO_PROXY);
-            try {
-                raw.connect(new InetSocketAddress(address, target.port()), connectMs);
+            int connectMs = (int) Math.min(timeoutMillis, OutboundHttpWire.remainingMillis(deadlineNanos));
+            try (Socket raw = new Socket(Proxy.NO_PROXY)) {
+                try {
+                    raw.connect(new InetSocketAddress(address, target.port()), connectMs);
+                } catch (IOException e) {
+                    if (lastConnectError != null) {
+                        e.addSuppressed(lastConnectError);
+                    }
+                    lastConnectError = e;
+                    continue;
+                }
+                // Once the exchange starts the server may commit a mutation even if its reply is lost.
                 try (Socket active = target.tls()
                         ? upgradeToTls(raw, target, deadlineNanos) : raw) {
                     return OutboundHttpWire.exchange(
                             active, wireRequest, deadlineNanos, policy.maxInboundMessageBytes());
                 }
-            } catch (OutboundChannelPolicyException e) {
-                closeQuietly(raw);
-                throw e;
-            } catch (IOException e) {
-                closeQuietly(raw);
-                if (lastConnectError != null) {
-                    e.addSuppressed(lastConnectError);
-                }
-                lastConnectError = e;
             }
         }
         throw Objects.requireNonNull(lastConnectError, "no admitted address attempted");
