@@ -189,7 +189,7 @@ The action catalog, gRPC invocation, HTTP gateways, MCP, ACP and authorization.
 | `protomolt-http-jsonschema` | `surface/http/jsonschema` | JSON Schema draft 2020-12 from descriptors plus the neutral constraint model, so `buf.validate` and `validate.v1` feed it identically. Collisions conjoin into `allOf` rather than overwrite. | `surface/http/jsonschema/src/main/java/ai/protomolt/proto/http/jsonschema/ProtoJsonSchemaGenerator.java` |
 | `protomolt-mcp` | `surface/mcp` | An MCP server over the action catalog and registry: JSON-RPC 2.0 on stdio, no framework, plus `protomolt://` resources for the workspace, registry, service profiles and delegation. `McpMain` is a standalone launcher registering its own verb set. | `surface/mcp/src/main/java/ai/protomolt/proto/mcp/McpServer.java` |
 | `protomolt-acp-agent` | `surface/acp` | The action catalog as an Agent Client Protocol agent, so an ACP-capable IDE (JetBrains AI chat, Zed) runs any verb over stdio. | `surface/acp/src/main/java/ai/protomolt/proto/acp/agent/ProtoMoltAcpAgent.java` |
-| `protomolt-actions` | `surface/actions` | The action catalog: registration, forkable layering, a machine-readable manifest, and one dispatch point that gates on scope and budget, plus the `Caller` record, the scope vocabulary and `ScopeBudgets`. Built-in verbs are contributed by `protomolt-actions-toolkit` and `protomolt-actions-index`. | `surface/actions/src/main/java/ai/protomolt/proto/actions/ActionCatalog.java` |
+| `protomolt-actions` | `surface/actions` | The action catalog: registration, forkable layering, a machine-readable manifest, and one dispatch point that gates on scope and budget, plus the `Caller` record, the scope vocabulary and `ScopeBudgets`. `ActionCatalog.defaults` loads `ActionProvider` implementations from the classpath, including `ToolkitActions` from `protomolt-actions-toolkit` and `IndexActions` from `protomolt-actions-index`. | `surface/actions/src/main/java/ai/protomolt/proto/actions/ActionCatalog.java` |
 | `protomolt-authz` | `surface/authz` | The access-policy document validator and loader, the credential-digest caller store, an RFC 7662 OIDC introspection resolver, the first-match-wins resolver chain, and `ConsoleSessions` for browser surfaces. | `surface/authz/src/main/java/ai/protomolt/proto/authz/CallerResolver.java` |
 | `protomolt-authz-grpc` | `surface/authz-grpc` | Authorization for gRPC surfaces: the credential interceptor (`api_token` metadata or bearer), the caller `Context` glue, and the per-service and per-method scope table with budget spend. | `surface/authz-grpc/src/main/java/ai/protomolt/proto/authz/grpc/ScopeServerInterceptor.java` |
 | `protomolt-authz-jdbc` | `surface/authz-jdbc` | Authorization principals in the operator's own PostgreSQL, for air-gapped deployments with no identity provider. HikariCP plus Flyway, fail-fast, no localhost fallback. | `surface/authz-jdbc/src/main/java/ai/protomolt/proto/authz/jdbc/JdbcCallerResolver.java` |
@@ -224,12 +224,12 @@ Registry storage, the git-backed store and third-party registry clients.
 |---|---|---|---|
 | `protomolt-registry-proto` | `schema/registry/proto` | Defines the protobuf contract for content-addressed descriptor-set exchange. | `schema/registry/proto/src/main/proto/ai/protomolt/proto/schema/registry/v1/descriptor_exchange.proto` |
 | `protomolt-registry` | `schema/registry/core` | The subject and version store SPI, its provider lookup and an in-memory store, with a monotonic global id, a compatibility write gate and transitive reference resolution. The git-backed store, one commit per registration with path-traversal guards, is `GitSchemaRegistryStore` in `schema/registry/git` (`protomolt-schema-registry-git`). | `schema/registry/core/src/main/java/ai/protomolt/proto/registry/SchemaRegistryStore.java` |
-| `protomolt-registry-service` | `schema/registry/service` | The registry's HTTP surface: a JDK `HttpServer` on virtual threads speaking the Confluent subjects protocol, plus native routes for descriptor-set and Parquet-schema derivation and `GET/POST {prefix}/actions`, which is the only HTTP home for contributed verbs. Mounts as role `registry` on port 8081 and ships `publish-config`. | `schema/registry/service/src/main/java/ai/protomolt/proto/registry/service/SchemaRegistryServer.java` |
+| `protomolt-registry-service` | `schema/registry/service` | Serves the Confluent subjects protocol, descriptor-set and Parquet-schema derivation, and the action catalog over HTTP. `GET {prefix}/actions` lists actions and `POST {prefix}/actions/{name}` invokes one. Implements `publish-config`. | `schema/registry/service/src/main/java/ai/protomolt/proto/registry/service/SchemaRegistryServer.java` |
 | `protomolt-schema-apicurio` | `schema/apicurio/runtime` | A descriptor loader and publisher for Apicurio Registry v3's native API, with references first-class. Is packaged as a Quarkus extension runtime. | `schema/apicurio/runtime/src/main/java/ai/protomolt/proto/schema/apicurio/ApicurioDescriptorLoader.java` |
 | `protomolt-schema-apicurio-deployment` | `schema/apicurio/deployment` | The Quarkus build-time half of that extension. | `schema/apicurio/deployment/src/main/java/ai/protomolt/proto/schema/apicurio/deployment/ProtoToolsApicurioProcessor.java` |
 | `protomolt-schema-confluent` | `schema/confluent` | A read client over the Confluent subjects REST API, a pre-compiled descriptor-set source, and a publisher that registers in reverse-topological import order. | `schema/confluent/src/main/java/ai/protomolt/proto/schema/confluent/ConfluentSchemaRegistryLoader.java` |
 | `protomolt-schema-registry-git` | `schema/registry/git` | Implements the Git-backed schema registry store, pull-only remote federation, and workflow version repository. | `schema/registry/git/src/main/java/ai/protomolt/proto/schema/registry/git/GitSchemaRegistryStore.java` |
-| `protomolt-schema-registry-git-service` | `schema/registry/git/service` | Git registry service assembly and federation actions. | `schema/registry/git/service/src/main/java/ai/protomolt/proto/schema/registry/git/service/RegistryModule.java` |
+| `protomolt-schema-registry-git-service` | `schema/registry/git/service` | Mounts the Git-backed `registry` role on HTTP port 8081 by default. `RegistryModule` registers the federation actions `registry-remotes` and `registry-sync` alongside `publish-config` from `protomolt-registry-service`. | `schema/registry/git/service/src/main/java/ai/protomolt/proto/schema/registry/git/service/RegistryModule.java` |
 | `protomolt-schema-registry-composer` | `schema/registry/composer` | Provider-backed registry HTTP role for the service composer. | `schema/registry/composer/src/main/java/ai/protomolt/proto/schema/registry/composer/SchemaRegistryModule.java` |
 
 ### inference/
@@ -270,7 +270,7 @@ The parts-based document repository: contracts, codec, byte storage, admission, 
 | `protomolt-repo-blob-s3` | `repo/blob/s3` | Implements the repository BlobStore SPI over S3-compatible object storage with verified writes, bounded reads, and exact-version reclamation. | `repo/blob/s3/src/main/java/ai/protomolt/proto/repo/blob/s3/S3BlobStore.java` |
 | `protomolt-repo-blob-redis` | `repo/blob/redis` | Implements the repository BlobStore SPI over Redis with configurable TTL and object size bounds. | `repo/blob/redis/src/main/java/ai/protomolt/proto/repo/blob/redis/RedisBlobStore.java` |
 | `protomolt-repo-blob-cache` | `repo/blob/cache` | Decorates a BlobStore with read-through and write-through caching while forwarding streamed reads to the backing store. | `repo/blob/cache/src/main/java/ai/protomolt/proto/repo/blob/cache/CachingBlobStore.java` |
-| `protomolt-repo-service` | `repo/service` | The store as a gRPC service set (`AccessionGrpcService`, `DriveGrpcService`, `ArchiveGrpcService`), embeddable in-JVM over the in-process transport or standalone over Netty, plus an HTTP upload route that streams through a digest straight into the blob store, with a transactional outbox relaying `document-events`. Role `repo`, gRPC port 9090. | `repo/service/src/main/java/ai/protomolt/proto/repo/service/RepoServices.java` |
+| `protomolt-repo-service` | `repo/service` | Mounts the `repo` role. `RepoGrpcSurfaceWiring` assembles the repository services for in-process gRPC or Netty (port 9090 by default). `RepoTransportBindings` exposes the procedures in `ConsoleProcedures.ALL` through the Connect gateway alongside the HTTP upload routes. A transactional outbox relays `document-events`. | `repo/service/src/main/java/ai/protomolt/proto/repo/service/RepoServices.java` |
 | `protomolt-repo-spi` | `repo/spi` | Defines repository caller identity, access policy, credential binding, and archive/drive repository interfaces. | `repo/spi/src/main/java/ai/protomolt/proto/repo/spi/DocumentAccessPolicy.java` |
 | `protomolt-repo-engine` | `repo/engine` | Implements drive operations and provisioning over the container ledger and selected byte storage, plus archive read and write admission, independent of transport. | `repo/engine/src/main/java/ai/protomolt/proto/repo/engine/DriveOperations.java` |
 | `protomolt-repo-admission` | `repo/admission` | Validates repository document schemas and payloads, extracting typed document links and SKOS concept references without storage or transport dependencies. | `repo/admission/src/main/java/ai/protomolt/proto/repo/admission/DocumentSchemaAdmission.java` |
@@ -377,9 +377,10 @@ mount and the registry HTTP route.
 
 The **Front** column says how a verb is served. *Typed* verbs have an RPC on
 `ProtoMoltService`, so they appear on gRPC, JSON/REST, OpenAPI and Swagger UI.
-*Contributed* verbs are added to the catalog at wire time by the module that
-owns them; they reach HTTP through the registry's `{prefix}/actions` route and
-are reachable through MCP, ACP and the CLI. The typed RPCs are pinned by
+*Contributed* verbs are available when a host registers them in its catalog.
+For example, the registry exposes its catalog at `{prefix}/actions`.
+The **Owning module** column identifies the implementation. A different
+module can register it when assembling a host. The typed RPCs are pinned by
 [`docs/generated/action-inventory.json`](generated/action-inventory.json),
 generated by `CatalogInventoryGenerator` in `tests/system`. See
 [actions](surface/actions.md) for the verb request and response contracts.
@@ -466,9 +467,9 @@ generated by `CatalogInventoryGenerator` in `tests/system`. See
 | `launch-accepted-workflow` | `WORKFLOW_LAUNCH` | `protomolt-workflow-authoring` | Contributed | Verifies a durably accepted workflow and launches it |
 | `get-workflow-launch-status` | `WORKFLOW_LAUNCH` | `protomolt-workflow-authoring` | Contributed | Reads the status of an exact authorized launch intent |
 
-The delegation and workflow authoring modules define further verbs, such as
-`start-workflow-authoring` and `get-workflow-authoring-template`, that are
-registered by the hosts that mount them.
+When workflow authoring is enabled, `DelegationMount` in `apps/serve` also
+registers `start-workflow-authoring` and `get-workflow-authoring-template`
+through `WorkflowAuthoringEntryActions` in `protomolt-workflow-authoring`.
 
 ## Surfaces
 
