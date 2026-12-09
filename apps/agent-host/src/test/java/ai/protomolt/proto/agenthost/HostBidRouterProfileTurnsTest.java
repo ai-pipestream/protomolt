@@ -136,6 +136,19 @@ class HostBidRouterProfileTurnsTest {
         assertThat(cursors(turns.get(0))).containsExactly(2L);
         assertThat(turns.get(1).activeProfile().getProfileId()).isEqualTo("p-b");
         assertThat(cursors(turns.get(1))).containsExactly(3L, 4L);
+
+        router.recordTurnUsage(turns.getFirst().promptEvents(),
+                new AgentProvider.Usage(0, 0), new AgentProvider.Usage(17, 6));
+        router.recordTurnUsage(turns.getLast().promptEvents(),
+                new AgentProvider.Usage(17, 6), new AgentProvider.Usage(37, 11));
+
+        HostBidRouter restarted = new HostBidRouter(routing(), state);
+        ObjectNode live = enrichedCandidate(restarted, turns.getFirst(), provider, TASK_1);
+        assertThat(live.path("inputTokens").asLong()).isEqualTo(17L);
+        assertThat(live.path("outputTokens").asLong()).isEqualTo(6L);
+        ObjectNode closed = enrichedCandidate(restarted, turns.getLast(), provider, TASK_0);
+        assertThat(closed.has("inputTokens")).isFalse();
+        assertThat(closed.has("outputTokens")).isFalse();
     }
 
     @Test
@@ -166,6 +179,12 @@ class HostBidRouterProfileTurnsTest {
         ObjectNode closed = enrichedCandidate(router, turns.getFirst(), provider, TASK_0);
         assertThat(closed.has("inputTokens")).isFalse();
         assertThat(closed.has("outputTokens")).isFalse();
+        // A restart loads the persisted sidecar: it must not resurrect the
+        // closed task's counters either.
+        HostBidRouter restarted = new HostBidRouter(routing(), state);
+        ObjectNode reloaded = enrichedCandidate(restarted, turns.getFirst(), provider, TASK_0);
+        assertThat(reloaded.has("inputTokens")).isFalse();
+        assertThat(reloaded.has("outputTokens")).isFalse();
     }
 
     @Test
