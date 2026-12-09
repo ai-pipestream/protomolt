@@ -321,10 +321,21 @@ public final class InMemoryWorkflowRunStore implements WorkflowRunStore {
                 != candidate.path("skipped").asBoolean(false)) {
             return false;
         }
-        if (!stored.path("response").equals(candidate.path("response"))) {
+        if (stored.path("skipped").asBoolean(false)) {
+            return true;
+        }
+        return sameWire(stored, candidate);
+    }
+
+    /** Identity is the canonical protobuf wire, not a JSON rendering of the message. */
+    private static boolean sameWire(JsonNode stored, JsonNode candidate) {
+        JsonNode storedWire = stored.get("responseBase64");
+        JsonNode candidateWire = candidate.get("responseBase64");
+        if (storedWire == null || candidateWire == null
+                || !storedWire.isTextual() || !candidateWire.isTextual()) {
             return false;
         }
-        return true;
+        return storedWire.asText().equals(candidateWire.asText());
     }
 
     @Override

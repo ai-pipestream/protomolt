@@ -92,8 +92,12 @@
             <SaveAsParquetOptions
               v-if="selectedCapability.optionsKind === 'parquet'"
               :form="parquetForm"
+              :capability="selectedCapability"
+              :checking-options="checkingOptions"
+              :options-verdict="optionsVerdict"
               :disabled="lockedByActiveAttempt"
               @edited="markDraftEdited"
+              @check-options="checkParquetOptions"
             />
 
             <div v-else class="mb-4" data-testid="save-as-default-options">
@@ -185,7 +189,7 @@
           color="primary"
           variant="flat"
           :loading="submitting"
-          :disabled="access.readOnly || loadingCapabilities || lockedByActiveAttempt"
+          :disabled="access.readOnly || loadingCapabilities || checkingOptions || lockedByActiveAttempt || remediationBlocked"
           data-testid="save-as-submit-btn"
           @click="submitSaveAs"
         >
@@ -206,16 +210,24 @@ import SaveAsJobPanel from '@/components/repository/SaveAsJobPanel.vue'
 import SaveAsParquetOptions from '@/components/repository/SaveAsParquetOptions.vue'
 import { ParquetMaskStrategy } from '@/gen/ai/protomolt/proto/emit/parquet/v1/parquet_renderer_pb'
 import { ListArchivesRequestSchema } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_service_pb'
-import type { PublishRepositorySinkRequest, SinkSource } from '@/gen/ai/protomolt/proto/repo/sink/v1/repository_sink_pb'
+import {
+  SaveAsCompatibilityStatus,
+  type PublishRepositorySinkRequest,
+  type SinkSource,
+} from '@/gen/ai/protomolt/proto/repo/sink/v1/repository_sink_pb'
 import { REPOSITORY_SIGN_IN, useRepositoryClients } from '@/repository/clients'
 import { byteSize } from '@/repository/formatCore'
+import { sanitizeDisplayMetadata } from '@/repository/formatIcons'
 import { isOwnCancellation, rpcFailure, type RpcFailure } from '@/repository/rpcErrorCore'
 import {
   buildArchiveRenditionSinkSource,
   buildDocumentPartSinkSource,
   buildListSaveAsCapabilitiesRequest,
   buildPublishSaveAsRequest,
+  buildSaveAsCandidateOptions,
   describeSaveAsCapabilities,
+  encodeParquetRendererOptions,
+  hasValidRemediatedParquetColumns,
   SaveAsInputError,
   type ArchiveRenditionSourceInput,
   type DocumentPartSourceInput,
@@ -275,10 +287,13 @@ const emit = defineEmits<{
 const clients = useRepositoryClients()
 const signIn = inject(REPOSITORY_SIGN_IN, () => {})
 const capScope = useCallScope()
+const optionsCheckScope = useCallScope()
 const archivesScope = useCallScope()
 const jobs = useSaveAsJobs()
 
 const loadingCapabilities = ref(false)
+const checkingOptions = ref(false)
+const optionsVerdict = ref<{ compatible: boolean; reason: string } | null>(null)
 const capabilitiesFailure = ref<RpcFailure | null>(null)
 const archivesFailure = ref<RpcFailure | null>(null)
 const capabilitiesView = shallowRef<SaveAsCapabilitiesView | null>(null)
@@ -343,7 +358,19 @@ const activeRevisionLabel = computed(() => {
 const selectedCapability = computed<SaveAsCapabilityItem | null>(() => {
   const view = capabilitiesView.value
   if (view === null) return null
-  return view.compatible.find((c) => c.key === selectedCapabilityKey.value) ?? null
+  return view.selectable.find((c) => c.key === selectedCapabilityKey.value) ?? null
+})
+
+const remediationBlocked = computed(() => {
+  const cap = selectedCapability.value
+  if (cap === null) return true
+  if (cap.optionsKind === 'parquet' && !hasValidRemediatedParquetColumns(parquetForm.columnsText, cap)) {
+    return true
+  }
+  if (optionsVerdict.value !== null && !optionsVerdict.value.compatible) {
+    return true
+  }
+  return false
 })
 
 const lockedByActiveAttempt = computed(() => {
@@ -372,6 +399,7 @@ function releaseActiveJob() {
 function resetAttemptState() {
   releaseActiveJob()
   inputError.value = null
+  optionsVerdict.value = null
   activeOperationId.value = null
 }
 
@@ -462,8 +490,8 @@ async function loadCapabilities() {
     )
     const view = describeSaveAsCapabilities(response)
     capabilitiesView.value = view
-    if (view.compatible.length > 0) {
-      const first = view.compatible[0]!
+    if (view.selectable.length > 0) {
+      const first = view.selectable[0]!
       selectedCapabilityKey.value = first.key
       if (!userEditedRenditionName.value || destinationForm.renditionName.trim() === '') {
         destinationForm.renditionName = first.defaultRenditionName
@@ -515,6 +543,52 @@ function initializeDialogState() {
 
 function onOccurrenceChanged() {
   void loadCapabilities()
+}
+
+async function checkParquetOptions() {
+  const cap = selectedCapability.value
+  if (cap === null || cap.optionsKind !== 'parquet' || checkingOptions.value) return
+  inputError.value = null
+  optionsVerdict.value = null
+
+  let source: SinkSource
+  let encoded: { bytes: Uint8Array }
+  try {
+    source = buildCurrentSinkSource()
+    encoded = encodeParquetRendererOptions(parquetForm, cap.maxOutputBytes)
+  } catch (error) {
+    if (error instanceof SaveAsInputError) {
+      inputError.value = error.message
+      return
+    }
+    throw error
+  }
+
+  const signal = optionsCheckScope.next()
+  checkingOptions.value = true
+  try {
+    const response = await clients.repositorySink.listSaveAsCapabilities(
+      buildListSaveAsCapabilitiesRequest(source, [
+        buildSaveAsCandidateOptions(cap.wire.providerId, cap.optionsType, encoded.bytes),
+      ]),
+      { signal },
+    )
+    const match = response.capabilities.find((entry) => entry.capability?.providerId === cap.wire.providerId)
+    if (match === undefined) {
+      optionsVerdict.value = { compatible: false, reason: 'Provider was not returned in capability check response.' }
+      return
+    }
+    optionsVerdict.value = {
+      compatible: match.status === SaveAsCompatibilityStatus.COMPATIBLE,
+      reason: sanitizeDisplayMetadata(match.incompatibilityReason, 512),
+    }
+  } catch (error) {
+    if (!isOwnCancellation(error, signal)) {
+      inputError.value = rpcFailure(error).message
+    }
+  } finally {
+    checkingOptions.value = false
+  }
 }
 
 async function submitSaveAs() {

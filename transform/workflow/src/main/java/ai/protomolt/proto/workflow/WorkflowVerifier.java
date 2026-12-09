@@ -167,13 +167,15 @@ public final class WorkflowVerifier {
 
         // The type a projection reads: the produced message, or each item when fanned out.
         Descriptor projectedSource = edge.produceType();
+        List<com.google.protobuf.Descriptors.FieldDescriptor> itemsChain = List.of();
         if (fanOut != null) {
             try {
-                projectedSource = EdgeFlow.itemType(edge.produceType(), fanOut.items());
+                itemsChain = EdgeFlow.itemsChain(edge.produceType(), fanOut.items());
+                projectedSource = itemsChain.getLast().getMessageType();
             } catch (IllegalArgumentException e) {
                 findings.add(new Finding(step.name(), "fanOut", e.getMessage()));
             }
-            verifyFanOut(workflow, step, fanOut, projectedSource, branchOutput, findings);
+            verifyFanOut(workflow, step, fanOut, itemsChain, projectedSource, branchOutput, findings);
         }
         if (edge.projectTo() != null) {
             verifyProjection(workflow, step, edge.projectTo(), projectedSource, registry,
@@ -200,18 +202,26 @@ public final class WorkflowVerifier {
                     "a fanned-out gRPC step's item type must be the method's request "
                             + "type " + step.method().getInputType().getFullName()
                             + "; got " + delivered.getFullName()));
-        } else if (step.structured() != null && !reachable(
-                List.of(step.structured().targetType().getFile()), delivered.getFile())) {
-            findings.add(new Finding(step.name(), "edge",
-                    "grounding type " + delivered.getFullName() + "'s file is not "
-                            + "visible from the target type's file set; import it so "
-                            + "the coordinator can render the grounding"));
+        } else if (step.structured() != null) {
+            if (!reachable(List.of(step.structured().targetType().getFile()), delivered.getFile())) {
+                findings.add(new Finding(step.name(), "edge",
+                        "grounding type " + delivered.getFullName() + "'s file is not "
+                                + "visible from the target type's file set; import it so "
+                                + "the coordinator can render the grounding"));
+            }
+            try {
+                ai.protomolt.proto.meta.MetadataPropagation.verifyInferenceGrounding(
+                        delivered, step.structured().targetType());
+            } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                findings.add(new Finding(step.name(), "structured", e.getMessage()));
+            }
         }
         return fanOut != null ? fanOut.collectType() : branchOutput;
     }
 
     private static void verifyFanOut(CompiledWorkflow workflow, CompiledWorkflow.Step step,
                                      CompiledWorkflow.FanOutSpec fanOut,
+                                     List<com.google.protobuf.Descriptors.FieldDescriptor> itemsChain,
                                      Descriptor itemType, Descriptor branchOutput,
                                      List<Finding> findings) {
         if (fanOut.maxItems() < 1
@@ -255,6 +265,13 @@ public final class WorkflowVerifier {
                             + collectField.getMessageType().getFullName()
                             + " but the branch output type is "
                             + branchOutput.getFullName()));
+        } else {
+            try {
+                ai.protomolt.proto.meta.MetadataPropagation.verifyFanOut(
+                        itemsChain, itemType, branchOutput, collectField);
+            } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                findings.add(new Finding(step.name(), "fanOut", e.getMessage()));
+            }
         }
     }
 
@@ -284,6 +301,8 @@ public final class WorkflowVerifier {
                 findings.add(new Finding(step.name(), "edge",
                         "projection " + projectTo.getFullName() + " does not support "
                                 + projectedSource.getFullName() + " as a source"));
+            } else {
+                projection.get().fieldPolicies(projectedSource);
             }
         } catch (ai.protomolt.proto.projection.ProjectionException e) {
             findings.add(new Finding(step.name(), "edge",

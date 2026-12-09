@@ -195,6 +195,31 @@ class PipelineCheckerShapeTest {
         assertThat(checker.verify(pipeline, PipelineFixtures.files())).isEmpty();
     }
 
+    @Test
+    void grpcStepDependencyOmittingServiceClosureFingerprintIsRejected() {
+        Pipeline pipeline = PipelineFixtures.base("missing-closure", PipelineFixtures.TICKET)
+                .addDependencies(PipelineFixtures.dependency("pipeline.test.Lookup").toBuilder()
+                        .clearServiceClosureFingerprints()
+                        .build())
+                .addSteps(PipelineFixtures.grpcStep("fetch", "pipeline.test.Lookup",
+                        PipelineFixtures.FETCH, MethodShape.METHOD_SHAPE_UNARY,
+                        EdgeCardinality.EDGE_CARDINALITY_ONE,
+                        EdgeCardinality.EDGE_CARDINALITY_ONE,
+                        PipelineFixtures.edge(PipelineFixtures.TICKET, List.of("input"),
+                                "title = input.title")))
+                .build();
+        assertThat(checker.verify(pipeline, PipelineFixtures.files()))
+                .singleElement()
+                .satisfies(finding -> {
+                    assertThat(finding.step()).isEqualTo("fetch");
+                    assertThat(finding.kind()).isEqualTo("dependency");
+                    assertThat(finding.error())
+                            .contains("pipeline.test.Lookup")
+                            .contains("does not declare a service closure fingerprint")
+                            .contains("service_closure_fingerprints");
+                });
+    }
+
     private static ai.protomolt.proto.grpc.workflow.v1.FanOutSpec fanOut() {
         return ai.protomolt.proto.grpc.workflow.v1.FanOutSpec.newBuilder()
                 .setItems("items")

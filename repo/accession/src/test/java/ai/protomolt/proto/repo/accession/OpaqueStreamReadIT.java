@@ -120,7 +120,14 @@ class OpaqueStreamReadIT {
         assertThat(released.get()).isEqualTo(reserved.get());
         assertThat(closes.get()).isEqualTo(opens.get());
 
+        var stored = f.catalog.manifest(address, 1).orElseThrow();
         assertThat(frames.getFirst().hasManifest()).isTrue();
+        assertThat(frames.getFirst().getManifest().getRevision())
+                .as("the streamed manifest carries the stored revision")
+                .isEqualTo(stored.getRevision());
+        assertThat(frames.getFirst().getManifest().getAddress())
+                .as("the streamed manifest carries the requested address")
+                .isEqualTo(address);
         assertThat(frames.getLast().hasComplete()).isTrue();
         var partFrames = frames.stream().filter(ReadDocumentResponse::hasPartData)
                 .map(ReadDocumentResponse::getPartData).toList();

@@ -70,7 +70,9 @@ the jobs store) and RustFS for object storage. Ports:
 - The embedded reference text parser serves text and markdown. A fleet of
   external parsers replaces it by pointing
   `DOCUMENT_PLATFORM_PARSE_PROFILES` (+ `..._PROFILE_ENDPOINT`) at a
-  service-profile store; routing rules come from
+  service-profile store; parser profiles may dial plaintext, TLS with system
+  roots, or custom CA and mTLS bindings resolved from
+  `PROTOMOLT_PROFILE_TLS_CONFIG`. Routing rules come from
   `DOCUMENT_PLATFORM_PARSE_RULES_JSON` when the defaults (text/markdown to
   the reference parser) are not enough.
 - With `DOCUMENT_PLATFORM_SEED_ACCOUNT_ID` set, the account's `intake` and

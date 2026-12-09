@@ -15,14 +15,12 @@ dependencies {
     // Requests and parsed forms are validated against their declared
     // validate.v1 rules; target types resolve through the descriptor registry.
     implementation project(':protomolt-protobuf-validation')
+    implementation project(':protomolt-protobuf-metadata')
     implementation project(':protomolt-descriptors')
 
     implementation libs.protobuf.java.util
     implementation libs.jackson.databind
     implementation libs.slf4j.api
-
-    // The test fixture form dogfoods the house validate.v1 rules.
-    testImplementation project(':protomolt-protobuf-metadata')
 
     testRuntimeOnly libs.slf4j.simple
 }

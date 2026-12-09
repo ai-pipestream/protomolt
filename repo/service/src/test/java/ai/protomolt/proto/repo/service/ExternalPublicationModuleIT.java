@@ -65,7 +65,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * {@link Composer} + {@link RepoServiceModule} integration tests covering {@code ("repo",
@@ -81,8 +80,7 @@ class ExternalPublicationModuleIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String API_TOKEN = "module-it-operator-token";
     private static final String ACCOUNT = "acct-module-ext";

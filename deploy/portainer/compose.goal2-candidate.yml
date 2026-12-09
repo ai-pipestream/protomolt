@@ -83,7 +83,7 @@ services:
     restart: unless-stopped
 
   rustfs-init:
-    image: curlimages/curl:8.23.0
+    image: curlimages/curl:8.24.0
     depends_on:
       rustfs:
         condition: service_healthy

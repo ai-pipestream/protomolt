@@ -11,7 +11,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file ai/protomolt/proto/authz/v1/account_bindings.proto.
  */
 export const file_ai_protomolt_proto_authz_v1_account_bindings: GenFile = /*@__PURE__*/
-  fileDesc("CjJhaS9wcm90b21vbHQvcHJvdG8vYXV0aHovdjEvYWNjb3VudF9iaW5kaW5ncy5wcm90bxIbYWkucHJvdG9tb2x0LnByb3RvLmF1dGh6LnYxIlwKD0FjY291bnRCaW5kaW5ncxJJCghiaW5kaW5ncxgBIAMoCzIrLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5BY2NvdW50QmluZGluZ0IKitS54QEEagIIASL2AQoOQWNjb3VudEJpbmRpbmcSIgoJcHJpbmNpcGFsGAEgASgJQg+K1LnhAQkIARIFCAEQgAESKgoLYWNjb3VudF9pZHMYAiADKAlCFYrUueEBD2oNCAEYASIHEgUIARDIARJACg5hY2xfaWRlbnRpdGllcxgDIAMoCzIoLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5BY2xJZGVudGl0eRJSCg5pbnRha2Vfd3JpdGVycxgEIAMoCzIuLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5JbnRha2VXcml0ZXJTY29wZUIKitS54QEEagIQZCKxAQoRSW50YWtlV3JpdGVyU2NvcGUSIwoKYWNjb3VudF9pZBgBIAEoCUIPitS54QEJCAESBQgBEMgBEiYKDWRhdGFzb3VyY2VfaWQYAiABKAlCD4rUueEBCQgBEgUIARDIARIoCgxjb25uZWN0b3JfaWQYAyABKAlCDYrUueEBBxIFCAEQyAFIAIgBARIUCgxhbGxvd19jcmVhdGUYBCABKAhCDwoNX2Nvbm5lY3Rvcl9pZCJYCgtBY2xJZGVudGl0eRImCg1pZGVudGl0eV90eXBlGAEgASgJQg+K1LnhAQkIARIFEEDoAQESIQoIaWRlbnRpdHkYAiABKAlCD4rUueEBCQgBEgUIARCABEIyChhhaS5wcm90b21vbHQucHJvdG8uYXV0aHpCFEFjY291bnRCaW5kaW5nc1Byb3RvUAFiBnByb3RvMw", [file_ai_protomolt_proto_validate_v1_validate]);
+  fileDesc("CjJhaS9wcm90b21vbHQvcHJvdG8vYXV0aHovdjEvYWNjb3VudF9iaW5kaW5ncy5wcm90bxIbYWkucHJvdG9tb2x0LnByb3RvLmF1dGh6LnYxIlwKD0FjY291bnRCaW5kaW5ncxJJCghiaW5kaW5ncxgBIAMoCzIrLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5BY2NvdW50QmluZGluZ0IKitS54QEEagIIASLtAgoOQWNjb3VudEJpbmRpbmcSIgoJcHJpbmNpcGFsGAEgASgJQg+K1LnhAQkIARIFCAEQgAESKgoLYWNjb3VudF9pZHMYAiADKAlCFYrUueEBD2oNCAEYASIHEgUIARDIARJACg5hY2xfaWRlbnRpdGllcxgDIAMoCzIoLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5BY2xJZGVudGl0eRJSCg5pbnRha2Vfd3JpdGVycxgEIAMoCzIuLmFpLnByb3RvbW9sdC5wcm90by5hdXRoei52MS5JbnRha2VXcml0ZXJTY29wZUIKitS54QEEagIQZBI2ChFhZG1pbl9hY2NvdW50X2lkcxgFIAMoCUIbitS54QEVahMYASIPEg0IARDIARoGLipcUy4qEj0KGGFkbWluX2NyZWRlbnRpYWxfaXNzdWVycxgGIAMoCUIbitS54QEVahMYASIPEg0IARCAARoGLipcUy4qIrEBChFJbnRha2VXcml0ZXJTY29wZRIjCgphY2NvdW50X2lkGAEgASgJQg+K1LnhAQkIARIFCAEQyAESJgoNZGF0YXNvdXJjZV9pZBgCIAEoCUIPitS54QEJCAESBQgBEMgBEigKDGNvbm5lY3Rvcl9pZBgDIAEoCUINitS54QEHEgUIARDIAUgAiAEBEhQKDGFsbG93X2NyZWF0ZRgEIAEoCEIPCg1fY29ubmVjdG9yX2lkIlgKC0FjbElkZW50aXR5EiYKDWlkZW50aXR5X3R5cGUYASABKAlCD4rUueEBCQgBEgUQQOgBARIhCghpZGVudGl0eRgCIAEoCUIPitS54QEJCAESBQgBEIAEQjIKGGFpLnByb3RvbW9sdC5wcm90by5hdXRoekIUQWNjb3VudEJpbmRpbmdzUHJvdG9QAWIGcHJvdG8z", [file_ai_protomolt_proto_validate_v1_validate]);
 
 /**
  * The account-binding config document: which accounts each authenticated
@@ -83,6 +83,26 @@ export type AccountBinding = Message<"ai.protomolt.proto.authz.v1.AccountBinding
    * @generated from field: repeated ai.protomolt.proto.authz.v1.IntakeWriterScope intake_writers = 4;
    */
   intakeWriters: IntakeWriterScope[];
+
+  /**
+   * Bound accounts in which the principal may invoke RepositoryAdminService
+   * account-scoped operations (writer grant listing/provisioning/revocation,
+   * recent operation outcome listings, and outbox health summaries). Each
+   * entry must also appear in account_ids. Empty grants no account admin
+   * authority.
+   *
+   * @generated from field: repeated string admin_account_ids = 5;
+   */
+  adminAccountIds: string[];
+
+  /**
+   * Credential issuers whose M2M writer credential authority rows the
+   * principal may list, register, rotate, and revoke through
+   * RepositoryAdminService. Empty grants no credential issuer admin authority.
+   *
+   * @generated from field: repeated string admin_credential_issuers = 6;
+   */
+  adminCredentialIssuers: string[];
 };
 
 /**

@@ -161,6 +161,8 @@ final class DelegationCoordinatorState {
         Instant expiry;
         long leaseGeneration;
         CompletionCandidate candidate;
+        String acceptedProfileId = "";
+        String latestModelUsed = "";
 
         TaskRuntime(String taskId) {
             this.taskId = taskId;

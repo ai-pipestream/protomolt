@@ -71,7 +71,7 @@ class GraphInferSchemaDemoTest {
                         + "\"accessDenied\",\"message\":\"Access denied.\"}}"));
         server.start();
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
-        files = new GraphFiles(new GraphClient(base + "/v1.0", () -> "test-token"));
+        files = new GraphFiles(new GraphClient(base + "/v1.0", () -> "test-token", FakeGraphSupport.loopbackHttp()));
     }
 
     @AfterEach

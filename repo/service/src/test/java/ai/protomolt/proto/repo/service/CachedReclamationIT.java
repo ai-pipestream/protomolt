@@ -11,14 +11,12 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
-import org.testcontainers.utility.DockerImageName;
 import static org.assertj.core.api.Assertions.*;
 
 /** Actual backing bytes and Redis entries; faults decorate actual cache operations. */
 @Testcontainers
 class CachedReclamationIT {
-    @Container static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
     @Container static final GenericContainer<?> REDIS = RedisTestServers.container();
     static OpenedBlobStore backing;
     static OpenedBlobStore cache;

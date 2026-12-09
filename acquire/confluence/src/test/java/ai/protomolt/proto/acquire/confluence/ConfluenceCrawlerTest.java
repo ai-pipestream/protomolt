@@ -42,7 +42,7 @@ class ConfluenceCrawlerTest {
     private ConfluenceCrawler crawler(ConfluenceConnectorConfig config) {
         return new ConfluenceCrawler(config,
                 new ConfluenceClient(config.baseUrl(), config.email(), config.apiToken(),
-                        Duration.ZERO),
+                        Duration.ZERO, FakeConfluenceServer.loopbackHttp()),
                 sink);
     }
 

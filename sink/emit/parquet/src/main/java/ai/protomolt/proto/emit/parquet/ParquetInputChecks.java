@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -158,6 +159,30 @@ final class ParquetInputChecks {
         }
     }
 
+    record ColumnSchemaIncompatibility(String topLevelField, String fieldPath, String reason) {}
+
+    static Optional<ColumnSchemaIncompatibility> inspectTopLevelColumn(
+            Descriptor rowDescriptor, FieldDescriptor topField) {
+        Deque<String> ancestry = new ArrayDeque<>();
+        ancestry.push(rowDescriptor.getFullName());
+        int[] fieldsSeen = {0};
+        String[] lastPath = {topField.getName()};
+        try {
+            inspectFieldSchema(topField, topField.getName(), ancestry, fieldsSeen, lastPath);
+            ProtoParquetSchemas.schema(
+                    rowDescriptor,
+                    ProtoParquetSchemas.FieldIdResolver.NONE,
+                    Set.of(topField.getName()));
+            return Optional.empty();
+        } catch (RenderFailure failure) {
+            return Optional.of(new ColumnSchemaIncompatibility(
+                    topField.getName(), lastPath[0], failure.getMessage()));
+        } catch (IllegalArgumentException schemaFailure) {
+            return Optional.of(new ColumnSchemaIncompatibility(
+                    topField.getName(), lastPath[0], schemaFailure.getMessage()));
+        }
+    }
+
     /**
      * Checks one field and everything under it. A Parquet schema has a column per path, so
      * the same message type reached by two paths is walked twice; {@code fieldsSeen} counts
@@ -167,6 +192,17 @@ final class ParquetInputChecks {
     static void inspectFieldSchema(
             FieldDescriptor field, String path, Deque<String> ancestry, int[] fieldsSeen)
             throws RenderFailure {
+        inspectFieldSchema(field, path, ancestry, fieldsSeen, new String[] {path});
+    }
+
+    private static void inspectFieldSchema(
+            FieldDescriptor field,
+            String path,
+            Deque<String> ancestry,
+            int[] fieldsSeen,
+            String[] lastPath)
+            throws RenderFailure {
+        lastPath[0] = path;
         if (ancestry.size() > MAX_MESSAGE_WALK_DEPTH) {
             throw new RenderFailure(
                     RenderFailure.Kind.LIMIT,
@@ -188,7 +224,7 @@ final class ParquetInputChecks {
         }
         if (field.isMapField()) {
             FieldDescriptor valueField = field.getMessageType().findFieldByName("value");
-            inspectFieldSchema(valueField, path + ".value", ancestry, fieldsSeen);
+            inspectFieldSchema(valueField, path + ".value", ancestry, fieldsSeen, lastPath);
             return;
         }
         if (field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
@@ -223,7 +259,8 @@ final class ParquetInputChecks {
         }
         ancestry.push(fullName);
         for (FieldDescriptor child : nested.getFields()) {
-            inspectFieldSchema(child, path + "." + child.getName(), ancestry, fieldsSeen);
+            inspectFieldSchema(
+                    child, path + "." + child.getName(), ancestry, fieldsSeen, lastPath);
         }
         ancestry.pop();
     }

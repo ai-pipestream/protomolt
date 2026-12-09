@@ -1,9 +1,15 @@
 package ai.protomolt.proto.account.service.events;
 
 import ai.protomolt.proto.account.v1.AccountEvent;
-import ai.protomolt.proto.kafka.serde.ProtoMoltSerdeConfig;
 import ai.protomolt.proto.kafka.serde.ProtoMoltProtobufSerializer;
+import ai.protomolt.proto.kafka.serde.ProtoMoltSerdeConfig;
 import com.google.protobuf.Message;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -12,34 +18,34 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Properties;
-
 /**
- * The outbox relay: drains {@code account_events_outbox} to the
- * account-events Kafka topic. One virtual-thread loop calls
- * {@link #relayOnce} forever (see {@code AccountServices.startLifecycle()}); a
- * non-empty drain loops again immediately, an empty one backs off the relay
- * interval.
- * <p>
- * Per claimed record: publish keyed by the account_id (partition-ordered per
- * account), wait for the broker ack (blocking code on a virtual thread, the
- * same contract as every other worker here), then mark the row PUBLISHED.
- * Publish precedes the PUBLISHED transition, so a relay crash between the two
- * republishes on restart — at-least-once delivery, with
- * {@code AccountEvent.event_id} as the consumer dedupe key. A failure
- * increments attempts; at {@link AccountEventRecord#MAX_ATTEMPTS} the row
- * lands FAILED (the DLQ — operator territory, the relay never re-enqueues
- * it). One bad record never kills the batch.
- * <p>
- * The drain takes the {@link Producer} interface rather than the concrete
- * {@link KafkaProducer} so tests drive it with a mock producer; production
- * producers come from {@link #newProducer}.
+ * The outbox relay: drains {@code account_events_outbox} through a transport-neutral
+ * {@link Publisher} (native Apache Iggy TCP or Apache Kafka). One virtual-thread loop
+ * calls {@link #relayOnce(Publisher, int)} forever (see
+ * {@code AccountServices.startLifecycle()}); a non-empty drain loops again immediately,
+ * an empty one backs off the relay interval.
+ *
+ * <p>Per claimed record: publish keyed by the {@code account_id} (partition-ordered per
+ * account), wait for the broker acknowledgement, then mark the row {@code PUBLISHED}.
+ * Publish precedes the {@code PUBLISHED} transition, so a relay crash between the two
+ * republishes on restart (at-least-once delivery, with {@code AccountEvent.event_id}
+ * as the consumer dedupe key). A failure increments attempts; at
+ * {@link AccountEventRecord#MAX_ATTEMPTS} the row lands {@code FAILED} and is never
+ * re-enqueued. One bad record never kills the batch.</p>
  */
 public final class AccountEventRelay {
+
+    /** Publishes one account event keyed by {@code accountId} and returns once acknowledged. */
+    @FunctionalInterface
+    public interface Publisher {
+        void publish(String key, AccountEvent event) throws Exception;
+    }
+
+    /** Closeable {@link Publisher} whose underlying transport client belongs to the service host. */
+    public interface CloseablePublisher extends Publisher, AutoCloseable {
+        @Override
+        void close();
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(AccountEventRelay.class);
 
@@ -49,26 +55,26 @@ public final class AccountEventRelay {
      * @param outbox the outbox this relay drains
      */
     public AccountEventRelay(JdbcAccountEventOutbox outbox) {
-        this.outbox = outbox;
+        this.outbox = Objects.requireNonNull(outbox, "outbox");
     }
 
     /**
-     * Drain one batch: claim up to {@code batchSize} PENDING records and
-     * publish each.
+     * Drain one batch through the given {@link Publisher}: claim up to {@code batchSize}
+     * {@code PENDING} records and publish each.
      *
-     * @param producer the Kafka producer (thread-safe, shared by the loop)
-     * @param topic the account-events topic
+     * @param publisher the event publisher (Kafka or Apache Iggy)
      * @param batchSize the claim batch size
-     * @return how many records this call transitioned to PUBLISHED
+     * @return how many records this call transitioned to {@code PUBLISHED}
      */
-    public int relayOnce(Producer<String, Message> producer, String topic, int batchSize) {
+    public int relayOnce(Publisher publisher, int batchSize) {
+        Objects.requireNonNull(publisher, "publisher");
         List<AccountEventRecord> batch = outbox.claimBatch(batchSize);
         int published = 0;
         for (AccountEventRecord record : batch) {
             boolean sent = false;
             try {
                 AccountEvent event = AccountEvent.parseFrom(record.payload);
-                producer.send(new ProducerRecord<>(topic, record.kafkaKey, event)).get();
+                publisher.publish(record.kafkaKey, event);
                 sent = true;
                 if (outbox.markPublished(record.eventId, Instant.now())) {
                     published++;
@@ -88,27 +94,31 @@ public final class AccountEventRelay {
     }
 
     /**
-     * The relay's producer, optionally backed by a Confluent-compatible
-     * schema registry: String keys (the account_id), values framed and
-     * validated by the protomolt serde against the packaged
-     * account_events.proto descriptor set, pinned to the AccountEvent
-     * wrapper type (one type, one subject — no registry needed).
-     * <p>
-     * Registry-free ({@code schemaRegistryUrl} null or blank), the serde
-     * stamps schema id 0 into every frame: protomolt consumers read the
-     * payload against the packaged contract, but standard Confluent tooling
-     * resolves frames by id and cannot read id 0. With a registry URL, the
-     * serde looks the subject's id up and stamps it, so relayed records are
-     * resolvable by any standard consumer (the AccountEvent subject must be
-     * registered under {@code <topic>-value}; the serde never registers).
+     * Drain one batch to an Apache Kafka {@link Producer}. Retained for binary and test
+     * compatibility alongside {@link #relayOnce(Publisher, int)}.
+     *
+     * @param producer the Kafka producer (thread-safe, shared by the loop)
+     * @param topic the account-events topic
+     * @param batchSize the claim batch size
+     * @return how many records this call transitioned to {@code PUBLISHED}
+     */
+    public int relayOnce(Producer<String, Message> producer, String topic, int batchSize) {
+        Objects.requireNonNull(producer, "producer");
+        Objects.requireNonNull(topic, "topic");
+        return relayOnce(
+                (key, event) -> producer.send(new ProducerRecord<>(topic, key, event)).get(),
+                batchSize);
+    }
+
+    /**
+     * The relay's Kafka producer, optionally backed by a Confluent-compatible schema registry.
      *
      * @param bootstrapServers the Kafka bootstrap servers
-     * @param schemaRegistryUrl base URL of a Confluent-compatible schema
-     *        registry, or null/blank for registry-free framing
+     * @param schemaRegistryUrl base URL of a Confluent-compatible schema registry, or null/blank
      * @return the configured producer
      */
-    public static KafkaProducer<String, Message> newProducer(String bootstrapServers,
-            String schemaRegistryUrl) {
+    public static KafkaProducer<String, Message> newProducer(
+            String bootstrapServers, String schemaRegistryUrl) {
         Map<String, Object> serdeConfig = new HashMap<>(Map.of(
                 ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, AccountEventFactory.descriptorSetBase64(),
                 ProtoMoltSerdeConfig.MESSAGE_TYPE, AccountEvent.getDescriptor().getFullName()));

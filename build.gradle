@@ -150,11 +150,17 @@ subprojects {
             // keep a matching literal only as the fallback for IDE runs.
             systemProperty 'protomolt.test.apicurio.image',
                     "apicurio/apicurio-registry:${libs.versions.apicurio.get()}"
+            systemProperty 'protomolt.test.localstack.catalogImage',
+                    "localstack/localstack:${libs.versions.localstack.image.get()}"
+            systemProperty 'protomolt.test.localstack.image',
+                    System.getProperty('protomolt.test.localstack.image',
+                            "localstack/localstack:${libs.versions.localstack.image.get()}")
             systemProperty 'protomolt.test.opensearch.image',
                     "opensearchproject/opensearch:${libs.versions.opensearch.image.get()}"
             systemProperty 'protomolt.test.redpanda.image',
                     System.getProperty('protomolt.test.redpanda.image',
                             libs.versions.redpanda.image.get())
+            systemProperty 'protomolt.test.iggy.sdk.server.image', libs.versions.iggy.sdk.server.image.get()
             systemProperty 'protomolt.test.iggy.server.image', libs.versions.iggy.server.image.get()
             systemProperty 'protomolt.test.iggy.kafka.gateway.image',
                     libs.versions.iggy.kafka.gateway.image.get()

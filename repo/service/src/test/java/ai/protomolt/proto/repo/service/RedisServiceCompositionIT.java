@@ -30,8 +30,7 @@ class RedisServiceCompositionIT {
     }
 
     @Container static final org.testcontainers.localstack.LocalStackContainer S3 =
-            new org.testcontainers.localstack.LocalStackContainer(
-                    org.testcontainers.utility.DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"s3-valkey-cache", "s3-redis-cache"})

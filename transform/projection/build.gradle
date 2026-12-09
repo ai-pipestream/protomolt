@@ -9,6 +9,7 @@ dependencies {
     api project(':protomolt-helpers')
     api project(':protomolt-mapper')
     api project(':protomolt-mapper-cel')
+    api project(':protomolt-protobuf-metadata')
     api libs.protobuf.java
 }
 
