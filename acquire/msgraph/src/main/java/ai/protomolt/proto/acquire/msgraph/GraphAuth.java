@@ -1,14 +1,17 @@
 package ai.protomolt.proto.acquire.msgraph;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Request;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient.Response;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -106,7 +109,7 @@ public final class GraphAuth {
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private final Config config;
-    private final HttpClient http;
+    private final OutboundHttpClient http;
     private final Duration requestTimeout;
 
     /**
@@ -115,15 +118,15 @@ public final class GraphAuth {
      * @param config the Entra OAuth2 configuration
      */
     public GraphAuth(Config config) {
-        this(config, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build(),
+        this(config, new OutboundHttpClient(OutboundAllowedCidrs.policyFromEnvironment()),
                 DEFAULT_REQUEST_TIMEOUT);
     }
 
-    GraphAuth(Config config, HttpClient http) {
+    public GraphAuth(Config config, OutboundHttpClient http) {
         this(config, http, DEFAULT_REQUEST_TIMEOUT);
     }
 
-    GraphAuth(Config config, HttpClient http, Duration requestTimeout) {
+    GraphAuth(Config config, OutboundHttpClient http, Duration requestTimeout) {
         this.config = Objects.requireNonNull(config, "config");
         this.http = Objects.requireNonNull(http, "http");
         this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
@@ -263,16 +266,27 @@ public final class GraphAuth {
                     .append('=')
                     .append(URLEncoder.encode(value, StandardCharsets.UTF_8));
         });
-        HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create(url))
-                        .timeout(requestTimeout)
-                        .header("content-type", "application/x-www-form-urlencoded")
-                        .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString());
+        http.validateHttpUri(URI.create(config.authority()));
+        // A 307/308 must never replay a client secret or refresh token at another authority.
+        Request request = Request.builder("POST", URI.create(url))
+                .connectTimeout(Duration.ofSeconds(20))
+                .defaultTimeout(requestTimeout)
+                .followRedirects(false)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .bodyUtf8(body.toString())
+                .build();
+        Response response;
+        try {
+            response = http.execute(request);
+        } catch (SocketTimeoutException e) {
+            HttpTimeoutException timeout = new HttpTimeoutException("OAuth request timed out");
+            timeout.initCause(e);
+            throw timeout;
+        }
 
         JsonNode parsed;
         try {
-            parsed = JSON.readTree(response.body());
+            parsed = JSON.readTree(response.bodyUtf8());
         } catch (IOException e) {
             throw new IOException(tokenEndpointFailure(url, response, "body was not JSON"), e);
         }
@@ -288,8 +302,8 @@ public final class GraphAuth {
     }
 
     private static String tokenEndpointFailure(
-            String url, HttpResponse<String> response, String problem) {
-        String body = response.body() == null ? "" : response.body();
+            String url, Response response, String problem) {
+        String body = response.bodyUtf8();
         String excerpt = body.length() > ERROR_BODY_EXCERPT
                 ? body.substring(0, ERROR_BODY_EXCERPT) + "..." : body;
         return "OAuth request to " + url + " returned HTTP " + response.statusCode()

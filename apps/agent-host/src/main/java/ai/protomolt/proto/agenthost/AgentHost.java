@@ -238,7 +238,7 @@ final class AgentHost implements AutoCloseable {
         executePending();
     }
 
-    /** Performs one long poll and one model turn when the batch has relevant events. */
+    /** Polls once and runs the provider turns needed for the relevant events. */
     boolean pollOnce() {
         if (state.pending() != null) {
             // A command remains pending across process and coordinator restarts. Re-establish
@@ -276,35 +276,53 @@ final class AgentHost implements AutoCloseable {
             return true;
         }
         noteContracts(relevant);
-        HostBidRouter.BatchRoutingPlan plan = bidRouter.planBatch(
-                config.role(), relevant, provider);
-        List<AgentTurn.Command> finalCommands;
-        AgentTurn turnForReporting = null;
-        if (plan.promptEvents().isEmpty()) {
-            finalCommands = bidRouter.assembleAndEnrich(
-                    config.role(), relevant, plan, List.of(), provider);
-        } else {
-            ObjectNode packet = MAPPER.createObjectNode();
-            packet.put("kind", "delegation-events");
-            packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
-            packet.put("identity", config.identity());
-            packet.set("events", HostPromptFormatter.presented(plan.promptEvents()));
-            AgentProvider.Usage usageBefore = provider.usage().orElse(null);
-            AgentTurn turn = prompt(packet, plan.promptCursors());
-            AgentProvider.Usage usageAfter = provider.usage().orElse(null);
-            bidRouter.recordTurnUsage(plan.promptEvents(), usageBefore, usageAfter);
-            finalCommands = bidRouter.assembleAndEnrich(
-                    config.role(), relevant, plan, turn.commands(), provider);
-            turnForReporting = turn;
-        }
+        List<AgentTurn> turnsForReporting = new ArrayList<>();
+        List<AgentTurn.Command> finalCommands = runRoutedTurns(relevant, turnsForReporting);
         state = state.withPending(new AgentHostState.PendingTurn(
                 targetCursor, relevantCursors, finalCommands, 0, false));
         states.save(state);
         executePending();
-        if (turnForReporting != null) {
-            reportUnfinishedWork(turnForReporting);
+        for (AgentTurn turn : turnsForReporting) {
+            reportUnfinishedWork(turn);
         }
         return true;
+    }
+
+    /**
+     * Runs one provider turn per routing-group plan, selecting each group's profile
+     * immediately before its own turn so the model that does a task's work is the
+     * profile recorded for that task. Enrichment runs group by group for the same
+     * reason: the reported model is captured before the next group switches profile.
+     */
+    List<AgentTurn.Command> runRoutedTurns(ArrayNode relevantEvents,
+                                           List<AgentTurn> turnsForReporting) {
+        List<HostBidRouter.BatchRoutingPlan> turns = bidRouter.planBatch(
+                config.role(), relevantEvents, provider);
+        List<AgentTurn.Command> finalCommands = new ArrayList<>();
+        for (HostBidRouter.BatchRoutingPlan turnPlan : turns) {
+            if (turnPlan.promptEvents().isEmpty()) {
+                finalCommands.addAll(bidRouter.assembleAndEnrich(
+                        config.role(), turnPlan.promptEvents(), turnPlan, List.of(), provider));
+                continue;
+            }
+            if (turnPlan.activeProfile() != null) {
+                provider.selectProfile(turnPlan.activeProfile());
+            }
+            ObjectNode packet = MAPPER.createObjectNode();
+            packet.put("kind", "delegation-events");
+            packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
+            packet.put("identity", config.identity());
+            packet.set("events", HostPromptFormatter.presented(turnPlan.promptEvents()));
+            AgentProvider.Usage usageBefore = provider.usage().orElse(null);
+            AgentTurn turn = prompt(packet, turnPlan.promptCursors());
+            AgentProvider.Usage usageAfter = provider.usage().orElse(null);
+            bidRouter.recordTurnUsage(turnPlan.promptEvents(), usageBefore, usageAfter);
+            finalCommands.addAll(bidRouter.assembleAndEnrich(
+                    config.role(), turnPlan.promptEvents(), turnPlan, turn.commands(),
+                    provider));
+            turnsForReporting.add(turn);
+        }
+        return finalCommands;
     }
 
     /**

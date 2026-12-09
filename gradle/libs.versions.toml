@@ -60,7 +60,7 @@ iggy-kafka-gateway-image = "apache/iggy-kafka-gateway@sha256:0bf59e0084424bb4aa1
 spring = "7.1.0"
 # Boot line matching Spring Framework 7
 spring-boot = "4.2.0"
-vertx = "5.2.3"
+vertx = "5.2.4"
 netty = "4.2.22.Final"
 # Micronaut 5.x needs a JVM 25 runtime, which the JDK 25 baseline now supplies.
 micronaut = "5.3.0"
@@ -71,8 +71,8 @@ parquet = "1.18.2"
 hadoop = "3.5.0"
 iceberg = "1.12.0"
 duckdb = "2.0.1.0"
-sqlite-jdbc = "3.54.1.0"
-awssdk = "2.60.1"
+sqlite-jdbc = "3.55.0.0"
+awssdk = "2.60.2"
 maven-resolver = "1.9.27"
 # Pairs with the maven-resolver 1.9.x line above; 3.10.x pulls in maven-resolver 2.x,
 # which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.

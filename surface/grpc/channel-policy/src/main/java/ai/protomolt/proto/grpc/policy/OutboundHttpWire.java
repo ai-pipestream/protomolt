@@ -482,11 +482,12 @@ final class OutboundHttpWire {
     }
 
     static String requestTarget(URI uri) {
-        String path = uri.getRawPath();
+        URI ascii = URI.create(uri.toASCIIString());
+        String path = ascii.getRawPath();
         if (path == null || path.isEmpty()) {
             path = "/";
         }
-        String query = uri.getRawQuery();
+        String query = ascii.getRawQuery();
         return query == null ? path : path + "?" + query;
     }
 

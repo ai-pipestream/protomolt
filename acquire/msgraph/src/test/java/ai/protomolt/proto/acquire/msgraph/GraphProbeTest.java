@@ -83,7 +83,7 @@ class GraphProbeTest {
         register("/v1.0/external/connections", "{\"value\":[]}");
         server.start();
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
-        graph = new GraphClient(base + "/v1.0", () -> "test-token");
+        graph = new GraphClient(base + "/v1.0", () -> "test-token", FakeGraphSupport.loopbackHttp());
     }
 
     @AfterEach
