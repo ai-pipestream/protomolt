@@ -370,7 +370,9 @@ final class FieldPolicyComparison {
             return "target upper bound (" + dstMax.getAsLong()
                     + ") weakens source (" + srcMax.getAsLong() + ")";
         }
-        if (srcMin.isPresent() && dstMax.isPresent()
+        // Only a contiguous interval is bounded on the same side by every limit.
+        if (!source.hasAlternatives(src.unsigned()) && !target.hasAlternatives(dst.unsigned())
+                && srcMin.isPresent() && dstMax.isPresent()
                 && compareIntegral(dstMax.getAsLong(), srcMin.getAsLong(), src.unsigned()) < 0) {
             return "target upper bound (" + dstMax.getAsLong()
                     + ") is below source lower bound (" + srcMin.getAsLong() + ")";
@@ -397,6 +399,10 @@ final class FieldPolicyComparison {
             boolean empty = (lower.isPresent() && min.isEmpty()) || (upper.isPresent() && max.isEmpty())
                     || exceeds(min, max, unsigned);
             return new IntegralRange(min, max, empty);
+        }
+
+        boolean hasAlternatives(boolean unsigned) {
+            return exceeds(min, max, unsigned);
         }
 
         private static boolean exceeds(OptionalLong lower, OptionalLong upper, boolean unsigned) {

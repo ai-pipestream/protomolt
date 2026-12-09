@@ -109,6 +109,12 @@ class NumericPolicyPropagationTest {
 
     static Stream<Arguments> equivalentBounds() {
         return Stream.of(
+                Arguments.of(TYPE_INT64,
+                        signed(Int64Rules.newBuilder().setGte(Long.MAX_VALUE).setLte(Long.MIN_VALUE)),
+                        signed(Int64Rules.newBuilder().setGt(Long.MAX_VALUE - 1).setLt(Long.MIN_VALUE + 1))),
+                Arguments.of(TYPE_UINT64,
+                        unsigned(UInt64Rules.newBuilder().setGte(-1L).setLte(0)),
+                        unsigned(UInt64Rules.newBuilder().setGt(-2L).setLt(1))),
                 Arguments.of(TYPE_INT64, signed(Int64Rules.newBuilder().setGt(Long.MAX_VALUE - 1)),
                         signed(Int64Rules.newBuilder().setGte(Long.MAX_VALUE))),
                 Arguments.of(TYPE_INT64, signed(Int64Rules.newBuilder().setLt(Long.MIN_VALUE + 1)),
