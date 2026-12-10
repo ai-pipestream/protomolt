@@ -470,6 +470,40 @@ public abstract class GraphProviderConformanceContract {
     }
 
     @Test
+    void publicationAndPurgeCannotWriteOrClearAnotherGuardsViews() {
+        var doc = new DocumentCoordinate("acct", "graph", "source", "a");
+        String guard = "urn:doc:a";
+        String own = guard + ":links";
+        String foreign = "urn:doc:b:links";
+        var checkpoint = new EventCheckpoint("bad-target", "events", 0, 1L);
+        var triple = new RdfTriple(new RdfTerm.Iri("urn:doc:b"), new RdfTerm.Iri("urn:title"),
+                RdfTerm.Literal.string("protected"));
+        provider().writeGraph(GraphWriteCommand.replaceNamedGraph(foreign, List.of(triple)), Cancellation.NONE);
+        var ownView = new ViewSnapshot("links", own, guard, Set.of(), List.of());
+        var wrongView = new ViewSnapshot("links", foreign, guard, Set.of(), List.of());
+        var spec = new RevisionSpec(1, "publish", "map", false, List.of(own));
+        var deletion = new RevisionSpec(1, "delete", "map", true, List.of(foreign));
+
+        for (var invalid : List.of(
+                new PublicationIntent(doc, guard, spec, List.of(wrongView), checkpoint),
+                new PublicationIntent(doc, guard, spec, List.of(ownView, ownView), checkpoint),
+                new PublicationIntent(doc, guard, deletion, List.of(), checkpoint))) {
+            assertThatThrownBy(() -> provider().publishRevision(invalid, Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.INVALID_ARGUMENT));
+        }
+        var purge = new PurgeFenceIntent(doc, guard, "purge", List.of(foreign), checkpoint);
+        assertThatThrownBy(() -> provider().fencePurge(purge, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        error -> assertThat(error.code()).isEqualTo(Status.Code.INVALID_ARGUMENT));
+        assertThat(provider().isPurgeFenced(guard)).isFalse();
+        assertThat(provider().isEventProcessed("bad-target")).isFalse();
+        assertThat(provider().partitionCheckpoint("events", 0)).isEmpty();
+        var selection = new GraphReadSelection.TargetGraph(GraphTargetSpec.namedGraph(foreign), true);
+        assertThat(provider().readGraph(selection, Cancellation.NONE).triples()).containsExactly(triple);
+    }
+
+    @Test
     void scanOffsetSurvivesRestartAndCannotRegressALiveCheckpoint() throws Exception {
         GraphProvider target = provider();
         target.advancePartitionCheckpoint("scan", 1, 12L, Cancellation.NONE);

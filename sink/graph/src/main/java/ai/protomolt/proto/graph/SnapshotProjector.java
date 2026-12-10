@@ -464,7 +464,7 @@ public final class SnapshotProjector {
         return viewGraphIri(graphIri(address), Objects.requireNonNull(view, "view").kind());
     }
 
-    private static String viewGraphIri(String guardIri, String kind) {
+    static String viewGraphIri(String guardIri, String kind) {
         return guardIri + ":" + kind;
     }
 

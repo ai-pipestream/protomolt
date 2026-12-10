@@ -56,6 +56,7 @@ final class JenaPublicationEngine {
         Objects.requireNonNull(cancellation, "cancellation").check();
         GraphProviderCapabilities caps = provider.capabilities();
         GraphCapabilityGuards.requireCapability(caps, GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
+        requireViewTargets(intent.documentGuardIri(), intent.revisionSpec().allViewGraphIris(), intent.views());
         for (ViewSnapshot view : intent.views()) {
             GraphCapabilityGuards.requireStatementsSupported(caps, view.triples(), List.of());
         }
@@ -106,6 +107,7 @@ final class JenaPublicationEngine {
         GraphProviderCapabilities caps = provider.capabilities();
         GraphCapabilityGuards.requireCapability(caps, GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
 
+        requireViewTargets(intent.documentGuardIri(), intent.allViewGraphIris(), List.of());
         return provider.inWriteTransaction(session -> {
             cancellation.check();
             Model control = ControlGraphStore.loadSubjectModel(session, intent.documentGuardIri(), cancellation);
@@ -423,6 +425,27 @@ final class JenaPublicationEngine {
         }
     }
 
+    /** The write, clear and receipt paths must agree on which views belong to this guard. */
+    private static void requireViewTargets(String guardIri, List<String> targets, List<ViewSnapshot> views) {
+        var owned = new LinkedHashSet<String>();
+        for (SnapshotProjector.View kind : SnapshotProjector.View.values()) {
+            owned.add(SnapshotProjector.viewGraphIri(guardIri, kind.kind()));
+        }
+        var declared = new LinkedHashSet<String>();
+        for (String target : targets) {
+            if (!owned.contains(target) || !declared.add(target)) {
+                throw GraphProviderException.invalidArgument("Foreign or duplicate document view target", null);
+            }
+        }
+        for (ViewSnapshot view : views) {
+            if (!SnapshotProjector.viewGraphIri(guardIri, view.kind()).equals(view.viewGraphIri())
+                    || !declared.remove(view.viewGraphIri())) {
+                throw GraphProviderException.invalidArgument(
+                        "Each snapshot must name a distinct declared view of the document guard", null);
+            }
+        }
+    }
+
     private static Set<String> unifyRelationPairings(List<ViewSnapshot> views) {
         Set<String> expected = null;
         for (ViewSnapshot view : views) {
@@ -455,7 +478,7 @@ final class JenaPublicationEngine {
     private static List<String> presentViewGraphIris(String guardIri, Resource state) {
         var iris = new ArrayList<String>();
         for (String kind : readStringLiterals(state, PRESENT_VIEW)) {
-            iris.add(guardIri + ":" + kind);
+            iris.add(SnapshotProjector.viewGraphIri(guardIri, kind));
         }
         iris.sort(String::compareTo);
         return iris;
