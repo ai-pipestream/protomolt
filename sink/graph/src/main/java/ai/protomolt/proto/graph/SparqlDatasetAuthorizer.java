@@ -1,0 +1,255 @@
+package ai.protomolt.proto.graph;
+
+import ai.protomolt.proto.graph.spi.GraphCapabilityGuards;
+import ai.protomolt.proto.graph.spi.GraphProviderException;
+import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlDatasetRestriction;
+import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
+import ai.protomolt.proto.graph.v1.GraphCapability;
+import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import org.apache.jena.graph.Node;
+import org.apache.jena.graph.NodeFactory;
+import org.apache.jena.query.Query;
+import org.apache.jena.query.QueryException;
+import org.apache.jena.query.QueryFactory;
+import org.apache.jena.query.Syntax;
+import org.apache.jena.sparql.algebra.Algebra;
+import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.algebra.OpVisitorBase;
+import org.apache.jena.sparql.algebra.OpWalker;
+import org.apache.jena.sparql.algebra.op.OpDatasetNames;
+import org.apache.jena.sparql.algebra.op.OpGraph;
+import org.apache.jena.sparql.algebra.op.OpService;
+import org.apache.jena.sparql.core.DatasetGraph;
+import org.apache.jena.sparql.core.DynamicDatasets;
+import org.apache.jena.sparql.core.Quad;
+import org.apache.jena.sparql.syntax.ElementNamedGraph;
+import org.apache.jena.sparql.syntax.ElementService;
+import org.apache.jena.sparql.syntax.ElementVisitorBase;
+import org.apache.jena.sparql.syntax.ElementWalker;
+
+/**
+ * Parses SPARQL queries through Apache Jena's AST and algebra compiler (zero regex) and
+ * enforces caller-visible dataset boundaries before joins, aggregates, or property paths execute.
+ * <p>
+ * Any {@code FROM}, {@code FROM NAMED}, or constant {@code GRAPH <iri>} naming an unauthorized
+ * or internal system graph fails with {@code PERMISSION_DENIED} before evaluation. Federated
+ * {@code SERVICE} clauses fail with {@code PERMISSION_DENIED} unless both the provider capability
+ * and per-request restriction explicitly authorize federation.
+ */
+public final class SparqlDatasetAuthorizer {
+
+    /** Internal system graph recording explicitly created empty named graphs. */
+    public static final String EMPTY_GRAPH_LEDGER = SnapshotProjector.NS + "system:empty-graphs";
+
+    /** Sentinel named-graph IRI carrying an explicit empty-dataset restriction over gRPC. */
+    public static final String EMPTY_RESTRICTION_SENTINEL =
+            SnapshotProjector.NS + "system:empty-dataset-restriction";
+
+    private SparqlDatasetAuthorizer() {}
+
+    /**
+     * Per-request authorization policy computing the caller's currently visible named graphs.
+     * Re-evaluated on every request so ACL revocations apply immediately on the next call.
+     */
+    @FunctionalInterface
+    public interface CallerGraphPolicy<C> {
+        /** Returns the exact set of named-graph IRIs visible to {@code caller} for this request. */
+        Set<String> visibleNamedGraphs(C caller);
+
+        /** Builds a scoped {@link SparqlDatasetRestriction} from {@code caller}'s current visibility. */
+        default SparqlDatasetRestriction restrict(C caller, boolean includeVisibleInDefaultGraph) {
+            Set<String> visible = Objects.requireNonNull(visibleNamedGraphs(caller), "visibleNamedGraphs");
+            return SparqlDatasetRestriction.scoped(
+                    includeVisibleInDefaultGraph ? visible : Set.of(), visible);
+        }
+    }
+
+    /** Verified query AST paired with its sanitized protocol dataset IRIs. */
+    public record AuthorizedQuery(
+            Query parsedQuery,
+            List<Node> defaultGraphNodes,
+            List<Node> namedGraphNodes,
+            List<String> wireDefaultGraphIris,
+            List<String> wireNamedGraphIris) {}
+
+    /**
+     * Parses {@code call.query()}, verifies AST and algebra authorization against
+     * {@code capabilities} and {@code call.restriction()}, and strips query-embedded
+     * {@code FROM} / {@code FROM NAMED} clauses so the protocol dataset always overrides them.
+     */
+    public static AuthorizedQuery authorizeAndParse(
+            GraphProviderCapabilities capabilities, SparqlQueryCall call) {
+        Objects.requireNonNull(capabilities, "capabilities");
+        Objects.requireNonNull(call, "call");
+        GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_QUERY);
+        GraphCapabilityGuards.requireRequestBudget(capabilities, call.query().length());
+
+        SparqlDatasetRestriction restriction = call.restriction();
+        for (String iri : restriction.defaultGraphIris()) {
+            rejectReservedOrSpecialIri(iri);
+        }
+        for (String iri : restriction.namedGraphIris()) {
+            rejectReservedOrSpecialIri(iri);
+        }
+
+        Query parsed;
+        try {
+            String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
+            parsed = QueryFactory.create(call.query(), base, Syntax.syntaxARQ);
+        } catch (QueryException ex) {
+            throw GraphProviderException.invalidArgument("Malformed SPARQL query: " + ex.getMessage(), ex);
+        }
+
+        if (parsed.isJsonType()) {
+            throw GraphProviderException.invalidArgument(
+                    "SPARQL JSON query form is not permitted on binary PB_RDF providers", null);
+        }
+
+        Set<String> authorized = restriction.authorizedGraphs();
+        for (String fromIri : parsed.getGraphURIs()) {
+            requireAuthorizedGraphReference(fromIri, authorized, "FROM");
+        }
+        for (String fromNamedIri : parsed.getNamedGraphURIs()) {
+            requireAuthorizedGraphReference(fromNamedIri, authorized, "FROM NAMED");
+        }
+
+        boolean federationAllowed = restriction.allowFederation()
+                && capabilities.getCapabilitiesList()
+                        .contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION);
+        inspectSyntaxAndAlgebra(parsed, restriction.namedGraphIris(), authorized, federationAllowed);
+
+        // W3C SPARQL Protocol parity: protocol dataset overrides any query FROM / FROM NAMED.
+        parsed.getGraphURIs().clear();
+        parsed.getNamedGraphURIs().clear();
+
+        List<Node> defaultNodes = parsed.isUnknownType()
+                ? List.of()
+                : toNodes(restriction.defaultGraphIris());
+        List<Node> namedNodes = toNodes(restriction.namedGraphIris());
+        List<String> wireDefaults = List.copyOf(restriction.defaultGraphIris());
+        List<String> wireNamed = restriction.namedGraphIris().isEmpty() && wireDefaults.isEmpty()
+                ? List.of(EMPTY_RESTRICTION_SENTINEL)
+                : List.copyOf(restriction.namedGraphIris());
+
+        return new AuthorizedQuery(parsed, defaultNodes, namedNodes, wireDefaults, wireNamed);
+    }
+
+    /**
+     * Wraps {@code underlying} in a read-only restricted {@link DatasetGraph} containing ONLY
+     * {@code authorized.defaultGraphNodes()} in the default graph and {@code authorized.namedGraphNodes()}
+     * as named graphs, never exposing the union of all named graphs to a scoped caller.
+     */
+    public static DatasetGraph restrictDataset(DatasetGraph underlying, AuthorizedQuery authorized) {
+        Objects.requireNonNull(underlying, "underlying");
+        Objects.requireNonNull(authorized, "authorized");
+        return DynamicDatasets.dynamicDataset(
+                authorized.defaultGraphNodes(),
+                authorized.namedGraphNodes(),
+                underlying,
+                false);
+    }
+
+    /** Helper evaluating a caller-scoped query with per-request policy lookup. */
+    public static <C, R> R executeScoped(
+            C caller,
+            CallerGraphPolicy<C> policy,
+            boolean includeVisibleInDefaultGraph,
+            String sparql,
+            Function<SparqlQueryCall, R> executor) {
+        SparqlDatasetRestriction restriction = policy.restrict(caller, includeVisibleInDefaultGraph);
+        return executor.apply(SparqlQueryCall.of(sparql, restriction));
+    }
+
+    /** Returns true if {@code graphIri} is an internal projector or system control graph. */
+    public static boolean isInternalControlGraph(String graphIri) {
+        return SnapshotProjector.CONTROL_GRAPH.equals(graphIri)
+                || EMPTY_GRAPH_LEDGER.equals(graphIri)
+                || EMPTY_RESTRICTION_SENTINEL.equals(graphIri);
+    }
+
+    private static void inspectSyntaxAndAlgebra(
+            Query parsed,
+            Set<String> authorizedNamed,
+            Set<String> allAuthorized,
+            boolean federationAllowed) {
+        if (parsed.getQueryPattern() != null) {
+            ElementWalker.walk(parsed.getQueryPattern(), new ElementVisitorBase() {
+                @Override
+                public void visit(ElementService el) {
+                    if (!federationAllowed) {
+                        throw GraphProviderException.permissionDenied(
+                                "SPARQL SERVICE federated queries are refused");
+                    }
+                }
+
+                @Override
+                public void visit(ElementNamedGraph el) {
+                    Node graphNode = el.getGraphNameNode();
+                    if (graphNode != null && graphNode.isURI()) {
+                        requireAuthorizedGraphReference(graphNode.getURI(), authorizedNamed, "GRAPH");
+                    }
+                }
+            });
+        }
+        Op algebra = Algebra.compile(parsed);
+        OpWalker.walk(algebra, new OpVisitorBase() {
+            @Override
+            public void visit(OpService opService) {
+                if (!federationAllowed) {
+                    throw GraphProviderException.permissionDenied(
+                            "SPARQL SERVICE federated queries are refused");
+                }
+            }
+
+            @Override
+            public void visit(OpGraph opGraph) {
+                Node node = opGraph.getNode();
+                if (node != null && node.isURI()) {
+                    requireAuthorizedGraphReference(node.getURI(), authorizedNamed, "GRAPH");
+                }
+            }
+
+            @Override
+            public void visit(OpDatasetNames dsNames) {
+                Node node = dsNames.getGraphNode();
+                if (node != null && node.isURI()) {
+                    requireAuthorizedGraphReference(node.getURI(), allAuthorized, "GRAPH");
+                }
+            }
+        });
+    }
+
+    private static void requireAuthorizedGraphReference(
+            String iri, Set<String> allowedSet, String clause) {
+        rejectReservedOrSpecialIri(iri);
+        if (!allowedSet.contains(iri)) {
+            throw GraphProviderException.permissionDenied(
+                    "Unauthorized graph IRI in SPARQL " + clause + " clause: " + iri);
+        }
+    }
+
+    private static void rejectReservedOrSpecialIri(String iri) {
+        if (isInternalControlGraph(iri)) {
+            throw GraphProviderException.permissionDenied(
+                    "Internal control graph is not caller-visible: " + iri);
+        }
+        Node node = NodeFactory.createURI(iri);
+        if (Quad.isUnionGraph(node) || Quad.isDefaultGraph(node)) {
+            throw GraphProviderException.permissionDenied(
+                    "Special ARQ union or default graph URI is forbidden in dataset restrictions: " + iri);
+        }
+    }
+
+    private static List<Node> toNodes(Set<String> iris) {
+        var nodes = new ArrayList<Node>(iris.size());
+        for (String iri : iris) {
+            nodes.add(NodeFactory.createURI(iri));
+        }
+        return nodes;
+    }
+}

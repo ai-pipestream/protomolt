@@ -2,6 +2,8 @@
 # Lint only — codegen stays protoc / protobuf-gradle-plugin. Not a runtime dependency.
 version: v2
 modules:
+  - path: sink/graph-spi/src/main/proto
+    name: buf.build/ai-pipestream/graph-spi
   - path: sink/emit/renderer/src/main/proto
     name: buf.build/ai-pipestream/renderer
   - path: sink/emit/parquet/src/main/proto
@@ -138,6 +140,10 @@ lint:
     # the same byte-identity reason.
     - parse/grparse/src/main/proto/ai/protomolt/proto/parse/grparse/v1/parse_stream.proto
     - parse/grparse/src/main/proto/ai/protomolt/proto/parse/grparse/v1/parse_types.proto
+    # Vendored Apache Jena PB_RDF and RdfDatasetService wire contracts preserve
+    # upstream package and message names for binary wire interoperability.
+    - sink/graph-spi/src/main/proto/binary-rdf.proto
+    - sink/graph-spi/src/main/proto/org/apache/jena/grpc/v1/rdf_service.proto
   ignore_only:
     # SensitivityMasker must refuse to clear a proto2 required field. This
     # fixture declares classed required fields so the tests can reach that

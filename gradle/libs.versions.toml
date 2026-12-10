@@ -78,6 +78,8 @@ jedis = "8.1.0"
 
 [libraries]
 jena-arq = { module = "org.apache.jena:jena-arq", version.ref = "jena" }
+jena-tdb2 = { module = "org.apache.jena:jena-tdb2", version.ref = "jena" }
+jena-rdfpatch = { module = "org.apache.jena:jena-rdfpatch", version.ref = "jena" }
 grpc-api = { module = "io.grpc:grpc-api", version.ref = "grpc" }
 grpc-stub = { module = "io.grpc:grpc-stub", version.ref = "grpc" }
 grpc-netty-shaded = { module = "io.grpc:grpc-netty-shaded", version.ref = "grpc" }

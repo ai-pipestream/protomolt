@@ -1,9 +1,10 @@
 # Graph standards contracts and provider SPI
 
-Status: proposal for review (#816). Nothing here is implemented beyond what
-the "What exists" section names, and nothing here claims standards
-conformance or provider performance. Once reviewed, the decisions move into a
-design of record and the slices at the end become tickets under #776.
+Status: Slices 1 through 6 are implemented across `sink/graph-spi` (`:protomolt-graph-spi`),
+`sink/graph` (`:protomolt-graph`), and `sink/graph-worker` (`:protomolt-graph-worker`).
+Slices 7 and 8 (Jelly fixture evaluation and Oxigraph candidate comparison) remain
+optional future evaluations; no comparative performance or size claim is made before
+measured benchmark runs exist.
 
 ## Layers
 
@@ -25,29 +26,43 @@ minimal repository service depends on none of them.
 
 ## What exists
 
-Verified at main `c1456ebd5`:
+Implemented in this repository:
 
 - `ConceptScheme`, `Concept`, `ConceptRef`, `LangLabel`, `ConceptNotation`
   (`protobuf/types/.../types/v1/concepts.proto`), with house validation rules.
 - `SkosConverter` (`surface/skos`): strict SKOS read and write between
-  `ConceptScheme` and Turtle or RDF/XML through Jena RIOT.
-- `SnapshotProjector` (`sink/graph`, Jena 6.2.0): projects document links and
-  concept schemes into one named graph per full document address. One Jena
-  `WRITE` transaction replaces the document graph and updates a control graph
-  holding the revision, a deleted flag and the mapping version. A lower
-  revision is refused as stale; an equal revision is a replay only when the
-  flag, mapping version and graph are isomorphic, otherwise a conflict. A
-  tombstone empties the graph and keeps the guard, so a delayed retry cannot
-  restore a deleted projection. A required `Authorization` callback checks the
-  source, snapshot and retained evidence (`PartSchemaBinding`,
-  `ResolvedOccurrence`) on every call, replays and deletes included; there is
-  no permissive default. Evidence protobufs are kept in the graph as base64
-  literals of their deterministic bytes.
-
-Finding: `SnapshotProjector.replaceScheme` writes the scheme to Turtle with
-`SkosConverter` and parses the text back into a Jena model. That is the
-"through Turtle for internal convenience" hop this ticket rules out. Slice 1
-below removes it.
+  `ConceptScheme` and Turtle, RDF/XML, or direct Jena `StreamRDF` sinks.
+- `SnapshotProjector` (`sink/graph`, Jena 6.3.0): projects document links,
+  concept schemes (directly via `StreamRDFLib.graph` without an intermediate
+  Turtle round trip), and retained `CORE` / `PARSED` `ConceptRef` occurrences
+  with content-only validation evidence into three view-specific named graphs
+  per full document address (`links`, `scheme`, `concepts`) under one
+  control-graph revision guard.
+- `GraphProviderCapabilities`, `GraphPublicationReceipt`, `GraphProvider` SPI,
+  `GraphCapabilityGuards`, `GraphProviderRegistry`, and
+  `GraphServiceProfileDiscovery` (`sink/graph-spi`, zero Jena runtime
+  dependency): dual-dialect (`validate.v1` and `buf.validate`) capability
+  declarations, fail-closed `UNIMPLEMENTED` / `FAILED_PRECONDITION` /
+  `RESOURCE_EXHAUSTED` enforcement, reflected `ServiceProfile` +
+  `DescriptorArtifact` RPC verification, and the shared
+  `GraphProviderConformanceContract` test kit.
+- `JenaGraphProvider`, `JenaGrpcDatasetService`, `GrpcGraphProvider`,
+  `PbRdfCodec`, and `SparqlDatasetAuthorizer` (`sink/graph`): local in-memory
+  and persistent TDB2 providers, wire-compatible `org.apache.jena.grpc.v1.RdfDatasetService`
+  gRPC server and client over binary `PB_RDF` (refusing `QUERY_RESULT_FORM_JSON`),
+  transactional remote repository-aware publication over `Transaction` +
+  `StreamRdf` + bounded `WriteRdf` batches, and AST/algebra dataset-restricted
+  SPARQL authorization overriding `FROM` / `FROM NAMED`, refusing unauthorized
+  graphs and unapproved `SERVICE` clauses with `PERMISSION_DENIED`, and
+  applying ACL revocations on the next request.
+- `RetainedRevisionReader`, `GraphProjectionWorker`, `KafkaGraphProjectionLoop`,
+  and `GraphBackfillCoordinator` (`sink/graph-worker`, outside
+  `:protomolt-repo-service`'s runtime classpath): consumes `DocumentEvent`
+  records (`Accessioned`, `Tombstoned`, `PurgeMarked`, `PurgeCompleted`) with
+  `KafkaOutboxPublisher` framing, commits graph views, revision-zero permanent
+  purge fences, processed `event_id`s, and partition offset checkpoints
+  atomically before acknowledging Kafka offsets, and runs deterministic
+  high-water-mark backfill + event replay convergence.
 
 ## The Jena gRPC contract
 
@@ -251,22 +266,26 @@ Exact provider and protocol versions are pinned in the kit.
 
 Each slice links to #776 rather than opening a competing graph worker.
 
-1. Remove the Turtle round trip from `SnapshotProjector.replaceScheme`: give
-   `SkosConverter` a writer onto a Jena `Graph` or `StreamRDF`. Pure refactor;
-   the isomorphism-based replay check keeps its meaning.
-2. Provider capability declaration proto and discovery through service
-   profiles.
-3. Jena gRPC provider adapter: a Java client over `RdfDatasetService`.
-4. Shared conformance kit module, first run against an embedded Jena dataset
-   and the Jena gRPC service.
-5. Repository-aware publication over a remote provider, with the guard in a
-   provider transaction (#776, #777, #814).
-6. Dataset-restricted query authorization.
-7. Jelly fixture evaluation.
-8. Oxigraph qualification.
-
-Slices 1, 2 and 4 have no external dependency. Slice 3 depends on the Jena PR
-landing or on pinning its head.
+1. Implemented: Remove the Turtle round trip from `SnapshotProjector.replaceScheme`
+   by streaming directly through `SkosConverter.write(scheme, StreamRDFLib.graph(...))`.
+2. Implemented: Provider capability declaration proto (`ai.protomolt.proto.graph.v1.GraphProviderCapabilities`)
+   and fail-closed discovery through `ServiceProfile` and `DescriptorArtifact` (`sink/graph-spi`).
+3. Implemented: Jena gRPC provider adapter (`GrpcGraphProvider`) and wire-compatible
+   `JenaGrpcDatasetService` over `org.apache.jena.grpc.v1.RdfDatasetService` (`sink/graph`).
+4. Implemented: Shared conformance kit (`GraphProviderConformanceContract` in
+   `testFixtures(:protomolt-graph-spi)`), qualified under `:integrationTest` against
+   both persistent Jena TDB2 (`Tdb2GraphProviderConformanceIT`) and a live Netty gRPC
+   `RdfDatasetService` endpoint (`NettyGrpcGraphProviderConformanceIT`).
+5. Implemented: Repository-aware publication, revision-zero purge fencing, and atomic
+   event/partition checkpoints over local TDB2 and remote `Transaction` streams,
+   driven by `GraphProjectionWorker`, `KafkaGraphProjectionLoop`, and
+   `GraphBackfillCoordinator` (`sink/graph-worker`).
+6. Implemented: Dataset-restricted query authorization (`SparqlDatasetAuthorizer`)
+   enforced on the parsed Jena AST and algebra before joins, aggregates, or
+   `skos:broader*` property paths execute.
+7. Optional future evaluation: Jelly fixture evaluation against the PB_RDF baseline.
+8. Optional future evaluation: Oxigraph / Tonic candidate provider qualification
+   using `GraphProviderConformanceContract`.
 
 ## Questions for review
 

@@ -1,11 +1,25 @@
-description = 'Optional trusted protobuf snapshot projection into derived Jena named graphs'
+description = 'Optional trusted protobuf snapshot projection, Jena TDB2 provider, and PB_RDF gRPC adapter'
 
 dependencies {
+    api project(':protomolt-graph-spi')
     api project(':protomolt-repo-proto')
     api project(':protomolt-repo-admission')
     api project(':protomolt-skos')
     api libs.jena.arq
+    api libs.jena.tdb2
+    api libs.jena.rdfpatch
     implementation project(':protomolt-descriptors')
     implementation project(':protomolt-formats')
     implementation project(':protomolt-protobuf-validation')
+    implementation libs.grpc.api
+    implementation libs.grpc.stub
+    implementation libs.grpc.protobuf
+
+    testImplementation testFixtures(project(':protomolt-graph-spi'))
+    testImplementation libs.grpc.inprocess
+    testImplementation libs.grpc.netty.shaded
+    testRuntimeOnly libs.slf4j.simple
 }
+
+ext.forbiddenRuntimeModules = ['protomolt-repo-service']
+apply from: rootProject.file('gradle/runtime-boundaries.gradle')

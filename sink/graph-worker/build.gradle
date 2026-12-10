@@ -1,0 +1,35 @@
+description = 'Optional live DocumentEvent graph projection worker, purge fencing, and backfill coordinator'
+
+dependencies {
+    api project(':protomolt-graph-spi')
+    api project(':protomolt-graph')
+    api project(':protomolt-repo-proto')
+    api project(':protomolt-repo-admission')
+    api project(':protomolt-kafka-serde')
+    api libs.kafka.clients
+    implementation project(':protomolt-descriptors')
+    implementation project(':protomolt-formats')
+    implementation project(':protomolt-helpers')
+    implementation project(':protomolt-protobuf-validation')
+    implementation libs.grpc.api
+    implementation libs.grpc.stub
+    implementation libs.grpc.protobuf
+
+    testImplementation project(':protomolt-authz')
+    testImplementation project(':protomolt-authz-grpc')
+    testImplementation project(':protomolt-repo-accession')
+    testImplementation project(':protomolt-repo-catalog')
+    testImplementation project(':protomolt-repo-codec')
+    testImplementation project(':protomolt-repo-stack')
+    testImplementation project(':protomolt-repo-spi')
+    testImplementation project(':protomolt-repo-service')
+    testImplementation libs.grpc.inprocess
+    testImplementation libs.grpc.netty.shaded
+    testImplementation libs.testcontainers.postgresql
+    testImplementation libs.testcontainers.redpanda
+    testImplementation libs.testcontainers.junit.jupiter
+    testRuntimeOnly libs.slf4j.simple
+}
+
+ext.forbiddenRuntimeModules = ['protomolt-repo-service']
+apply from: rootProject.file('gradle/runtime-boundaries.gradle')

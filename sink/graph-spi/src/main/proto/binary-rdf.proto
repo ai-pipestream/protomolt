@@ -1,0 +1,177 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Encoding in Protobuf of RDF terms and other items
+// for Graph, Datasets, Result Set and Patches.
+
+syntax = "proto3";
+
+option java_package = "ai.protomolt.proto.graph.spi.jena.wire";
+option java_outer_classname = "PbRdf";
+option optimize_for = SPEED;
+
+message RDF_IRI {
+  string iri = 1;
+}
+
+message RDF_PrefixName {
+  string prefix = 1;
+  string localName = 2;
+}
+
+message RDF_BNode {
+  string label = 1;
+}
+
+message RDF_Literal {
+  string lex = 1;
+  oneof literalKind {
+    bool simple = 9;
+    string langtag = 2;
+    string langdir = 5;
+    string datatype = 3;
+    RDF_PrefixName dtPrefix = 4;
+  }
+}
+
+message RDF_Decimal {
+  sint64 value = 1;
+  sint32 scale = 2;
+}
+
+message RDF_Var {
+  string name = 1;
+}
+
+message RDF_ANY {}
+
+message RDF_UNDEF {}
+
+message RDF_REPEAT {}
+
+message RDF_Term {
+  oneof term {
+    RDF_IRI iri = 1;
+    RDF_BNode bnode = 2;
+    RDF_Literal literal = 3;
+    RDF_PrefixName prefixName = 4;
+    RDF_Var variable = 5;
+    RDF_Triple tripleTerm = 6;
+    RDF_ANY any = 7;
+    RDF_UNDEF undefined = 8;
+    RDF_REPEAT repeat = 9;
+    sint64 valInteger = 20;
+    double valDouble = 21;
+    RDF_Decimal valDecimal = 22;
+  }
+}
+
+message RDF_Triple {
+  RDF_Term S = 1;
+  RDF_Term P = 2;
+  RDF_Term O = 3;
+}
+
+message RDF_Quad {
+  RDF_Term S = 1;
+  RDF_Term P = 2;
+  RDF_Term O = 3;
+  RDF_Term G = 4;
+}
+
+message RDF_PrefixDecl {
+  string prefix = 1;
+  string uri = 2;
+}
+
+message RDF_StreamRow {
+  oneof row {
+    RDF_PrefixDecl prefixDecl = 1;
+    RDF_Triple triple = 2;
+    RDF_Quad quad = 3;
+    RDF_IRI base = 4;
+  }
+}
+
+message RDF_Stream {
+  repeated RDF_StreamRow row = 1;
+}
+
+message RDF_VarTuple {
+  repeated RDF_Var vars = 1;
+}
+
+message RDF_DataTuple {
+  repeated RDF_Term row = 1;
+}
+
+message RDF_Graph {
+  repeated RDF_Triple triple = 1;
+}
+
+enum PatchTxn {
+  TX = 0;
+  TC = 1;
+  TA = 2;
+  Segment = 3;
+}
+
+message Patch_Prefix_Add {
+  RDF_Term graphNode = 1;
+  string prefix = 2;
+  string iriStr = 3;
+}
+
+message Patch_Prefix_Del {
+  RDF_Term graphNode = 1;
+  string prefix = 2;
+}
+
+message Patch_Header {
+  string name = 1;
+  RDF_Term value = 2;
+}
+
+message Patch_Data_Add {
+  RDF_Term s = 1;
+  RDF_Term p = 2;
+  RDF_Term o = 3;
+  RDF_Term g = 4;
+}
+
+message Patch_Data_Del {
+  RDF_Term s = 1;
+  RDF_Term p = 2;
+  RDF_Term o = 3;
+  RDF_Term g = 4;
+}
+
+message RDF_Patch_Row {
+  oneof row {
+    Patch_Header header = 1;
+    Patch_Data_Add dataAdd = 2;
+    Patch_Data_Del dataDel = 3;
+    Patch_Prefix_Add prefixAdd = 4;
+    Patch_Prefix_Del prefixDel = 5;
+    PatchTxn txn = 6;
+  }
+}
+
+message RDF_Patch {
+  repeated RDF_Patch_Row row = 1;
+}

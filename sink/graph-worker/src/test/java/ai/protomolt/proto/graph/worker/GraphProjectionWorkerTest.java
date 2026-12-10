@@ -1,0 +1,327 @@
+package ai.protomolt.proto.graph.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
+import ai.protomolt.proto.graph.JenaGraphProvider;
+import ai.protomolt.proto.graph.SnapshotProjector;
+import ai.protomolt.proto.graph.SnapshotProjector.View;
+import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
+import ai.protomolt.proto.graph.spi.GraphProviderException;
+import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadSelection;
+import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
+import ai.protomolt.proto.graph.worker.GraphProjectionWorker.EventEnvelope;
+import ai.protomolt.proto.graph.worker.GraphProjectionWorker.StepOutcome;
+import ai.protomolt.proto.graph.worker.RetainedRevisionReader.Config;
+import ai.protomolt.proto.graph.worker.RetainedRevisionReader.DocumentReadPort;
+import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.repo.v1.OwnershipContext;
+import ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference;
+import ai.protomolt.proto.repo.v2.Accessioned;
+import ai.protomolt.proto.repo.v2.ChangeKind;
+import ai.protomolt.proto.repo.v2.DocumentEvent;
+import ai.protomolt.proto.repo.v2.DocumentManifest;
+import ai.protomolt.proto.repo.v2.DocumentPart;
+import ai.protomolt.proto.repo.v2.DocumentSummary;
+import ai.protomolt.proto.repo.v2.GetManifestRequest;
+import ai.protomolt.proto.repo.v2.GetManifestResponse;
+import ai.protomolt.proto.repo.v2.GetSchemaDescriptorRequest;
+import ai.protomolt.proto.repo.v2.ListDocumentsRequest;
+import ai.protomolt.proto.repo.v2.ListDocumentsResponse;
+import ai.protomolt.proto.repo.v2.ListLinksRequest;
+import ai.protomolt.proto.repo.v2.ListLinksResponse;
+import ai.protomolt.proto.repo.v2.PartChange;
+import ai.protomolt.proto.repo.v2.PartData;
+import ai.protomolt.proto.repo.v2.PartManifestEntry;
+import ai.protomolt.proto.repo.v2.PartSchemaBinding;
+import ai.protomolt.proto.repo.v2.PartSelector;
+import ai.protomolt.proto.repo.v2.PartState;
+import ai.protomolt.proto.repo.v2.PurgeCompleted;
+import ai.protomolt.proto.repo.v2.PurgeMarked;
+import ai.protomolt.proto.repo.v2.ReadComplete;
+import ai.protomolt.proto.repo.v2.ReadDocumentRequest;
+import ai.protomolt.proto.repo.v2.ReadDocumentResponse;
+import ai.protomolt.proto.repo.v2.RevisionValidation;
+import ai.protomolt.proto.repo.v2.Tombstoned;
+import ai.protomolt.proto.repo.v2.ValidationStatus;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.Timestamp;
+import io.grpc.Status;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class GraphProjectionWorkerTest {
+
+    private static final PartSelector CORE =
+            PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE).build();
+    private static final NodeAddress DOC_A = NodeAddress.newBuilder()
+            .setAccountId("acct-1")
+            .setGraphId("intake:acct-1")
+            .setGraphAddressId("ds-1")
+            .setDocId("doc-a")
+            .build();
+
+    @Test
+    void enforcesPurgeFencingDeduplicationStaleSkipAllowlistAndDataLossChecks() throws Exception {
+        var store = new InMemoryReadPort();
+        store.putLiveRevision(DOC_A, 1L, "First");
+        store.putLiveRevision(DOC_A, 2L, "Second");
+
+        var readerConfig = new Config(
+                "map-v1",
+                Map.of("references", "https://example.org/cites"),
+                Set.of("acct-1"),
+                null,
+                null);
+        var reader = new RetainedRevisionReader(store, readerConfig);
+
+        try (var provider = JenaGraphProvider.createInMemory(
+                JenaGraphProvider.defaultCapabilities("jena-mem"))) {
+            var worker = new GraphProjectionWorker(reader, provider);
+
+            // 1. Project revision 2 first, then verify duplicate event_id and stale revision 1 handling.
+            DocumentEvent evtRev2 = accessionEvent("evt-a2", DOC_A, 2L, "op-a2");
+            assertThat(worker.process(new EventEnvelope(evtRev2, "outbox", 0, 0L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.REPLACED);
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(1L));
+
+            assertThat(worker.process(new EventEnvelope(evtRev2, "outbox", 0, 1L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.SKIPPED_DUPLICATE);
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(2L));
+
+            DocumentEvent staleRev1 = accessionEvent("evt-a1-delayed", DOC_A, 1L, "op-a1");
+            assertThat(worker.process(new EventEnvelope(staleRev1, "outbox", 0, 2L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.SKIPPED_STALE);
+
+            // 2. Unlisted account is skipped cleanly while advancing partition checkpoint.
+            NodeAddress unlisted = DOC_A.toBuilder().setAccountId("other-acct").build();
+            DocumentEvent foreignEvt = accessionEvent("evt-foreign", unlisted, 1L, "op-f1");
+            assertThat(worker.process(new EventEnvelope(foreignEvt, "outbox", 0, 3L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.SKIPPED_UNLISTED_ACCOUNT);
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(4L));
+
+            // 3. Missing exact revision on an unpurged live document fails closed with DATA_LOSS.
+            DocumentEvent missingRev99 = accessionEvent("evt-missing-99", DOC_A, 99L, "op-99");
+            assertThatThrownBy(() -> worker.process(
+                            new EventEnvelope(missingRev99, "outbox", 0, 4L), Cancellation.NONE))
+                    .isInstanceOf(GraphProviderException.class)
+                    .satisfies(err -> assertThat(((GraphProviderException) err).code())
+                            .isEqualTo(Status.Code.DATA_LOSS));
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(4L));
+
+            // 4. Revision-zero PurgeMarked and PurgeCompleted erase all views and fence delayed events.
+            DocumentEvent purgeMarked = DocumentEvent.newBuilder()
+                    .setEventId("evt-purge-mark")
+                    .setAddress(DOC_A)
+                    .setRevision(0L)
+                    .setOccurredAt(Timestamp.newBuilder().setSeconds(100L))
+                    .setPurgeMarked(PurgeMarked.newBuilder().setPurgeId("purge-1").setReferencesPurged(2))
+                    .build();
+            assertThat(worker.process(new EventEnvelope(purgeMarked, "outbox", 0, 4L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.PURGE_FENCED);
+            assertThat(provider.readGraph(
+                            new GraphReadSelection.TargetGraph(
+                                    GraphTargetSpec.namedGraph(SnapshotProjector.graphIri(DOC_A, View.LINKS)),
+                                    false),
+                            Cancellation.NONE)
+                    .exists()).isFalse();
+
+            DocumentEvent purgeCompleted = DocumentEvent.newBuilder()
+                    .setEventId("evt-purge-done")
+                    .setAddress(DOC_A)
+                    .setRevision(0L)
+                    .setOccurredAt(Timestamp.newBuilder().setSeconds(101L))
+                    .setPurgeCompleted(PurgeCompleted.newBuilder().setPurgeId("purge-1").setObjectsDeleted(2))
+                    .build();
+            assertThat(worker.process(new EventEnvelope(purgeCompleted, "outbox", 0, 5L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.PURGE_FENCED);
+
+            // Delayed historical revision 2 or tombstone 3 after purge is permanently fenced.
+            store.putTombstone(DOC_A, 3L);
+            DocumentEvent delayedTombstone = DocumentEvent.newBuilder()
+                    .setEventId("evt-delayed-del")
+                    .setAddress(DOC_A)
+                    .setRevision(3L)
+                    .setOperationId("op-del-3")
+                    .setOccurredAt(Timestamp.newBuilder().setSeconds(102L))
+                    .setTombstoned(Tombstoned.newBuilder().setReason("obsolete"))
+                    .build();
+            assertThat(worker.process(new EventEnvelope(delayedTombstone, "outbox", 0, 6L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.SKIPPED_FENCED);
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(7L));
+        }
+    }
+
+    private static DocumentEvent accessionEvent(
+            String eventId, NodeAddress address, long revision, String operationId) {
+        return DocumentEvent.newBuilder()
+                .setEventId(eventId)
+                .setAddress(address)
+                .setRevision(revision)
+                .setOperationId(operationId)
+                .setOccurredAt(Timestamp.newBuilder().setSeconds(10L + revision))
+                .setAccessioned(Accessioned.newBuilder()
+                        .setValidationStatus(ValidationStatus.VALIDATION_STATUS_TYPED_VALID)
+                        .addChanges(PartChange.newBuilder()
+                                .setSelector(CORE)
+                                .setKind(ChangeKind.CHANGE_KIND_ADDED)
+                                .setSha256("a".repeat(64))))
+                .build();
+    }
+
+    private static final class InMemoryReadPort implements DocumentReadPort {
+        private final ByteString docClosure =
+                DescriptorFingerprints.closure(Document.getDescriptor()).toByteString();
+        private final String docClosureSha = sha256(docClosure);
+        private final Map<String, Map<Long, StoredRev>> byDoc = new LinkedHashMap<>();
+
+        private record StoredRev(DocumentManifest manifest, RevisionValidation validation, ByteString coreBytes) {}
+
+        void putLiveRevision(NodeAddress address, long revision, String title) throws Exception {
+            Document doc = Document.newBuilder()
+                    .setDocId(address.getDocId())
+                    .setOwnership(OwnershipContext.newBuilder()
+                            .setAccountId(address.getAccountId())
+                            .setDatasourceId(address.getGraphAddressId()))
+                    .setSearchMetadata(ai.protomolt.proto.repo.v1.SearchMetadata.newBuilder().setTitle(title))
+                    .build();
+            ByteString bytes = doc.toByteString();
+            String partSha = sha256(bytes);
+            DocumentManifest manifest = DocumentManifest.newBuilder()
+                    .setAddress(address)
+                    .setRevision(revision)
+                    .setCommittedAt(Timestamp.newBuilder().setSeconds(revision))
+                    .addParts(PartManifestEntry.newBuilder()
+                            .setSelector(CORE)
+                            .setState(PartState.PART_STATE_PRESENT)
+                            .setSizeBytes(bytes.size())
+                            .setSha256(partSha))
+                    .build();
+            RevisionValidation validation = RevisionValidation.newBuilder()
+                    .setStatus(ValidationStatus.VALIDATION_STATUS_TYPED_VALID)
+                    .setValidatorProfile("protomolt-v2")
+                    .setCandidateSha256("b".repeat(64))
+                    .addPartSchemas(PartSchemaBinding.newBuilder()
+                            .setPart(CORE)
+                            .setFragmentSchema(RepositorySchemaAssetReference.newBuilder()
+                                    .setTypeUrl("type.googleapis.com/" + Document.getDescriptor().getFullName())
+                                    .setDescriptorSha256(docClosureSha)
+                                    .setMetadataCodec("repository-schema-asset")
+                                    .setMetadataVersion(1)
+                                    .setMetadataSha256("c".repeat(64))))
+                    .build();
+            byDoc.computeIfAbsent(key(address), ignored -> new LinkedHashMap<>())
+                    .put(revision, new StoredRev(manifest, validation, bytes));
+        }
+
+        void putTombstone(NodeAddress address, long revision) {
+            DocumentManifest manifest = DocumentManifest.newBuilder()
+                    .setAddress(address)
+                    .setRevision(revision)
+                    .setTombstone(true)
+                    .setCommittedAt(Timestamp.newBuilder().setSeconds(revision))
+                    .build();
+            RevisionValidation validation = RevisionValidation.newBuilder()
+                    .setStatus(ValidationStatus.VALIDATION_STATUS_NOT_APPLICABLE)
+                    .build();
+            byDoc.computeIfAbsent(key(address), ignored -> new LinkedHashMap<>())
+                    .put(revision, new StoredRev(manifest, validation, ByteString.EMPTY));
+        }
+
+        @Override
+        public GetManifestResponse getManifest(GetManifestRequest request) {
+            Map<Long, StoredRev> revs = byDoc.get(key(request.getAddress()));
+            if (revs == null || revs.isEmpty()) {
+                throw Status.NOT_FOUND.asRuntimeException();
+            }
+            long targetRev = request.getRevision().hasRevision()
+                    ? request.getRevision().getRevision()
+                    : revs.keySet().stream().mapToLong(Long::longValue).max().orElseThrow();
+            StoredRev found = revs.get(targetRev);
+            if (found == null) {
+                throw Status.NOT_FOUND.asRuntimeException();
+            }
+            return GetManifestResponse.newBuilder()
+                    .setManifest(found.manifest())
+                    .setValidation(found.validation())
+                    .build();
+        }
+
+        @Override
+        public Iterator<ReadDocumentResponse> readDocument(ReadDocumentRequest request) {
+            GetManifestResponse m = getManifest(GetManifestRequest.newBuilder()
+                    .setAddress(request.getAddress())
+                    .setRevision(request.getRevision())
+                    .build());
+            StoredRev found = byDoc.get(key(request.getAddress())).get(m.getManifest().getRevision());
+            return List.of(
+                    ReadDocumentResponse.newBuilder().setManifest(found.manifest()).build(),
+                    ReadDocumentResponse.newBuilder()
+                            .setPartData(PartData.newBuilder()
+                                    .setSelector(CORE)
+                                    .setOffset(0L)
+                                    .setData(found.coreBytes())
+                                    .setLast(true))
+                            .build(),
+                    ReadDocumentResponse.newBuilder()
+                            .setComplete(ReadComplete.getDefaultInstance())
+                            .build())
+                    .iterator();
+        }
+
+        @Override
+        public ListLinksResponse listLinks(ListLinksRequest request) {
+            GetManifestResponse m = getManifest(GetManifestRequest.newBuilder()
+                    .setAddress(request.getAddress())
+                    .setRevision(request.getRevision())
+                    .build());
+            return ListLinksResponse.newBuilder().setRevision(m.getManifest().getRevision()).build();
+        }
+
+        @Override
+        public ByteString getSchemaDescriptor(GetSchemaDescriptorRequest request) {
+            if (!docClosureSha.equals(request.getDescriptorSha256())) {
+                throw Status.NOT_FOUND.asRuntimeException();
+            }
+            return docClosure;
+        }
+
+        @Override
+        public ListDocumentsResponse listDocuments(ListDocumentsRequest request) {
+            var builder = ListDocumentsResponse.newBuilder();
+            byDoc.values().forEach(revs -> {
+                long max = revs.keySet().stream().mapToLong(Long::longValue).max().orElse(0L);
+                StoredRev latest = revs.get(max);
+                if (latest != null && latest.manifest().getAddress().getAccountId().equals(request.getAccountId())) {
+                    if (!latest.manifest().getTombstone() || request.getIncludeTombstoned()) {
+                        builder.addDocuments(DocumentSummary.newBuilder()
+                                .setAddress(latest.manifest().getAddress())
+                                .setRevision(max)
+                                .setTombstone(latest.manifest().getTombstone())
+                                .setCommittedAt(latest.manifest().getCommittedAt()));
+                    }
+                }
+            });
+            return builder.build();
+        }
+
+        private static String key(NodeAddress a) {
+            return a.getAccountId() + "|" + a.getGraphId() + "|" + a.getGraphAddressId() + "|" + a.getDocId();
+        }
+
+        private static String sha256(ByteString bytes) throws Exception {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(bytes.asReadOnlyByteBuffer());
+            return HexFormat.of().formatHex(md.digest());
+        }
+    }
+}

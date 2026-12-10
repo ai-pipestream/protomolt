@@ -1,0 +1,359 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.graph.v1;
+
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "GraphProviderProto";
+option java_package = "ai.protomolt.proto.graph.v1";
+
+// Standard capability family declared by an RDF graph provider.
+// Operations outside the declared set fail closed with UNIMPLEMENTED.
+enum GraphCapability {
+  // Unset; never valid inside a provider capability declaration.
+  GRAPH_CAPABILITY_UNSPECIFIED = 0;
+  // Stream one graph (default or named), a quad pattern, or the dataset.
+  GRAPH_CAPABILITY_GRAPH_READ = 1;
+  // Replace, append, or clear one graph or dataset with atomic graph replacement.
+  GRAPH_CAPABILITY_GRAPH_STORE_WRITE = 2;
+  // Execute SELECT, ASK, CONSTRUCT, and DESCRIBE queries under a declared SPARQL version.
+  GRAPH_CAPABILITY_SPARQL_QUERY = 3;
+  // Execute SPARQL Update operations with protocol USING dataset overrides.
+  GRAPH_CAPABILITY_SPARQL_UPDATE = 4;
+  // Multi-request transactional isolation and explicit commit or abort control.
+  GRAPH_CAPABILITY_TRANSACTIONS = 5;
+  // Committed RDF Patch application and ordered patch-stream subscription.
+  GRAPH_CAPABILITY_PATCH_FEED = 6;
+  // Atomic repository-aware publication binding revision guards, purge fences, and checkpoints.
+  GRAPH_CAPABILITY_REPOSITORY_PUBLICATION = 7;
+  // Explicit permission for SPARQL SERVICE federated query clauses.
+  GRAPH_CAPABILITY_SPARQL_FEDERATION = 8;
+}
+
+// Supported W3C RDF data model version for a graph provider.
+enum RdfVersion {
+  // Unset; never valid inside a provider capability declaration.
+  RDF_VERSION_UNSPECIFIED = 0;
+  // W3C RDF 1.1 data model (no triple terms or base-direction literals).
+  RDF_VERSION_1_1 = 1;
+  // W3C RDF 1.2 data model (includes triple terms and directional language tags).
+  RDF_VERSION_1_2 = 2;
+}
+
+// Supported W3C SPARQL language version when query or update capabilities are declared.
+enum SparqlVersion {
+  // Unset; permitted only when neither SPARQL query nor SPARQL update is declared.
+  SPARQL_VERSION_UNSPECIFIED = 0;
+  // W3C SPARQL 1.1 Query and Update.
+  SPARQL_VERSION_1_1 = 1;
+  // W3C SPARQL 1.2 Query and Update (RDF 1.2 term extensions).
+  SPARQL_VERSION_1_2 = 2;
+}
+
+// Typed capability declaration for a local or remote RDF graph provider.
+// Callers validate declarations fail-closed and never silently downgrade semantics.
+message GraphProviderCapabilities {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "graph-provider-sparql-version"
+    message: "sparql_version must be declared when sparql-query or sparql-update is advertised"
+    expression: "(!(3 in this.capabilities) && !(4 in this.capabilities)) || this.sparql_version != 0"
+  };
+  option (buf.validate.message).cel = {
+    id: "graph-provider-sparql-version"
+    message: "sparql_version must be declared when sparql-query or sparql-update is advertised"
+    expression: "(!(3 in this.capabilities) && !(4 in this.capabilities)) || this.sparql_version != 0"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "graph-provider-publication-requires-transactions"
+    message: "repository-publication requires transactions, graph-read, and graph-store-write"
+    expression: "!(7 in this.capabilities) || ((5 in this.capabilities) && (1 in this.capabilities) && (2 in this.capabilities))"
+  };
+  option (buf.validate.message).cel = {
+    id: "graph-provider-publication-requires-transactions"
+    message: "repository-publication requires transactions, graph-read, and graph-store-write"
+    expression: "!(7 in this.capabilities) || ((5 in this.capabilities) && (1 in this.capabilities) && (2 in this.capabilities))"
+  };
+
+  // Stable provider implementation name (for example apache-jena-tdb2 or apache-jena-grpc).
+  string provider_name = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        path_safe_name: true
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+    }
+  ];
+
+  // Exact pinned provider implementation version.
+  string provider_version = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: ".*\\S.*"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: ".*\\S.*"
+      }
+    }
+  ];
+
+  // Distinct capabilities supported by this provider instance.
+  repeated GraphCapability capabilities = 3 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      min_items: 1
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 16
+      unique: true
+      items: {
+        enum: {
+          defined_only: true
+          not_in: [0]
+        }
+      }
+    }
+  ];
+
+  // Maximum RDF data-model version accepted and preserved without loss.
+  RdfVersion rdf_version = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  ];
+
+  // Supported SPARQL language version when query or update capabilities are declared.
+  SparqlVersion sparql_version = 5 [
+    (ai.protomolt.proto.validate.v1.field).enum = {defined_only: true},
+    (buf.validate.field).enum = {defined_only: true}
+  ];
+
+  // Maximum serialized request or batch byte budget accepted by the provider.
+  int64 max_request_bytes = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gt: 0}
+    }
+  ];
+
+  // Maximum cumulative response byte budget emitted for one read or query call.
+  int64 max_response_bytes = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gt: 0}
+    }
+  ];
+
+  // Maximum triples, quads, or result rows carried in one streamed batch frame.
+  int32 max_rows_per_batch = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int32: {gt: 0}
+    },
+    (buf.validate.field) = {
+      required: true
+      int32: {gt: 0}
+    }
+  ];
+
+  // Optional ServiceProfile name binding a remote gRPC graph provider endpoint.
+  string service_profile_name = 9 [
+    (ai.protomolt.proto.validate.v1.field).string = {max_len: 128},
+    (buf.validate.field).string = {max_len: 128}
+  ];
+}
+
+// Commit outcome of a repository-aware graph publication or purge fence operation.
+enum GraphPublicationOutcome {
+  // Unset; never valid in a committed publication receipt.
+  GRAPH_PUBLICATION_OUTCOME_UNSPECIFIED = 0;
+  // Document views and control-graph revision guard were replaced or added.
+  GRAPH_PUBLICATION_OUTCOME_REPLACED = 1;
+  // Exact isomorphic replay of an already-projected revision and mapping version.
+  GRAPH_PUBLICATION_OUTCOME_REPLAYED = 2;
+  // Tombstone removed all document view graphs while preserving the revision guard.
+  GRAPH_PUBLICATION_OUTCOME_DELETED = 3;
+  // Revision-zero purge erased all document view graphs and wrote a permanent purge fence.
+  GRAPH_PUBLICATION_OUTCOME_PURGE_FENCED = 4;
+  // Event or backfill candidate was skipped because the document carries a permanent purge fence.
+  GRAPH_PUBLICATION_OUTCOME_SKIPPED_FENCED = 5;
+}
+
+// Receipt returned by a repository-aware graph publication or purge-fence transaction.
+message GraphPublicationReceipt {
+  // Provider name that executed the publication transaction.
+  string provider_name = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    }
+  ];
+
+  // Pinned provider version that executed the publication transaction.
+  string provider_version = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    }
+  ];
+
+  // Stable operation or purge correlation identifier bound to this write.
+  string operation_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 256}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 256}
+    }
+  ];
+
+  // Mapping profile release identifier applied during projection.
+  string mapping_version = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 128}
+    }
+  ];
+
+  // Account identifier of the projected document address.
+  string account_id = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    }
+  ];
+
+  // Repository graph identifier of the projected document address.
+  string graph_id = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    }
+  ];
+
+  // Graph address identifier of the projected document address.
+  string graph_address_id = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 200}
+    }
+  ];
+
+  // Document identifier within the owning account and graph address.
+  string doc_id = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 512}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 512}
+    }
+  ];
+
+  // Exact positive source revision for accessions and tombstones, or 0 for purge fences.
+  int64 revision = 9 [
+    (ai.protomolt.proto.validate.v1.field).int64 = {gte: 0},
+    (buf.validate.field).int64 = {gte: 0}
+  ];
+
+  // Committed publication or fence outcome.
+  GraphPublicationOutcome outcome = 10 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  ];
+
+  // Named view graph IRIs present for the document after the transaction committed.
+  repeated string view_graph_iris = 11;
+
+  // Number of triples written into document view graphs during the transaction.
+  int64 committed_quad_count = 12 [
+    (ai.protomolt.proto.validate.v1.field).int64 = {gte: 0},
+    (buf.validate.field).int64 = {gte: 0}
+  ];
+}
