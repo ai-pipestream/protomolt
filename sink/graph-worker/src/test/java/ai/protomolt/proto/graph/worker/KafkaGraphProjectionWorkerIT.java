@@ -1,13 +1,17 @@
 package ai.protomolt.proto.graph.worker;
 
+import static ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.address;
+import static ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.docWithPayload;
+import static ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.saveCreate;
+import static ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.schemaResolver;
+import static ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.staticLink;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.authz.AuthenticatedCaller;
-import ai.protomolt.proto.authz.Caller;
 import ai.protomolt.proto.authz.CredentialBinding;
 import ai.protomolt.proto.authz.grpc.CallerContexts;
-import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.graph.GrpcGraphProvider;
 import ai.protomolt.proto.graph.JenaGraphProvider;
 import ai.protomolt.proto.graph.JenaGrpcDatasetService;
@@ -27,6 +31,7 @@ import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
 import ai.protomolt.proto.graph.worker.GraphBackfillCoordinator.BackfillReport;
 import ai.protomolt.proto.graph.worker.GraphProjectionWorker.EventEnvelope;
 import ai.protomolt.proto.graph.worker.GraphProjectionWorker.StepOutcome;
+import ai.protomolt.proto.graph.worker.GraphWorkerTestFixtures.MemoryStack;
 import ai.protomolt.proto.graph.worker.KafkaGraphProjectionLoop.KafkaConfig;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.Config;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.DocumentReadPort;
@@ -37,7 +42,6 @@ import ai.protomolt.proto.repo.accession.DocumentPurges;
 import ai.protomolt.proto.repo.accession.DocumentReads;
 import ai.protomolt.proto.repo.accession.DocumentSaves;
 import ai.protomolt.proto.repo.accession.OutboxRelay;
-import ai.protomolt.proto.repo.admission.BuiltinDocumentSchema;
 import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
 import ai.protomolt.proto.repo.catalog.CatalogConfig;
 import ai.protomolt.proto.repo.catalog.PostgresCatalog;
@@ -46,21 +50,8 @@ import ai.protomolt.proto.repo.spi.PurgeAuthorization;
 import ai.protomolt.proto.repo.spi.RepositoryCaller;
 import ai.protomolt.proto.repo.spi.RepositoryCredentialBinding;
 import ai.protomolt.proto.repo.stack.Stack;
-import ai.protomolt.proto.repo.v1.Access;
-import ai.protomolt.proto.repo.v1.AccessRule;
-import ai.protomolt.proto.repo.v1.Document;
-import ai.protomolt.proto.repo.v1.DocumentLink;
-import ai.protomolt.proto.repo.v1.DocumentSecurity;
 import ai.protomolt.proto.repo.v1.NodeAddress;
-import ai.protomolt.proto.repo.v1.OwnershipContext;
 import ai.protomolt.proto.repo.v1.Principal;
-import ai.protomolt.proto.repo.v1.PublicationSchemaCondition;
-import ai.protomolt.proto.repo.v1.RepositorySchemaAsset;
-import ai.protomolt.proto.repo.v1.SchemaCompilationOrigin;
-import ai.protomolt.proto.repo.v1.SchemaCompilationProvenance;
-import ai.protomolt.proto.repo.v1.SchemaCompilerEvidence;
-import ai.protomolt.proto.repo.v1.SchemaToolIdentity;
-import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.repo.v2.Accessioned;
 import ai.protomolt.proto.repo.v2.ChangeKind;
 import ai.protomolt.proto.repo.v2.DeleteDocumentRequest;
@@ -77,7 +68,6 @@ import ai.protomolt.proto.repo.v2.PurgeDocumentRequest;
 import ai.protomolt.proto.repo.v2.SaveDocumentRequest;
 import ai.protomolt.proto.repo.v2.SaveOwner;
 import ai.protomolt.proto.repo.v2.StackRecord;
-import ai.protomolt.proto.repo.v2.StackRef;
 import ai.protomolt.proto.repo.v2.ValidationStatus;
 import ai.protomolt.proto.repo.v2.WriteAction;
 import ai.protomolt.proto.repo.v2.WriterCredential;
@@ -85,7 +75,6 @@ import ai.protomolt.proto.repo.v2.WriterGrant;
 import ai.protomolt.proto.skos.SkosConverter;
 import ai.protomolt.proto.types.ConceptScheme;
 import com.google.protobuf.Any;
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import io.grpc.Context;
 import io.grpc.Contexts;
@@ -102,24 +91,19 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -149,7 +133,7 @@ class KafkaGraphProjectionWorkerIT {
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     private static final AtomicInteger DB_SEQ = new AtomicInteger();
     private static final String ISSUER = "graph-it-issuer";
@@ -162,13 +146,7 @@ class KafkaGraphProjectionWorkerIT {
 
     private String account;
     private String topic;
-    private UUID adminCredId;
     private PostgresCatalog catalog;
-    private DocumentSaves saves;
-    private DocumentReads reads;
-    private DocumentDeletes deletes;
-    private DocumentLists lists;
-    private DocumentPurges purges;
     private Server repoServer;
     private ManagedChannel repoChannel;
     private DocumentServiceGrpc.DocumentServiceBlockingStub documentService;
@@ -178,7 +156,7 @@ class KafkaGraphProjectionWorkerIT {
     void openEnvironment() throws Exception {
         account = "acct-" + UUID.randomUUID();
         topic = "doc-events-" + UUID.randomUUID();
-        adminCredId = UUID.randomUUID();
+        UUID adminCredId = UUID.randomUUID();
 
         String dbName = "graph_worker_" + DB_SEQ.incrementAndGet() + "_" + System.nanoTime();
         try (var conn = DriverManager.getConnection(
@@ -201,17 +179,18 @@ class KafkaGraphProjectionWorkerIT {
         DocumentSaves.Drives drives = new DocumentSaves.Drives("default", Map.of("default", memStack));
 
         DocumentSchemaAdmission.Limits limits = DocumentSchemaAdmission.Limits.SERVICE_DEFAULTS;
-        saves = new DocumentSaves(
+        DocumentSaves saves = new DocumentSaves(
                 catalog, drives, schemaResolver(), limits, bytes -> () -> {}, Clock.systemUTC());
-        reads = new DocumentReads(catalog, drives, limits, bytes -> () -> {});
-        deletes = new DocumentDeletes(catalog, Clock.systemUTC());
-        lists = new DocumentLists(catalog);
-        purges = new DocumentPurges(
+        DocumentReads reads = new DocumentReads(catalog, drives, limits, bytes -> () -> {});
+        DocumentDeletes deletes = new DocumentDeletes(catalog, Clock.systemUTC());
+        DocumentLists lists = new DocumentLists(catalog);
+        DocumentPurges purges = new DocumentPurges(
                 catalog,
                 drives,
                 (caller, acct) -> new PurgeAuthorization.Decision(true, true),
                 Clock.systemUTC());
 
+        catalog.registerCredential(ISSUER, adminCredId, "graph-admin");
         catalog.installGrant(WriterGrant.newBuilder()
                 .setGrantId("intake-grant-" + UUID.randomUUID())
                 .setAccountId(account)
@@ -231,7 +210,7 @@ class KafkaGraphProjectionWorkerIT {
                         .setIdentity("graph-admin")
                         .build()),
                 Optional.of(new RepositoryCredentialBinding(ISSUER, adminCredId, 1L)));
-        Caller authzCaller = new Caller("graph-admin", false, Set.of(account), Set.of());
+        Caller authzCaller = Caller.scoped("graph-admin", Set.of());
         AuthenticatedCaller auth = new AuthenticatedCaller(
                 authzCaller, Optional.of(new CredentialBinding(ISSUER, adminCredId, 1L)));
 
@@ -275,9 +254,9 @@ class KafkaGraphProjectionWorkerIT {
     @Test
     void liveKafkaWorkerProjectsToTdb2AndNettyGrpcEnforcesPurgeFencesAndDatasetScopedBroaderQueries()
             throws Exception {
-        NodeAddress schemeDoc = address("doc-scheme");
-        NodeAddress articleA = address("doc-article-a");
-        NodeAddress articleB = address("doc-article-b");
+        NodeAddress schemeDoc = address(account, "doc-scheme");
+        NodeAddress articleA = address(account, "doc-article-a");
+        NodeAddress articleB = address(account, "doc-article-b");
 
         // 1. Save a SKOS ConceptScheme document with skos:broader hierarchy: ml -> deep-learning.
         ConceptScheme taxonomy = skosConverter.read(
@@ -290,13 +269,13 @@ class KafkaGraphProjectionWorkerIT {
                         .getBytes(StandardCharsets.UTF_8)),
                 SkosConverter.Format.TURTLE);
         documentService.saveDocument(saveCreate("op-scheme-1", schemeDoc, docWithPayload(
-                "doc-scheme", "AI Scheme", Any.pack(taxonomy), List.of())));
+                account, "doc-scheme", "AI Scheme", Any.pack(taxonomy), List.of())));
 
         // 2. Save articleA linking to schemeDoc, and articleB linking to articleA.
         documentService.saveDocument(saveCreate("op-a-1", articleA, docWithPayload(
-                "doc-article-a", "Article A", null, List.of(staticLink("references", schemeDoc)))));
+                account, "doc-article-a", "Article A", null, List.of(staticLink(schemeDoc)))));
         documentService.saveDocument(saveCreate("op-b-1", articleB, docWithPayload(
-                "doc-article-b", "Article B", null, List.of(staticLink("references", articleA)))));
+                account, "doc-article-b", "Article B", null, List.of(staticLink(articleA)))));
 
         // Relay all 3 accessions to Redpanda via KafkaOutboxPublisher.
         relayAllPendingToKafka();
@@ -434,9 +413,9 @@ class KafkaGraphProjectionWorkerIT {
                 }
 
                 // 5. High-Water-Mark + Replay Backfill Convergence under concurrent updates & deletes!
-                NodeAddress articleC = address("doc-article-c");
+                NodeAddress articleC = address(account, "doc-article-c");
                 documentService.saveDocument(saveCreate("op-c-1", articleC, docWithPayload(
-                        "doc-article-c", "Article C v1", null, List.of())));
+                        account, "doc-article-c", "Article C v1", null, List.of())));
                 relayAllPendingToKafka();
 
                 Path rebuiltTdb2Dir = Files.createDirectories(tempDir.resolve("rebuilt-backfill-tdb2"));
@@ -454,10 +433,11 @@ class KafkaGraphProjectionWorkerIT {
                                 .setOwner(SaveOwner.newBuilder()
                                         .setIntake(IntakeOrigin.newBuilder().setDatasourceId("ds-1")))
                                 .setDocument(docWithPayload(
+                                        account,
                                         "doc-article-a",
                                         "Article A v2 Concurrent",
                                         null,
-                                        List.of(staticLink("references", schemeDoc))))
+                                        List.of(staticLink(schemeDoc))))
                                 .addWrites(PartWrite.newBuilder()
                                         .setSelector(PartSelector.newBuilder()
                                                 .setPart(DocumentPart.DOCUMENT_PART_CORE))
@@ -547,165 +527,5 @@ class KafkaGraphProjectionWorkerIT {
             }
         }
         assertThat(total).as("Kafka records projected for group " + groupId).isGreaterThanOrEqualTo(expectedCount);
-    }
-
-    private NodeAddress address(String docId) {
-        return NodeAddress.newBuilder()
-                .setAccountId(account)
-                .setGraphId("intake:" + account)
-                .setGraphAddressId("ds-1")
-                .setDocId(docId)
-                .build();
-    }
-
-    private Document docWithPayload(
-            String docId, String title, Any structuredPayload, List<DocumentLink> links) {
-        Document.Builder b = Document.newBuilder()
-                .setDocId(docId)
-                .setOwnership(OwnershipContext.newBuilder()
-                        .setAccountId(account)
-                        .setDatasourceId("ds-1")
-                        .setSecurity(DocumentSecurity.newBuilder()
-                                .addPermissions(AccessRule.newBuilder()
-                                        .setIdentityType("service")
-                                        .setIdentity("graph-admin")
-                                        .setAccess(Access.ACCESS_READ))
-                                .addPermissions(AccessRule.newBuilder()
-                                        .setIdentityType("service")
-                                        .setIdentity("graph-admin")
-                                        .setAccess(Access.ACCESS_WRITE))))
-                .setSearchMetadata(SearchMetadata.newBuilder().setTitle(title))
-                .addAllLinks(links);
-        if (structuredPayload != null) {
-            b.setStructuredData(structuredPayload);
-        }
-        return b.build();
-    }
-
-    private static DocumentLink staticLink(String relation, NodeAddress target) {
-        return DocumentLink.newBuilder()
-                .setRelation(relation)
-                .setTarget(target)
-                .build();
-    }
-
-    private static SaveDocumentRequest saveCreate(
-            String operationId, NodeAddress address, Document doc) {
-        return SaveDocumentRequest.newBuilder()
-                .setOperationId(operationId)
-                .setTarget(DocumentTarget.newBuilder().setAddress(address))
-                .setExpected(ExpectedRevision.newBuilder().setNone(true))
-                .setOwner(SaveOwner.newBuilder()
-                        .setIntake(IntakeOrigin.newBuilder().setDatasourceId("ds-1")))
-                .setDocument(doc)
-                .addWrites(PartWrite.newBuilder()
-                        .setSelector(PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE))
-                        .setAction(WriteAction.WRITE_ACTION_PUT))
-                .build();
-    }
-
-    private static DocumentSchemaAdmission.Resolver schemaResolver() {
-        String schemeUrl = "type.googleapis.com/" + ConceptScheme.getDescriptor().getFullName();
-        DocumentSchemaAdmission.Definition schemeDef =
-                BuiltinDocumentSchema.definition(ConceptScheme.getDescriptor());
-        var docClosure = DescriptorFingerprints.closure(Document.getDescriptor());
-        var docBytes = docClosure.toByteString();
-        String docUrl = "type.googleapis.com/" + Document.getDescriptor().getFullName();
-        DocumentSchemaAdmission.Definition docDef = new DocumentSchemaAdmission.Definition(
-                RepositorySchemaAsset.newBuilder()
-                        .setTypeUrl(docUrl)
-                        .setArtifactSha256(DocumentSaves.sha256(docBytes))
-                        .setSchema(PublicationSchemaCondition.newBuilder()
-                                .setTypeName(Document.getDescriptor().getFullName())
-                                .setDescriptorFingerprint(DescriptorFingerprints.fingerprint(docClosure)))
-                        .setCompilation(SchemaCompilationProvenance.newBuilder()
-                                .setOrigin(SchemaCompilationOrigin.SCHEMA_COMPILATION_ORIGIN_IMPORTED_DESCRIPTOR)
-                                .setEvidence(SchemaCompilerEvidence.SCHEMA_COMPILER_EVIDENCE_UNKNOWN)
-                                .setUnknownCompilerReason("packaged repository schema")
-                                .setAdmissionRuntime(SchemaToolIdentity.newBuilder()
-                                        .setName("protobuf-java")
-                                        .setVersion("test")))
-                        .build(),
-                docBytes,
-                Optional.empty());
-        return sel -> schemeUrl.equals(sel.typeUrl()) ? schemeDef
-                : docUrl.equals(sel.typeUrl()) ? docDef : null;
-    }
-
-    private static final class MemoryStack implements Stack {
-        private final String stackId;
-        private final Map<String, byte[]> blobs = new ConcurrentHashMap<>();
-        private final AtomicInteger seq = new AtomicInteger();
-
-        private MemoryStack(String stackId) {
-            this.stackId = stackId;
-        }
-
-        @Override
-        public String stackId() {
-            return stackId;
-        }
-
-        @Override
-        public StackRef put(InputStream body, long length) throws IOException {
-            byte[] bytes = body.readAllBytes();
-            if (bytes.length != length) {
-                throw new IOException("Expected " + length + " bytes, got " + bytes.length);
-            }
-            return put(bytes);
-        }
-
-        @Override
-        public StackRef put(byte[] body) {
-            byte[] copy = body.clone();
-            String key = "obj-" + seq.incrementAndGet();
-            blobs.put(key, copy);
-            return StackRef.newBuilder()
-                    .setStackId(stackId)
-                    .setKey(key)
-                    .setLength(copy.length)
-                    .setSha256(sha256(copy))
-                    .build();
-        }
-
-        @Override
-        public InputStream open(StackRef ref) throws IOException {
-            byte[] data = blobs.get(ref.getKey());
-            if (data == null) {
-                throw new IOException("Missing stack object: " + ref.getKey());
-            }
-            return new ByteArrayInputStream(data);
-        }
-
-        @Override
-        public InputStream openRange(StackRef ref, long offset, long length) throws IOException {
-            byte[] data = blobs.get(ref.getKey());
-            if (data == null) {
-                throw new IOException("Missing stack object: " + ref.getKey());
-            }
-            return new ByteArrayInputStream(data, (int) offset, (int) length);
-        }
-
-        @Override
-        public long head(StackRef ref) throws IOException {
-            byte[] data = blobs.get(ref.getKey());
-            if (data == null) {
-                throw new IOException("Missing stack object: " + ref.getKey());
-            }
-            return data.length;
-        }
-
-        @Override
-        public void delete(StackRef ref) {
-            blobs.remove(ref.getKey());
-        }
-
-        private static String sha256(byte[] data) {
-            try {
-                return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-            } catch (Exception e) {
-                throw new AssertionError(e);
-            }
-        }
     }
 }

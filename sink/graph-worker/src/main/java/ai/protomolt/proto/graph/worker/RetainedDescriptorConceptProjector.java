@@ -153,7 +153,8 @@ final class RetainedDescriptorConceptProjector {
         Object current = rootMessage;
         FieldDescriptor pendingCollectionField = null;
 
-        for (RepositorySchemaOccurrenceStep step : steps) {
+        for (int i = 0; i < steps.size(); i++) {
+            RepositorySchemaOccurrenceStep step = steps.get(i);
             switch (step.getStepCase()) {
                 case FIELD_NUMBER -> {
                     Message msg = (Message) current;
@@ -188,15 +189,18 @@ final class RetainedDescriptorConceptProjector {
                     pendingCollectionField = null;
                 }
                 case ANY_BOUNDARY -> {
+                    Any nestedAny = toAny((Message) current);
+                    if (i == steps.size() - 1) {
+                        return nestedAny;
+                    }
                     if (descriptorLoader == null) {
                         throw new GraphProviderException(
                                 Status.Code.DATA_LOSS, "Nested Any occurrence requires descriptorLoader");
                     }
-                    Any nestedAny = toAny((Message) current);
                     var resolved = step.getAnyBoundary().getResolved();
                     Descriptor desc = findMessageType(
-                            descriptorLoader.apply(resolved.getDescriptorSha256()),
-                            typeNameFromUrl(resolved.getTypeUrl()));
+                            descriptorLoader.apply(resolved.getArtifactSha256()),
+                            resolved.getSchema().getTypeName());
                     current = parseDynamic(desc, nestedAny.getValue(), extensions);
                 }
                 case STEP_NOT_SET -> throw new GraphProviderException(

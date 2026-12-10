@@ -318,10 +318,14 @@ class GraphProjectionWorkerTest {
             return a.getAccountId() + "|" + a.getGraphId() + "|" + a.getGraphAddressId() + "|" + a.getDocId();
         }
 
-        private static String sha256(ByteString bytes) throws Exception {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            md.update(bytes.asReadOnlyByteBuffer());
-            return HexFormat.of().formatHex(md.digest());
+        private static String sha256(ByteString bytes) {
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                md.update(bytes.asReadOnlyByteBuffer());
+                return HexFormat.of().formatHex(md.digest());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
         }
     }
 }
