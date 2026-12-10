@@ -27,10 +27,9 @@ public final class NlpEnvelopeRetentionService {
     /**
      * Validates and idempotently retains {@code envelope}.
      *
-     * <p>Reusing the same {@code operation_key} with identical source text digest,
-     * parse artifact digest, and processing configuration digest returns the retained
-     * envelope idempotently. Reusing the key with altered input or configuration fails
-     * closed with {@link NlpRetentionException.Code#OPERATION_KEY_CONFLICT}.
+     * <p>Reusing the same {@code operation_key} with the exact document revision,
+     * input binding and processing configuration returns the retained envelope.
+     * Changing the input or configuration raises {@link NlpRetentionException.Code#OPERATION_KEY_CONFLICT}.
      */
     public RetainedNlpEnvelope retain(RetainedNlpEnvelope envelope) {
         NlpEnvelopeValidator.validate(envelope);
@@ -55,12 +54,15 @@ public final class NlpEnvelopeRetentionService {
      */
     public static boolean canPublishAsComplete(RetainedNlpEnvelope envelope) {
         Objects.requireNonNull(envelope, "envelope");
-        if (!envelope.hasReceipt()) {
+        if (envelope.getReceipt().getStatus() != NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE) {
             return false;
         }
-        NlpProcessingReceipt receipt = envelope.getReceipt();
-        return receipt.getTerminalReceiptReceived()
-                && receipt.getStatus() == NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE;
+        try {
+            NlpEnvelopeValidator.validate(envelope);
+            return true;
+        } catch (NlpRetentionException invalidEnvelope) {
+            return false;
+        }
     }
 
     /**

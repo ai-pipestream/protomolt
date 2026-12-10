@@ -12,6 +12,7 @@ import ai.protomolt.proto.nlp.v1.NlpProcessingStatus;
 import ai.protomolt.proto.nlp.v1.PiiAuditAckRecord;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
 import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.Server;
@@ -26,6 +27,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
@@ -317,6 +319,64 @@ class TurboPiiAuditMtlsIT {
                 .addService(service.bindWithMtlsIdentity())
                 .build()
                 .start();
+    }
+
+    @Test
+    void rejectsMentionsOutsideTheEffectiveReleaseEvenWhenTheCertificateAllowsBothForms() throws Exception {
+        int port = auditServer.getPort();
+        ServiceProfile profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        ProfileTlsConfig config = pki.tlsConfig(
+                PROFILE_NAME, ENDPOINT_NAME, port, pki.grantedClient.certPem(), pki.grantedClient.keyPem());
+        PiiAccessEvent tokenOnly = sampleEvent(
+                HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8("mismatched-forms")),
+                "op-forms", "attempt-1", pki.grantedClient.sha256Fingerprint(),
+                PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        PiiAccessEvent ciphertext = tokenOnly.toBuilder()
+                .setMentions(0, tokenOnly.getMentions(0).toBuilder().setForm(PiiAccessForm.PII_ACCESS_FORM_CIPHERTEXT))
+                .build();
+        AtomicBoolean released = new AtomicBoolean();
+        try (TurboMtlsChannelSupport channel = new TurboMtlsChannelSupport(
+                profile, profile.getEndpoints(0), ProfileTlsConfigs.toResolver(config, pki.pkiDir))) {
+            PiiReleaseAuditGate gate = new PiiReleaseAuditGate(channel);
+            assertThatThrownBy(() -> gate.releaseProtected(
+                    ciphertext, Duration.ofSeconds(5), () -> released.getAndSet(true)))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.PERMISSION_DENIED);
+        }
+        assertThat(released).isFalse();
+        assertThat(new FilePiiAuditStore(auditStoreDir).listAll()).isEmpty();
+    }
+
+    @Test
+    void refusesOpaqueAuditFieldsBeforeWritingAnyEventBytes() throws Exception {
+        int port = auditServer.getPort();
+        ServiceProfile profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        ProfileTlsConfig config = pki.tlsConfig(
+                PROFILE_NAME, ENDPOINT_NAME, port, pki.grantedClient.certPem(), pki.grantedClient.keyPem());
+        PiiAccessEvent event = sampleEvent(
+                HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8("opaque")),
+                "op-opaque", "attempt-1", pki.grantedClient.sha256Fingerprint(),
+                PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        UnknownFieldSet unknown = UnknownFieldSet.newBuilder()
+                .mergeLengthDelimitedField(100, ByteString.copyFromUtf8("unreviewed-payload"))
+                .build();
+        try (TurboMtlsChannelSupport channel = new TurboMtlsChannelSupport(
+                profile, profile.getEndpoints(0), ProfileTlsConfigs.toResolver(config, pki.pkiDir))) {
+            var stub = TurboAuditServiceGrpc.newBlockingStub(channel.channel())
+                    .withDeadlineAfter(5, TimeUnit.SECONDS);
+            for (PiiAccessEvent altered : List.of(
+                    event.toBuilder().setUnknownFields(unknown).build(),
+                    event.toBuilder().setEffective(0, event.getEffective(0).toBuilder().setUnknownFields(unknown)).build(),
+                    event.toBuilder().setMentions(0, event.getMentions(0).toBuilder().setUnknownFields(unknown)).build())) {
+                assertThatThrownBy(() -> stub.recordPiiAccess(
+                        RecordPiiAccessRequest.newBuilder().setEvent(altered).build()))
+                        .isInstanceOf(StatusRuntimeException.class)
+                        .extracting(e -> ((StatusRuntimeException) e).getStatus().getCode())
+                        .isEqualTo(Status.Code.INVALID_ARGUMENT);
+            }
+        }
+        assertThat(new FilePiiAuditStore(auditStoreDir).listAll()).isEmpty();
     }
 
     private static PiiAccessEvent sampleEvent(

@@ -28,7 +28,7 @@ public final class TgrfDigestVerifier {
             byte[] tgrfBytes) {
         Objects.requireNonNull(artifactKind, "artifactKind");
         Objects.requireNonNull(tgrfBytes, "tgrfBytes");
-        if (artifactKind == NlpArtifactKind.NLP_ARTIFACT_KIND_UNSPECIFIED) {
+        if (artifactKind == NlpArtifactKind.NLP_ARTIFACT_KIND_UNSPECIFIED || artifactKind == NlpArtifactKind.UNRECOGNIZED) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.DIGEST_MISMATCH,
                     "artifact_kind must be specified");
@@ -69,7 +69,7 @@ public final class TgrfDigestVerifier {
         }
         TgrfDigestVerification verification = identity.getTgrfVerification();
         NlpArtifactKind kind = verification.getArtifactKind();
-        if (kind == NlpArtifactKind.NLP_ARTIFACT_KIND_UNSPECIFIED) {
+        if (kind == NlpArtifactKind.NLP_ARTIFACT_KIND_UNSPECIFIED || kind == NlpArtifactKind.UNRECOGNIZED) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.DIGEST_MISMATCH,
                     "artifact_kind must be specified");

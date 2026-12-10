@@ -1,5 +1,6 @@
 package ai.protomolt.proto.nlp.turboembed;
 
+import ai.protomolt.proto.nlp.v1.NlpInputBinding;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import java.io.DataInputStream;
@@ -52,19 +53,31 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     public RetainedNlpEnvelope saveIdempotent(OperationIntent intent, RetainedNlpEnvelope envelope) {
         Objects.requireNonNull(intent, "intent");
         Objects.requireNonNull(envelope, "envelope");
+        NlpInputBinding binding = envelope.getInputBinding();
+        String key = envelopeStorageKey(
+                binding.getDocumentAddress(), binding.getDocumentRevision(), binding.getParseArtifactId());
+        if (!key.equals(intent.envelopeKey()) || !intent.operationKey().equals(envelope.getReceipt().getOperationKey())) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.INVALID_BINDING,
+                    "operation intent must identify the supplied envelope");
+        }
         synchronized (ioLock) {
             Path intentFile = intentFile(intent.operationKey());
             if (Files.exists(intentFile)) {
                 OperationIntent existing = readIntent(intentFile);
-                if (!sameIntent(existing, intent)) {
+                if (!existing.equals(intent)) {
                     throw new NlpRetentionException(
                             NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
                             "operation_key reused with altered input or processing configuration");
                 }
-                Path existingEnvelope = envelopesDir.resolve(existing.envelopeKey() + PROTO_EXT);
-                if (Files.exists(existingEnvelope)) {
-                    return readEnvelope(existingEnvelope);
+                RetainedNlpEnvelope saved = readEnvelope(envelopesDir.resolve(key + PROTO_EXT));
+                if (!saved.getInputBinding().equals(binding)
+                        || !saved.getReceipt().getOperationKey().equals(intent.operationKey())) {
+                    throw new NlpRetentionException(
+                            NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
+                            "stored envelope does not match the requested operation and input");
                 }
+                return saved;
             }
             Path envelopeFile = envelopesDir.resolve(intent.envelopeKey() + PROTO_EXT);
             writeAtomic(envelopeFile, envelope.toByteArray());
@@ -118,25 +131,17 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     /** Computes a filesystem-safe deterministic key for an address, revision, and parse artifact. */
     public static String envelopeStorageKey(
             NodeAddress address, long documentRevision, String parseArtifactId) {
-        String material = address.getAccountId()
-                + "\0" + address.getGraphId()
-                + "\0" + address.getGraphAddressId()
-                + "\0" + address.getDocId()
-                + "\0" + documentRevision
-                + "\0" + parseArtifactId;
-        return HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8(material));
+        NlpInputBinding key = NlpInputBinding.newBuilder()
+                .setDocumentAddress(address)
+                .setDocumentRevision(documentRevision)
+                .setParseArtifactId(parseArtifactId)
+                .build();
+        return HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256(key.toByteArray()));
     }
 
     private Path intentFile(String operationKey) {
         String hash = HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8(operationKey));
         return operationsDir.resolve(hash + INTENT_EXT);
-    }
-
-    private static boolean sameIntent(OperationIntent a, OperationIntent b) {
-        return a.operationKey().equals(b.operationKey())
-                && a.sourceTextSha256().equals(b.sourceTextSha256())
-                && a.parseArtifactDigestHex().equals(b.parseArtifactDigestHex())
-                && a.processingConfigDigestHex().equals(b.processingConfigDigestHex());
     }
 
     private RetainedNlpEnvelope readEnvelope(Path file) {

@@ -50,7 +50,8 @@ public final class NlpEnvelopeValidator {
         StepwiseEditChainMapper.validateChain(envelope.getEditChain());
         validateDisclosure(
                 envelope.hasDisclosure() ? envelope.getDisclosure() : null,
-                envelope.getReceipt());
+                envelope.getReceipt(),
+                envelope.getInputBinding().getSourceTextBinding());
     }
 
     /** Validates exact repository address, positive revision, parse digest, and provenance flag. */
@@ -159,8 +160,16 @@ public final class NlpEnvelopeValidator {
                     NlpRetentionException.Code.INCOMPLETE_RECEIPT,
                     "interrupted stream without terminal receipt cannot be marked COMPLETE");
         }
+        long totalItems = 0;
         for (NlpLayerReceipt layer : receipt.getLayersList()) {
             validateLayerReceipt(layer, status);
+            totalItems += Integer.toUnsignedLong(layer.getItemCount());
+        }
+        if (status == NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE
+                && (receipt.getLayersCount() == 0 || receipt.getItemCount() != totalItems)) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.INCOMPLETE_RECEIPT,
+                    "complete receipt requires layer evidence with a matching total item count");
         }
     }
 
@@ -187,15 +196,16 @@ public final class NlpEnvelopeValidator {
             }
         }
         if (overallStatus == NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE
-                && layerStatus != NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE) {
+                && (layerStatus != NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE
+                        || layer.getTruncationsCount() != 0)) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.INCOMPLETE_RECEIPT,
-                    "overall COMPLETE receipt cannot contain non-COMPLETE layer: " + layer.getLayer());
+                    "complete receipt requires fully assessed layers without truncation");
         }
     }
 
     private static void validateDisclosure(
-            PiiDisclosureDecision disclosure, NlpProcessingReceipt receipt) {
+            PiiDisclosureDecision disclosure, NlpProcessingReceipt receipt, SourceTextBinding source) {
         if (disclosure == null) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.DISCLOSURE_VIOLATION,
@@ -214,11 +224,12 @@ public final class NlpEnvelopeValidator {
                         NlpRetentionException.Code.AUDIT_REQUIRED,
                         "protected value disclosure requires an acknowledged PII audit record");
             }
-            validateAuditAck(disclosure.getAuditAck(), receipt);
+            validateAuditAck(disclosure.getAuditAck(), receipt, source);
         }
     }
 
-    private static void validateAuditAck(PiiAuditAckRecord ack, NlpProcessingReceipt receipt) {
+    private static void validateAuditAck(
+            PiiAuditAckRecord ack, NlpProcessingReceipt receipt, SourceTextBinding source) {
         if (!HexAndDigestSupport.isLowerHex(ack.getEventId(), HexAndDigestSupport.SHA256_HEX_LEN)) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.AUDIT_REQUIRED,
@@ -232,10 +243,13 @@ public final class NlpEnvelopeValidator {
                     "audit_ack digests and service_fingerprint must each be 32 bytes");
         }
         if (HexAndDigestSupport.isBlank(ack.getPolicyId())
-                || !ack.getOperationKey().equals(receipt.getOperationKey())) {
+                || !ack.getOperationKey().equals(receipt.getOperationKey())
+                || !ack.getAttemptId().equals(receipt.getAttemptId())
+                || !HexAndDigestSupport.toLowerHex(ack.getInputDigest().toByteArray())
+                        .equals(source.getResolvedTextSha256())) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.AUDIT_REQUIRED,
-                    "audit_ack must name policy_id and match receipt operation_key");
+                    "audit_ack must name a policy and match the operation, attempt and source digest");
         }
     }
 }

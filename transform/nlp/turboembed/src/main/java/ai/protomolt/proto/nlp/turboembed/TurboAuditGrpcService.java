@@ -5,6 +5,9 @@ import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import turbo.audit.v1.PiiAccessEvent;
 import turbo.audit.v1.PiiAccessForm;
@@ -87,6 +90,10 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
     }
 
     private Status validateEvent(PiiAccessEvent event) {
+        // The durable audit record may contain only reviewed, value-free metadata.
+        if (!event.getUnknownFields().asMap().isEmpty()) {
+            return Status.INVALID_ARGUMENT.withDescription("unsupported audit event fields");
+        }
         if (!HexAndDigestSupport.isLowerHex(event.getEventId(), HexAndDigestSupport.SHA256_HEX_LEN)) {
             return Status.INVALID_ARGUMENT.withDescription(
                     "event_id must be 64 lowercase hexadecimal digits");
@@ -120,6 +127,9 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
     }
 
     private Status validateKindGrant(PiiAccessKindGrant grant) {
+        if (!grant.getUnknownFields().asMap().isEmpty()) {
+            return Status.INVALID_ARGUMENT.withDescription("unsupported audit grant fields");
+        }
         if (!isValidKind(grant.getBuiltinKind(), grant.getCustomKind())) {
             return Status.INVALID_ARGUMENT.withDescription(
                     "effective grant must specify exactly one of builtin_kind or custom_kind");
@@ -146,6 +156,9 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
         String prevLayer = null;
         long prevIndex = -1;
         for (PiiAccessMention mention : event.getMentionsList()) {
+            if (!mention.getUnknownFields().asMap().isEmpty()) {
+                return Status.INVALID_ARGUMENT.withDescription("unsupported audit mention fields");
+            }
             if (!isValidKind(mention.getBuiltinKind(), mention.getCustomKind())) {
                 return Status.INVALID_ARGUMENT.withDescription(
                         "mention must specify exactly one of builtin_kind or custom_kind");
@@ -194,8 +207,12 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
             return Status.PERMISSION_DENIED.withDescription(
                     "calling service certificate is not granted PII release access");
         }
+        Map<PiiServiceGrantPolicy.PiiKindKey, EnumSet<PiiAccessForm>> effective = new HashMap<>();
         for (PiiAccessKindGrant grant : event.getEffectiveList()) {
             PiiServiceGrantPolicy.PiiKindKey key = toKindKey(grant.getBuiltinKind(), grant.getCustomKind());
+            if (effective.putIfAbsent(key, EnumSet.copyOf(grant.getFormsList())) != null) {
+                return Status.INVALID_ARGUMENT.withDescription("duplicate kind in effective grants");
+            }
             for (PiiAccessForm form : grant.getFormsList()) {
                 if (!grantPolicy.isGranted(verifiedPeer, key, form)) {
                     return Status.PERMISSION_DENIED.withDescription(
@@ -205,9 +222,10 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
         }
         for (PiiAccessMention mention : event.getMentionsList()) {
             PiiServiceGrantPolicy.PiiKindKey key = toKindKey(mention.getBuiltinKind(), mention.getCustomKind());
-            if (!grantPolicy.isGranted(verifiedPeer, key, mention.getForm())) {
+            EnumSet<PiiAccessForm> forms = effective.get(key);
+            if (forms == null || !forms.contains(mention.getForm())) {
                 return Status.PERMISSION_DENIED.withDescription(
-                        "calling service lacks grant for mention PII kind and form");
+                        "mention kind and form must be covered by the effective release grants");
             }
         }
         return null;

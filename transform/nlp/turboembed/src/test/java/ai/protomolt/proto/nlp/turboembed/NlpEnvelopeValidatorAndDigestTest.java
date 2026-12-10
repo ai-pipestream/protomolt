@@ -11,7 +11,9 @@ import ai.protomolt.proto.nlp.v1.NlpLayerReceipt;
 import ai.protomolt.proto.nlp.v1.NlpProcessingReceipt;
 import ai.protomolt.proto.nlp.v1.NlpProcessingStatus;
 import ai.protomolt.proto.nlp.v1.NlpResultIdentity;
+import ai.protomolt.proto.nlp.v1.NlpTruncationReason;
 import ai.protomolt.proto.nlp.v1.NlpViewChain;
+import ai.protomolt.proto.nlp.v1.PiiAuditAckRecord;
 import ai.protomolt.proto.nlp.v1.PiiDisclosureDecision;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.nlp.v1.TgrfDigestVerification;
@@ -20,6 +22,7 @@ import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import com.google.protobuf.ByteString;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class NlpEnvelopeValidatorAndDigestTest {
@@ -99,6 +102,85 @@ class NlpEnvelopeValidatorAndDigestTest {
                 .isInstanceOf(NlpRetentionException.class)
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.AUDIT_REQUIRED);
+    }
+
+    @Test
+    void protectedDisclosureRequiresTheAcknowledgedAttemptAndInput() {
+        RetainedNlpEnvelope envelope = sampleEnvelope(NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
+        ByteString digest = ByteString.copyFrom(HexAndDigestSupport.sha256Utf8(SAMPLE_TEXT));
+        PiiAuditAckRecord ack = PiiAuditAckRecord.newBuilder()
+                .setEventId(HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8("event")))
+                .setOperationKey(envelope.getReceipt().getOperationKey())
+                .setAttemptId(envelope.getReceipt().getAttemptId())
+                .setServiceFingerprint(ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("service")))
+                .setPolicyId("policy")
+                .setPolicyDigest(ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("policy")))
+                .setInputDigest(digest)
+                .build();
+        PiiDisclosureDecision disclosure = PiiDisclosureDecision.newBuilder()
+                .setMode(NlpDisclosureMode.NLP_DISCLOSURE_MODE_PROTECTED_VALUES)
+                .setAuditAck(ack)
+                .build();
+        NlpEnvelopeValidator.validate(envelope.toBuilder().setDisclosure(disclosure).build());
+        for (PiiAuditAckRecord mismatch : List.of(
+                ack.toBuilder().setAttemptId("different").build(),
+                ack.toBuilder().setInputDigest(ack.getPolicyDigest()).build())) {
+            RetainedNlpEnvelope replay = envelope.toBuilder()
+                    .setDisclosure(disclosure.toBuilder().setAuditAck(mismatch))
+                    .build();
+            assertThatThrownBy(() -> NlpEnvelopeValidator.validate(replay))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.AUDIT_REQUIRED);
+        }
+    }
+
+    @Test
+    void incompleteOrContradictoryLayersCannotProveZeroFindings() {
+        RetainedNlpEnvelope envelope = sampleEnvelope(NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
+        NlpProcessingReceipt receipt = envelope.getReceipt();
+        NlpLayerReceipt layer = receipt.getLayers(0);
+        for (NlpLayerReceipt invalid : List.of(
+                layer.toBuilder().setStatus(NlpProcessingStatus.NLP_PROCESSING_STATUS_NOT_ASSESSED).build(),
+                layer.toBuilder().addTruncations(NlpTruncationReason.NLP_TRUNCATION_REASON_MAX_ITEMS).build(),
+                layer.toBuilder().setItemCount(1).build(),
+                layer.toBuilder().setItemCount(-1).build())) {
+            RetainedNlpEnvelope changed = envelope.toBuilder()
+                    .setReceipt(receipt.toBuilder().setLayers(0, invalid))
+                    .build();
+            assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(changed)).isFalse();
+            assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(changed)).isFalse();
+            assertThatThrownBy(() -> NlpEnvelopeValidator.validate(changed))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.INCOMPLETE_RECEIPT);
+        }
+        RetainedNlpEnvelope noEvidence = envelope.toBuilder()
+                .setReceipt(receipt.toBuilder().clearLayers())
+                .build();
+        assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(noEvidence)).isFalse();
+
+        RetainedNlpEnvelope unsignedCount = envelope.toBuilder()
+                .setReceipt(receipt.toBuilder()
+                        .setLayers(0, layer.toBuilder().setItemCount(-1))
+                        .setItemCount(4_294_967_295L))
+                .build();
+        NlpEnvelopeValidator.validate(unsignedCount);
+        assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(unsignedCount)).isTrue();
+        assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(unsignedCount)).isFalse();
+    }
+
+    @Test
+    void rejectsUnknownTgrfArtifactKindsOnTheWire() {
+        RetainedNlpEnvelope envelope = sampleEnvelope(NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
+        NlpResultIdentity identity = envelope.getResultIdentity();
+        NlpResultIdentity unknown = identity.toBuilder()
+                .setTgrfVerification(identity.getTgrfVerification().toBuilder().setArtifactKindValue(99))
+                .build();
+        assertThatThrownBy(() -> TgrfDigestVerifier.validate(unknown, envelope.getTgrfBytes()))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
     }
 
     static RetainedNlpEnvelope sampleEnvelope(

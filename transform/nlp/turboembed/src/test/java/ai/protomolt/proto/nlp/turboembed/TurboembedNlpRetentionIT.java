@@ -138,6 +138,12 @@ class TurboembedNlpRetentionIT {
         assertThat(span.getEnd()).isEqualTo(4);
         assertThat(span.getOutcome()).isEqualTo(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
 
+        assertThatThrownBy(() -> reader.readHistorical(
+                DOC_ADDRESS, 1L, "parse-r1", 0, "12345678901234", OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+
         // Changed historical input must be refused fail-closed (never attach old detections)
         artifacts.put("1:parse-r1", new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
                 "parse-r1", rev1ParseDigest, "tampered historical text"));
@@ -245,6 +251,35 @@ class TurboembedNlpRetentionIT {
                 .isInstanceOf(NlpRetentionException.class)
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.INCOMPLETE_RECEIPT);
+    }
+
+    @Test
+    void retriesCannotChangeTheSourceEvenWhenAllDigestsMatch() {
+        RetainedNlpEnvelope original = NlpEnvelopeValidatorAndDigestTest.sampleEnvelope(
+                NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
+        new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(tempDir)).retain(original);
+        NlpEnvelopeRetentionService restarted = new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(tempDir));
+        NlpInputBinding binding = original.getInputBinding();
+        NodeAddress otherAccount = binding.getDocumentAddress().toBuilder().setAccountId("other").build();
+        for (NlpInputBinding changed : List.of(
+                binding.toBuilder().setDocumentAddress(otherAccount).build(),
+                binding.toBuilder().setDocumentRevision(2).build(),
+                binding.toBuilder().setParseArtifactId("other").build())) {
+            RetainedNlpEnvelope retry = original.toBuilder().setInputBinding(changed).build();
+            assertThatThrownBy(() -> restarted.retain(retry))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
+        }
+        assertThat(restarted.retain(original)).isEqualTo(original);
+    }
+
+    @Test
+    void embeddedSeparatorsCannotMoveBytesBetweenAddressFields() {
+        NodeAddress first = DOC_ADDRESS.toBuilder().setGraphAddressId("a\0b").setDocId("c").build();
+        NodeAddress second = DOC_ADDRESS.toBuilder().setGraphAddressId("a").setDocId("b\0c").build();
+        assertThat(FileNlpEnvelopeStore.envelopeStorageKey(first, 1, "parse"))
+                .isNotEqualTo(FileNlpEnvelopeStore.envelopeStorageKey(second, 1, "parse"));
     }
 
     private static RetainedNlpEnvelope buildEnvelope(

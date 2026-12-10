@@ -122,9 +122,12 @@ public final class HistoricalNlpEnvelopeReader {
 
         verifyHistoricalArtifactMatchesBinding(binding, historicalArtifact);
 
-        String resolvedTargetText = targetViewText != null
-                ? targetViewText
-                : (targetViewId == 0 ? historicalArtifact.sourceText() : null);
+        if (targetViewId == 0 && targetViewText != null && !targetViewText.equals(historicalArtifact.sourceText())) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.DIGEST_MISMATCH,
+                    "source view text differs from the verified historical artifact");
+        }
+        String resolvedTargetText = targetViewId == 0 ? historicalArtifact.sourceText() : targetViewText;
 
         List<ProjectedAnnotation> projected = new ArrayList<>(envelope.getAnnotationsCount());
         for (NlpAnnotationRecord record : envelope.getAnnotationsList()) {
