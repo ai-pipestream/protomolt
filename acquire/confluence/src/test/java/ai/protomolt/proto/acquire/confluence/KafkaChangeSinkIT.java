@@ -50,7 +50,7 @@ class KafkaChangeSinkIT {
     static final RedpandaContainer KAFKA = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     private static String unique(String prefix) {
         return prefix + "-" + Long.toUnsignedString(System.nanoTime(), 36);

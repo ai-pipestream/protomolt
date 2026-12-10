@@ -48,7 +48,7 @@ class SerdeRegistryLiveIntegrationTest {
     static final RedpandaContainer REGISTRY = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")))
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")))
             // The broker log the container waits for precedes schema-registry readiness;
             // setup registers a subject immediately (#1013, #1016).
             .waitingFor(Wait.forHttp("/subjects").forPort(8081).forStatusCode(200));
