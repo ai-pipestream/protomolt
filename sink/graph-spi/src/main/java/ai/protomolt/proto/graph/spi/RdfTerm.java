@@ -1,6 +1,7 @@
 package ai.protomolt.proto.graph.spi;
 
 import ai.protomolt.proto.formats.Rfc3986;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -83,7 +84,7 @@ public sealed interface RdfTerm
 
         @Override
         public int estimatedBytes() {
-            return iri.length() + 4;
+            return iri.getBytes(StandardCharsets.UTF_8).length + 4;
         }
     }
 
@@ -103,7 +104,7 @@ public sealed interface RdfTerm
 
         @Override
         public int estimatedBytes() {
-            return label.length() + 4;
+            return label.getBytes(StandardCharsets.UTF_8).length + 4;
         }
     }
 
@@ -192,7 +193,8 @@ public sealed interface RdfTerm
 
         @Override
         public int estimatedBytes() {
-            return lexicalForm.length() + datatypeIri.length()
+            return lexicalForm.getBytes(StandardCharsets.UTF_8).length
+                    + datatypeIri.getBytes(StandardCharsets.UTF_8).length
                     + (languageTag != null ? languageTag.length() : 0) + 12;
         }
 

@@ -87,9 +87,9 @@ public final class SparqlDatasetAuthorizer {
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(call, "call");
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_QUERY);
-        GraphCapabilityGuards.requireRequestBudget(capabilities, call.query().length());
-
         SparqlDatasetRestriction restriction = call.restriction();
+        GraphCapabilityGuards.requireSparqlRequestBudget(capabilities, call.query(), call.baseUri(),
+                restriction.defaultGraphIris(), restriction.namedGraphIris());
         for (String iri : restriction.defaultGraphIris()) {
             rejectReservedOrSpecialIri(iri);
         }

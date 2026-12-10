@@ -220,6 +220,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                 ExecuteQueryRequest request, StreamObserver<ExecuteQueryResponse> responseObserver) {
             Cancellation cancellation = observerCancellation(responseObserver);
             try {
+                GraphCapabilityGuards.requireRequestBudget(provider.capabilities(), request.getSerializedSize());
                 if (request.getResultForm() == QueryResultForm.QUERY_RESULT_FORM_JSON) {
                     throw GraphProviderException.invalidArgument(
                             "QUERY_RESULT_FORM_JSON is forbidden; use binary PB_RDF result frames", null);

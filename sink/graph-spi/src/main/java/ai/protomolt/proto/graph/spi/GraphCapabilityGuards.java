@@ -11,6 +11,7 @@ import ai.protomolt.proto.validate.ValidationResult;
 import ai.protomolt.proto.validate.protovalidate.ProtovalidateRuleSource;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
 import com.google.protobuf.Message;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 
@@ -110,6 +111,23 @@ public final class GraphCapabilityGuards {
                 }
             }
         }
+    }
+
+    /** Counts UTF-8 content for both query and update requests, including protocol dataset overrides. */
+    public static void requireSparqlRequestBudget(
+            GraphProviderCapabilities capabilities, String text, String baseUri,
+            Iterable<String> defaultGraphs, Iterable<String> namedGraphs) {
+        long bytes = text.getBytes(StandardCharsets.UTF_8).length;
+        if (baseUri != null) {
+            bytes += baseUri.getBytes(StandardCharsets.UTF_8).length;
+        }
+        for (String iri : defaultGraphs) {
+            bytes += iri.getBytes(StandardCharsets.UTF_8).length;
+        }
+        for (String iri : namedGraphs) {
+            bytes += iri.getBytes(StandardCharsets.UTF_8).length;
+        }
+        requireRequestBudget(capabilities, bytes);
     }
 
     /** Fails closed with {@code RESOURCE_EXHAUSTED} when a request exceeds {@code max_request_bytes}. */

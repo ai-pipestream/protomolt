@@ -420,10 +420,12 @@ public final class GrpcGraphProvider implements GraphProvider {
             req.setTxnId(txnId);
         }
 
+        ExecuteQueryRequest request = req.build();
+        GraphCapabilityGuards.requireRequestBudget(capabilities, request.getSerializedSize());
         Context.CancellableContext callCtx = Context.current().withCancellation();
         try {
             Iterator<ExecuteQueryResponse> stream = callCtx.call(
-                    () -> blockingWithDeadline().executeQuery(req.build()));
+                    () -> blockingWithDeadline().executeQuery(request));
             List<String> selectVars = null;
             var selectRows = new ArrayList<Map<String, RdfTerm>>();
             var triples = new ArrayList<RdfTriple>();
@@ -438,6 +440,9 @@ public final class GrpcGraphProvider implements GraphProvider {
                 GraphCapabilityGuards.requireResponseBudget(capabilities, responseBytes);
                 switch (frame.getResultCase()) {
                     case SELECT_HEADER -> {
+                        if (expectedForm != QueryResultForm.QUERY_RESULT_FORM_SELECT || selectVars != null) {
+                            throw new GraphProviderException(Status.Code.DATA_LOSS, "Unexpected SELECT header");
+                        }
                         selectVars = new ArrayList<>(frame.getSelectHeader().getVarsCount());
                         for (RDF_Var v : frame.getSelectHeader().getVarsList()) {
                             selectVars.add(v.getName());
@@ -445,13 +450,16 @@ public final class GrpcGraphProvider implements GraphProvider {
                     }
                     case SELECT_ROWS -> {
                         if (selectVars == null) {
-                            throw GraphProviderException.invalidArgument(
-                                    "Remote ExecuteQuery sent select_rows before select_header", null);
+                            throw new GraphProviderException(Status.Code.DATA_LOSS, "SELECT rows precede the header");
                         }
+                        GraphCapabilityGuards.requireBatchRowBudget(capabilities, frame.getSelectRows().getRowsCount());
                         for (RDF_DataTuple tuple : frame.getSelectRows().getRowsList()) {
+                            if (tuple.getRowCount() != selectVars.size()) {
+                                throw new GraphProviderException(Status.Code.DATA_LOSS,
+                                        "SELECT row width does not match the header");
+                            }
                             var row = new LinkedHashMap<String, RdfTerm>();
-                            int limit = Math.min(selectVars.size(), tuple.getRowCount());
-                            for (int i = 0; i < limit; i++) {
+                            for (int i = 0; i < selectVars.size(); i++) {
                                 RDF_Term term = tuple.getRow(i);
                                 RdfTerm decoded = PbRdfCodec.fromPbTerm(term, prefixes);
                                 if (decoded != null) {
@@ -461,8 +469,17 @@ public final class GrpcGraphProvider implements GraphProvider {
                             selectRows.add(row);
                         }
                     }
-                    case ASK_RESULT -> askAnswer = frame.getAskResult();
+                    case ASK_RESULT -> {
+                        if (expectedForm != QueryResultForm.QUERY_RESULT_FORM_ASK || askAnswer != null) {
+                            throw new GraphProviderException(Status.Code.DATA_LOSS, "Unexpected ASK result");
+                        }
+                        askAnswer = frame.getAskResult();
+                    }
                     case RDF_BATCH -> {
+                        if (expectedForm != QueryResultForm.QUERY_RESULT_FORM_GRAPH) {
+                            throw new GraphProviderException(Status.Code.DATA_LOSS, "Unexpected RDF graph result");
+                        }
+                        GraphCapabilityGuards.requireBatchRowBudget(capabilities, frame.getRdfBatch().getRowCount());
                         for (RDF_StreamRow row : frame.getRdfBatch().getRowList()) {
                             if (row.hasPrefixDecl()) {
                                 prefixes.put(
@@ -477,22 +494,20 @@ public final class GrpcGraphProvider implements GraphProvider {
                     }
                     case JSON_RESULT -> throw GraphProviderException.invalidArgument(
                             "Remote provider returned forbidden QUERY_RESULT_FORM_JSON payload", null);
-                    case RESULT_NOT_SET -> {
-                        // Ignore empty keepalive frame.
-                    }
+                    case RESULT_NOT_SET -> throw new GraphProviderException(
+                            Status.Code.DATA_LOSS, "Query result frame has no payload");
                 }
             }
 
             if (expectedForm == QueryResultForm.QUERY_RESULT_FORM_SELECT) {
-                List<String> vars = selectVars != null
-                        ? selectVars
-                        : List.copyOf(authorized.parsedQuery().getResultVars());
-                return new SparqlQueryResult.Select(vars, selectRows);
+                if (selectVars == null) {
+                    throw new GraphProviderException(Status.Code.DATA_LOSS, "SELECT stream ended without a header");
+                }
+                return new SparqlQueryResult.Select(selectVars, selectRows);
             }
             if (expectedForm == QueryResultForm.QUERY_RESULT_FORM_ASK) {
                 if (askAnswer == null) {
-                    throw GraphProviderException.invalidArgument(
-                            "Remote ASK query completed without ask_result frame", null);
+                    throw new GraphProviderException(Status.Code.DATA_LOSS, "ASK stream ended without an answer");
                 }
                 return new SparqlQueryResult.Ask(askAnswer);
             }

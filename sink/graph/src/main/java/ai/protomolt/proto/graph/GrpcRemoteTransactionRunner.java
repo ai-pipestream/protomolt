@@ -109,16 +109,22 @@ final class GrpcRemoteTransactionRunner {
             control.onCompleted();
             return result;
         } catch (RuntimeException | Error failure) {
-            if (!committed && txnId != null) {
+            if (!committed && txnId != null && !txnId.isEmpty()) {
                 try {
                     control.onNext(TransactionRequest.newBuilder()
                             .setCommand(TransactionCommand.TRANSACTION_COMMAND_ABORT)
                             .build());
-                } catch (RuntimeException ignored) {
-                    // Stream may already be closed.
+                    // The server releases its writer before acknowledging ABORT. Let cleanup
+                    // finish under the RPC deadline even when the caller cancelled the work.
+                    awaitTxnResponse(responses, TransactionCommand.TRANSACTION_COMMAND_ABORT, Cancellation.NONE);
+                    control.onCompleted();
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                    control.onError(failure);
                 }
+            } else if (!committed) {
+                control.onError(failure);
             }
-            control.onError(failure);
             throw failure;
         }
     }

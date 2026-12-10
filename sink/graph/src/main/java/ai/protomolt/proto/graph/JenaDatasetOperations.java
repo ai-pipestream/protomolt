@@ -17,6 +17,7 @@ import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryResult;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlUpdateCall;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -216,7 +217,7 @@ final class JenaDatasetOperations {
                         Node val = binding.get(varName);
                         if (val != null) {
                             RdfTerm term = PbRdfCodec.fromJenaNode(val);
-                            responseBytes += term.estimatedBytes() + varName.length();
+                            responseBytes += term.estimatedBytes() + varName.getBytes(StandardCharsets.UTF_8).length;
                             row.put(varName, term);
                         }
                     }
@@ -265,7 +266,9 @@ final class JenaDatasetOperations {
         GraphCapabilityGuards.requireRequestBudget(capabilities, bytes);
     }
 
-    static UpdateRequest parseUpdateWithUsing(SparqlUpdateCall call) {
+    static UpdateRequest parseUpdateWithUsing(GraphProviderCapabilities capabilities, SparqlUpdateCall call) {
+        GraphCapabilityGuards.requireSparqlRequestBudget(capabilities, call.update(), call.baseUri(),
+                call.usingGraphIris(), call.usingNamedGraphIris());
         try {
             String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
             UpdateRequest parsed = UpdateFactory.create(call.update(), base, Syntax.syntaxARQ);

@@ -154,8 +154,7 @@ public final class JenaGraphProvider implements GraphProvider {
                 capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
         Objects.requireNonNull(call, "call");
         Objects.requireNonNull(cancellation, "cancellation").check();
-        GraphCapabilityGuards.requireRequestBudget(capabilities, call.update().length());
-        UpdateRequest updateRequest = JenaDatasetOperations.parseUpdateWithUsing(call);
+        UpdateRequest updateRequest = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
         executeTxn(ReadWrite.WRITE, () -> {
             cancellation.check();
             try {
@@ -304,7 +303,7 @@ public final class JenaGraphProvider implements GraphProvider {
             GraphCapabilityGuards.requireCapability(
                     capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
             cancellation.check();
-            UpdateRequest req = JenaDatasetOperations.parseUpdateWithUsing(call);
+            UpdateRequest req = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
             UpdateExec.dataset(dataset.asDatasetGraph()).update(req).execute();
             return 1L;
         }

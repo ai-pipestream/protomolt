@@ -353,6 +353,33 @@ public abstract class GraphProviderConformanceContract {
     }
 
     @Test
+    void requestBudgetsCountUtf8BytesInQueriesUpdatesAndGraphWrites() throws Exception {
+        var caps = provider().capabilities().toBuilder().setMaxRequestBytes(256).build();
+        try (GraphProvider bounded = providerWithCapabilities(caps)) {
+            String value = "界".repeat(100);
+            var query = SparqlQueryCall.of("ASK { FILTER (STRLEN('" + value + "') > 0) }",
+                    SparqlDatasetRestriction.scoped(Set.of(), Set.of()));
+            var update = SparqlUpdateCall.of("INSERT DATA { <urn:s> <urn:p> '" + value + "' }");
+            assertThatThrownBy(() -> bounded.query(query, Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+            assertThatThrownBy(() -> bounded.update(update, Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+            assertThatThrownBy(() -> bounded.inWriteTransaction(
+                    session -> session.update(update, Cancellation.NONE), Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+            var triple = new RdfTriple(new RdfTerm.Iri("urn:s"), new RdfTerm.Iri("urn:p"),
+                    RdfTerm.Literal.string(value));
+            assertThatThrownBy(() -> bounded.writeGraph(
+                    GraphWriteCommand.replaceNamedGraph("urn:graph", List.of(triple)), Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+        }
+    }
+
+    @Test
     void malformedRequestsCancellationCapabilitiesAndResourceBudgetsFailClosed() throws Exception {
         SparqlDatasetRestriction dataset = SparqlDatasetRestriction.scoped(Set.of(), Set.of());
 
