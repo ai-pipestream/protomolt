@@ -175,6 +175,25 @@ final class JenaPublicationEngine {
                 Cancellation.NONE);
     }
 
+    static void advancePartitionCheckpoint(
+            GraphProvider provider, String topic, int partition, long nextOffset, Cancellation cancellation) {
+        if (Objects.requireNonNull(topic, "topic").isBlank() || partition < 0 || nextOffset < 0L) {
+            throw new IllegalArgumentException("A scan requires a topic, non-negative partition and next offset");
+        }
+        Objects.requireNonNull(cancellation, "cancellation").check();
+        GraphCapabilityGuards.requireCapability(
+                provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
+        provider.inWriteTransaction(session -> {
+            var toDelete = new ArrayList<RdfTriple>();
+            var toAdd = new ArrayList<RdfTriple>();
+            if (ControlGraphStore.planPartitionDelta(
+                    session, topic, partition, nextOffset, toDelete, toAdd, cancellation)) {
+                ControlGraphStore.applyControlDelta(provider, session, toDelete, toAdd, cancellation);
+            }
+            return null;
+        }, cancellation);
+    }
+
     static void recordCheckpoint(
             GraphProvider provider, EventCheckpoint checkpoint, Cancellation cancellation) {
         Objects.requireNonNull(checkpoint, "checkpoint");

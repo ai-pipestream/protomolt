@@ -195,6 +195,11 @@ public final class GrpcGraphProvider implements GraphProvider {
     }
 
     @Override
+    public void advancePartitionCheckpoint(String topic, int partition, long nextOffset, Cancellation cancellation) {
+        JenaPublicationEngine.advancePartitionCheckpoint(this, topic, partition, nextOffset, cancellation);
+    }
+
+    @Override
     public void recordCheckpoint(EventCheckpoint checkpoint, Cancellation cancellation) {
         JenaPublicationEngine.recordCheckpoint(this, checkpoint, cancellation);
     }

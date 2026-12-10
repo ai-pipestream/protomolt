@@ -470,6 +470,20 @@ public abstract class GraphProviderConformanceContract {
     }
 
     @Test
+    void scanOffsetSurvivesRestartAndCannotRegressALiveCheckpoint() throws Exception {
+        GraphProvider target = provider();
+        target.advancePartitionCheckpoint("scan", 1, 12L, Cancellation.NONE);
+        target.recordCheckpoint(new EventCheckpoint("delivery", "scan", 1, 15L), Cancellation.NONE);
+        target.advancePartitionCheckpoint("scan", 1, 14L, Cancellation.NONE);
+        target.advancePartitionCheckpoint("scan", 2, 9L, Cancellation.NONE);
+        target.advancePartitionCheckpoint("scan", 2, 11L, Cancellation.NONE);
+        GraphProvider reopened = reopenProvider();
+        assertThat(reopened.partitionCheckpoint("scan", 1)).isEqualTo(OptionalLong.of(15L));
+        assertThat(reopened.partitionCheckpoint("scan", 2)).isEqualTo(OptionalLong.of(11L));
+        assertThat(reopened.isEventProcessed("delivery")).isTrue();
+    }
+
+    @Test
     void repositoryPublicationEnforcesGuardsReplayConflictTombstonePurgeFenceAndRestartDurability()
             throws Exception {
         DocumentCoordinate doc = new DocumentCoordinate("acct-1", "repo-g", "ds-1", "doc-alpha");

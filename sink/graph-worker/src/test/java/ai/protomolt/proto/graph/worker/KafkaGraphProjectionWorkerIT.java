@@ -307,6 +307,10 @@ class KafkaGraphProjectionWorkerIT {
             assertThat(report.replayedFeedEvents()).isZero();
             assertThat(report.highWaterOffsets()).containsEntry(0, 2L);
             assertThat(target.partitionCheckpoint(topic, 0)).isEqualTo(OptionalLong.of(2L));
+            var processedEvents = new GraphReadSelection.QuadPattern(
+                    new RdfTerm.Iri(SnapshotProjector.CONTROL_GRAPH), null,
+                    new RdfTerm.Iri(SnapshotProjector.NS + "eventProcessed"), null);
+            assertThat(target.readGraph(processedEvents, Cancellation.NONE).quads()).isEmpty();
 
             KafkaConfig liveCfg = KafkaConfig.registryFree(
                     REDPANDA.getBootstrapServers(), topic, "quiet-live-" + UUID.randomUUID());

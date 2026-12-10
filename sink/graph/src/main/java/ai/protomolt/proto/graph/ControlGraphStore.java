@@ -152,20 +152,28 @@ final class ControlGraphStore {
             changed = true;
         }
         if (checkpoint.hasPartitionOffset()) {
-            RdfTerm cpTerm = new RdfTerm.Iri(checkpointIri(checkpoint.topic(), checkpoint.partition()));
-            GraphReadResult existingOffsets = session.readGraph(
-                    new GraphReadSelection.QuadPattern(CONTROL_GRAPH_TERM, cpTerm, NEXT_OFFSET_TERM, null),
-                    cancellation);
-            OptionalLong maxExisting = maxOffset(existingOffsets.quads());
-            if (maxExisting.isEmpty() || checkpoint.nextOffset() > maxExisting.getAsLong()) {
-                for (RdfQuad q : existingOffsets.quads()) {
-                    toDelete.add(q.asTriple());
-                }
-                toAdd.add(new RdfTriple(cpTerm, NEXT_OFFSET_TERM, longTerm(checkpoint.nextOffset())));
-                changed = true;
-            }
+            changed |= planPartitionDelta(session, checkpoint.topic(), checkpoint.partition(),
+                    checkpoint.nextOffset(), toDelete, toAdd, cancellation);
         }
         return changed;
+    }
+
+    static boolean planPartitionDelta(
+            TransactionSession session, String topic, int partition, long nextOffset,
+            List<RdfTriple> toDelete, List<RdfTriple> toAdd, Cancellation cancellation) {
+        var subject = new RdfTerm.Iri(checkpointIri(topic, partition));
+        GraphReadResult existing = session.readGraph(
+                new GraphReadSelection.QuadPattern(CONTROL_GRAPH_TERM, subject, NEXT_OFFSET_TERM, null),
+                cancellation);
+        OptionalLong current = maxOffset(existing.quads());
+        if (current.isPresent() && nextOffset <= current.getAsLong()) {
+            return false;
+        }
+        for (RdfQuad quad : existing.quads()) {
+            toDelete.add(quad.asTriple());
+        }
+        toAdd.add(new RdfTriple(subject, NEXT_OFFSET_TERM, longTerm(nextOffset)));
+        return true;
     }
 
     static void applyControlDelta(

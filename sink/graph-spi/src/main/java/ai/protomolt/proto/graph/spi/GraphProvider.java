@@ -140,6 +140,15 @@ public interface GraphProvider extends AutoCloseable {
                 GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION, capabilities().getProviderName());
     }
 
+    /**
+     * Advances a completed scan's next offset without recording a processed event.
+     * A concurrent consumer's higher checkpoint must survive the same transaction.
+     */
+    default void advancePartitionCheckpoint(String topic, int partition, long nextOffset, Cancellation cancellation) {
+        throw GraphProviderException.unimplemented(
+                GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION, capabilities().getProviderName());
+    }
+
     /** Atomically records a deduplicated or skipped event checkpoint in the control store. */
     default void recordCheckpoint(EventCheckpoint checkpoint, Cancellation cancellation) {
         throw GraphProviderException.unimplemented(
