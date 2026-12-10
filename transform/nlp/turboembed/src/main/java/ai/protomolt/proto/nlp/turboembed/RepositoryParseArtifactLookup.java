@@ -1,0 +1,115 @@
+package ai.protomolt.proto.nlp.turboembed;
+
+import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.repo.v1.ParseStatus;
+import ai.protomolt.proto.repo.v1.ParserResult;
+import ai.protomolt.proto.repo.v2.DocumentPart;
+import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
+import ai.protomolt.proto.repo.v2.GetDocumentRequest;
+import ai.protomolt.proto.repo.v2.GetDocumentResponse;
+import ai.protomolt.proto.repo.v2.PartSelection;
+import ai.protomolt.proto.repo.v2.PartSelector;
+import ai.protomolt.proto.repo.v2.RevisionSelector;
+import com.google.protobuf.CodedOutputStream;
+import io.grpc.Channel;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Authoritative {@link HistoricalNlpEnvelopeReader.ParseArtifactLookup} backed by
+ * ProtoMolt's versioned {@link DocumentServiceGrpc} repository contract.
+ *
+ * <p>Reads the exact requested {@code (address, documentRevision)} selecting only
+ * {@code DOCUMENT_PART_CORE} and {@code DOCUMENT_PART_PARSED}, verifies the returned
+ * manifest revision, resolves the named {@link ParserResult} and source text body,
+ * and computes the deterministic SHA-256 digest of the stored parse artifact.
+ */
+public final class RepositoryParseArtifactLookup
+        implements HistoricalNlpEnvelopeReader.ParseArtifactLookup {
+
+    private final DocumentServiceGrpc.DocumentServiceBlockingStub documents;
+
+    /** Creates a lookup backed by a gRPC {@link Channel} to {@code DocumentService}. */
+    public RepositoryParseArtifactLookup(Channel documentServiceChannel) {
+        this(DocumentServiceGrpc.newBlockingStub(
+                Objects.requireNonNull(documentServiceChannel, "documentServiceChannel")));
+    }
+
+    /** Creates a lookup backed by a configured {@code DocumentService} blocking stub. */
+    public RepositoryParseArtifactLookup(DocumentServiceGrpc.DocumentServiceBlockingStub documents) {
+        this.documents = Objects.requireNonNull(documents, "documents");
+    }
+
+    @Override
+    public Optional<HistoricalNlpEnvelopeReader.HistoricalParseArtifact> find(
+            NodeAddress address, long documentRevision, String parseArtifactId) {
+        Objects.requireNonNull(address, "address");
+        Objects.requireNonNull(parseArtifactId, "parseArtifactId");
+        if (documentRevision <= 0 || HexAndDigestSupport.isBlank(parseArtifactId)) {
+            return Optional.empty();
+        }
+        GetDocumentRequest request = GetDocumentRequest.newBuilder()
+                .setAddress(address)
+                .setRevision(RevisionSelector.newBuilder().setRevision(documentRevision))
+                .setSelection(PartSelection.newBuilder()
+                        .addSelectors(PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_CORE))
+                        .addSelectors(PartSelector.newBuilder().setPart(DocumentPart.DOCUMENT_PART_PARSED)))
+                .build();
+        GetDocumentResponse response;
+        try {
+            response = documents.getDocument(request);
+        } catch (StatusRuntimeException e) {
+            if (e.getStatus().getCode() == Status.Code.NOT_FOUND) {
+                return Optional.empty();
+            }
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                    "repository lookup failed with status " + e.getStatus().getCode(),
+                    e);
+        }
+        if (response == null
+                || !response.hasManifest()
+                || response.getManifest().getRevision() != documentRevision
+                || !response.hasDocument()) {
+            return Optional.empty();
+        }
+        Document doc = response.getDocument();
+        ParserResult parsed = doc.getParserResultsMap().get(parseArtifactId);
+        if (parsed == null
+                || parsed.getStatus() == ParseStatus.PARSE_STATUS_UNSPECIFIED
+                || parsed.getStatus() == ParseStatus.PARSE_STATUS_FAILED) {
+            return Optional.empty();
+        }
+        if (!doc.hasSearchMetadata() || !doc.getSearchMetadata().hasBody()) {
+            return Optional.empty();
+        }
+        byte[] digest = parseArtifactDigest(parsed);
+        return Optional.of(new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
+                parseArtifactId,
+                digest,
+                doc.getSearchMetadata().getBody()));
+    }
+
+    /** Computes the canonical deterministic SHA-256 digest of a stored {@link ParserResult}. */
+    public static byte[] parseArtifactDigest(ParserResult parsed) {
+        Objects.requireNonNull(parsed, "parsed");
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(parsed.getSerializedSize());
+            CodedOutputStream cos = CodedOutputStream.newInstance(baos);
+            cos.useDeterministicSerialization();
+            parsed.writeTo(cos);
+            cos.flush();
+            return HexAndDigestSupport.sha256(baos.toByteArray());
+        } catch (IOException e) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.STORAGE_FAILURE,
+                    "failed to deterministically serialize parse artifact for digest",
+                    e);
+        }
+    }
+}

@@ -4,11 +4,13 @@ import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import turbo.audit.v1.PiiAccessEvent;
 import turbo.audit.v1.PiiAccessForm;
 import turbo.audit.v1.PiiAccessKindGrant;
@@ -20,19 +22,41 @@ import turbo.audit.v1.TurboAuditServiceGrpc;
 /**
  * gRPC receiver implementing {@code turbo.audit.v1.TurboAuditService.RecordPiiAccess}.
  *
- * <p>Caller identity is derived solely from {@link MtlsPeerIdentityInterceptor#PEER_CERT_SHA256}.
- * Events are strictly validated, checked against {@link PiiServiceGrantPolicy}, and
- * persisted durably in {@link PiiAuditStore} before acknowledging {@code event_id}.
+ * <p>The inbound mTLS peer certificate (from {@link MtlsPeerIdentityInterceptor#PEER_CERT_SHA256})
+ * authenticates the <em>audit producer</em> (such as the Turboembed server) against an
+ * explicit producer allowlist. Separately, {@code event.service_fingerprint} identifies the
+ * <em>release recipient</em> service checked against {@link PiiServiceGrantPolicy}.
+ * Every event's {@code event_id} is verified against {@link TurboAuditEventId#compute(PiiAccessEvent)}
+ * and persisted durably in {@link PiiAuditStore} before acknowledging {@code event_id}.
  */
 public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAuditServiceImplBase {
 
     private final PiiAuditStore store;
     private final PiiServiceGrantPolicy grantPolicy;
+    private final Set<String> allowedProducerFingerprintsHex;
 
-    /** Creates an audit service backed by {@code store} and {@code grantPolicy}. */
-    public TurboAuditGrpcService(PiiAuditStore store, PiiServiceGrantPolicy grantPolicy) {
+    /**
+     * Creates an audit service backed by {@code store}, {@code grantPolicy}, and an
+     * explicit allowlist of 32-byte SHA-256 certificate fingerprints for permitted audit producers.
+     */
+    public TurboAuditGrpcService(
+            PiiAuditStore store,
+            PiiServiceGrantPolicy grantPolicy,
+            Collection<byte[]> allowedAuditProducers) {
         this.store = Objects.requireNonNull(store, "store");
         this.grantPolicy = Objects.requireNonNull(grantPolicy, "grantPolicy");
+        Objects.requireNonNull(allowedAuditProducers, "allowedAuditProducers");
+        if (allowedAuditProducers.isEmpty()) {
+            throw new IllegalArgumentException("at least one allowed audit producer fingerprint is required");
+        }
+        Set<String> hexSet = new HashSet<>();
+        for (byte[] fp : allowedAuditProducers) {
+            if (fp == null || fp.length != HexAndDigestSupport.SHA256_BYTES) {
+                throw new IllegalArgumentException("each allowed audit producer fingerprint must be 32 bytes");
+            }
+            hexSet.add(HexAndDigestSupport.toLowerHex(fp));
+        }
+        this.allowedProducerFingerprintsHex = Set.copyOf(hexSet);
     }
 
     /** Returns a service definition wrapped with {@link MtlsPeerIdentityInterceptor}. */
@@ -44,10 +68,16 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
     public void recordPiiAccess(
             RecordPiiAccessRequest request,
             StreamObserver<RecordPiiAccessResponse> responseObserver) {
-        byte[] verifiedPeer = MtlsPeerIdentityInterceptor.PEER_CERT_SHA256.get();
-        if (verifiedPeer == null || verifiedPeer.length != HexAndDigestSupport.SHA256_BYTES) {
+        byte[] verifiedProducer = MtlsPeerIdentityInterceptor.PEER_CERT_SHA256.get();
+        if (verifiedProducer == null || verifiedProducer.length != HexAndDigestSupport.SHA256_BYTES) {
             responseObserver.onError(Status.UNAUTHENTICATED
                     .withDescription("verified mTLS client certificate identity is required")
+                    .asRuntimeException());
+            return;
+        }
+        if (!allowedProducerFingerprintsHex.contains(HexAndDigestSupport.toLowerHex(verifiedProducer))) {
+            responseObserver.onError(Status.PERMISSION_DENIED
+                    .withDescription("mTLS peer certificate is not an authorized audit producer")
                     .asRuntimeException());
             return;
         }
@@ -63,13 +93,8 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
             responseObserver.onError(validationError.asRuntimeException());
             return;
         }
-        if (!Arrays.equals(verifiedPeer, event.getServiceFingerprint().toByteArray())) {
-            responseObserver.onError(Status.PERMISSION_DENIED
-                    .withDescription("event service_fingerprint does not match verified mTLS certificate")
-                    .asRuntimeException());
-            return;
-        }
-        Status grantError = checkGrants(verifiedPeer, event);
+        byte[] recipientFingerprint = event.getServiceFingerprint().toByteArray();
+        Status grantError = checkGrants(recipientFingerprint, event);
         if (grantError != null) {
             responseObserver.onError(grantError.asRuntimeException());
             return;
@@ -123,7 +148,16 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
         if (event.getMentionsCount() == 0) {
             return Status.INVALID_ARGUMENT.withDescription("mentions must not be empty");
         }
-        return validateMentions(event);
+        Status mentionErr = validateMentions(event);
+        if (mentionErr != null) {
+            return mentionErr;
+        }
+        String canonicalEventId = TurboAuditEventId.compute(event);
+        if (!canonicalEventId.equals(event.getEventId())) {
+            return Status.INVALID_ARGUMENT.withDescription(
+                    "event_id does not match canonical event digest");
+        }
+        return null;
     }
 
     private Status validateKindGrant(PiiAccessKindGrant grant) {
@@ -202,10 +236,10 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
         return null;
     }
 
-    private Status checkGrants(byte[] verifiedPeer, PiiAccessEvent event) {
-        if (!grantPolicy.isKnownService(verifiedPeer)) {
+    private Status checkGrants(byte[] recipientFingerprint, PiiAccessEvent event) {
+        if (!grantPolicy.isKnownService(recipientFingerprint)) {
             return Status.PERMISSION_DENIED.withDescription(
-                    "calling service certificate is not granted PII release access");
+                    "release recipient certificate is not granted PII release access");
         }
         Map<PiiServiceGrantPolicy.PiiKindKey, EnumSet<PiiAccessForm>> effective = new HashMap<>();
         for (PiiAccessKindGrant grant : event.getEffectiveList()) {
@@ -214,9 +248,9 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
                 return Status.INVALID_ARGUMENT.withDescription("duplicate kind in effective grants");
             }
             for (PiiAccessForm form : grant.getFormsList()) {
-                if (!grantPolicy.isGranted(verifiedPeer, key, form)) {
+                if (!grantPolicy.isGranted(recipientFingerprint, key, form)) {
                     return Status.PERMISSION_DENIED.withDescription(
-                            "calling service lacks grant for requested PII kind and form");
+                            "release recipient lacks grant for requested PII kind and form");
                 }
             }
         }

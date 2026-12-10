@@ -21,7 +21,6 @@ class StepwiseEditChainMapperTest {
         String text = "A\uD83D\uDE80e\u0301Z";
         assertThat(text.getBytes(StandardCharsets.UTF_8)).hasSize(9);
 
-        // Span covering "🚀e\u0301" -> UTF-8 [1, 8), UTF-16 [1, 5), code points [1, 4)
         StepwiseEditChainMapper.Span utf8 = new StepwiseEditChainMapper.Span(1, 8);
         StepwiseEditChainMapper.Span utf16 = StepwiseEditChainMapper.convertSpan(
                 text, utf8, OffsetUnit.OFFSET_UNIT_UTF8_BYTE, OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT);
@@ -35,7 +34,7 @@ class StepwiseEditChainMapperTest {
                 text, cp, OffsetUnit.OFFSET_UNIT_CODE_POINT, OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
         assertThat(backToUtf8).isEqualTo(utf8);
 
-        // Mid-UTF-8 scalar (byte 2 is inside 🚀) must be refused
+        // Mid-UTF-8 scalar (byte 2 is inside rocket emoji) must be refused
         assertThatThrownBy(() -> StepwiseEditChainMapper.convertSpan(
                 text,
                 new StepwiseEditChainMapper.Span(2, 5),
@@ -45,7 +44,7 @@ class StepwiseEditChainMapperTest {
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.INVALID_OFFSET);
 
-        // Mid-UTF-16 surrogate pair (index 2 splits 🚀) must be refused
+        // Mid-UTF-16 surrogate pair (index 2 splits rocket emoji) must be refused
         assertThatThrownBy(() -> StepwiseEditChainMapper.convertSpan(
                 text,
                 new StepwiseEditChainMapper.Span(2, 5),
@@ -58,15 +57,6 @@ class StepwiseEditChainMapperTest {
 
     @Test
     void mapsNormalizationExpansionContractionInsertionDeletionAndSiblingLca() {
-        // View 0 (source, 10 bytes): "a" + "ﬁ" (3B: [1,4)) + " " (1B: [4,5)) + "e\u0301" (3B: [5,8)) + "XY" (2B: [8,10))
-        // View 1 (normalized, parent=0):
-        //   edit 1: "ﬁ" [1,4) -> "fi" [1,3)  (contraction 3 -> 2)
-        //   edit 2: "e\u0301" [5,8) -> "é" [4,6) (contraction 3 -> 2)
-        //   edit 3: delete "X" [8,9) -> "" [6,6)
-        //   total child len = 7
-        // View 2 (sibling chunk/annotated view, parent=0):
-        //   edit 1: insert "[[" at [0,0) -> [0,2)
-        //   total child len = 12
         NlpEditChain chain = NlpEditChain.newBuilder()
                 .setMappingSchemaVersion(1)
                 .addViews(NlpViewChain.newBuilder()
@@ -102,40 +92,70 @@ class StepwiseEditChainMapperTest {
                                 .setCount(1)))
                 .build();
 
-        // Exact mapping of "ﬁ" [1,4) from view 0 to view 1 -> [1,3) EXACT
-        StepwiseEditChainMapper.MappedSpan fi =
-                StepwiseEditChainMapper.mapSpan(chain, 0, 1, 1, 4);
-        assertThat(fi).isEqualTo(
-                new StepwiseEditChainMapper.MappedSpan(1, 3, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 1, 4))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(1, 3, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
 
-        // Widening: partial slice inside "fi" [1,2) in view 1 mapped to view 0 widens to [1,4)
-        StepwiseEditChainMapper.MappedSpan partial =
-                StepwiseEditChainMapper.mapSpan(chain, 1, 0, 1, 2);
-        assertThat(partial).isEqualTo(
-                new StepwiseEditChainMapper.MappedSpan(1, 4, NlpSpanOutcome.NLP_SPAN_OUTCOME_WIDENED));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 1, 0, 1, 2))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(1, 4, NlpSpanOutcome.NLP_SPAN_OUTCOME_WIDENED));
 
-        // Deletion: "X" [8,9) in view 0 mapped to view 1 lands empty at [6,6) DELETED
-        StepwiseEditChainMapper.MappedSpan deleted =
-                StepwiseEditChainMapper.mapSpan(chain, 0, 1, 8, 9);
-        assertThat(deleted).isEqualTo(
-                new StepwiseEditChainMapper.MappedSpan(6, 6, NlpSpanOutcome.NLP_SPAN_OUTCOME_DELETED));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 8, 9))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(6, 6, NlpSpanOutcome.NLP_SPAN_OUTCOME_DELETED));
 
-        // Insertion anchor: empty span [0,0) in view 0 stays before inserted "[[" at [0,0) in view 2
-        StepwiseEditChainMapper.MappedSpan insertAnchor =
-                StepwiseEditChainMapper.mapSpan(chain, 0, 2, 0, 0);
-        assertThat(insertAnchor).isEqualTo(
-                new StepwiseEditChainMapper.MappedSpan(0, 0, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 2, 0, 0))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(0, 0, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
 
-        // Sibling LCA projection: "é" [4,6) in view 1 -> view 0 [5,8) -> view 2 [7,10) EXACT
-        StepwiseEditChainMapper.MappedSpan sibling =
-                StepwiseEditChainMapper.mapSpan(chain, 1, 2, 4, 6);
-        assertThat(sibling).isEqualTo(
-                new StepwiseEditChainMapper.MappedSpan(7, 10, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        // Non-empty span [0, 1) after insertion at 0 moves past the inserted prefix to [2, 3)
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 2, 0, 1))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(2, 3, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 1, 2, 4, 6))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(7, 10, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
     }
 
     @Test
-    void coalescesManyToManyFragmentsAndDecodesMultiCountEditRuns() {
-        // View 0: 6 bytes "aabbcc", View 1: 3 consecutive 2->1 contractions via count=3 -> 3 bytes "abc"
+    void matchesTurboembedInsertionAndDeletionBoundarySemantics() {
+        // Matches Turboembed mapping-cases.txt "insertion_and_deletion":
+        // view 0: "ab--cd" (6B)
+        // view 1: "a bc\u200bd" (8B): [1,1)->[1,2), [2,4)->[3,3), [5,5)->[4,7)
+        NlpEditChain chain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(6))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("spaced")
+                        .setParentViewId(0)
+                        .setTextLen(8)
+                        .setEditCount(3)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(1).setParentWidth(0)
+                                .setChildStart(1).setChildWidth(1)
+                                .setCount(1))
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(2).setParentWidth(2)
+                                .setChildStart(3).setChildWidth(0)
+                                .setCount(1))
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(5).setParentWidth(0)
+                                .setChildStart(4).setChildWidth(3)
+                                .setCount(1)))
+                .build();
+
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 0, 1))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(0, 1, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 1, 1))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(1, 1, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 1, 2))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(2, 3, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 2, 4))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(3, 3, NlpSpanOutcome.NLP_SPAN_OUTCOME_DELETED));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 1, 0, 0, 3))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(0, 2, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 1, 0, 3, 4))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(4, 5, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+    }
+
+    @Test
+    void coalescesManyToManyFragmentsAndProjectsCompressedMultiCountRuns() {
         NlpEditChain chain = NlpEditChain.newBuilder()
                 .setMappingSchemaVersion(1)
                 .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(6))
@@ -151,7 +171,6 @@ class StepwiseEditChainMapperTest {
                                 .setCount(3)))
                 .build();
 
-        // Two native fragments in view 0: [0,1) and [1,2) both widen to [0,1) in view 1 and coalesce
         List<NlpSpanFragment> projected = StepwiseEditChainMapper.projectFragments(
                 chain,
                 0,
@@ -177,5 +196,155 @@ class StepwiseEditChainMapperTest {
         assertThat(exact.getEnd()).isEqualTo(3);
         assertThat(exact.getOutcome()).isEqualTo(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
         assertThat(exact.getMembersList()).isEmpty();
+    }
+
+    @Test
+    void projectsHugeCompressedRunsInBoundedMemoryWithoutExpansion() {
+        // 100,000 consecutive 2->1 contractions encoded as ONE compressed run
+        int hugeCount = 100_000;
+        NlpEditChain chain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(hugeCount * 2))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("compressed")
+                        .setParentViewId(0)
+                        .setTextLen(hugeCount)
+                        .setEditCount(hugeCount)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(0).setParentWidth(2)
+                                .setChildStart(0).setChildWidth(1)
+                                .setCount(hugeCount)))
+                .build();
+
+        // Validation retains exactly 1 compressed ValidatedRun, never 100,000 objects
+        List<StepwiseEditChainMapper.ValidatedRun> runs =
+                StepwiseEditChainMapper.validateRuns(chain.getViews(1), hugeCount * 2L);
+        assertThat(runs).hasSize(1);
+
+        // Forward exact hit on edit index 50,000: [100000, 100002) -> [50000, 50001) EXACT
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 100_000, 100_002))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(
+                        50_000, 50_001, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+
+        // Partial hit inside edit index 99,999 widens cleanly
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 0, 1, 199_998, 199_999))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(
+                        99_999, 100_000, NlpSpanOutcome.NLP_SPAN_OUTCOME_WIDENED));
+
+        // Reverse mapping from child [50000, 50001) -> parent [100000, 100002) EXACT
+        assertThat(StepwiseEditChainMapper.mapSpan(chain, 1, 0, 50_000, 50_001))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(
+                        100_000, 100_002, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+
+        // 20-byte parent view with 100,000 zero-width insertions (20 -> 100,020) also stays O(1)
+        NlpEditChain insertionChain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(20))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("insert-100k")
+                        .setParentViewId(0)
+                        .setTextLen(20 + hugeCount)
+                        .setEditCount(hugeCount)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(10).setParentWidth(0)
+                                .setChildStart(10).setChildWidth(1)
+                                .setCount(hugeCount)))
+                .build();
+        assertThat(StepwiseEditChainMapper.validateRuns(insertionChain.getViews(1), 20L)).hasSize(1);
+        assertThat(StepwiseEditChainMapper.mapSpan(insertionChain, 0, 1, 15, 20))
+                .isEqualTo(new StepwiseEditChainMapper.MappedSpan(
+                        100_015, 100_020, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+    }
+
+    @Test
+    void supportsUnsigned32BitOffsetsAboveSignedIntMaxAndRejectsMalformedRuns() {
+        long baseLen = 2_500_000_000L;
+        long editPos = 2_499_999_900L;
+        NlpEditChain unsignedChain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen((int) baseLen))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("large-unsigned")
+                        .setParentViewId(0)
+                        .setTextLen((int) (baseLen - 2))
+                        .setEditCount(1)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart((int) editPos).setParentWidth(4)
+                                .setChildStart((int) editPos).setChildWidth(2)
+                                .setCount(1)))
+                .build();
+
+        StepwiseEditChainMapper.UnsignedMappedSpan mapped = StepwiseEditChainMapper.mapUnsignedSpan(
+                unsignedChain, 0, 1, editPos + 10, editPos + 20);
+        assertThat(mapped).isEqualTo(new StepwiseEditChainMapper.UnsignedMappedSpan(
+                editPos + 8, editPos + 18, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT));
+
+        // Overflowing count * width (> view length / uint32) must be rejected fail-closed
+        NlpEditChain overflowChain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(100))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("overflow")
+                        .setParentViewId(0)
+                        .setTextLen(100)
+                        .setEditCount(0x7FFF_FFFF)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(0).setParentWidth(4)
+                                .setChildStart(0).setChildWidth(4)
+                                .setCount(0x7FFF_FFFF)))
+                .build();
+        assertThatThrownBy(() -> StepwiseEditChainMapper.validateChain(overflowChain))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.INVALID_EDIT_CHAIN);
+
+        // Zero count run must be rejected fail-closed
+        NlpEditChain zeroCountChain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(10))
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(1)
+                        .setInstance("zero-count")
+                        .setParentViewId(0)
+                        .setTextLen(10)
+                        .setEditCount(0)
+                        .addEdits(NlpEditRun.newBuilder()
+                                .setParentStart(0).setParentWidth(1)
+                                .setChildStart(0).setChildWidth(1)
+                                .setCount(0)))
+                .build();
+        assertThatThrownBy(() -> StepwiseEditChainMapper.validateChain(zeroCountChain))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.INVALID_EDIT_CHAIN);
+
+        // Excessive run count (> MAX_RUNS_PER_VIEW) rejected before processing
+        NlpViewChain.Builder tooManyRuns = NlpViewChain.newBuilder()
+                .setViewId(1)
+                .setInstance("too-many")
+                .setParentViewId(0)
+                .setTextLen(StepwiseEditChainMapper.MAX_RUNS_PER_VIEW + 1)
+                .setEditCount(StepwiseEditChainMapper.MAX_RUNS_PER_VIEW + 1);
+        for (int i = 0; i <= StepwiseEditChainMapper.MAX_RUNS_PER_VIEW; i++) {
+            tooManyRuns.addEdits(NlpEditRun.newBuilder()
+                    .setParentStart(i).setParentWidth(1)
+                    .setChildStart(i).setChildWidth(1)
+                    .setCount(1));
+        }
+        NlpEditChain cappedChain = NlpEditChain.newBuilder()
+                .setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder()
+                        .setViewId(0)
+                        .setTextLen(StepwiseEditChainMapper.MAX_RUNS_PER_VIEW + 1))
+                .addViews(tooManyRuns)
+                .build();
+        assertThatThrownBy(() -> StepwiseEditChainMapper.validateChain(cappedChain))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.INVALID_EDIT_CHAIN);
     }
 }

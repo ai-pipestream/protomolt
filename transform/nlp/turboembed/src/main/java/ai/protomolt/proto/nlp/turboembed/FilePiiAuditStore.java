@@ -1,10 +1,8 @@
 package ai.protomolt.proto.nlp.turboembed;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -14,19 +12,23 @@ import java.util.stream.Stream;
 import turbo.audit.v1.PiiAccessEvent;
 
 /**
- * Restart-safe filesystem implementation of {@link PiiAuditStore} storing native
- * protobuf binary payloads with atomic writes and canonical idempotency verification.
+ * Restart-safe, multi-writer-safe filesystem implementation of {@link PiiAuditStore}
+ * storing native protobuf binary payloads with cross-process file locking, fsynced
+ * atomic commits, and canonical idempotency verification.
  */
 public final class FilePiiAuditStore implements PiiAuditStore {
 
     private static final String PROTO_EXT = ".binpb";
+    private static final String LOCK_FILE = ".audit.lock";
+    private static final String TEMP_PREFIX = ".audit-";
 
     private final Path rootDir;
-    private final Object ioLock = new Object();
+    private final Path lockFile;
 
     /** Opens or initializes a durable PII audit store rooted at {@code rootDir}. */
     public FilePiiAuditStore(Path rootDir) {
         this.rootDir = Objects.requireNonNull(rootDir, "rootDir");
+        this.lockFile = rootDir.resolve(LOCK_FILE);
         try {
             Files.createDirectories(rootDir);
         } catch (IOException e) {
@@ -46,7 +48,7 @@ public final class FilePiiAuditStore implements PiiAuditStore {
                     NlpRetentionException.Code.AUDIT_FAILED,
                     "event_id must be 64 lowercase hexadecimal characters");
         }
-        synchronized (ioLock) {
+        return DurableFileSupport.withExclusiveLock(lockFile, () -> {
             Path target = eventFile(eventId);
             if (Files.exists(target)) {
                 PiiAccessEvent existing = readEvent(target);
@@ -57,9 +59,9 @@ public final class FilePiiAuditStore implements PiiAuditStore {
                 }
                 return RecordOutcome.IDEMPOTENT_REPLAY;
             }
-            writeAtomic(target, event.toByteArray());
+            DurableFileSupport.writeAtomicDurable(target, TEMP_PREFIX, event.toByteArray());
             return RecordOutcome.RECORDED_NEW;
-        }
+        });
     }
 
     @Override
@@ -67,18 +69,18 @@ public final class FilePiiAuditStore implements PiiAuditStore {
         if (!HexAndDigestSupport.isLowerHex(eventId, HexAndDigestSupport.SHA256_HEX_LEN)) {
             return Optional.empty();
         }
-        synchronized (ioLock) {
+        return DurableFileSupport.withExclusiveLock(lockFile, () -> {
             Path target = eventFile(eventId);
             if (!Files.exists(target)) {
                 return Optional.empty();
             }
             return Optional.of(readEvent(target));
-        }
+        });
     }
 
     @Override
     public List<PiiAccessEvent> listAll() {
-        synchronized (ioLock) {
+        return DurableFileSupport.withExclusiveLock(lockFile, () -> {
             List<PiiAccessEvent> results = new ArrayList<>();
             try (Stream<Path> files = Files.list(rootDir)) {
                 for (Path file : files.toList()) {
@@ -94,7 +96,7 @@ public final class FilePiiAuditStore implements PiiAuditStore {
             }
             results.sort(Comparator.comparing(PiiAccessEvent::getEventId));
             return List.copyOf(results);
-        }
+        });
     }
 
     /**
@@ -118,35 +120,6 @@ public final class FilePiiAuditStore implements PiiAuditStore {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.STORAGE_FAILURE,
                     "failed to read PII audit event protobuf bytes",
-                    e);
-        }
-    }
-
-    private void writeAtomic(Path target, byte[] bytes) {
-        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-        try {
-            Files.write(tmp, bytes);
-        } catch (IOException e) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.STORAGE_FAILURE,
-                    "failed to write PII audit event temporary file",
-                    e);
-        }
-        try {
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            try {
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException ex) {
-                throw new NlpRetentionException(
-                        NlpRetentionException.Code.STORAGE_FAILURE,
-                        "failed to move PII audit event file into place",
-                        ex);
-            }
-        } catch (IOException e) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.STORAGE_FAILURE,
-                    "failed to commit PII audit event file",
                     e);
         }
     }

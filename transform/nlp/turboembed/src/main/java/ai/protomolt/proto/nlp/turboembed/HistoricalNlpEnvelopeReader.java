@@ -6,9 +6,7 @@ import ai.protomolt.proto.nlp.v1.NlpSpanFragment;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
 import ai.protomolt.proto.repo.v1.NodeAddress;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -91,6 +89,22 @@ public final class HistoricalNlpEnvelopeReader {
             int targetViewId,
             String targetViewText,
             OffsetUnit targetUnit) {
+        return readHistorical(
+                address, documentRevision, parseArtifactId, null, targetViewId, targetViewText, targetUnit);
+    }
+
+    /**
+     * Reads the retained envelope for an exact historical revision and optional {@code operationKey},
+     * projecting its findings-only annotations into {@code targetViewId} and {@code targetUnit}.
+     */
+    public HistoricalReadResult readHistorical(
+            NodeAddress address,
+            long documentRevision,
+            String parseArtifactId,
+            String operationKey,
+            int targetViewId,
+            String targetViewText,
+            OffsetUnit targetUnit) {
         Objects.requireNonNull(address, "address");
         Objects.requireNonNull(parseArtifactId, "parseArtifactId");
         Objects.requireNonNull(targetUnit, "targetUnit");
@@ -99,11 +113,15 @@ public final class HistoricalNlpEnvelopeReader {
                     NlpRetentionException.Code.INVALID_BINDING,
                     "historical read requires an explicit positive document_revision");
         }
-        RetainedNlpEnvelope envelope = store
-                .findByAddressAndRevision(address, documentRevision, parseArtifactId)
-                .orElseThrow(() -> new NlpRetentionException(
-                        NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
-                        "no retained NLP envelope exists for requested revision and parse artifact"));
+        Optional<RetainedNlpEnvelope> found = operationKey == null
+                ? store.findByAddressAndRevision(address, documentRevision, parseArtifactId)
+                : store.findByOperationKey(operationKey).filter(e ->
+                        e.getInputBinding().getDocumentAddress().equals(address)
+                                && e.getInputBinding().getDocumentRevision() == documentRevision
+                                && e.getInputBinding().getParseArtifactId().equals(parseArtifactId));
+        RetainedNlpEnvelope envelope = found.orElseThrow(() -> new NlpRetentionException(
+                NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                "no retained NLP envelope exists for requested revision and parse artifact"));
 
         if (envelope.getReaderContractVersion() > maxSupportedReaderVersion) {
             throw new NlpRetentionException(
@@ -120,7 +138,7 @@ public final class HistoricalNlpEnvelopeReader {
                         NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
                         "historical parse artifact is unavailable; refusing to rerun current model"));
 
-        verifyHistoricalArtifactMatchesBinding(binding, historicalArtifact);
+        NlpEnvelopeValidator.verifyProvenanceAgainstArtifact(binding, historicalArtifact);
 
         if (targetViewId == 0 && targetViewText != null && !targetViewText.equals(historicalArtifact.sourceText())) {
             throw new NlpRetentionException(
@@ -148,28 +166,6 @@ public final class HistoricalNlpEnvelopeReader {
                     fragments));
         }
         return new HistoricalReadResult(envelope, List.copyOf(projected));
-    }
-
-    private static void verifyHistoricalArtifactMatchesBinding(
-            NlpInputBinding binding, HistoricalParseArtifact artifact) {
-        if (!binding.getParseArtifactId().equals(artifact.parseArtifactId())) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.DIGEST_MISMATCH,
-                    "historical parse_artifact_id does not match retained binding");
-        }
-        if (!Arrays.equals(binding.getParseArtifactDigest().toByteArray(), artifact.parseArtifactDigest())) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.DIGEST_MISMATCH,
-                    "historical parse_artifact_digest changed; refusing to attach old detections");
-        }
-        byte[] sourceBytes = artifact.sourceText().getBytes(StandardCharsets.UTF_8);
-        String computedSha256 = HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256(sourceBytes));
-        if (!computedSha256.equals(binding.getSourceTextBinding().getResolvedTextSha256())
-                || sourceBytes.length != binding.getSourceTextBinding().getUtf8Length()) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.DIGEST_MISMATCH,
-                    "historical source text does not match retained SourceTextBinding");
-        }
     }
 
     private static List<StepwiseEditChainMapper.Span> extractUtf8Spans(

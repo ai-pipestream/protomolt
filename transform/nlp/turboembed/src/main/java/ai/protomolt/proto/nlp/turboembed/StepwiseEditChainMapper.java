@@ -20,12 +20,21 @@ import java.util.Objects;
  * Turboembed's view-tree alignment semantics.
  *
  * <p>Spans map one alignment at a time up to the lowest common ancestor (LCA) and
- * down to the target view. A composed net alignment is never substituted because
- * empty-span anchoring at insertions and deletions differs.
+ * down to the target view directly over compressed {@link NlpEditRun} spans in O(runs)
+ * time and O(1) extra memory without expanding runs into individual edit objects.
  */
 public final class StepwiseEditChainMapper {
 
-    /** Half-open span [start, end) in a single coordinate unit. */
+    /** Maximum number of views permitted in a single edit chain. */
+    public static final int MAX_VIEWS = 1_024;
+    /** Maximum number of compressed edit runs permitted in one view. */
+    public static final int MAX_RUNS_PER_VIEW = 65_536;
+    /** Maximum total compressed edit runs permitted across an entire edit chain. */
+    public static final int MAX_TOTAL_RUNS = 262_144;
+    /** Maximum unsigned 32-bit byte offset representable by protobuf uint32. */
+    public static final long MAX_UINT32 = 0xFFFF_FFFFL;
+
+    /** Half-open span [start, end) in a single signed coordinate unit. */
     public record Span(int start, int end) {
         public Span {
             if (start < 0 || end < start) {
@@ -40,80 +49,109 @@ public final class StepwiseEditChainMapper {
         }
     }
 
-    /** Decoded single edit pair between a parent view and a child view in UTF-8 bytes. */
-    public record Edit(int parentStart, int parentEnd, int childStart, int childEnd) {
+    /** Half-open unsigned 32-bit UTF-8 byte span [start, end). */
+    public record UnsignedSpan(long start, long end) {
+        public UnsignedSpan {
+            if (start < 0 || end < start || end > MAX_UINT32) {
+                throw new NlpRetentionException(
+                        NlpRetentionException.Code.INVALID_OFFSET,
+                        "unsigned byte span bounds must satisfy 0 <= start <= end <= 2^32 - 1");
+            }
+        }
+
+        public boolean isEmpty() {
+            return start == end;
+        }
     }
 
-    /** Result of mapping a single byte span from one view to another. */
+    /** Result of mapping a single signed byte span from one view to another. */
     public record MappedSpan(int startByte, int endByte, NlpSpanOutcome outcome) {
     }
 
-    private record ViewNode(NlpViewChain view, List<Edit> edits) {
+    /** Result of mapping a single unsigned 32-bit byte span from one view to another. */
+    public record UnsignedMappedSpan(long startByte, long endByte, NlpSpanOutcome outcome) {
+    }
+
+    /** Validated compressed edit run keeping O(1) memory regardless of {@code count}. */
+    record ValidatedRun(
+            long parentStart,
+            long parentWidth,
+            long parentEnd,
+            long childStart,
+            long childWidth,
+            long childEnd,
+            long count) {
+    }
+
+    private record ViewNode(NlpViewChain view, long textLen, List<ValidatedRun> runs) {
     }
 
     private StepwiseEditChainMapper() {
     }
 
-    /** Validates the edit chain structure and decodes all view runs. */
+    /** Validates the edit chain structure and compressed runs without expanding them. */
     public static void validateChain(NlpEditChain chain) {
         indexViews(chain);
     }
 
-    /** Decodes run-encoded edits for one view and validates ordering and bounds. */
-    public static List<Edit> decodeRuns(NlpViewChain view, int parentTextLen) {
+    /** Validates compressed edit runs for one view in O(runs) time and memory. */
+    static List<ValidatedRun> validateRuns(NlpViewChain view, long parentTextLen) {
         Objects.requireNonNull(view, "view");
-        List<Edit> decoded = new ArrayList<>();
-        int prevParentEnd = 0;
-        int prevChildEnd = 0;
-        int childLen = view.getTextLen();
-        for (NlpEditRun run : view.getEditsList()) {
-            int count = run.getCount();
-            int pWidth = run.getParentWidth();
-            int cWidth = run.getChildWidth();
-            if (count <= 0) {
+        int runCount = view.getEditsCount();
+        if (runCount > MAX_RUNS_PER_VIEW) {
+            throw invalidChain("view edit run count exceeds maximum: " + runCount);
+        }
+        long childTextLen = Integer.toUnsignedLong(view.getTextLen());
+        long prevParentEnd = 0;
+        long prevChildEnd = 0;
+        long totalEdits = 0;
+        List<ValidatedRun> validated = new ArrayList<>(runCount);
+        for (int i = 0; i < runCount; i++) {
+            NlpEditRun run = view.getEdits(i);
+            long count = Integer.toUnsignedLong(run.getCount());
+            long pWidth = Integer.toUnsignedLong(run.getParentWidth());
+            long cWidth = Integer.toUnsignedLong(run.getChildWidth());
+            long pStart = Integer.toUnsignedLong(run.getParentStart());
+            long cStart = Integer.toUnsignedLong(run.getChildStart());
+            if (count == 0) {
                 throw invalidChain("edit run count must be positive");
             }
             if (pWidth == 0 && cWidth == 0) {
                 throw invalidChain("edit run cannot have zero width on both sides");
             }
-            long pStart = Integer.toUnsignedLong(run.getParentStart());
-            long cStart = Integer.toUnsignedLong(run.getChildStart());
-            for (int k = 0; k < count; k++) {
-                long ps = pStart + (long) k * pWidth;
-                long pe = ps + pWidth;
-                long cs = cStart + (long) k * cWidth;
-                long ce = cs + cWidth;
-                if (pe > parentTextLen || ce > childLen) {
-                    throw invalidChain("edit run exceeds view byte length");
-                }
-                if (ps < prevParentEnd || cs < prevChildEnd) {
-                    throw invalidChain("edit runs must be ordered and non-overlapping");
-                }
-                int parentGap = (int) (ps - prevParentEnd);
-                int childGap = (int) (cs - prevChildEnd);
-                if (parentGap != childGap) {
-                    throw invalidChain("unchanged byte gap mismatch between parent and child");
-                }
-                decoded.add(new Edit((int) ps, (int) pe, (int) cs, (int) ce));
-                prevParentEnd = (int) pe;
-                prevChildEnd = (int) ce;
+            if (pStart > parentTextLen || cStart > childTextLen) {
+                throw invalidChain("edit run start exceeds view byte length");
             }
+            long pSpan = checkedRunSpan(count, pWidth, parentTextLen - pStart);
+            long cSpan = checkedRunSpan(count, cWidth, childTextLen - cStart);
+            long pEnd = pStart + pSpan;
+            long cEnd = cStart + cSpan;
+            if (pStart < prevParentEnd || cStart < prevChildEnd) {
+                throw invalidChain("edit runs must be ordered and non-overlapping");
+            }
+            if ((pStart - prevParentEnd) != (cStart - prevChildEnd)) {
+                throw invalidChain("unchanged byte gap mismatch between parent and child");
+            }
+            if (totalEdits > MAX_UINT32 - count) {
+                throw invalidChain("total edit count overflows uint32");
+            }
+            totalEdits += count;
+            validated.add(new ValidatedRun(pStart, pWidth, pEnd, cStart, cWidth, cEnd, count));
+            prevParentEnd = pEnd;
+            prevChildEnd = cEnd;
         }
-        int trailingParent = parentTextLen - prevParentEnd;
-        int trailingChild = childLen - prevChildEnd;
-        if (trailingParent != trailingChild) {
+        if ((parentTextLen - prevParentEnd) != (childTextLen - prevChildEnd)) {
             throw invalidChain("trailing unchanged byte length mismatch between parent and child");
         }
-        if (decoded.size() != view.getEditCount()) {
-            throw invalidChain("view edit_count does not match decoded run total");
+        if (totalEdits != Integer.toUnsignedLong(view.getEditCount())) {
+            throw invalidChain("view edit_count does not match compressed run total");
         }
-        return List.copyOf(decoded);
+        return List.copyOf(validated);
     }
 
     /**
-     * Maps a UTF-8 byte span [startByte, endByte) from {@code fromViewId} to
-     * {@code toViewId} stepwise through their lowest common ancestor and computes
-     * its exact, widened, or deleted outcome by round-trip verification.
+     * Maps a signed UTF-8 byte span [startByte, endByte) from {@code fromViewId} to
+     * {@code toViewId} stepwise through their lowest common ancestor.
      */
     public static MappedSpan mapSpan(
             NlpEditChain chain,
@@ -121,28 +159,48 @@ public final class StepwiseEditChainMapper {
             int toViewId,
             int startByte,
             int endByte) {
+        if (startByte < 0 || endByte < startByte) {
+            throw invalidOffset("byte span [" + startByte + ", " + endByte + ") must be non-negative");
+        }
+        UnsignedMappedSpan mapped = mapUnsignedSpan(chain, fromViewId, toViewId, startByte, endByte);
+        if (mapped.startByte() > Integer.MAX_VALUE || mapped.endByte() > Integer.MAX_VALUE) {
+            throw invalidOffset("mapped byte offset exceeds signed 32-bit int range");
+        }
+        return new MappedSpan((int) mapped.startByte(), (int) mapped.endByte(), mapped.outcome());
+    }
+
+    /**
+     * Maps an unsigned 32-bit UTF-8 byte span [startByte, endByte) from {@code fromViewId}
+     * to {@code toViewId} stepwise through their lowest common ancestor in O(runs) time.
+     */
+    public static UnsignedMappedSpan mapUnsignedSpan(
+            NlpEditChain chain,
+            int fromViewId,
+            int toViewId,
+            long startByte,
+            long endByte) {
         Map<Integer, ViewNode> nodes = indexViews(chain);
         ViewNode source = requireView(nodes, fromViewId);
         requireView(nodes, toViewId);
-        validateByteSpan(startByte, endByte, source.view().getTextLen());
+        validateUnsignedByteSpan(startByte, endByte, source.textLen());
 
         if (fromViewId == toViewId) {
-            return new MappedSpan(startByte, endByte, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
+            return new UnsignedMappedSpan(startByte, endByte, NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
         }
 
-        Span projected = projectRaw(nodes, fromViewId, toViewId, new Span(startByte, endByte));
+        UnsignedSpan projected = projectRaw(nodes, fromViewId, toViewId, new UnsignedSpan(startByte, endByte));
         NlpSpanOutcome outcome;
         if (startByte < endByte && projected.isEmpty()) {
             outcome = NlpSpanOutcome.NLP_SPAN_OUTCOME_DELETED;
         } else {
-            Span roundTrip = projectRaw(nodes, toViewId, fromViewId, projected);
+            UnsignedSpan roundTrip = projectRaw(nodes, toViewId, fromViewId, projected);
             if (roundTrip.start() == startByte && roundTrip.end() == endByte) {
                 outcome = NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT;
             } else {
                 outcome = NlpSpanOutcome.NLP_SPAN_OUTCOME_WIDENED;
             }
         }
-        return new MappedSpan(projected.start(), projected.end(), outcome);
+        return new UnsignedMappedSpan(projected.start(), projected.end(), outcome);
     }
 
     /**
@@ -160,9 +218,7 @@ public final class StepwiseEditChainMapper {
         Objects.requireNonNull(nativeByteFragments, "nativeByteFragments");
         Objects.requireNonNull(targetUnit, "targetUnit");
         if (targetUnit == OffsetUnit.OFFSET_UNIT_UNSPECIFIED) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.INVALID_OFFSET,
-                    "target offset unit must be specified");
+            throw invalidOffset("target offset unit must be specified");
         }
         List<ProjectedEntry> entries = new ArrayList<>(nativeByteFragments.size());
         for (int i = 0; i < nativeByteFragments.size(); i++) {
@@ -202,13 +258,11 @@ public final class StepwiseEditChainMapper {
         Objects.requireNonNull(span, "span");
         if (fromUnit == OffsetUnit.OFFSET_UNIT_UNSPECIFIED
                 || toUnit == OffsetUnit.OFFSET_UNIT_UNSPECIFIED) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.INVALID_OFFSET,
-                    "offset units must be specified");
+            throw invalidOffset("offset units must be specified");
         }
         if (fromUnit == toUnit) {
-            validateOffset(text, span.start(), fromUnit);
-            validateOffset(text, span.end(), fromUnit);
+            toUtf16Index(text, span.start(), fromUnit);
+            toUtf16Index(text, span.end(), fromUnit);
             return span;
         }
         int startUtf16 = toUtf16Index(text, span.start(), fromUnit);
@@ -218,15 +272,23 @@ public final class StepwiseEditChainMapper {
         return new Span(outStart, outEnd);
     }
 
+    private static long checkedRunSpan(long count, long width, long remaining) {
+        if (width == 0) {
+            return 0;
+        }
+        if (count > remaining / width) {
+            throw invalidChain("edit run exceeds view byte length");
+        }
+        return count * width;
+    }
+
     private static Span convertFromUtf8Bytes(
             int startByte, int endByte, String targetViewText, OffsetUnit targetUnit) {
         if (targetUnit == OffsetUnit.OFFSET_UNIT_UTF8_BYTE) {
             return new Span(startByte, endByte);
         }
         if (targetViewText == null) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.INVALID_OFFSET,
-                    "target view text is required to convert offsets outside UTF-8 bytes");
+            throw invalidOffset("target view text is required to convert offsets outside UTF-8 bytes");
         }
         return convertSpan(targetViewText, new Span(startByte, endByte),
                 OffsetUnit.OFFSET_UNIT_UTF8_BYTE, targetUnit);
@@ -237,21 +299,31 @@ public final class StepwiseEditChainMapper {
         if (chain.getMappingSchemaVersion() <= 0) {
             throw invalidChain("mapping_schema_version must be positive");
         }
-        if (chain.getViewsCount() == 0) {
+        int viewCount = chain.getViewsCount();
+        if (viewCount == 0) {
             throw invalidChain("edit chain must include the source view");
         }
-        Map<Integer, ViewNode> nodes = new HashMap<>();
-        for (int i = 0; i < chain.getViewsCount(); i++) {
+        if (viewCount > MAX_VIEWS) {
+            throw invalidChain("edit chain view count exceeds maximum: " + viewCount);
+        }
+        int totalRuns = 0;
+        Map<Integer, ViewNode> nodes = new HashMap<>(viewCount * 2);
+        for (int i = 0; i < viewCount; i++) {
             NlpViewChain view = chain.getViews(i);
             int viewId = view.getViewId();
             if (nodes.containsKey(viewId)) {
                 throw invalidChain("duplicate view_id in edit chain: " + viewId);
             }
+            totalRuns += view.getEditsCount();
+            if (totalRuns > MAX_TOTAL_RUNS) {
+                throw invalidChain("edit chain total run count exceeds maximum");
+            }
+            long viewLen = Integer.toUnsignedLong(view.getTextLen());
             if (i == 0) {
                 if (viewId != 0 || view.hasParentViewId() || view.getEditsCount() != 0 || view.getEditCount() != 0) {
                     throw invalidChain("first view must be source view 0 with no parent or edits");
                 }
-                nodes.put(0, new ViewNode(view, List.of()));
+                nodes.put(0, new ViewNode(view, viewLen, List.of()));
             } else {
                 if (!view.hasParentViewId()) {
                     throw invalidChain("derived view must specify parent_view_id: " + viewId);
@@ -260,8 +332,8 @@ public final class StepwiseEditChainMapper {
                 if (parent == null) {
                     throw invalidChain("derived view must appear after its parent: " + viewId);
                 }
-                List<Edit> decoded = decodeRuns(view, parent.view().getTextLen());
-                nodes.put(viewId, new ViewNode(view, decoded));
+                List<ValidatedRun> validated = validateRuns(view, parent.textLen());
+                nodes.put(viewId, new ViewNode(view, viewLen, validated));
             }
         }
         return nodes;
@@ -275,25 +347,23 @@ public final class StepwiseEditChainMapper {
         return node;
     }
 
-    private static void validateByteSpan(int start, int end, int textLen) {
+    private static void validateUnsignedByteSpan(long start, long end, long textLen) {
         if (start < 0 || end < start || end > textLen) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.INVALID_OFFSET,
-                    "byte span [" + start + ", " + end + ") out of bounds for length " + textLen);
+            throw invalidOffset("byte span [" + start + ", " + end + ") out of bounds for length " + textLen);
         }
     }
 
-    private static Span projectRaw(
-            Map<Integer, ViewNode> nodes, int fromViewId, int toViewId, Span span) {
+    private static UnsignedSpan projectRaw(
+            Map<Integer, ViewNode> nodes, int fromViewId, int toViewId, UnsignedSpan span) {
         List<Integer> fromAncestors = ancestorPathToRoot(nodes, fromViewId);
         List<Integer> toAncestors = ancestorPathToRoot(nodes, toViewId);
         int lca = findLca(fromAncestors, toAncestors);
 
-        Span current = span;
+        UnsignedSpan current = span;
         int cursor = fromViewId;
         while (cursor != lca) {
             ViewNode node = nodes.get(cursor);
-            current = mapChildToParent(node.edits(), current);
+            current = mapAlongRuns(node.runs(), current, false);
             cursor = node.view().getParentViewId();
         }
         List<Integer> downPath = new ArrayList<>();
@@ -304,7 +374,7 @@ public final class StepwiseEditChainMapper {
         }
         for (int i = downPath.size() - 1; i >= 0; i--) {
             ViewNode child = nodes.get(downPath.get(i));
-            current = mapParentToChild(child.edits(), current);
+            current = mapAlongRuns(child.runs(), current, true);
         }
         return current;
     }
@@ -332,52 +402,81 @@ public final class StepwiseEditChainMapper {
         throw invalidChain("views do not share a common ancestor");
     }
 
-    private static Span mapParentToChild(List<Edit> edits, Span span) {
+    private static UnsignedSpan mapAlongRuns(
+            List<ValidatedRun> runs, UnsignedSpan span, boolean parentToChild) {
         if (span.isEmpty()) {
-            int pos = mapPoint(edits, span.start(), true, true);
-            return new Span(pos, pos);
+            long pos = mapEmptyAnchor(runs, span.start(), parentToChild);
+            return new UnsignedSpan(pos, pos);
         }
-        int start = mapPoint(edits, span.start(), true, true);
-        int end = mapPoint(edits, span.end(), true, false);
-        return new Span(start, Math.max(start, end));
+        long start = mapStart(runs, span.start(), parentToChild);
+        long end = mapEnd(runs, span.end(), parentToChild);
+        return new UnsignedSpan(start, Math.max(start, end));
     }
 
-    private static Span mapChildToParent(List<Edit> edits, Span span) {
-        if (span.isEmpty()) {
-            int pos = mapPoint(edits, span.start(), false, true);
-            return new Span(pos, pos);
-        }
-        int start = mapPoint(edits, span.start(), false, true);
-        int end = mapPoint(edits, span.end(), false, false);
-        return new Span(start, Math.max(start, end));
-    }
-
-    private static int mapPoint(List<Edit> edits, int offset, boolean parentToChild, boolean isStart) {
-        int delta = 0;
-        for (Edit edit : edits) {
-            int srcStart = parentToChild ? edit.parentStart() : edit.childStart();
-            int srcEnd = parentToChild ? edit.parentEnd() : edit.childEnd();
-            int dstStart = parentToChild ? edit.childStart() : edit.parentStart();
-            int dstEnd = parentToChild ? edit.childEnd() : edit.parentEnd();
+    private static long mapEmptyAnchor(List<ValidatedRun> runs, long offset, boolean parentToChild) {
+        long delta = 0;
+        for (ValidatedRun run : runs) {
+            long srcStart = parentToChild ? run.parentStart() : run.childStart();
+            long srcWidth = parentToChild ? run.parentWidth() : run.childWidth();
+            long srcEnd = parentToChild ? run.parentEnd() : run.childEnd();
+            long dstStart = parentToChild ? run.childStart() : run.parentStart();
+            long dstWidth = parentToChild ? run.childWidth() : run.parentWidth();
+            long dstEnd = parentToChild ? run.childEnd() : run.parentEnd();
 
             if (offset < srcStart) {
                 return offset + delta;
             }
-            if (srcStart == srcEnd) {
-                // Insertion on the destination side: empty anchor stays before inserted bytes.
+            if (srcWidth == 0) {
                 if (offset == srcStart) {
                     return dstStart;
                 }
-            } else {
-                if (isStart) {
-                    if (offset >= srcStart && offset < srcEnd) {
-                        return dstStart;
-                    }
-                } else {
-                    if (offset > srcStart && offset <= srcEnd) {
-                        return dstEnd;
-                    }
-                }
+            } else if (offset < srcEnd) {
+                long k = (offset - srcStart) / srcWidth;
+                return dstStart + k * dstWidth;
+            }
+            delta = dstEnd - srcEnd;
+        }
+        return offset + delta;
+    }
+
+    private static long mapStart(List<ValidatedRun> runs, long offset, boolean parentToChild) {
+        long delta = 0;
+        for (ValidatedRun run : runs) {
+            long srcStart = parentToChild ? run.parentStart() : run.childStart();
+            long srcWidth = parentToChild ? run.parentWidth() : run.childWidth();
+            long srcEnd = parentToChild ? run.parentEnd() : run.childEnd();
+            long dstStart = parentToChild ? run.childStart() : run.parentStart();
+            long dstWidth = parentToChild ? run.childWidth() : run.parentWidth();
+            long dstEnd = parentToChild ? run.childEnd() : run.parentEnd();
+
+            if (offset < srcStart) {
+                return offset + delta;
+            }
+            if (srcWidth > 0 && offset < srcEnd) {
+                long k = (offset - srcStart) / srcWidth;
+                return dstStart + k * dstWidth;
+            }
+            delta = dstEnd - srcEnd;
+        }
+        return offset + delta;
+    }
+
+    private static long mapEnd(List<ValidatedRun> runs, long offset, boolean parentToChild) {
+        long delta = 0;
+        for (ValidatedRun run : runs) {
+            long srcStart = parentToChild ? run.parentStart() : run.childStart();
+            long srcWidth = parentToChild ? run.parentWidth() : run.childWidth();
+            long srcEnd = parentToChild ? run.parentEnd() : run.childEnd();
+            long dstStart = parentToChild ? run.childStart() : run.parentStart();
+            long dstWidth = parentToChild ? run.childWidth() : run.parentWidth();
+            long dstEnd = parentToChild ? run.childEnd() : run.parentEnd();
+
+            if (offset <= srcStart) {
+                return offset + delta;
+            }
+            if (srcWidth > 0 && offset <= srcEnd) {
+                long k = (offset - srcStart - 1) / srcWidth;
+                return dstStart + (k + 1) * dstWidth;
             }
             delta = dstEnd - srcEnd;
         }
@@ -444,10 +543,6 @@ public final class StepwiseEditChainMapper {
             return NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT;
         }
         return NlpSpanOutcome.NLP_SPAN_OUTCOME_DELETED;
-    }
-
-    private static void validateOffset(String text, int offset, OffsetUnit unit) {
-        toUtf16Index(text, offset, unit);
     }
 
     private static int toUtf16Index(String text, int offset, OffsetUnit unit) {

@@ -12,6 +12,8 @@ import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -54,7 +56,7 @@ public final class NlpEnvelopeValidator {
                 envelope.getInputBinding().getSourceTextBinding());
     }
 
-    /** Validates exact repository address, positive revision, parse digest, and provenance flag. */
+    /** Validates exact repository address, positive revision, parse digest, and source text binding. */
     public static void validateInputBinding(NlpInputBinding binding) {
         if (binding == null) {
             throw new NlpRetentionException(
@@ -113,10 +115,38 @@ public final class NlpEnvelopeValidator {
                     NlpRetentionException.Code.INVALID_BINDING,
                     "offset_unit must be explicitly specified");
         }
-        if (!binding.getProvenanceVerified()) {
+    }
+
+    /**
+     * Verifies {@code binding} fail-closed against an authoritative repository
+     * {@link HistoricalNlpEnvelopeReader.HistoricalParseArtifact}.
+     */
+    public static void verifyProvenanceAgainstArtifact(
+            NlpInputBinding binding,
+            HistoricalNlpEnvelopeReader.HistoricalParseArtifact artifact) {
+        Objects.requireNonNull(binding, "binding");
+        if (artifact == null) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
-                    "unverified input provenance cannot be retained as verified");
+                    "authoritative parse artifact is required to verify input provenance");
+        }
+        if (!binding.getParseArtifactId().equals(artifact.parseArtifactId())) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.DIGEST_MISMATCH,
+                    "parse_artifact_id does not match authoritative repository artifact");
+        }
+        if (!Arrays.equals(binding.getParseArtifactDigest().toByteArray(), artifact.parseArtifactDigest())) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.DIGEST_MISMATCH,
+                    "parse_artifact_digest does not match authoritative repository artifact");
+        }
+        byte[] sourceBytes = artifact.sourceText().getBytes(StandardCharsets.UTF_8);
+        String computedSha256 = HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256(sourceBytes));
+        if (!computedSha256.equals(binding.getSourceTextBinding().getResolvedTextSha256())
+                || sourceBytes.length != binding.getSourceTextBinding().getUtf8Length()) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.DIGEST_MISMATCH,
+                    "source text does not match retained SourceTextBinding");
         }
     }
 

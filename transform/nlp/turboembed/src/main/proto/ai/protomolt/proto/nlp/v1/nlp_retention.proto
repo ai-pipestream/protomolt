@@ -63,8 +63,6 @@ message NlpInputBinding {
       not_in: [0]
     }
   ];
-  // True only when caller-supplied provenance was verified against authoritative state.
-  bool provenance_verified = 7;
 }
 
 // Run-encoded consecutive edits from a parent view to a child view in UTF-8 bytes.

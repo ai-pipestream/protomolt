@@ -27,7 +27,8 @@ import org.junit.jupiter.api.Test;
 
 class NlpEnvelopeValidatorAndDigestTest {
 
-    private static final String SAMPLE_TEXT = "Hello Alice";
+    static final String SAMPLE_TEXT = "Hello Alice";
+    static final byte[] SAMPLE_PARSE_DIGEST = HexAndDigestSupport.sha256Utf8("parse-v1");
     private static final byte[] TGRF_BYTES = "TGRF\0\1sample-graph-payload".getBytes(StandardCharsets.UTF_8);
 
     @Test
@@ -54,7 +55,7 @@ class NlpEnvelopeValidatorAndDigestTest {
     }
 
     @Test
-    void rejectsAbsentRevisionUnverifiedProvenanceInterruptedStreamAndUnauditedProtectedValues() {
+    void rejectsAbsentRevisionMissingOrMismatchedProvenanceInterruptedStreamAndUnauditedProtectedValues() {
         RetainedNlpEnvelope valid = sampleEnvelope(NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
         NlpEnvelopeValidator.validate(valid);
         assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(valid)).isTrue();
@@ -69,14 +70,30 @@ class NlpEnvelopeValidatorAndDigestTest {
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.INVALID_BINDING);
 
-        // Unverified provenance must be rejected fail-closed
-        RetainedNlpEnvelope unverified = valid.toBuilder()
-                .setInputBinding(valid.getInputBinding().toBuilder().setProvenanceVerified(false))
-                .build();
-        assertThatThrownBy(() -> NlpEnvelopeValidator.validate(unverified))
+        // Missing or mismatched authoritative artifact fails closed
+        assertThatThrownBy(() -> NlpEnvelopeValidator.verifyProvenanceAgainstArtifact(
+                valid.getInputBinding(), null))
                 .isInstanceOf(NlpRetentionException.class)
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.UNVERIFIED_PROVENANCE);
+
+        HistoricalNlpEnvelopeReader.HistoricalParseArtifact wrongText =
+                new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
+                        "parse-v1", SAMPLE_PARSE_DIGEST, "Different source text");
+        assertThatThrownBy(() -> NlpEnvelopeValidator.verifyProvenanceAgainstArtifact(
+                valid.getInputBinding(), wrongText))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+
+        HistoricalNlpEnvelopeReader.HistoricalParseArtifact wrongDigest =
+                new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
+                        "parse-v1", HexAndDigestSupport.sha256Utf8("other-parse"), SAMPLE_TEXT);
+        assertThatThrownBy(() -> NlpEnvelopeValidator.verifyProvenanceAgainstArtifact(
+                valid.getInputBinding(), wrongDigest))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
 
         // Interrupted stream (COMPLETE without terminal receipt) must be rejected
         RetainedNlpEnvelope interruptedComplete = sampleEnvelope(
@@ -200,12 +217,11 @@ class NlpEnvelopeValidatorAndDigestTest {
                                 .setDocId("doc-1"))
                         .setDocumentRevision(1)
                         .setParseArtifactId("parse-v1")
-                        .setParseArtifactDigest(ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("parse-v1")))
+                        .setParseArtifactDigest(ByteString.copyFrom(SAMPLE_PARSE_DIGEST))
                         .setSourceTextBinding(SourceTextBinding.newBuilder()
                                 .setResolvedTextSha256(textSha)
                                 .setUtf8Length(textBytes.length))
-                        .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
-                        .setProvenanceVerified(true))
+                        .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
                 .setResultIdentity(NlpResultIdentity.newBuilder()
                         .setResultId(resultId)
                         .setEnvelopeSchemaVersion(1)

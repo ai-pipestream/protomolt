@@ -27,17 +27,17 @@ import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import com.google.protobuf.ByteString;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -54,224 +54,353 @@ class TurboembedNlpRetentionIT {
     Path tempDir;
 
     @Test
-    void retainsAcrossRestartAndReadsHistoricalRevisionLockedAfterNewerRevisionAndModelExist() {
-        // Revision 1 text with emoji, combining mark, and ligature:
-        // "🚀 ﬁle e\u0301" -> UTF-8: 🚀(4) + " "(1) + ﬁ(3) + "le "(3) + e\u0301(3) = 14 bytes
+    void retainsWithRealRepositoryLookupAcrossRestartAndReadsHistoricalRevisionAfterNewerRevision()
+            throws Exception {
         String rev1Text = "\uD83D\uDE80 \uFB01le e\u0301";
-        byte[] rev1ParseDigest = HexAndDigestSupport.sha256Utf8("parse-rev-1");
         String rev2Text = "Completely rewritten revision 2 document";
-        byte[] rev2ParseDigest = HexAndDigestSupport.sha256Utf8("parse-rev-2");
 
-        FileNlpEnvelopeStore initialStore = new FileNlpEnvelopeStore(tempDir.resolve("store"));
-        NlpEnvelopeRetentionService retention = new NlpEnvelopeRetentionService(initialStore);
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] rev1ParseDigest = repo.putRevision(DOC_ADDRESS, 1L, "parse-r1", rev1Text);
+            byte[] rev2ParseDigest = repo.putRevision(DOC_ADDRESS, 2L, "parse-r2", rev2Text);
+            RepositoryParseArtifactLookup repoLookup = repo.lookup();
 
-        // Retain revision 1 with model v1 and a normalized view 1 ("ﬁ" -> "fi")
-        RetainedNlpEnvelope rev1Envelope = buildEnvelope(
-                1L, "parse-r1", rev1ParseDigest, rev1Text, "op-rev-1", "attempt-1",
-                "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 1,
-                NlpEditChain.newBuilder()
-                        .setMappingSchemaVersion(1)
-                        .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(14))
-                        .addViews(NlpViewChain.newBuilder()
-                                .setViewId(1)
-                                .setInstance("nfkc")
-                                .setParentViewId(0)
-                                .setTextLen(13)
-                                .setEditCount(1)
-                                .addEdits(NlpEditRun.newBuilder()
-                                        .setParentStart(5).setParentWidth(3)
-                                        .setChildStart(5).setChildWidth(2)
-                                        .setCount(1)))
-                        .build(),
-                List.of(NlpAnnotationRecord.newBuilder()
-                        .setLayer("turbo:pii")
-                        .setIndex(0)
-                        .setNativeViewId(1)
-                        .setCategory("PERSON_REF")
-                        .addSpans(NlpSpanFragment.newBuilder()
-                                .setStart(5).setEnd(7)
-                                .setOutcome(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT)
-                                .setUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
-                        .setScopedRef(NlpScopedRef.newBuilder()
-                                .setLayer("turbo:pii").setIndex(0).setViewInstance("nfkc"))
-                        .build()));
+            FileNlpEnvelopeStore initialStore = new FileNlpEnvelopeStore(tempDir.resolve("store"));
+            NlpEnvelopeRetentionService retention =
+                    new NlpEnvelopeRetentionService(initialStore, repoLookup);
 
-        retention.retain(rev1Envelope);
-        NlpEnvelopeRetentionService.requirePublishableComplete(rev1Envelope);
+            RetainedNlpEnvelope rev1Envelope = buildEnvelope(
+                    1L, "parse-r1", rev1ParseDigest, rev1Text, "op-rev-1", "attempt-1",
+                    "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 1,
+                    NlpEditChain.newBuilder()
+                            .setMappingSchemaVersion(1)
+                            .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(14))
+                            .addViews(NlpViewChain.newBuilder()
+                                    .setViewId(1)
+                                    .setInstance("nfkc")
+                                    .setParentViewId(0)
+                                    .setTextLen(13)
+                                    .setEditCount(1)
+                                    .addEdits(NlpEditRun.newBuilder()
+                                            .setParentStart(5).setParentWidth(3)
+                                            .setChildStart(5).setChildWidth(2)
+                                            .setCount(1)))
+                            .build(),
+                    List.of(NlpAnnotationRecord.newBuilder()
+                            .setLayer("turbo:pii")
+                            .setIndex(0)
+                            .setNativeViewId(1)
+                            .setCategory("PERSON_REF")
+                            .addSpans(NlpSpanFragment.newBuilder()
+                                    .setStart(5).setEnd(7)
+                                    .setOutcome(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT)
+                                    .setUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
+                            .setScopedRef(NlpScopedRef.newBuilder()
+                                    .setLayer("turbo:pii").setIndex(0).setViewInstance("nfkc"))
+                            .build()));
 
-        // Retain revision 2 with a newer model v2
-        RetainedNlpEnvelope rev2Envelope = buildEnvelope(
-                2L, "parse-r2", rev2ParseDigest, rev2Text, "op-rev-2", "attempt-2",
-                "model-v2", "cfg-v2", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
-                NlpEditChain.newBuilder()
-                        .setMappingSchemaVersion(1)
-                        .addViews(NlpViewChain.newBuilder()
-                                .setViewId(0)
-                                .setTextLen(rev2Text.getBytes(StandardCharsets.UTF_8).length))
-                        .build(),
-                List.of());
-        retention.retain(rev2Envelope);
-        assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(rev2Envelope)).isTrue();
+            retention.retain(rev1Envelope);
+            NlpEnvelopeRetentionService.requirePublishableComplete(rev1Envelope);
 
-        // Simulate process restart by opening a fresh store over the same directory
-        FileNlpEnvelopeStore restartedStore = new FileNlpEnvelopeStore(tempDir.resolve("store"));
-        assertThat(restartedStore.listByAddress(DOC_ADDRESS)).hasSize(2);
+            // Retain revision 2 with a newer model v2
+            RetainedNlpEnvelope rev2Envelope = buildEnvelope(
+                    2L, "parse-r2", rev2ParseDigest, rev2Text, "op-rev-2", "attempt-2",
+                    "model-v2", "cfg-v2", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    NlpEditChain.newBuilder()
+                            .setMappingSchemaVersion(1)
+                            .addViews(NlpViewChain.newBuilder()
+                                    .setViewId(0)
+                                    .setTextLen(rev2Text.getBytes(StandardCharsets.UTF_8).length))
+                            .build(),
+                    List.of());
+            retention.retain(rev2Envelope);
+            assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(rev2Envelope)).isTrue();
 
-        Map<String, HistoricalNlpEnvelopeReader.HistoricalParseArtifact> artifacts = new ConcurrentHashMap<>();
-        artifacts.put("1:parse-r1", new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
-                "parse-r1", rev1ParseDigest, rev1Text));
-        artifacts.put("2:parse-r2", new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
-                "parse-r2", rev2ParseDigest, rev2Text));
+            // Restart store and read historical rev 1 after rev 2 exists
+            FileNlpEnvelopeStore restartedStore = new FileNlpEnvelopeStore(tempDir.resolve("store"));
+            assertThat(restartedStore.listByAddress(DOC_ADDRESS)).hasSize(2);
+            HistoricalNlpEnvelopeReader reader =
+                    new HistoricalNlpEnvelopeReader(restartedStore, repoLookup);
 
-        HistoricalNlpEnvelopeReader reader = new HistoricalNlpEnvelopeReader(
-                restartedStore,
-                (addr, rev, id) -> Optional.ofNullable(artifacts.get(rev + ":" + id)));
+            HistoricalNlpEnvelopeReader.HistoricalReadResult readRev1 = reader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-r1", 0, rev1Text, OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT);
+            assertThat(readRev1.envelope().getModels(0).getBundleId()).isEqualTo("model-v1");
+            assertThat(readRev1.projectedAnnotations()).hasSize(1);
+            NlpSpanFragment span = readRev1.projectedAnnotations().get(0).projectedSpans().get(0);
+            assertThat(span.getStart()).isEqualTo(3);
+            assertThat(span.getEnd()).isEqualTo(4);
+            assertThat(span.getOutcome()).isEqualTo(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
 
-        // Read historical rev 1 projected back to source view 0 in UTF-16 code units:
-        // "🚀 " is 3 UTF-16 code units (2 surrogate + 1 space); "ﬁ" is [3, 4) in UTF-16!
-        HistoricalNlpEnvelopeReader.HistoricalReadResult readRev1 = reader.readHistorical(
-                DOC_ADDRESS, 1L, "parse-r1", 0, rev1Text, OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT);
-        assertThat(readRev1.envelope().getModels(0).getBundleId()).isEqualTo("model-v1");
-        assertThat(readRev1.projectedAnnotations()).hasSize(1);
-        NlpSpanFragment span = readRev1.projectedAnnotations().get(0).projectedSpans().get(0);
-        assertThat(span.getStart()).isEqualTo(3);
-        assertThat(span.getEnd()).isEqualTo(4);
-        assertThat(span.getOutcome()).isEqualTo(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT);
-
-        assertThatThrownBy(() -> reader.readHistorical(
-                DOC_ADDRESS, 1L, "parse-r1", 0, "12345678901234", OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
-
-        // Changed historical input must be refused fail-closed (never attach old detections)
-        artifacts.put("1:parse-r1", new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(
-                "parse-r1", rev1ParseDigest, "tampered historical text"));
-        assertThatThrownBy(() -> reader.readHistorical(
-                DOC_ADDRESS, 1L, "parse-r1", 0, null, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
-
-        // Missing historical parse artifact must fail explicitly (never rerun current model)
-        artifacts.remove("1:parse-r1");
-        assertThatThrownBy(() -> reader.readHistorical(
-                DOC_ADDRESS, 1L, "parse-r1", 0, null, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE);
-
-        // Unsupported reader_contract_version fails explicitly
-        HistoricalNlpEnvelopeReader oldReader = new HistoricalNlpEnvelopeReader(
-                restartedStore,
-                (addr, rev, id) -> Optional.ofNullable(artifacts.get(rev + ":" + id)),
-                0);
-        assertThatThrownBy(() -> oldReader.readHistorical(
-                DOC_ADDRESS, 2L, "parse-r2", 0, rev2Text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.UNSUPPORTED_READER_VERSION);
+            // Substituted target view text fails closed
+            assertThatThrownBy(() -> reader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-r1", 0, "12345678901234", OffsetUnit.OFFSET_UNIT_UTF16_CODE_UNIT))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+        }
     }
 
     @Test
-    void enforcesOperationKeyIdempotencyUnderConcurrencyAndRestartAndRefusesAlteredIntent()
+    void rejectsMissingOrTamperedRepositoryArtifactsAtRetainAndHistoricalReadTime() throws Exception {
+        String rev1Text = "Authoritative repository body";
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] rev1ParseDigest = repo.putRevision(DOC_ADDRESS, 1L, "parse-r1", rev1Text);
+            RepositoryParseArtifactLookup repoLookup = repo.lookup();
+            FileNlpEnvelopeStore store = new FileNlpEnvelopeStore(tempDir.resolve("tamper-store"));
+            NlpEnvelopeRetentionService retention = new NlpEnvelopeRetentionService(store, repoLookup);
+
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(rev1Text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
+            RetainedNlpEnvelope valid = buildEnvelope(
+                    1L, "parse-r1", rev1ParseDigest, rev1Text, "op-valid", "attempt-1",
+                    "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+
+            // Missing revision fails closed at retain time
+            RetainedNlpEnvelope missingRev = valid.toBuilder()
+                    .setInputBinding(valid.getInputBinding().toBuilder().setDocumentRevision(99L))
+                    .setReceipt(valid.getReceipt().toBuilder().setOperationKey("op-missing-rev"))
+                    .build();
+            assertThatThrownBy(() -> retention.retain(missingRev))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.UNVERIFIED_PROVENANCE);
+
+            // Substituted source text digest fails closed at retain time
+            RetainedNlpEnvelope wrongSource = valid.toBuilder()
+                    .setInputBinding(valid.getInputBinding().toBuilder()
+                            .setSourceTextBinding(SourceTextBinding.newBuilder()
+                                    .setResolvedTextSha256(HexAndDigestSupport.toLowerHex(
+                                            HexAndDigestSupport.sha256Utf8("substituted")))
+                                    .setUtf8Length(11)))
+                    .setReceipt(valid.getReceipt().toBuilder().setOperationKey("op-wrong-src"))
+                    .build();
+            assertThatThrownBy(() -> retention.retain(wrongSource))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+
+            retention.retain(valid);
+            HistoricalNlpEnvelopeReader reader = new HistoricalNlpEnvelopeReader(store, repoLookup);
+
+            // Tampered repository body fails closed on historical read
+            repo.overwriteBodyPreservingParseResult(DOC_ADDRESS, 1L, "tampered historical text");
+            assertThatThrownBy(() -> reader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-r1", 0, null, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+
+            // Removed historical revision fails explicitly
+            repo.removeRevision(DOC_ADDRESS, 1L);
+            assertThatThrownBy(() -> reader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-r1", 0, null, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE);
+
+            // Unsupported reader_contract_version fails explicitly
+            HistoricalNlpEnvelopeReader oldReader =
+                    new HistoricalNlpEnvelopeReader(store, repoLookup, 0);
+            assertThatThrownBy(() -> oldReader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-r1", 0, rev1Text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.UNSUPPORTED_READER_VERSION);
+        }
+    }
+
+    @Test
+    void preservesMultipleDistinctOperationsOnSameParseRevisionAndLeavesZeroPartialStateOnCommitFailure()
             throws Exception {
-        Path storeDir = tempDir.resolve("concurrent-store");
-        FileNlpEnvelopeStore store = new FileNlpEnvelopeStore(storeDir);
-        NlpEnvelopeRetentionService service = new NlpEnvelopeRetentionService(store);
+        String text = "Shared parse revision document";
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] parseDigest = repo.putRevision(DOC_ADDRESS, 1L, "parse-shared", text);
+            RepositoryParseArtifactLookup repoLookup = repo.lookup();
+            Path storeDir = tempDir.resolve("multi-op-store");
+            NlpEnvelopeRetentionService service =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repoLookup);
 
-        String text = "Concurrent document text";
-        byte[] parseDigest = HexAndDigestSupport.sha256Utf8("parse-c1");
-        RetainedNlpEnvelope env = buildEnvelope(
-                1L, "parse-c1", parseDigest, text, "op-shared-key", "attempt-a",
-                "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
-                NlpEditChain.newBuilder()
-                        .setMappingSchemaVersion(1)
-                        .addViews(NlpViewChain.newBuilder()
-                                .setViewId(0)
-                                .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
-                        .build(),
-                List.of());
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
 
-        int threads = 8;
-        CountDownLatch ready = new CountDownLatch(threads);
-        CountDownLatch start = new CountDownLatch(1);
-        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
-            List<Future<RetainedNlpEnvelope>> futures = new ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                final int idx = i;
-                Callable<RetainedNlpEnvelope> task = () -> {
-                    RetainedNlpEnvelope attempt = env.toBuilder()
-                            .setReceipt(env.getReceipt().toBuilder().setAttemptId("attempt-" + idx))
-                            .build();
-                    ready.countDown();
-                    start.await();
-                    return service.retain(attempt);
-                };
-                futures.add(pool.submit(task));
+            RetainedNlpEnvelope op1 = buildEnvelope(
+                    1L, "parse-shared", parseDigest, text, "op-1", "attempt-1",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+            RetainedNlpEnvelope op2 = buildEnvelope(
+                    1L, "parse-shared", parseDigest, text, "op-2", "attempt-2",
+                    "model-b", "cfg-b", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+
+            service.retain(op1);
+            service.retain(op2);
+
+            // Reopen after restart: BOTH op-1 and op-2 are preserved independently
+            FileNlpEnvelopeStore reopened = new FileNlpEnvelopeStore(storeDir);
+            assertThat(reopened.listByAddressAndRevision(DOC_ADDRESS, 1L, "parse-shared"))
+                    .extracting(e -> e.getReceipt().getOperationKey())
+                    .containsExactly("op-1", "op-2");
+            assertThat(reopened.findByOperationKey("op-1"))
+                    .isPresent()
+                    .get()
+                    .extracting(e -> e.getModels(0).getBundleId())
+                    .isEqualTo("model-a");
+            assertThat(reopened.findByOperationKey("op-2"))
+                    .isPresent()
+                    .get()
+                    .extracting(e -> e.getModels(0).getBundleId())
+                    .isEqualTo("model-b");
+
+            // Inject commit failure on a fresh store by making records/ read-only
+            Path failStoreDir = tempDir.resolve("fail-atomic-store");
+            FileNlpEnvelopeStore failStore = new FileNlpEnvelopeStore(failStoreDir);
+            NlpEnvelopeRetentionService failService =
+                    new NlpEnvelopeRetentionService(failStore, repoLookup);
+            Path recordsDir = failStoreDir.resolve("records");
+            Files.setPosixFilePermissions(recordsDir, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> failService.retain(op1))
+                        .isInstanceOf(NlpRetentionException.class)
+                        .extracting(e -> ((NlpRetentionException) e).code())
+                        .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
+            } finally {
+                Files.setPosixFilePermissions(recordsDir, PosixFilePermissions.fromString("rwxr-xr-x"));
             }
-            ready.await();
-            start.countDown();
-            String canonicalResultId = env.getResultIdentity().getResultId();
-            for (Future<RetainedNlpEnvelope> f : futures) {
-                assertThat(f.get().getResultIdentity().getResultId()).isEqualTo(canonicalResultId);
+
+            // Reopen after failed commit: ZERO partial or unindexed envelopes and ZERO leftover temp files
+            FileNlpEnvelopeStore afterFailure = new FileNlpEnvelopeStore(failStoreDir);
+            assertThat(afterFailure.listByAddress(DOC_ADDRESS)).isEmpty();
+            assertThat(afterFailure.findByOperationKey("op-1")).isEmpty();
+            try (Stream<Path> files = Files.list(recordsDir)) {
+                assertThat(files.toList()).isEmpty();
             }
         }
-
-        // Restart store and verify altered-intent retry with same operation_key is refused fail-closed
-        NlpEnvelopeRetentionService restarted =
-                new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir));
-        RetainedNlpEnvelope alteredConfig = env.toBuilder()
-                .setReceipt(env.getReceipt().toBuilder()
-                        .setAttemptId("attempt-altered")
-                        .setProcessingConfigDigest(
-                                ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("cfg-DIFFERENT"))))
-                .build();
-        assertThatThrownBy(() -> restarted.retain(alteredConfig))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
-
-        // Interrupted stream retained as PARTIAL cannot be published as complete
-        RetainedNlpEnvelope partial = buildEnvelope(
-                2L, "parse-c2", HexAndDigestSupport.sha256Utf8("parse-c2"), text,
-                "op-partial", "attempt-p1", "model-v1", "cfg-v1",
-                NlpProcessingStatus.NLP_PROCESSING_STATUS_PARTIAL, false, 0,
-                NlpEditChain.newBuilder()
-                        .setMappingSchemaVersion(1)
-                        .addViews(NlpViewChain.newBuilder()
-                                .setViewId(0)
-                                .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
-                        .build(),
-                List.of());
-        RetainedNlpEnvelope savedPartial = restarted.retain(partial);
-        assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(savedPartial)).isFalse();
-        assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(savedPartial)).isFalse();
-        assertThatThrownBy(() -> NlpEnvelopeRetentionService.requirePublishableComplete(savedPartial))
-                .isInstanceOf(NlpRetentionException.class)
-                .extracting(e -> ((NlpRetentionException) e).code())
-                .isEqualTo(NlpRetentionException.Code.INCOMPLETE_RECEIPT);
     }
 
     @Test
-    void retriesCannotChangeTheSourceEvenWhenAllDigestsMatch() {
-        RetainedNlpEnvelope original = NlpEnvelopeValidatorAndDigestTest.sampleEnvelope(
-                NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
-        new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(tempDir)).retain(original);
-        NlpEnvelopeRetentionService restarted = new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(tempDir));
-        NlpInputBinding binding = original.getInputBinding();
-        NodeAddress otherAccount = binding.getDocumentAddress().toBuilder().setAccountId("other").build();
-        for (NlpInputBinding changed : List.of(
-                binding.toBuilder().setDocumentAddress(otherAccount).build(),
-                binding.toBuilder().setDocumentRevision(2).build(),
-                binding.toBuilder().setParseArtifactId("other").build())) {
-            RetainedNlpEnvelope retry = original.toBuilder().setInputBinding(changed).build();
-            assertThatThrownBy(() -> restarted.retain(retry))
+    void enforcesIdempotencyAcrossCompetingStoreInstancesInterruptedStreamsAndSourceChanges()
+            throws Exception {
+        String text = "Concurrent document text";
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] parseDigest1 = repo.putRevision(DOC_ADDRESS, 1L, "parse-c1", text);
+            NodeAddress otherAccount = DOC_ADDRESS.toBuilder().setAccountId("other").build();
+            byte[] otherDigest = repo.putRevision(otherAccount, 1L, "parse-c1", text);
+            RepositoryParseArtifactLookup repoLookup = repo.lookup();
+
+            Path storeDir = tempDir.resolve("concurrent-store");
+            NlpEnvelopeRetentionService serviceA =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repoLookup);
+            NlpEnvelopeRetentionService serviceB =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repoLookup);
+
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
+            RetainedNlpEnvelope env = buildEnvelope(
+                    1L, "parse-c1", parseDigest1, text, "op-shared-key", "attempt-a",
+                    "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+
+            int threads = 8;
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch start = new CountDownLatch(1);
+            try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+                List<Future<RetainedNlpEnvelope>> futures = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    final int idx = i;
+                    NlpEnvelopeRetentionService target = (i % 2 == 0) ? serviceA : serviceB;
+                    Callable<RetainedNlpEnvelope> task = () -> {
+                        RetainedNlpEnvelope attempt = env.toBuilder()
+                                .setReceipt(env.getReceipt().toBuilder().setAttemptId("attempt-" + idx))
+                                .build();
+                        ready.countDown();
+                        start.await();
+                        return target.retain(attempt);
+                    };
+                    futures.add(pool.submit(task));
+                }
+                ready.await();
+                start.countDown();
+                String canonicalResultId = env.getResultIdentity().getResultId();
+                for (Future<RetainedNlpEnvelope> f : futures) {
+                    assertThat(f.get().getResultIdentity().getResultId()).isEqualTo(canonicalResultId);
+                }
+            }
+
+            // Restart store and verify altered-intent retry is refused
+            NlpEnvelopeRetentionService restarted =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repoLookup);
+            RetainedNlpEnvelope alteredConfig = env.toBuilder()
+                    .setReceipt(env.getReceipt().toBuilder()
+                            .setAttemptId("attempt-altered")
+                            .setProcessingConfigDigest(
+                                    ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("cfg-DIFFERENT"))))
+                    .build();
+            assertThatThrownBy(() -> restarted.retain(alteredConfig))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
+
+            // Reusing same operation_key against a different address/revision fails closed
+            RetainedNlpEnvelope otherAccountRetry = env.toBuilder()
+                    .setInputBinding(env.getInputBinding().toBuilder()
+                            .setDocumentAddress(otherAccount)
+                            .setParseArtifactDigest(ByteString.copyFrom(otherDigest)))
+                    .build();
+            assertThatThrownBy(() -> restarted.retain(otherAccountRetry))
                     .isInstanceOf(NlpRetentionException.class)
                     .extracting(e -> ((NlpRetentionException) e).code())
                     .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
         }
-        assertThat(restarted.retain(original)).isEqualTo(original);
+    }
+
+    @Test
+    void handlesInterruptedStreamWithoutTerminalReceiptThroughProductionRetentionPath()
+            throws Exception {
+        String text = "Interrupted stream document text";
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] parseDigest = repo.putRevision(DOC_ADDRESS, 2L, "parse-c2", text);
+            NlpEnvelopeRetentionService service = new NlpEnvelopeRetentionService(
+                    new FileNlpEnvelopeStore(tempDir.resolve("interrupted-store")), repo.lookup());
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
+
+            RetainedNlpEnvelope interruptedComplete = buildEnvelope(
+                    2L, "parse-c2", parseDigest, text, "op-interrupted-complete", "attempt-ic",
+                    "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, false, 0,
+                    chain, List.of());
+            assertThatThrownBy(() -> service.retain(interruptedComplete))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.INCOMPLETE_RECEIPT);
+
+            RetainedNlpEnvelope partial = buildEnvelope(
+                    2L, "parse-c2", parseDigest, text, "op-partial", "attempt-p1",
+                    "model-v1", "cfg-v1", NlpProcessingStatus.NLP_PROCESSING_STATUS_PARTIAL, false, 0,
+                    chain, List.of());
+            RetainedNlpEnvelope savedPartial = service.retain(partial);
+            assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(savedPartial)).isFalse();
+            assertThat(NlpEnvelopeRetentionService.isVerifiedZeroFindings(savedPartial)).isFalse();
+            assertThatThrownBy(() -> NlpEnvelopeRetentionService.requirePublishableComplete(savedPartial))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.INCOMPLETE_RECEIPT);
+        }
     }
 
     @Test
@@ -312,8 +441,7 @@ class TurboembedNlpRetentionIT {
                         .setSourceTextBinding(SourceTextBinding.newBuilder()
                                 .setResolvedTextSha256(textSha)
                                 .setUtf8Length(textBytes.length))
-                        .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
-                        .setProvenanceVerified(true))
+                        .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
                 .setResultIdentity(NlpResultIdentity.newBuilder()
                         .setResultId(resultId)
                         .setEnvelopeSchemaVersion(1)

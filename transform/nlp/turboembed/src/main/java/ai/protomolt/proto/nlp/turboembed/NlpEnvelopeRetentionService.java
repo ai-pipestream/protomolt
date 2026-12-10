@@ -7,25 +7,34 @@ import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import java.util.Objects;
 
 /**
- * Coordinates validation, idempotent operation-key enforcement, and durable retention
- * of versioned Turboembed NLP envelopes.
+ * Coordinates authoritative provenance verification, validation, idempotent operation-key
+ * enforcement, and durable retention of versioned Turboembed NLP envelopes.
  *
- * <p>Checkpointing a processing envelope and publishing a complete result are distinct:
- * interrupted streams or partial receipts can be retained for diagnostics or replay
- * checkpoints, but {@link #requirePublishableComplete(RetainedNlpEnvelope)} refuses to
- * publish any incomplete or non-terminal envelope as complete.
+ * <p>Every envelope is verified against an authoritative
+ * {@link HistoricalNlpEnvelopeReader.ParseArtifactLookup} (never a caller-supplied boolean)
+ * before retention. Checkpointing a processing envelope and publishing a complete result
+ * remain distinct: interrupted streams or partial receipts can be retained for diagnostics
+ * or replay checkpoints, while {@link #requirePublishableComplete(RetainedNlpEnvelope)}
+ * refuses to publish any incomplete or non-terminal envelope as complete.
  */
 public final class NlpEnvelopeRetentionService {
 
     private final NlpEnvelopeStore store;
+    private final HistoricalNlpEnvelopeReader.ParseArtifactLookup artifactLookup;
 
-    /** Creates a retention service backed by {@code store}. */
-    public NlpEnvelopeRetentionService(NlpEnvelopeStore store) {
+    /**
+     * Creates a retention service backed by {@code store} and an authoritative
+     * {@code artifactLookup} verifying document revision, parse artifact digest, and source text.
+     */
+    public NlpEnvelopeRetentionService(
+            NlpEnvelopeStore store,
+            HistoricalNlpEnvelopeReader.ParseArtifactLookup artifactLookup) {
         this.store = Objects.requireNonNull(store, "store");
+        this.artifactLookup = Objects.requireNonNull(artifactLookup, "artifactLookup");
     }
 
     /**
-     * Validates and idempotently retains {@code envelope}.
+     * Validates, verifies authoritative repository provenance, and idempotently retains {@code envelope}.
      *
      * <p>Reusing the same {@code operation_key} with the exact document revision,
      * input binding and processing configuration returns the retained envelope.
@@ -34,6 +43,13 @@ public final class NlpEnvelopeRetentionService {
     public RetainedNlpEnvelope retain(RetainedNlpEnvelope envelope) {
         NlpEnvelopeValidator.validate(envelope);
         NlpInputBinding binding = envelope.getInputBinding();
+        HistoricalNlpEnvelopeReader.HistoricalParseArtifact authoritative = artifactLookup
+                .find(binding.getDocumentAddress(), binding.getDocumentRevision(), binding.getParseArtifactId())
+                .orElseThrow(() -> new NlpRetentionException(
+                        NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                        "authoritative parse artifact not found for document revision"));
+        NlpEnvelopeValidator.verifyProvenanceAgainstArtifact(binding, authoritative);
+
         NlpProcessingReceipt receipt = envelope.getReceipt();
         String envelopeKey = FileNlpEnvelopeStore.envelopeStorageKey(
                 binding.getDocumentAddress(),

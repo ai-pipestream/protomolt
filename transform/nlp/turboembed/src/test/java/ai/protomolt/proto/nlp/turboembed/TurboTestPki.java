@@ -21,7 +21,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Ephemeral X.509 PKI helper for live Netty mTLS audit integration tests.
+ * Ephemeral X.509 PKI helper for live Netty mTLS audit integration tests with
+ * distinct CA, server, audit-producer, and release-recipient certificates.
  */
 final class TurboTestPki {
 
@@ -36,25 +37,31 @@ final class TurboTestPki {
     final Path caCertPem;
     final Path serverCertPem;
     final Path serverKeyPem;
-    final KeyPairPem grantedClient;
-    final KeyPairPem rotatedClient;
-    final KeyPairPem ungrantedClient;
+    final KeyPairPem auditProducer;
+    final KeyPairPem rotatedAuditProducer;
+    final KeyPairPem unallowedProducer;
+    final KeyPairPem grantedRecipient;
+    final KeyPairPem ungrantedRecipient;
 
     private TurboTestPki(
             Path pkiDir,
             Path caCertPem,
             Path serverCertPem,
             Path serverKeyPem,
-            KeyPairPem grantedClient,
-            KeyPairPem rotatedClient,
-            KeyPairPem ungrantedClient) {
+            KeyPairPem auditProducer,
+            KeyPairPem rotatedAuditProducer,
+            KeyPairPem unallowedProducer,
+            KeyPairPem grantedRecipient,
+            KeyPairPem ungrantedRecipient) {
         this.pkiDir = pkiDir;
         this.caCertPem = caCertPem;
         this.serverCertPem = serverCertPem;
         this.serverKeyPem = serverKeyPem;
-        this.grantedClient = grantedClient;
-        this.rotatedClient = rotatedClient;
-        this.ungrantedClient = ungrantedClient;
+        this.auditProducer = auditProducer;
+        this.rotatedAuditProducer = rotatedAuditProducer;
+        this.unallowedProducer = unallowedProducer;
+        this.grantedRecipient = grantedRecipient;
+        this.ungrantedRecipient = ungrantedRecipient;
     }
 
     static TurboTestPki issue(Path pkiDir) throws Exception {
@@ -80,10 +87,25 @@ final class TurboTestPki {
                 "-validity", "2", "-keystore", caStore.toString(), "-storepass", PASSWORD);
         Path serverKeyPem = exportKey(serverStore, "server", pkiDir.resolve("server.key"));
 
-        KeyPairPem granted = issueClient(pkiDir, caStore, "granted", "CN=turbo-granted-service");
-        KeyPairPem rotated = issueClient(pkiDir, caStore, "rotated", "CN=turbo-granted-service-v2");
-        KeyPairPem ungranted = issueClient(pkiDir, caStore, "ungranted", "CN=turbo-ungranted-service");
-        return new TurboTestPki(pkiDir, caCertPem, serverCertPem, serverKeyPem, granted, rotated, ungranted);
+        KeyPairPem producer = issueClient(pkiDir, caStore, "producer", "CN=turboembed-audit-producer");
+        KeyPairPem rotatedProducer = issueClient(
+                pkiDir, caStore, "producer-v2", "CN=turboembed-audit-producer-v2");
+        KeyPairPem unallowedProducer = issueClient(
+                pkiDir, caStore, "unallowed-producer", "CN=unallowed-audit-producer");
+        KeyPairPem grantedRecipient = issueClient(
+                pkiDir, caStore, "granted-recipient", "CN=release-recipient-granted");
+        KeyPairPem ungrantedRecipient = issueClient(
+                pkiDir, caStore, "ungranted-recipient", "CN=release-recipient-ungranted");
+        return new TurboTestPki(
+                pkiDir,
+                caCertPem,
+                serverCertPem,
+                serverKeyPem,
+                producer,
+                rotatedProducer,
+                unallowedProducer,
+                grantedRecipient,
+                ungrantedRecipient);
     }
 
     ProfileTlsConfig tlsConfig(String profileName, String endpointName, int port,
