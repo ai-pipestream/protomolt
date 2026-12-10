@@ -8,8 +8,11 @@ import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -34,18 +37,21 @@ class CoordinatorCheckpointReofferAndConflictTest {
     private static final String WORKER_A = "worker-alpha";
     private static final String WORKER_B = "worker-beta";
 
-    @Test
-    void leaseExpiryAutoReoffersFromLatestCheckpointAndSkipsAttemptsWithoutCheckpoint() {
+    @ParameterizedTest
+    @ValueSource(longs = {30_000_000_000L, 30_000_123_456L, 500_000L})
+    void leaseExpiryAutoReoffersFromLatestCheckpointAndSkipsAttemptsWithoutCheckpoint(
+            long leaseNanos) {
         MutableClock clock = new MutableClock(START);
         String withCheckpoint = UUID.randomUUID().toString();
         String withoutCheckpoint = UUID.randomUUID().toString();
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
-                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock,
+                     new InMemoryTranscriptRepository(), false);
              DelegationBridge bridge = new DelegationBridge(coordinator)) {
             bridge.registerWorker(hello(WORKER_A));
 
-            bridge.offer(WORKER_A, withCheckpoint, spec("task with checkpoint"),
-                    Duration.ofSeconds(30), null);
+            TaskOffer original = bridge.offer(WORKER_A, withCheckpoint, spec("task with checkpoint"),
+                    Duration.ofNanos(leaseNanos), null);
             bridge.accept(WORKER_A, withCheckpoint, 1);
             bridge.checkpoint(WORKER_A, withCheckpoint, 1, "cp-token-1", "first", null);
             bridge.checkpoint(WORKER_A, withCheckpoint, 1, "cp-token-2", "latest", null);
@@ -64,6 +70,7 @@ class CoordinatorCheckpointReofferAndConflictTest {
             assertThat(reofferedState.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
             TaskOffer attempt2 = latestOffer(coordinator.transcript(), withCheckpoint);
             assertThat(attempt2.getAttempt()).isEqualTo(2);
+            assertThat(attempt2.getLeaseDuration()).isEqualTo(original.getLeaseDuration());
             assertThat(attempt2.getResumeFrom().getAttempt()).isEqualTo(1);
             assertThat(attempt2.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
             assertThat(attempt2.getResumeFrom().getResumeToken()).isEqualTo("cp-token-2");
@@ -159,6 +166,38 @@ class CoordinatorCheckpointReofferAndConflictTest {
                     assertThat(next.getAttempt()).isEqualTo(2);
                 }
             }
+        }
+    }
+
+    @Test
+    void failedReloadKeepsPublicationFencedUntilAuthoritativeReplaySucceeds() {
+        CasBackingStore backing = new CasBackingStore();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     new MutableClock(START), backing.newView(), false);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(hello(WORKER_A));
+            Transcript valid = coordinator.transcript();
+            Transcript invalid = valid.toBuilder().addEntries(TranscriptEntry.getDefaultInstance()).build();
+            TranscriptRepository competing = backing.newView();
+            competing.load();
+            competing.save(invalid);
+
+            assertThatThrownBy(() -> coordinator.offer(WORKER_A, UUID.randomUUID().toString(),
+                    spec("revision conflict"), Duration.ofSeconds(30)))
+                    .isInstanceOf(TranscriptConflictException.class);
+            assertThatThrownBy(coordinator::reloadFromTranscript)
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(coordinator.isPublicationFenced()).isTrue();
+            assertThatThrownBy(() -> coordinator.offer(WORKER_A, UUID.randomUUID().toString(),
+                    spec("denied during recovery"), Duration.ofSeconds(30)))
+                    .hasMessageContaining("unavailable");
+            assertThat(backing.stored.get()).isEqualTo(invalid);
+
+            competing.save(valid);
+            coordinator.reloadFromTranscript();
+            assertThat(coordinator.isPublicationFenced()).isFalse();
+            assertThat(coordinator.transcript()).isEqualTo(valid);
         }
     }
 

@@ -28,8 +28,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>Every append reduces the candidate transcript with {@link DelegationReducer} and persists
  * it to {@link TranscriptRepository} before mutating {@link DelegationCoordinatorState} or
- * signaling waiting event consumers. Any persistence failure permanently fences publication on
- * this coordinator instance and wakes blocked watchers immediately.
+ * signaling waiting event consumers. A persistence failure wakes blocked watchers and fences
+ * publication until the coordinator successfully reloads the authoritative transcript.
  */
 final class CoordinatorPublication {
 
@@ -177,12 +177,17 @@ final class CoordinatorPublication {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
-        TranscriptRepository fresh = transcripts.freshForRecovery();
-        Optional<Transcript> loaded = fresh.load();
-        transcripts = fresh;
-        state.resetForReload();
-        loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, state, transcript));
-        afterRestore.run();
+        try {
+            TranscriptRepository fresh = transcripts.freshForRecovery();
+            Optional<Transcript> loaded = fresh.load();
+            state.resetForReload();
+            loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, state, transcript));
+            transcripts = fresh;
+            afterRestore.run();
+        } catch (RuntimeException | Error failure) {
+            fencePublication();
+            throw failure;
+        }
         eventAvailable.signalAll();
     }
 

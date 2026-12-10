@@ -4,7 +4,6 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
-import com.google.protobuf.util.Durations;
 
 import java.time.Duration;
 import java.util.List;
@@ -41,8 +40,8 @@ final class CoordinatorCheckpointReoffer {
         if (!isEligibleForAutoReoffer(task)) {
             return false;
         }
-        Duration leaseDuration = Duration.ofMillis(
-                Durations.toMillis(task.offer.getLeaseDuration()));
+        var recordedLease = task.offer.getLeaseDuration();
+        Duration leaseDuration = Duration.ofSeconds(recordedLease.getSeconds(), recordedLease.getNanos());
         int nextAttempt = task.attempt + 1;
         Session target = selectEligibleWorker(task, leaseDuration, nextAttempt);
         if (target == null) {
