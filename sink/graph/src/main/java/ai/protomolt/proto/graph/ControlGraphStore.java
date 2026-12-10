@@ -1,5 +1,6 @@
 package ai.protomolt.proto.graph;
 
+import ai.protomolt.proto.graph.spi.GraphCapabilityGuards;
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProvider.TransactionSession;
@@ -192,24 +193,9 @@ final class ControlGraphStore {
                     cancellation);
             return;
         }
-        if (provider.capabilities().getCapabilitiesList().contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE)) {
-            session.update(SparqlUpdateCall.of(buildDeltaUpdate(toDelete, toAdd)), cancellation);
-            return;
-        }
-        Model full = loadNamedGraph(session, SnapshotProjector.CONTROL_GRAPH, cancellation);
-        try {
-            for (RdfTriple t : toDelete) {
-                full.getGraph().delete(PbRdfCodec.toJenaTriple(t));
-            }
-            for (RdfTriple t : toAdd) {
-                full.getGraph().add(PbRdfCodec.toJenaTriple(t));
-            }
-            session.writeGraph(
-                    GraphWriteCommand.replaceNamedGraph(SnapshotProjector.CONTROL_GRAPH, extractTriples(full)),
-                    cancellation);
-        } finally {
-            full.close();
-        }
+        GraphCapabilityGuards.requireCapability(
+                provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
+        session.update(SparqlUpdateCall.of(buildDeltaUpdate(toDelete, toAdd)), cancellation);
     }
 
     static String eventIri(String eventId) {

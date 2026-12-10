@@ -284,6 +284,60 @@ class GraphProjectionWorkerTest {
                         err -> assertThat(err.code()).isEqualTo(Status.Code.DATA_LOSS));
     }
 
+    @Test
+    void rejectsSha256MismatchAndManifestDeclaredOversizeBeforeReadingStream() throws Exception {
+        var baseStore = new InMemoryReadPort();
+        baseStore.putLiveRevision(DOC_A, 1L, "Digest-And-Manifest-Bounds");
+        var stored = baseStore.byDoc.get(InMemoryReadPort.key(DOC_A)).get(1L);
+        var config = new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null);
+        ByteString validBytes = stored.coreBytes();
+
+        // 1. Same-length bit-flipped payload passes length check and fails specifically on SHA-256 mismatch.
+        byte[] flipped = validBytes.toByteArray();
+        flipped[flipped.length - 1] = (byte) (flipped[flipped.length - 1] ^ 0xFF);
+        ByteString corruptedSameLength = ByteString.copyFrom(flipped);
+        assertThat(corruptedSameLength.size()).isEqualTo(validBytes.size());
+        DocumentReadPort corruptedPort = overrideStream(baseStore, req -> List.of(
+                ReadDocumentResponse.newBuilder()
+                        .setPartData(PartData.newBuilder()
+                                .setSelector(CORE)
+                                .setOffset(0L)
+                                .setData(corruptedSameLength)
+                                .setLast(true))
+                        .build(),
+                ReadDocumentResponse.newBuilder().setComplete(ReadComplete.getDefaultInstance()).build())
+                .iterator());
+        assertThatThrownBy(() -> new RetainedRevisionReader(corruptedPort, config)
+                        .readRevision(DOC_A, 1L, "op-bad-sha", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.DATA_LOSS));
+
+        // 2. Manifest-declared oversize rejects with RESOURCE_EXHAUSTED before opening readDocument stream.
+        var streamOpened = new int[1];
+        DocumentReadPort countingPort = overrideStream(baseStore, req -> {
+            streamOpened[0]++;
+            return baseStore.readDocument(req);
+        });
+        var belowFragmentLimit = new DocumentSchemaAdmission.Limits(
+                4, validBytes.size() - 1L, 4, 1024L, 4, 1024L, 1024, 1000L, 16, 100);
+        assertThatThrownBy(() -> new RetainedRevisionReader(
+                        countingPort, config, belowFragmentLimit, bytes -> () -> {})
+                        .readRevision(DOC_A, 1L, "op-manifest-frag", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+        assertThat(streamOpened[0]).isZero();
+
+        // 3. Cumulative maxDecodedBytes exceeded in manifest rejects before opening readDocument stream.
+        var belowDecodedLimit = new DocumentSchemaAdmission.Limits(
+                4, 1024L, 4, 1024L, 4, 1024L, validBytes.size() - 1, 1000L, 16, 100);
+        assertThatThrownBy(() -> new RetainedRevisionReader(
+                        countingPort, config, belowDecodedLimit, bytes -> () -> {})
+                        .readRevision(DOC_A, 1L, "op-manifest-decoded", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+        assertThat(streamOpened[0]).isZero();
+    }
+
     private static DocumentReadPort overrideStream(
             DocumentReadPort delegate,
             java.util.function.Function<ReadDocumentRequest, Iterator<ReadDocumentResponse>> streamFn) {
