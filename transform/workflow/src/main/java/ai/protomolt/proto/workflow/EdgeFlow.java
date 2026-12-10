@@ -1,5 +1,6 @@
 package ai.protomolt.proto.workflow;
 
+import ai.protomolt.proto.meta.MetadataPropagation;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
@@ -20,15 +21,13 @@ final class EdgeFlow {
     }
 
     /**
-     * Resolves {@code path} against {@code produceType}: every intermediate segment
-     * must be a singular message field and the final segment a repeated message field.
-     *
-     * @return the repeated items field
-     * @throws IllegalArgumentException naming the segment that breaks the walk
+     * Resolves {@code path} against {@code produceType} into the traversed sequence of
+     * {@link FieldDescriptor}s ending at the repeated message field.
      */
-    static FieldDescriptor itemsField(Descriptor produceType, String path) {
+    static List<FieldDescriptor> itemsChain(Descriptor produceType, String path) {
         String[] segments = DotSegments.segments(path);
         Descriptor current = produceType;
+        List<FieldDescriptor> chain = new ArrayList<>(segments.length);
         for (int i = 0; i < segments.length; i++) {
             FieldDescriptor field = current.findFieldByName(segments[i]);
             if (field == null) {
@@ -36,6 +35,7 @@ final class EdgeFlow {
                         + "resolve: " + current.getFullName() + " has no field '"
                         + segments[i] + "'");
             }
+            chain.add(field);
             boolean last = i == segments.length - 1;
             if (last) {
                 if (!field.isRepeated()) {
@@ -47,7 +47,7 @@ final class EdgeFlow {
                             + "' ends at a non-message field; branches execute on "
                             + "messages");
                 }
-                return field;
+                return List.copyOf(chain);
             }
             if (field.isRepeated()
                     || field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
@@ -60,6 +60,17 @@ final class EdgeFlow {
         throw new IllegalArgumentException("items path must not be empty");
     }
 
+    /**
+     * Resolves {@code path} against {@code produceType}: every intermediate segment
+     * must be a singular message field and the final segment a repeated message field.
+     *
+     * @return the repeated items field
+     * @throws IllegalArgumentException naming the segment that breaks the walk
+     */
+    static FieldDescriptor itemsField(Descriptor produceType, String path) {
+        return itemsChain(produceType, path).getLast();
+    }
+
     /** The item element type of the fan-out's repeated field. */
     static Descriptor itemType(Descriptor produceType, String path) {
         return itemsField(produceType, path).getMessageType();
@@ -67,7 +78,9 @@ final class EdgeFlow {
 
     /** Reads the items of a produced message, in field order. */
     static List<Message> items(Message produced, String path) {
-        FieldDescriptor field = itemsField(produced.getDescriptorForType(), path);
+        List<FieldDescriptor> chain = itemsChain(produced.getDescriptorForType(), path);
+        FieldDescriptor field = chain.getLast();
+        MetadataPropagation.verifyFanOut(chain, field.getMessageType(), null, null);
         Message holder = produced;
         String[] segments = DotSegments.segments(path);
         for (int i = 0; i < segments.length - 1; i++) {
@@ -89,6 +102,9 @@ final class EdgeFlow {
         if (field == null || !field.isRepeated()) {
             throw new IllegalArgumentException("collect target '" + collectInto
                     + "' is not a repeated field of " + collectType.getFullName());
+        }
+        if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
+            MetadataPropagation.verifyFanOut(List.of(), null, field.getMessageType(), field);
         }
         DynamicMessage.Builder collected = DynamicMessage.newBuilder(collectType);
         for (Message output : outputs) {

@@ -103,7 +103,7 @@ services:
     restart: unless-stopped
 
   rustfs-init:
-    image: ${PROTOMOLT_CURL_IMAGE:-curlimages/curl:8.23.0}
+    image: ${PROTOMOLT_CURL_IMAGE:-curlimages/curl:8.24.0}
     user: "10001:10001"
     restart: "no"
     depends_on:

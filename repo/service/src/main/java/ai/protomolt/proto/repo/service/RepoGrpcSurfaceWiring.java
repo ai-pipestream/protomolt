@@ -212,6 +212,8 @@ final class RepoGrpcSurfaceWiring {
         configuredServices.add(() -> ServerInterceptors.intercept(mutationGrpc, archiveInterceptor));
         var sinkGrpc = new RepositorySinkGrpcService(builtSink);
         configuredServices.add(() -> ServerInterceptors.intercept(sinkGrpc, sinkAuth.serverInterceptor()));
+        configuredServices.add(RepositoryAdminGrpcService.bindableService(
+                auth.catalog(), auth.callerBindings()));
         RepoExternalPublications.Spec external = spec.profile().external();
         if (external != null) {
             Channel externalDocuments = spine.privateChannelFactory().apply(

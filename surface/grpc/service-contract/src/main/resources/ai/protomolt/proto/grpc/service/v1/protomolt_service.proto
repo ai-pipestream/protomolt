@@ -2232,7 +2232,8 @@ message WorkflowRunCheckpoint {
   // True when the step's 'when' gate evaluated false and the step did not
   // run; 'response' is then the output type's default instance.
   bool skipped = 2;
-  // The step's response, as proto3 JSON of its output type.
+  // Display rendering of the stored protobuf wire for this reply.
+  // Replay reads the wire bytes, not this JSON.
   google.protobuf.Struct response = 3;
 }
 

@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class McpHttpTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int EXPECTED_TOOL_COUNT = 67;
 
     private static ProtoMoltServe serve;
     private static HttpClient http;
@@ -107,7 +108,7 @@ class McpHttpTest {
         assertThat(result.path("capabilities").has("tools")).isTrue();
         assertThat(result.path("capabilities").has("resources")).isTrue();
         assertThat(result.path("_meta").path("ai.protomolt/toolCount").asInt())
-                .isEqualTo(65);
+                .isEqualTo(EXPECTED_TOOL_COUNT);
         assertThat(result.path("_meta").path("ai.protomolt/workspace").asText())
                 .isEqualTo("protomolt://workspace");
         assertThat(result.path("instructions").asText())
@@ -139,19 +140,23 @@ class McpHttpTest {
         assertThat(response.statusCode()).isEqualTo(200);
         JsonNode result = MAPPER.readTree(response.body()).path("result");
         JsonNode tools = result.path("tools");
-        assertThat(tools.size()).isEqualTo(65);
+        assertThat(tools.size()).isEqualTo(EXPECTED_TOOL_COUNT);
         assertThat(result.path("_meta").path("ai.protomolt/toolCount").asInt())
                 .isEqualTo(tools.size());
-        assertThat(tools.findValuesAsText("name")).contains("reflect", "grpc-invoke",
+        assertThat(tools.valueStream().map(tool -> tool.path("name").asText()).toList())
+                .doesNotHaveDuplicates()
+                .doesNotContain("")
+                .contains("reflect", "grpc-invoke",
                 "generate-stubs", "join-messages", "synthesize-shape", "merge-schemas",
                 "check-rules", "run-workflow", "check-workflow", "infer-schema", "mask-message",
                 "submit-workflow", "submit-pipeline", "get-job", "list-jobs", "complete-step",
                 "service-register", "service-list", "service-inspect", "service-refresh",
                 "service-invoke", "suggest-mappings",
                 "compile-workflow", "record-workflow-run", "replay-workflow", "promote-workflow",
-                "delegation-worker-register", "delegation-offer", "delegation-watch",
+                "delegation-worker-register", "delegation-offer", "delegation-route",
+                "delegation-watch",
                 "delegation-message", "delegation-reject", "delegation-review", "delegation-review-retry",
-                "delegation-transcript",
+                "delegation-transcript", "export-delegation-work-record",
                 "mesh-node-register", "mesh-node-heartbeat", "mesh-processor-register",
                 "mesh-capacity-update", "mesh-snapshot", "mesh-sweep");
     }
@@ -246,7 +251,7 @@ class McpHttpTest {
         String text = MAPPER.readTree(read.body()).path("result").path("contents")
                 .get(0).path("text").asText();
         JsonNode workspace = MAPPER.readTree(text);
-        assertThat(workspace.path("toolCatalog").path("count").asInt()).isEqualTo(65);
+        assertThat(workspace.path("toolCatalog").path("count").asInt()).isEqualTo(EXPECTED_TOOL_COUNT);
         assertThat(workspace.path("toolCatalog").path("names"))
                 .anySatisfy(name -> assertThat(name.asText()).isEqualTo("service-register"));
 

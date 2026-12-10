@@ -91,6 +91,11 @@ class ServiceWorkspaceActionsTest {
         String fingerprint = registered.path("profile").path("schemaSource")
                 .path("descriptorFingerprint").asText();
         assertThat(fingerprint).matches("[0-9a-f]{64}");
+        JsonNode serviceClosures = registered.path("profile").path("schemaSource")
+                .path("serviceClosureFingerprints");
+        assertThat(serviceClosures.path("grpc.health.v1.Health").asText())
+                .matches("[0-9a-f]{64}");
+        assertThat(serviceClosures.has("grpc.reflection.v1.ServerReflection")).isFalse();
         assertThat(registered.path("services").findValuesAsText("name"))
                 .contains("grpc.health.v1.Health", "Check");
 

@@ -1,0 +1,7 @@
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Kimi
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Codex
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$OpenAi
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Cursor
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Antigravity
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Muse
+ai.protomolt.proto.agenthost.BuiltInProviderFactories$Fixture

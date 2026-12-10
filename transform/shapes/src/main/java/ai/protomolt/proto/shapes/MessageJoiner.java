@@ -37,9 +37,13 @@ public final class MessageJoiner {
         Objects.requireNonNull(target, "target");
         DescriptorRegistry registry = DescriptorRegistry.create();
         registry.registerFile(target.getFile());
+        java.util.Map<String, Descriptor> scopeTypes = new java.util.LinkedHashMap<>();
         for (String name : scope.names()) {
-            registry.registerFromMessage(scope.get(name));
+            Message msg = scope.get(name);
+            registry.registerFromMessage(msg);
+            scopeTypes.put(name, msg.getDescriptorForType());
         }
+        RulePropagationChecks.requireValid(scopeTypes, target, false, rules, celRules);
         ScopedProtoMapper mapper = new ScopedProtoMapper(registry);
         DynamicMessage.Builder builder = DynamicMessage.newBuilder(target);
         mapper.map(scope, builder, rules);

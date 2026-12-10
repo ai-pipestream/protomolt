@@ -1,8 +1,10 @@
 package ai.protomolt.proto.pipeline;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
+import ai.protomolt.proto.grpc.workflow.v1.ServiceDependency;
 import ai.protomolt.proto.grpc.workflow.v1.Workflow;
 import ai.protomolt.proto.grpc.workflow.v1.WorkflowStep;
 import ai.protomolt.proto.grpc.workflow.v1.StepCompletion;
@@ -16,6 +18,7 @@ import ai.protomolt.proto.pipeline.v1.StructuredStep;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
+import com.google.protobuf.Descriptors.ServiceDescriptor;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -63,7 +66,8 @@ public final class WorkflowPipelineCompiler {
                     "a pipeline compiles against a non-empty descriptor set");
         }
         String fingerprint = DescriptorSets.fingerprint(files);
-        for (var dependency : workflow.getDependenciesList()) {
+        Map<String, ServiceDependency.Builder> dependencies = new LinkedHashMap<>();
+        for (ServiceDependency dependency : workflow.getDependenciesList()) {
             if (!dependency.getDescriptorFingerprint().equals(fingerprint)) {
                 throw new IllegalArgumentException("dependency '" + dependency.getAlias()
                         + "' fingerprints descriptor set "
@@ -71,6 +75,8 @@ public final class WorkflowPipelineCompiler {
                         + " but the supplied files fingerprint " + fingerprint
                         + "; supply the exact descriptors the workflow was checked against");
             }
+            verifyDeclaredServiceClosures(dependency, files);
+            dependencies.put(dependency.getAlias(), dependency.toBuilder());
         }
         DescriptorRegistry registry = DescriptorRegistry.create(false);
         for (FileDescriptor file : files) {
@@ -94,7 +100,7 @@ public final class WorkflowPipelineCompiler {
             }
             PipelineStep compiled = step.hasStructured()
                     ? compileStructured(step, registry)
-                    : compileGrpc(step, files, registry, scope);
+                    : compileGrpc(step, files, registry, scope, dependencies);
             steps.add(compiled);
             if (compiled.hasGrpcCall()) {
                 GrpcCallStep call = compiled.getGrpcCall();
@@ -128,7 +134,9 @@ public final class WorkflowPipelineCompiler {
                 .setDescription(workflow.getDescription())
                 .setInputType(workflow.getInputType())
                 .setDescriptorFingerprint(fingerprint)
-                .addAllDependencies(workflow.getDependenciesList())
+                .addAllDependencies(dependencies.values().stream()
+                        .map(ServiceDependency.Builder::build)
+                        .toList())
                 .addAllSteps(steps)
                 .setDeadline(workflow.getDeadline())
                 .setMaxStreamMessages(DEFAULT_MAX_STREAM_MESSAGES)
@@ -161,14 +169,42 @@ public final class WorkflowPipelineCompiler {
                 : MethodShape.METHOD_SHAPE_UNARY;
     }
 
-    private static PipelineStep compileGrpc(WorkflowStep step, List<FileDescriptor> files,
-                                            DescriptorRegistry registry,
-                                            Map<String, EdgeCardinality> scope) {
+    private static void verifyDeclaredServiceClosures(
+            ServiceDependency dependency,
+            List<FileDescriptor> files) {
+        for (Map.Entry<String, String> entry : dependency.getServiceClosureFingerprintsMap().entrySet()) {
+            ServiceDescriptor service = DescriptorSets.resolveService(files, entry.getKey());
+            if (service == null) {
+                throw new IllegalArgumentException("dependency '" + dependency.getAlias()
+                        + "' service_closure_fingerprints names unknown service '"
+                        + entry.getKey() + "'");
+            }
+            String actual = DescriptorFingerprints.serviceClosureFingerprint(service);
+            if (!entry.getValue().equals(actual)) {
+                throw new IllegalArgumentException("dependency '" + dependency.getAlias()
+                        + "' fingerprints service '" + entry.getKey() + "' closure "
+                        + entry.getValue() + " but the supplied files fingerprint " + actual);
+            }
+        }
+    }
+
+    private static PipelineStep compileGrpc(
+            WorkflowStep step,
+            List<FileDescriptor> files,
+            DescriptorRegistry registry,
+            Map<String, EdgeCardinality> scope,
+            Map<String, ServiceDependency.Builder> dependencies) {
         MethodDescriptor method = DescriptorSets.resolveMethod(files, step.getMethod());
         if (method == null) {
             throw new IllegalArgumentException("method '" + step.getMethod()
                     + "' not found in the descriptor set (files: "
                     + DescriptorSets.fileNames(files) + ")");
+        }
+        ServiceDependency.Builder dependencyBuilder = dependencies.get(step.getDependency());
+        if (dependencyBuilder != null) {
+            dependencyBuilder.putServiceClosureFingerprints(
+                    method.getService().getFullName(),
+                    DescriptorFingerprints.serviceClosureFingerprint(method.getService()));
         }
         MethodShape shape = shapeOf(method);
         boolean external = step.getCompletion() == StepCompletion.STEP_COMPLETION_EXTERNAL;

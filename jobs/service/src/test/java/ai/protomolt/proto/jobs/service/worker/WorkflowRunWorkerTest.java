@@ -1,10 +1,12 @@
 package ai.protomolt.proto.jobs.service.worker;
 
+import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import ai.protomolt.proto.jobs.service.WorkflowRunSubmitter;
 import ai.protomolt.proto.jobs.service.WorkflowRunsConfig;
 import ai.protomolt.proto.jobs.service.TestWorkflows;
+import ai.protomolt.proto.jobs.service.actions.CompleteStepAction;
 import ai.protomolt.proto.jobs.service.events.WorkflowRunEventFactory;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunEventRecord;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunRecord;
@@ -13,6 +15,8 @@ import ai.protomolt.proto.jobs.v1.WorkflowRunRequest;
 import ai.protomolt.proto.workflow.WorkflowRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import org.junit.jupiter.api.AfterAll;
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -121,6 +126,13 @@ class WorkflowRunWorkerTest {
                 .build();
     }
 
+    private DynamicMessage decodeCheckpoint(JsonNode entry, String messageName) throws Exception {
+        assertThat(entry.has("response")).isFalse();
+        Descriptor type = workflows.file().findMessageTypeByName(messageName);
+        byte[] wire = Base64.getDecoder().decode(entry.get("responseBase64").asText());
+        return DynamicMessage.parseFrom(type, wire);
+    }
+
     @Test
     void aTwoStepWorkflowRunsToCompletionWithPerStepCheckpoints() throws Exception {
         UUID jobId = submit(workflows.twoStepWorkflow("in-process", null), input("hi", false));
@@ -139,7 +151,9 @@ class WorkflowRunWorkerTest {
         assertThat(checkpoints).hasSize(2);
         assertThat(checkpoints.get(0).get("name").asText()).isEqualTo("tokenize");
         assertThat(checkpoints.get(0).get("skipped").asBoolean()).isFalse();
-        assertThat(checkpoints.get(0).get("response").get("ids")).hasSize(2);
+        DynamicMessage tokens = decodeCheckpoint(checkpoints.get(0), "Tokens");
+        assertThat(tokens.getRepeatedFieldCount(
+                tokens.getDescriptorForType().findFieldByName("ids"))).isEqualTo(2);
         assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("embed");
 
         JsonNode result = MAPPER.readTree(job.result);
@@ -167,15 +181,18 @@ class WorkflowRunWorkerTest {
                 WorkflowRunEventRecord.TYPE_STEP_CHECKPOINT,
                 WorkflowRunEventRecord.TYPE_WAITING);
 
-        // The human-in-the-loop lane supplies the review's response.
-        ObjectMapper mapper = MAPPER;
-        var entry = mapper.createObjectNode();
-        entry.put("name", "review");
-        entry.put("skipped", false);
-        entry.putObject("response").put("notes", "looks good");
-        assertThat(store.completeParkedStep(jobId, "review", entry.toString(),
-                WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
-                .isInstanceOf(ai.protomolt.proto.jobs.service.store.ParkedCompletion.Completed.class);
+        // The human-in-the-loop lane supplies the review's response via CompleteStepAction.
+        var completeRequest = MAPPER.createObjectNode();
+        completeRequest.put("jobId", jobId.toString());
+        completeRequest.put("stepName", "review");
+        completeRequest.putObject("response").put("notes", "looks good");
+        JsonNode completionReply = ActionCatalog.defaults(context)
+                .replace(new CompleteStepAction(store))
+                .execute("complete-step", completeRequest);
+        assertThat(completionReply.path("ok").asBoolean()).isTrue();
+
+        JsonNode queuedCheckpoints = MAPPER.readTree(store.get(jobId).orElseThrow().checkpoints);
+        assertThat(queuedCheckpoints.get(1).path("responseBase64").asText()).isNotBlank();
 
         assertThat(worker.workOnce()).isTrue();
         WorkflowRunRecord done = store.get(jobId).orElseThrow();
@@ -183,11 +200,40 @@ class WorkflowRunWorkerTest {
         JsonNode checkpoints = MAPPER.readTree(done.checkpoints);
         assertThat(checkpoints).hasSize(3);
         assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("review");
-        assertThat(checkpoints.get(1).get("response").get("notes").asText())
+        assertThat(checkpoints.get(1).path("responseBase64").asText()).isNotBlank();
+        assertThat(checkpoints.get(1).has("response")).isFalse();
+        DynamicMessage review = decodeCheckpoint(checkpoints.get(1), "Review");
+        assertThat(review.getField(review.getDescriptorForType().findFieldByName("notes")))
                 .isEqualTo("looks good");
         JsonNode result = MAPPER.readTree(done.result);
         assertThat(result.get("notes").asText()).isEqualTo("looks good");
         assertThat(done.verdict).isEqualTo("3 steps, output jobs.test.Embedding");
+    }
+
+    @Test
+    void aJsonOnlyParkedCompletionWithoutResponseBase64FailsReplay() throws Exception {
+        UUID jobId = submit(workflows.threeStepWorkflow("in-process"), input("hi", false));
+
+        assertThat(worker.workOnce()).isTrue();
+        WorkflowRunRecord parked = store.get(jobId).orElseThrow();
+        assertThat(parked.status).isEqualTo(WorkflowRunRecord.STATUS_WAITING);
+        assertThat(parked.outstandingStep).isEqualTo("review");
+
+        var jsonOnlyEntry = MAPPER.createObjectNode();
+        jsonOnlyEntry.put("name", "review");
+        jsonOnlyEntry.put("skipped", false);
+        jsonOnlyEntry.putObject("response").put("notes", "stored json completion");
+        assertThat(store.completeParkedStep(
+                        jobId,
+                        "review",
+                        jsonOnlyEntry.toString(),
+                        WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
+                .isInstanceOf(ai.protomolt.proto.jobs.service.store.ParkedCompletion.Completed.class);
+
+        assertThat(worker.workOnce()).isTrue();
+        WorkflowRunRecord failed = store.get(jobId).orElseThrow();
+        assertThat(failed.status).isEqualTo(WorkflowRunRecord.STATUS_FAILED);
+        assertThat(failed.error).contains("missing responseBase64");
     }
 
     @Test
@@ -252,6 +298,7 @@ class WorkflowRunWorkerTest {
         assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("embed");
         assertThat(checkpoints.get(1).get("skipped").asBoolean()).isTrue();
         assertThat(checkpoints.get(1).has("response")).isFalse();
+        assertThat(checkpoints.get(1).has("responseBase64")).isFalse();
         // The skipped step binds defaults: an empty vector, not an error.
         assertThat(MAPPER.readTree(job.result).get("vector")).isEmpty();
     }

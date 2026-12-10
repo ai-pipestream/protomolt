@@ -1,5 +1,6 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.profile.ServiceProfileValidation;
 import ai.protomolt.proto.grpc.workflow.v1.ServiceDependency;
@@ -67,6 +68,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class JobsFleetTlsTestFixture {
 
     static final String PROFILE_NAME = "serve-pipeline-echo";
+    static final String ECHO_SERVICE_FQN = "serve.jobs.pipeline.EchoService";
     private static final Context.Key<String> OP_ID_CTX = Context.key("serve-op-id");
 
     private static final String SCHEMA = """
@@ -109,6 +111,11 @@ final class JobsFleetTlsTestFixture {
                 .build();
         return new CompiledSchema(
                 echoFile, files, ServiceProfileValidation.sha256(set.toByteArray()));
+    }
+
+    static String echoServiceClosureFingerprint(CompiledSchema schema) {
+        return DescriptorFingerprints.serviceClosureFingerprint(
+                schema.echoFile().findServiceByName("EchoService"));
     }
 
     static IssuedPki issueCertificates(Path pkiDir) throws Exception {
@@ -213,6 +220,8 @@ final class JobsFleetTlsTestFixture {
                         .setServiceProfile(PROFILE_NAME)
                         .setEndpoint(endpointName)
                         .setDescriptorFingerprint(schema.descriptorFingerprint())
+                        .putServiceClosureFingerprints(
+                                ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
                         .build())
                 .addSteps(PipelineStep.newBuilder()
                         .setName("call_echo")

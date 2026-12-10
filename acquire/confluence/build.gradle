@@ -5,6 +5,7 @@ plugins {
 description = 'Confluence Cloud REST API v2: entity protos for every API group, the ConfluenceEntity wrapper and crawl/live-update envelopes, the crawler core (REST client, JSON-to-proto mapper, ChangeSink SPI), and the ConfluenceService gRPC facade with a reflection-on Netty proxy launcher'
 
 dependencies {
+    api project(':protomolt-grpc-channel-policy')
     api project(':protomolt-search-index-spi')
     api project(':protomolt-protobuf-validation')
     api libs.protobuf.java

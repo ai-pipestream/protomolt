@@ -80,8 +80,12 @@ error. The whole-workflow deadline bounds every step; a step deadline is limited
 by the time remaining in the workflow.
 
 `runSegment` supports durable jobs by stopping at an external step and
-returning a checkpoint. The job service resumes from that checkpoint after an
-external result arrives.
+returning a checkpoint. The job service persists non-skipped step checkpoints
+as canonical protobuf wire (`responseBase64`) and resumes from that checkpoint
+after an external result arrives. Non-skipped checkpoint entries without
+`responseBase64` (such as pre-upgrade JSON-only external step completions) fail
+closed with `CorruptCheckpointException` on resume, so operators should finish
+or cancel in-flight runs with completed external steps before upgrading.
 
 Inline definitions execute directly. Named definitions resolve through
 `WorkflowRepository`; the Git registry provides the standard repository

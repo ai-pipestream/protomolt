@@ -13,6 +13,7 @@ and transforms).
 | `:protomolt-emit-parquet-s3` | `sink/emit/parquet-s3` | Parquet upload to any S3-compatible store through the AWS SDK |
 | `:protomolt-iceberg` | `sink/iceberg` | Descriptor-driven Iceberg table schemas and an append sink through any catalog |
 | `:protomolt-iceberg-s3` | `sink/iceberg-s3` | Wires Iceberg `S3FileIO` so tables live on any S3-compatible store |
+| `:protomolt-iggy` | `sink/iggy` | Native Apache Iggy binary TCP event publisher/reader and typed protobuf `IggySchemaHeader` user headers |
 | `:protomolt-kafka-wire` | `sink/kafka/wire` | The Confluent protobuf wire format: a framework-neutral frame reader and writer |
 | `:protomolt-kafka-serde` | `sink/kafka/serde` | Kafka protobuf serde speaking the Confluent wire format, declared rules enforced on write |
 | `:protomolt-kafka-serde-micrometer` | `sink/kafka/serde-micrometer` | Micrometer binding for the serde metrics SPI |

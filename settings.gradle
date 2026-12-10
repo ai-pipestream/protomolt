@@ -168,6 +168,9 @@ project(':protomolt-mesh-cluster').projectDir = file('mesh/cluster')
 include 'protomolt-search-index-spi'
 project(':protomolt-search-index-spi').projectDir = file('search/index/spi')
 
+include 'protomolt-search-index-shape'
+project(':protomolt-search-index-shape').projectDir = file('search/index/shape')
+
 include 'protomolt-search-chunk'
 project(':protomolt-search-chunk').projectDir = file('search/chunk')
 
@@ -283,6 +286,9 @@ project(':protomolt-kafka-serde').projectDir = file('sink/kafka/serde')
 
 include 'protomolt-kafka-serde-micrometer'
 project(':protomolt-kafka-serde-micrometer').projectDir = file('sink/kafka/serde-micrometer')
+
+include 'protomolt-iggy'
+project(':protomolt-iggy').projectDir = file('sink/iggy')
 
 // surface/ — protocol endpoints over the toolkit.
 
