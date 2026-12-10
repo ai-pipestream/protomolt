@@ -211,7 +211,7 @@ class OutboundChannelPolicyTest {
                 "127.0.0.1", "0.0.0.0", "999.999.999.999", "1.2.3", "1.2.3.4.5",
                 "1.2.3.", ".1.2.3", "1..2.3", "1.2.3.a", "\u0661.\u0662.\u0663.\u0664", ""
         }) {
-            assertThat(OutboundChannelPolicy.looksLikeIpv4Literal(sample))
+            assertThat(OutboundTargetSyntax.looksLikeIpv4Literal(sample))
                     .as("looksLikeIpv4Literal(%s)", sample)
                     .isEqualTo(sample.matches("\\d+(?:\\.\\d+){3}"));
         }

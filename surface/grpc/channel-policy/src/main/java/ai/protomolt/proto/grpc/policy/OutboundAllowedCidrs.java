@@ -32,7 +32,7 @@ public final class OutboundAllowedCidrs {
         if (value == null || value.isBlank()) {
             return items;
         }
-        for (String item : OutboundChannelPolicy.splitKeepEmpty(value, ',')) {
+        for (String item : OutboundTargetSyntax.splitKeepEmpty(value, ',')) {
             if (item.isBlank()) {
                 throw new IllegalArgumentException("allowed CIDR list contains an empty value");
             }
