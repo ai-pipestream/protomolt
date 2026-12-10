@@ -151,6 +151,9 @@ project(':protomolt-workflow').projectDir = file('transform/workflow')
 include 'protomolt-workflow-authoring'
 project(':protomolt-workflow-authoring').projectDir = file('transform/workflow/authoring')
 
+include 'protomolt-nlp-turboembed'
+project(':protomolt-nlp-turboembed').projectDir = file('transform/nlp/turboembed')
+
 // mesh/: the PipeStream protobuf mesh profile: core entity contracts and
 // processing annotations for the entity vocabulary every mesh node shares.
 

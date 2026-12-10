@@ -1,0 +1,26 @@
+plugins {
+    alias(libs.plugins.protobuf)
+}
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}" }
+    plugins { grpc { artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}" } }
+    generateProtoTasks { all().configureEach { plugins { grpc {} } } }
+}
+
+description = 'Turboembed versioned NLP envelope retention, historical parse-locked reading, and mTLS PII-release audit'
+
+dependencies {
+    api libs.protobuf.java
+    api libs.grpc.api
+    api libs.grpc.stub
+    api libs.grpc.protobuf
+    api project(':protomolt-repo-proto')
+    api project(':protomolt-grpc-service-workspace')
+    api project(':protomolt-protobuf-validation')
+    api project(':protomolt-protobuf-validation-protovalidate')
+    implementation libs.grpc.netty.shaded
+    compileOnly libs.javax.annotation.api
+
+    testImplementation libs.grpc.inprocess
+}

@@ -1,0 +1,575 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.nlp.v1;
+
+import "ai/protomolt/proto/repo/semantic/v1/semantic.proto";
+import "ai/protomolt/proto/repo/v1/address.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "NlpRetentionProto";
+option java_package = "ai.protomolt.proto.nlp.v1";
+
+// Exact repository document revision, parse artifact identity, and source text
+// binding that an NLP envelope was computed against.
+message NlpInputBinding {
+  // Canonical repository node address of the source document.
+  ai.protomolt.proto.repo.v1.NodeAddress document_address = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Exact positive document revision; 0 or absent is rejected fail-closed.
+  int64 document_revision = 2 [
+    (ai.protomolt.proto.validate.v1.field).int64.gt = 0,
+    (buf.validate.field).int64.gt = 0
+  ];
+  // Opaque parse artifact identifier that produced the source text view.
+  string parse_artifact_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 512
+      }
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 512
+    }
+  ];
+  // Raw 32-byte SHA-256 digest of the parse artifact.
+  bytes parse_artifact_digest = 4 [
+    (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 32
+      max_len: 32
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+  // Digest and UTF-8 byte length of the resolved source text.
+  ai.protomolt.proto.repo.semantic.v1.SourceTextBinding source_text_binding = 5 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Coordinate unit of stored annotation spans.
+  ai.protomolt.proto.repo.semantic.v1.OffsetUnit offset_unit = 6 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // True only when caller-supplied provenance was verified against authoritative state.
+  bool provenance_verified = 7;
+}
+
+// Run-encoded consecutive edits from a parent view to a child view in UTF-8 bytes.
+message NlpEditRun {
+  // Start byte offset of the first edit in the parent view.
+  uint32 parent_start = 1;
+  // Byte width of each edit in the parent view.
+  uint32 parent_width = 2;
+  // Start byte offset of the first edit in the child view.
+  uint32 child_start = 3;
+  // Byte width of each edit in the child view.
+  uint32 child_width = 4;
+  // Number of consecutive edits in this run; at least 1.
+  uint32 count = 5 [
+    (ai.protomolt.proto.validate.v1.field).uint32.gt = 0,
+    (buf.validate.field).uint32.gt = 0
+  ];
+}
+
+// One text view in a document's view tree and its stepwise alignment to its parent.
+message NlpViewChain {
+  // Message-local view identifier; 0 is the source view.
+  uint32 view_id = 1;
+  // View instance name; empty for the source view.
+  string instance = 2;
+  // Parent view identifier; absent for the source view.
+  optional uint32 parent_view_id = 3;
+  // SHA-256 of this view's UTF-8 text (32 bytes), or empty when withheld for PII.
+  bytes text_digest = 4;
+  // Length of this view's text in UTF-8 bytes.
+  uint32 text_len = 5;
+  // Total number of decoded edits (sum of run counts).
+  uint32 edit_count = 6;
+  // Ordered, non-overlapping edit runs in canonical UTF-8 byte coordinates.
+  repeated NlpEditRun edits = 7;
+}
+
+// Complete stepwise edit chain across all text views of a document result.
+message NlpEditChain {
+  // Mapping chain encoding schema version; currently 1.
+  uint32 mapping_schema_version = 1 [
+    (ai.protomolt.proto.validate.v1.field).uint32.gt = 0,
+    (buf.validate.field).uint32.gt = 0
+  ];
+  // Source view first, followed by each derived view after its parent.
+  repeated NlpViewChain views = 2;
+}
+
+// Outcome of projecting a native span fragment onto a target view.
+enum NlpSpanOutcome {
+  // Invalid default; rejected by validators.
+  NLP_SPAN_OUTCOME_UNSPECIFIED = 0;
+  // Round-trip projection recovers the exact native span bytes.
+  NLP_SPAN_OUTCOME_EXACT = 1;
+  // A lossy edit widened the projected span to the edit bounds.
+  NLP_SPAN_OUTCOME_WIDENED = 2;
+  // A non-empty native span landed on deleted bytes and anchored as empty.
+  NLP_SPAN_OUTCOME_DELETED = 3;
+}
+
+// One native fragment coalesced into a projected span fragment.
+message NlpFragmentMember {
+  // Zero-based index of the native fragment in the annotation's fragment list.
+  uint32 native_index = 1;
+  // Individual projection outcome of that native fragment.
+  NlpSpanOutcome outcome = 2 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// One contiguous half-open span fragment [start, end) with projection outcome.
+message NlpSpanFragment {
+  // Inclusive start offset in the declared unit.
+  uint32 start = 1;
+  // Exclusive end offset in the declared unit.
+  uint32 end = 2;
+  // Projection outcome for this fragment.
+  NlpSpanOutcome outcome = 3 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // Coalesced native fragments in ascending native_index order; empty when uncoalesced.
+  repeated NlpFragmentMember members = 4;
+  // Coordinate unit for start and end.
+  ai.protomolt.proto.repo.semantic.v1.OffsetUnit unit = 5 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+}
+
+// Model, tokenizer, normalizer, and configuration provenance entry.
+message NlpModelProvenance {
+  // Message-local reference key used by layer provenance entries.
+  string model_ref = 1 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Registered annotator identifier.
+  string annotator = 2 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Annotator version string.
+  string version = 3 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Local configuration cache hash.
+  uint64 config_hash = 4;
+  // Model bundle identifier when model-backed.
+  string bundle_id = 5;
+  // Model bundle revision string.
+  string bundle_revision = 6;
+  // Model bundle manifest SHA-256 hex digest.
+  string bundle_sha256 = 7;
+  // Tokenizer identifier and revision.
+  string tokenizer_id = 8;
+  // Normalization pipeline identifier.
+  string normalizer_id = 9;
+}
+
+// Processing provenance for one layer or view instance.
+message NlpLayerProvenance {
+  // Layer identifier such as turbo:pii or turbo:view.
+  string layer = 1 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Layer instance name; empty for the default instance.
+  string instance = 2;
+  // Message-local reference into RetainedNlpEnvelope.models.
+  string model_ref = 3;
+  // Chained provenance SHA-256 digest (32 bytes), or empty when withheld for PII.
+  bytes provenance_digest = 4;
+  // Layer payload content SHA-256 digest (32 bytes) when available.
+  optional bytes content_digest = 5;
+  // Upstream content snapshot SHA-256 digest (32 bytes) when available.
+  optional bytes input_snapshot_digest = 6;
+  // Binary codec schema version of the layer in TGRF.
+  uint32 codec_schema = 7;
+  // Message-local native view identifier for text-anchored layers.
+  optional uint32 native_view_id = 8;
+}
+
+// Globally scoped reference to one annotation inside a retained result.
+message NlpScopedRef {
+  // ResultIdentity result_id of the enclosing result.
+  string result_id = 1;
+  // Layer identifier.
+  string layer = 2;
+  // Layer instance name.
+  string instance = 3;
+  // Zero-based item index in the layer.
+  uint32 index = 4;
+  // Native view instance name.
+  string view_instance = 5;
+  // SHA-256 of the native view UTF-8 text (32 bytes), or empty when withheld.
+  bytes view_text_digest = 6;
+}
+
+// Which artifact class a TGRF digest verification record describes.
+enum NlpArtifactKind {
+  // Invalid default; rejected by validators.
+  NLP_ARTIFACT_KIND_UNSPECIFIED = 0;
+  // Full unredacted binary TGRF document graph bytes.
+  NLP_ARTIFACT_KIND_FULL_TGRF = 1;
+  // Sanitized or partially disclosed projection whose bytes differ from the full graph.
+  NLP_ARTIFACT_KIND_DISCLOSED_PROJECTION = 2;
+}
+
+// Verification state of a TGRF binary graph digest.
+message TgrfDigestVerification {
+  // Whether this verification identifies the full TGRF graph or a disclosed projection.
+  NlpArtifactKind artifact_kind = 1 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // SHA-256 over raw TGRF bytes (32 bytes), or empty when withheld.
+  bytes content_digest = 2;
+  // Length in bytes of the digested TGRF payload.
+  uint64 graph_bytes_len = 3;
+  // TGRF binary format version.
+  uint32 graph_format_version = 4;
+  // True when the TGRF bytes were supplied and retained with this envelope.
+  bool bytes_available = 5;
+  // True only when bytes_available is true and SHA-256 verification succeeded.
+  bool digest_verified = 6;
+  // True only for FULL_TGRF; never true for a DISCLOSED_PROJECTION.
+  bool byte_identical_to_full_graph = 7;
+}
+
+// Immutable identity of a produced NLP result, kept separate from attempt receipts.
+message NlpResultIdentity {
+  // Lowercase hex of content_digest, or empty when withheld for PII.
+  string result_id = 1;
+  // Envelope schema version; currently 1.
+  uint32 envelope_schema_version = 2 [
+    (ai.protomolt.proto.validate.v1.field).uint32.gt = 0,
+    (buf.validate.field).uint32.gt = 0
+  ];
+  // TGRF digest verification metadata.
+  TgrfDigestVerification tgrf_verification = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+}
+
+// Processing status for an attempt or individual layer.
+enum NlpProcessingStatus {
+  // Invalid default; rejected by validators.
+  NLP_PROCESSING_STATUS_UNSPECIFIED = 0;
+  // All requested work completed; item_count 0 means assessed with zero findings.
+  NLP_PROCESSING_STATUS_COMPLETE = 1;
+  // Partial coverage or incomplete stream; must never be published as complete.
+  NLP_PROCESSING_STATUS_PARTIAL = 2;
+  // Layer or document was not assessed.
+  NLP_PROCESSING_STATUS_NOT_ASSESSED = 3;
+  // Processing failed.
+  NLP_PROCESSING_STATUS_FAILED = 4;
+  // Processing was cancelled.
+  NLP_PROCESSING_STATUS_CANCELLED = 5;
+}
+
+// Reason a layer assessed less than the full document text.
+enum NlpTruncationReason {
+  // Invalid default; rejected by validators.
+  NLP_TRUNCATION_REASON_UNSPECIFIED = 0;
+  // Encoder maximum sequence length truncated the input.
+  NLP_TRUNCATION_REASON_MAX_SEQUENCE = 1;
+  // Maximum item cap stopped the annotator early.
+  NLP_TRUNCATION_REASON_MAX_ITEMS = 2;
+  // Maximum byte cap stopped the annotator early.
+  NLP_TRUNCATION_REASON_MAX_BYTES = 3;
+  // Operation deadline stopped the annotator early.
+  NLP_TRUNCATION_REASON_DEADLINE = 4;
+}
+
+// Half-open byte range [start, end) in source view UTF-8 bytes.
+message NlpByteRange {
+  // Inclusive start byte offset.
+  uint32 start = 1;
+  // Exclusive end byte offset.
+  uint32 end = 2;
+}
+
+// Per-layer coverage and status within a processing receipt.
+message NlpLayerReceipt {
+  // Layer identifier.
+  string layer = 1 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Layer instance name.
+  string instance = 2;
+  // Layer processing status.
+  NlpProcessingStatus status = 3 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // Item count produced for this layer; 0 on COMPLETE means zero findings.
+  uint32 item_count = 4;
+  // Sorted, disjoint source byte ranges assessed by this layer.
+  repeated NlpByteRange assessed = 5;
+  // Truncation reasons if coverage was cut short.
+  repeated NlpTruncationReason truncations = 6;
+  // Layer provenance digest when available.
+  optional bytes provenance_digest = 7;
+}
+
+// Attempt-scoped processing receipt kept separate from immutable result identity.
+message NlpProcessingReceipt {
+  // Receipt schema version; currently 1.
+  uint32 receipt_schema_version = 1 [
+    (ai.protomolt.proto.validate.v1.field).uint32.gt = 0,
+    (buf.validate.field).uint32.gt = 0
+  ];
+  // Caller-supplied idempotency operation key.
+  string operation_key = 2 [
+    (ai.protomolt.proto.validate.v1.field).string = {
+      min_len: 1
+      max_len: 256
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    }
+  ];
+  // Server-assigned attempt identifier.
+  string attempt_id = 3 [
+    (ai.protomolt.proto.validate.v1.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    }
+  ];
+  // Overall attempt status.
+  NlpProcessingStatus status = 4 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // True only when the stream delivered its terminal receipt frame.
+  bool terminal_receipt_received = 5;
+  // Total item count across layers.
+  uint64 item_count = 6;
+  // Per-layer receipts in document order.
+  repeated NlpLayerReceipt layers = 7;
+  // Pipeline steps requested by the caller.
+  repeated string requested_steps = 8;
+  // Pipeline steps actually executed.
+  repeated string executed_steps = 9;
+  // SHA-256 digest of the processing configuration (32 bytes).
+  bytes processing_config_digest = 10 [
+    (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 32
+      max_len: 32
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+  // Timestamp when the receipt was recorded.
+  google.protobuf.Timestamp recorded_at = 11;
+}
+
+// Disclosure mode governing what evidence a retained envelope carries.
+enum NlpDisclosureMode {
+  // Invalid default; rejected by validators.
+  NLP_DISCLOSURE_MODE_UNSPECIFIED = 0;
+  // Default findings-only disclosure with zero protected PII values.
+  NLP_DISCLOSURE_MODE_FINDINGS_ONLY = 1;
+  // Protected value release authorized by mTLS grant and acknowledged audit event.
+  NLP_DISCLOSURE_MODE_PROTECTED_VALUES = 2;
+}
+
+// Retained acknowledgement record from TurboAuditService for a protected release.
+message PiiAuditAckRecord {
+  // 64-character lowercase hex event_id acknowledged by TurboAuditService.
+  string event_id = 1 [
+    (ai.protomolt.proto.validate.v1.field).string = {
+      min_len: 64
+      max_len: 64
+    },
+    (buf.validate.field).string.len = 64
+  ];
+  // Operation key bound to the audited release.
+  string operation_key = 2 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Attempt id bound to the audited release.
+  string attempt_id = 3 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Verified client certificate SHA-256 DER fingerprint (32 bytes).
+  bytes service_fingerprint = 4 [
+    (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 32
+      max_len: 32
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+  // Output ceiling policy identifier.
+  string policy_id = 5 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Output ceiling and grant SHA-256 digest (32 bytes).
+  bytes policy_digest = 6 [
+    (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 32
+      max_len: 32
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+  // Source text SHA-256 digest (32 bytes).
+  bytes input_digest = 7 [
+    (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 32
+      max_len: 32
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+  // Timestamp when the audit acknowledgement was received.
+  google.protobuf.Timestamp acknowledged_at = 8;
+}
+
+// Explicit disclosure decision recorded alongside a retained NLP envelope.
+message PiiDisclosureDecision {
+  // Disclosure mode applied to this envelope.
+  NlpDisclosureMode mode = 1 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [0]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [0]
+    }
+  ];
+  // Categories allowed to pass into downstream policy or projection steps.
+  repeated string allowed_categories = 2;
+  // True when raw source text was withheld due to PII findings.
+  bool source_text_withheld = 3;
+  // Required when mode is PROTECTED_VALUES; absent for FINDINGS_ONLY.
+  optional PiiAuditAckRecord audit_ack = 4;
+}
+
+// One retained findings-only annotation record carrying spans and scoped identity.
+message NlpAnnotationRecord {
+  // Layer identifier.
+  string layer = 1 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1
+  ];
+  // Layer instance name.
+  string instance = 2;
+  // Zero-based item index within the layer.
+  uint32 index = 3;
+  // Native view identifier in the envelope's edit chain.
+  uint32 native_view_id = 4;
+  // Non-sensitive category or kind label; never carries raw restricted PII values.
+  string category = 5;
+  // Native span fragments in the layer's native view.
+  repeated NlpSpanFragment spans = 6;
+  // Scoped reference for cross-message addressing.
+  NlpScopedRef scoped_ref = 7;
+}
+
+// Retained versioned NLP result envelope linked to an exact parse revision.
+message RetainedNlpEnvelope {
+  // Exact source document address, revision, parse artifact, and text binding.
+  NlpInputBinding input_binding = 1 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Immutable result identity and TGRF digest verification state.
+  NlpResultIdentity result_identity = 2 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Attempt-scoped processing receipt kept separate from result identity.
+  NlpProcessingReceipt receipt = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Complete stepwise view edit chain.
+  NlpEditChain edit_chain = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Deduplicated model, tokenizer, and normalizer provenance entries.
+  repeated NlpModelProvenance models = 5;
+  // Layer and view provenance entries in document order.
+  repeated NlpLayerProvenance layer_provenance = 6;
+  // Findings-only annotations anchored to native views in edit_chain.
+  repeated NlpAnnotationRecord annotations = 7;
+  // Explicit PII disclosure decision and optional audit acknowledgement.
+  PiiDisclosureDecision disclosure = 8 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+  // Optional raw TGRF bytes when retained alongside the envelope.
+  bytes tgrf_bytes = 9;
+  // Reader contract version required to interpret this retained envelope.
+  uint32 reader_contract_version = 10 [
+    (ai.protomolt.proto.validate.v1.field).uint32.gt = 0,
+    (buf.validate.field).uint32.gt = 0
+  ];
+}

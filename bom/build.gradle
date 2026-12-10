@@ -83,6 +83,7 @@ def supportedModules = [
         'protomolt-delegation-receipt',
         'protomolt-screening',
         'protomolt-receipt',
+        'protomolt-nlp-turboembed',
         'protomolt-record-verifier',
         'protomolt-authz',
         'protomolt-authz-grpc',

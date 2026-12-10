@@ -1,0 +1,99 @@
+syntax = "proto3";
+
+// Wire-compatible contract for acknowledged PII value release audit events.
+// Before a server puts a token, ciphertext, or clear value into an answer, it
+// records one access event with this service and waits for acknowledgement.
+// Any call that fails, times out, or acknowledges another event aborts release.
+package turbo.audit.v1;
+
+option java_multiple_files = true;
+option java_outer_classname = "TurboAuditProto";
+option java_package = "turbo.audit.v1";
+
+// Service that durably records acknowledged PII value release audit events.
+service TurboAuditService {
+  // Records one access event durably before answering with the event's id.
+  // Retrying the same event id with identical immutable fields answers the
+  // event id again without writing a duplicate record.
+  rpc RecordPiiAccess(RecordPiiAccessRequest) returns (RecordPiiAccessResponse) {}
+}
+
+// Request carrying one PII access event to record.
+message RecordPiiAccessRequest {
+  // The event to record. Required.
+  PiiAccessEvent event = 1;
+}
+
+// Acknowledgement confirming durable retention of the named event id.
+message RecordPiiAccessResponse {
+  // The id of the event now recorded: PiiAccessEvent.event_id.
+  string event_id = 1;
+}
+
+// What a release grants a calling service: one form per way a value can leave.
+enum PiiAccessForm {
+  // Invalid default; never sent or accepted on wire events.
+  PII_ACCESS_FORM_UNSPECIFIED = 0;
+  // A keyed token (HMAC-SHA-256) standing for the value.
+  PII_ACCESS_FORM_TOKEN = 1;
+  // The value encrypted under a registered encryption key.
+  PII_ACCESS_FORM_CIPHERTEXT = 2;
+  // The normalized value in clear.
+  PII_ACCESS_FORM_CLEAR = 3;
+}
+
+// One mention whose value the answer carries, named by position and never text.
+message PiiAccessMention {
+  // TypedLayer instance of the PII layer.
+  string layer_instance = 1;
+  // The mention's index in that layer's annotations.
+  uint32 index = 2;
+  // Built-in kind id, or 0 when custom_kind names a caller-defined kind.
+  uint32 builtin_kind = 3;
+  // Custom kind name; empty for a built-in kind.
+  string custom_kind = 4;
+  // The form the value left in. Never UNSPECIFIED.
+  PiiAccessForm form = 5;
+  // Policy rule id that chose the redaction edit strategy; empty when absent.
+  string rule_id = 6;
+  // Redaction policy revision number; 0 when no edit covers the mention.
+  uint64 policy_revision = 7;
+  // Canonical SHA-256 digest of the redaction policy (32 bytes); empty when absent.
+  bytes redaction_policy_digest = 8;
+}
+
+// The forms effectively granted to the calling service for one released kind.
+message PiiAccessKindGrant {
+  // Built-in kind id, or 0 when custom_kind is set.
+  uint32 builtin_kind = 1;
+  // Custom kind name; empty for a built-in kind.
+  string custom_kind = 2;
+  // Effective forms for the kind in ascending enum order; never UNSPECIFIED.
+  repeated PiiAccessForm forms = 3;
+}
+
+// One audited access to protected PII values. Carries no value, token, or text.
+message PiiAccessEvent {
+  // 64 lowercase hexadecimal digits identifying the logical release event.
+  string event_id = 1;
+  // Caller's operation key echoed from the request.
+  string operation_key = 2;
+  // Attempt id from the processing receipt of the answer carrying the release.
+  string attempt_id = 3;
+  // SHA-256 of the calling service's verified client certificate DER bytes (32 bytes).
+  bytes service_fingerprint = 4;
+  // Effective forms granted per released kind.
+  repeated PiiAccessKindGrant effective = 5;
+  // Every released mention in strictly ascending (layer_instance, index) order.
+  repeated PiiAccessMention mentions = 6;
+  // Identifier of the output ceiling policy applied to the release.
+  string policy_id = 7;
+  // SHA-256 of the output ceiling, service grant, and any named policy digest (32 bytes).
+  bytes policy_digest = 8;
+  // Nanoseconds since the Unix epoch when the release was decided.
+  uint64 time_unix_nanos = 9;
+  // Document identifier from the request.
+  string doc_id = 10;
+  // SHA-256 of the source text the mentions index into (32 bytes).
+  bytes input_digest = 11;
+}

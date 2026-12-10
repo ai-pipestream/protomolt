@@ -117,6 +117,8 @@ modules:
     name: buf.build/ai-pipestream/grpc-service-workspace
   - path: transform/receipt/src/main/proto
     name: buf.build/ai-pipestream/receipt
+  - path: transform/nlp/turboembed/src/main/proto
+    name: buf.build/ai-pipestream/nlp-turboembed
   - path: protobuf/quality/src/test/proto
     name: buf.build/ai-pipestream/protobuf-quality-testdata
   - path: transform/projection/src/test/proto
