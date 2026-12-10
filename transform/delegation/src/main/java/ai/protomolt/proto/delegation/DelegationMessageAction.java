@@ -45,11 +45,14 @@ final class DelegationMessageAction extends DelegationAction {
 
     @Override
     public Message execute(Message input, ActionContext context) throws ActionException {
-        // The two directions differ in who the recipient may be. Both rules are declared as
-        // message-level CEL on the request, so by this point a coordinator message names its
-        // worker and a worker message is addressed to the coordinator or to nobody.
         SendTaskMessageRequest request = CatalogContract.as(
                 input, SendTaskMessageRequest.getDefaultInstance(), name());
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                SendTaskMessageResponse.parser(), () -> executeSend(request));
+    }
+
+    private SendTaskMessageResponse executeSend(SendTaskMessageRequest request)
+            throws ActionException {
         String sender = request.getSender();
         TaskMessage message;
         try {

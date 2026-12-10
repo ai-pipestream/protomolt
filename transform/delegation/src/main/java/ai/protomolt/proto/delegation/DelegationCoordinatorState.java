@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
@@ -63,6 +64,20 @@ final class DelegationCoordinatorState {
         entries.add(entry);
         transcriptVersion++;
         events.add(new InProcessDelegationCoordinator.Event(++cursor, entry));
+    }
+
+    /** Clears live projection maps and latches before reloading from authoritative storage. */
+    void resetForReload() {
+        sessions.values().forEach(session -> session.connected = false);
+        sessions.clear();
+        tasks.clear();
+        workerFrames.clear();
+        entries.clear();
+        events.clear();
+        transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
+        cursor = 0;
+        transcriptVersion++;
+        publicationFailed = false;
     }
 
     /** Fails when the coordinator is closed or its transcript publication has failed. */
@@ -161,6 +176,7 @@ final class DelegationCoordinatorState {
         Instant expiry;
         long leaseGeneration;
         CompletionCandidate candidate;
+        CheckpointReference latestCheckpoint;
         String acceptedProfileId = "";
         String latestModelUsed = "";
 

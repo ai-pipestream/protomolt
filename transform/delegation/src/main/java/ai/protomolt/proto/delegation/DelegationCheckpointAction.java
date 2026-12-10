@@ -43,18 +43,22 @@ final class DelegationCheckpointAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         RecordCheckpointRequest request = CatalogContract.as(
                 input, RecordCheckpointRequest.getDefaultInstance(), name());
-        ArtifactReference state = request.hasState() ? request.getState() : null;
-        int checkpointSeq;
-        try {
-            checkpointSeq = bridge.checkpoint(request.getWorkerId(), request.getTaskId(),
-                    request.getAttempt(), request.getResumeToken(), request.getNote(), state);
-        } catch (RuntimeException e) {
-            throw failure(request.getWorkerId(), e);
-        }
-        return RecordCheckpointResponse.newBuilder()
-                .setOk(true)
-                .setCheckpointSeq(checkpointSeq)
-                .setResumeToken(request.getResumeToken())
-                .build();
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                RecordCheckpointResponse.parser(), () -> {
+                    ArtifactReference state = request.hasState() ? request.getState() : null;
+                    int checkpointSeq;
+                    try {
+                        checkpointSeq = bridge.checkpoint(request.getWorkerId(),
+                                request.getTaskId(), request.getAttempt(),
+                                request.getResumeToken(), request.getNote(), state);
+                    } catch (RuntimeException e) {
+                        throw failure(request.getWorkerId(), e);
+                    }
+                    return RecordCheckpointResponse.newBuilder()
+                            .setOk(true)
+                            .setCheckpointSeq(checkpointSeq)
+                            .setResumeToken(request.getResumeToken())
+                            .build();
+                });
     }
 }

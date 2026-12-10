@@ -49,8 +49,12 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         RegisterWorkerRequest request = CatalogContract.as(
                 input, RegisterWorkerRequest.getDefaultInstance(), name());
-        // Omitted provider metadata arrives as the empty string, which is what an unset
-        // proto3 string already is, so it copies across unconditionally.
+        return executeIdempotent(request.getWorkerId(), request.getIdempotencyKey(), request,
+                RegisterWorkerResponse.parser(), () -> executeRegister(request));
+    }
+
+    private RegisterWorkerResponse executeRegister(RegisterWorkerRequest request)
+            throws ActionException {
         WorkerHello hello = WorkerHello.newBuilder()
                 .setWorkerId(request.getWorkerId())
                 .setProtocolVersion(PROTOCOL_VERSION)

@@ -54,22 +54,20 @@ final class DelegationOfferAction extends DelegationAction {
 
     @Override
     public Message execute(Message input, ActionContext context) throws ActionException {
-        // worker_id, spec and the lease bound are declared on the request message, so the
-        // contract check in parse refuses a malformed offer before it reaches here.
         OfferTaskRequest request = CatalogContract.as(
                 input, OfferTaskRequest.getDefaultInstance(), name());
-        // proto3 cannot distinguish an omitted task id from an empty one, and both mean the
-        // same thing here: a new task, whose id the coordinator generates.
+        String scope = request.getTaskId().isEmpty() ? request.getWorkerId() : request.getTaskId();
+        return executeIdempotent(scope, request.getIdempotencyKey(), request,
+                OfferTaskResponse.parser(), () -> executeOffer(request));
+    }
+
+    private OfferTaskResponse executeOffer(OfferTaskRequest request) throws ActionException {
         String taskId = request.getTaskId().isEmpty()
                 ? UUID.randomUUID().toString()
                 : request.getTaskId();
-        // Likewise for the lease: an omitted lease arrives as 0, which the request's
-        // ignore_if_zero rule lets through precisely so this default can apply.
         int leaseSeconds = request.getLeaseSeconds() == 0
                 ? DEFAULT_LEASE_SECONDS
                 : request.getLeaseSeconds();
-        // A contract is the caller's own input, so a set that does not link or does not
-        // declare the type it names is bad input rather than a coordinator failure.
         if (request.getSpec().hasContract()) {
             try {
                 DeliverableContracts.compile(request.getSpec().getContract());

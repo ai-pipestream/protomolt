@@ -315,6 +315,21 @@ final class CoordinatorTaskDispatch {
         }
     }
 
+    /**
+     * Automatically re-offers an expired task attempt from its latest valid checkpoint while
+     * the caller already holds the coordinator monitor.
+     */
+    TaskOffer reofferFromCheckpoint(TaskRuntime existing, Session targetSession,
+                                    Duration leaseDuration, CheckpointReference resumeFrom,
+                                    String selectedProfileId, List<String> allowedProfileIds) {
+        int nextAttempt = existing.attempt + 1;
+        return commitOffer(
+                new OfferTarget(targetSession, targetSession.workerId,
+                        existing.taskId, existing, nextAttempt),
+                new OfferTerms(existing.offer.getSpec(), leaseDuration, resumeFrom, "", null),
+                new ProfileSelection(selectedProfileId, allowedProfileIds));
+    }
+
     private TaskOffer commitOffer(OfferTarget target, OfferTerms terms,
                                   ProfileSelection selection) {
         Instant expiry = publication.clock().instant().plus(terms.leaseDuration());
@@ -348,6 +363,7 @@ final class CoordinatorTaskDispatch {
                     task.workerId = target.workerId();
                     task.attempt = target.attempt();
                     task.offer = offer;
+                    task.latestCheckpoint = null;
                     task.acceptedProfileId = selection.selectedProfileId();
                     task.latestModelUsed = "";
                     task.phase = DelegationReducer.Phase.OFFERED;

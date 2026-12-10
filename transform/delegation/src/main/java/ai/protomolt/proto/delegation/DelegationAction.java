@@ -4,17 +4,79 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.delegation.v1.ObservedEvent;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.Message;
+import com.google.protobuf.Parser;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Shared base for the delegation catalog actions: the bridge plus event rendering. */
 abstract class DelegationAction implements ProtoAction {
+
+    @FunctionalInterface
+    interface ActionExecution<T extends Message> {
+        T run() throws ActionException;
+    }
 
     final DelegationBridge bridge;
 
     DelegationAction(DelegationBridge bridge) {
         this.bridge = Objects.requireNonNull(bridge, "bridge");
+    }
+
+    /**
+     * Executes one mutating action with optional caller-supplied idempotency tracking.
+     *
+     * <p>When {@code idempotencyKey} is empty, {@code execution} runs directly. Otherwise the
+     * canonical SHA-256 fingerprint of {@code request} is checked against the bridge's
+     * {@link DelegationIdempotencyStore}: exact replays return the stored response without
+     * re-executing or duplicating transcript events, and conflicting payloads fail closed.</p>
+     */
+    final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
+                                                  Message request, Parser<T> responseParser,
+                                                  ActionExecution<T> execution)
+            throws ActionException {
+        if (idempotencyKey == null || idempotencyKey.isEmpty()) {
+            return execution.run();
+        }
+        String normalizedScope = scope == null ? "" : scope;
+        DelegationIdempotencyStore.Key key = new DelegationIdempotencyStore.Key(
+                name(), normalizedScope, idempotencyKey);
+        String fingerprint = DelegationIdempotencyStore.fingerprint(request);
+        ReentrantLock lock = bridge.mutationLock();
+        lock.lock();
+        try {
+            Optional<DelegationIdempotencyStore.Entry> existing =
+                    bridge.idempotencyStore().find(key);
+            if (existing.isPresent()) {
+                DelegationIdempotencyStore.Entry stored = existing.get();
+                if (!stored.requestSha256().equals(fingerprint)) {
+                    throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
+                }
+                return parseStoredResponse(stored, responseParser);
+            }
+            T response = execution.run();
+            bridge.idempotencyStore().record(new DelegationIdempotencyStore.Entry(
+                    key, fingerprint, response.getDescriptorForType().getFullName(),
+                    response.toByteArray()));
+            return response;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private <T extends Message> T parseStoredResponse(DelegationIdempotencyStore.Entry stored,
+                                                      Parser<T> responseParser)
+            throws ActionException {
+        try {
+            return responseParser.parseFrom(stored.responseBytes());
+        } catch (InvalidProtocolBufferException e) {
+            throw DelegationFailures.rejected(
+                    "stored idempotency response is corrupt for " + name());
+        }
     }
 
     @Override

@@ -4,6 +4,7 @@ dependencies {
     implementation project(':protomolt-formats')
     api project(':protomolt-delegation-lifecycle')
     api project(':protomolt-repo-proto')
+    testImplementation libs.grpc.inprocess
 }
 protobuf {
     protoc { artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}" }

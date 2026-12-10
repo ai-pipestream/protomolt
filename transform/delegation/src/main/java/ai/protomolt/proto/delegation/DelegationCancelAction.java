@@ -41,14 +41,17 @@ final class DelegationCancelAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         CancelTaskRequest request = CatalogContract.as(
                 input, CancelTaskRequest.getDefaultInstance(), name());
-        try {
-            bridge.cancel(request.getTaskId(), request.getReason());
-        } catch (RuntimeException e) {
-            throw failure(e);
-        }
-        return CancelTaskResponse.newBuilder()
-                .setOk(true)
-                .setTaskId(request.getTaskId())
-                .build();
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                CancelTaskResponse.parser(), () -> {
+                    try {
+                        bridge.cancel(request.getTaskId(), request.getReason());
+                    } catch (RuntimeException e) {
+                        throw failure(e);
+                    }
+                    return CancelTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .build();
+                });
     }
 }

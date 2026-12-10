@@ -69,17 +69,30 @@ public final class DelegationBridge implements AutoCloseable {
 
     private final ReentrantLock lock = new ReentrantLock();
     private final InProcessDelegationCoordinator coordinator;
+    private final DelegationIdempotencyStore idempotencyStore;
     private final Map<String, WorkerStream> streams = new LinkedHashMap<>();
     private boolean closed;
 
-    /** Creates a bridge over one coordinator. */
+    /** Creates a bridge over one coordinator with an in-memory idempotency store. */
     public DelegationBridge(InProcessDelegationCoordinator coordinator) {
+        this(coordinator, DelegationIdempotencyStore.inMemory());
+    }
+
+    /** Creates a bridge over one coordinator and an explicit durable idempotency store. */
+    public DelegationBridge(InProcessDelegationCoordinator coordinator,
+                            DelegationIdempotencyStore idempotencyStore) {
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+        this.idempotencyStore = Objects.requireNonNull(idempotencyStore, "idempotencyStore");
     }
 
     /** The coordinator this bridge adapts; lifecycle decisions live there. */
     public InProcessDelegationCoordinator coordinator() {
         return coordinator;
+    }
+
+    /** The idempotency ledger used by mutating delegation catalog actions. */
+    public DelegationIdempotencyStore idempotencyStore() {
+        return idempotencyStore;
     }
 
     /**

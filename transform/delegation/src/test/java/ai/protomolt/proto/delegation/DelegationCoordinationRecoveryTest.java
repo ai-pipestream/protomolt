@@ -162,17 +162,29 @@ class DelegationCoordinationRecoveryTest {
                     "saved after the first check", null)).isEqualTo(1);
             coordinator.expireLeases(START.plusSeconds(31));
 
+            // Automatic re-offer immediately emits attempt 2 carrying the latest valid checkpoint.
+            var autoReoffer = coordinator.transcript().getEntriesList().stream()
+                    .filter(e -> e.hasCoordinatorFrame() && e.getCoordinatorFrame().hasOffer()
+                            && e.getCoordinatorFrame().getOffer().getAttempt() == 2)
+                    .map(e -> e.getCoordinatorFrame().getOffer())
+                    .findFirst()
+                    .orElseThrow();
+
+            assertThat(autoReoffer.getAttempt()).isEqualTo(2);
+            assertThat(autoReoffer.hasResumeFrom()).isTrue();
+            assertThat(autoReoffer.getResumeFrom().getAttempt()).isEqualTo(1);
+            assertThat(autoReoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
+            assertThat(autoReoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-1");
+
+            // Cancelling attempt 2 still allows an explicit re-offer naming the checkpoint.
+            bridge.cancel(TASK, "retrying with explicit offer");
             CheckpointReference resume = CheckpointReference.newBuilder()
                     .setAttempt(1).setCheckpointSeq(1).setResumeToken("resume-token-1")
                     .build();
-            var reoffer = bridge.offer(WORKER, TASK, spec("tests"),
+            var explicitReoffer = bridge.offer(WORKER, TASK, spec("tests"),
                     Duration.ofSeconds(30), resume);
-
-            assertThat(reoffer.getAttempt()).isEqualTo(2);
-            assertThat(reoffer.hasResumeFrom()).isTrue();
-            assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
-            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
-            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-1");
+            assertThat(explicitReoffer.getAttempt()).isEqualTo(3);
+            assertThat(explicitReoffer.getResumeFrom()).isEqualTo(resume);
         }
     }
 

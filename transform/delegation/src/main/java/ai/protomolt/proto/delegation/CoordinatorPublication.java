@@ -4,11 +4,14 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Event;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -37,7 +40,7 @@ final class CoordinatorPublication {
     private final Condition eventAvailable;
     private final DelegationCoordinatorState state;
     private final DelegationReducer reducer;
-    private final TranscriptRepository transcripts;
+    private TranscriptRepository transcripts;
     private final Clock clock;
     private Runnable onCommit = () -> { };
 
@@ -144,8 +147,15 @@ final class CoordinatorPublication {
         }
         try {
             transcripts.save(candidate);
+        } catch (TranscriptConflictException conflict) {
+            fencePublication();
+            throw conflict;
         } catch (RuntimeException uncertain) {
             fencePublication();
+            if (isCasConflict(uncertain)) {
+                throw new TranscriptConflictException(
+                        "transcript compare-and-set revision conflict", uncertain);
+            }
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
             fencePublication();
@@ -155,6 +165,24 @@ final class CoordinatorPublication {
             state.record(entry);
         }
         onCommit.run();
+        eventAvailable.signalAll();
+    }
+
+    /**
+     * Recovers a coordinator (fenced or unfenced) by loading authoritative state from a fresh
+     * repository view, rebuilding the live projection from the persisted transcript, and clearing
+     * the publication fence. Callers hold the coordinator monitor.
+     */
+    void recoverFromTranscript(Runnable afterRestore) {
+        if (state.closed) {
+            throw new IllegalStateException("coordinator is closed");
+        }
+        TranscriptRepository fresh = transcripts.freshForRecovery();
+        Optional<Transcript> loaded = fresh.load();
+        transcripts = fresh;
+        state.resetForReload();
+        loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, state, transcript));
+        afterRestore.run();
         eventAvailable.signalAll();
     }
 
@@ -206,6 +234,14 @@ final class CoordinatorPublication {
     private void fencePublication() {
         state.publicationFailed = true;
         eventAvailable.signalAll();
+    }
+
+    private static boolean isCasConflict(Throwable failure) {
+        if (failure instanceof StatusRuntimeException sre) {
+            Status.Code code = sre.getStatus().getCode();
+            return code == Status.Code.ABORTED || code == Status.Code.FAILED_PRECONDITION;
+        }
+        return false;
     }
 
     private Optional<Event> firstEvent(String taskId, long afterCursor) {

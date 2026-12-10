@@ -21,19 +21,9 @@ option java_package = "ai.protomolt.proto.delegation.v1";
 // schema from the request descriptor, so the bounds a caller reads in the tool
 // manifest are the bounds the validator enforces.
 //
-// The payload types the verbs carry (TaskSpec, CompletionCandidate,
-// CheckpointReference, TaskOffer, TaskMessage, WorkerCapability,
-// TranscriptEntry) are the stream contract's own types from delegation.proto.
-// A verb envelope adds only what the catalog surface needs on top of them:
-// which worker and task the call concerns, and the call-shaping bounds
-// (lease length, batch sizes, poll timeouts) that the bidirectional stream
-// expresses in other ways.
-//
-// Absence is meaningful in several envelopes: proto3 cannot tell an omitted
-// scalar from its zero value, so every field whose omission selects a
-// coordinator-chosen default says so in its comment, and the one field whose
-// zero is itself a legal request (the watch timeout) carries explicit
-// presence.
+// Mutating request messages carry an optional caller-supplied idempotency_key.
+// When supplied, exact replays return the recorded response without duplicating
+// transcript events, and conflicting payloads under the same key fail closed.
 // ============================================================================
 
 // Which way a completion candidate's review went.
@@ -42,47 +32,26 @@ enum ReviewDecision {
   REVIEW_DECISION_UNSPECIFIED = 0;
   // The candidate revision is accepted and the task is complete.
   REVIEW_DECISION_ACCEPT = 1;
-  // The candidate revision is returned for another revision; the worker
-  // keeps the lease.
+  // The candidate revision is returned for another revision; the worker keeps the lease.
   REVIEW_DECISION_REVISE = 2;
 }
 
 // Offers one bounded task attempt to an admitted worker, with its lease.
 message OfferTaskRequest {
-  // The admitted worker the offer addresses. Slug-shaped, matching the
-  // identity the worker registered under.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
-  // The task the offer belongs to. Omitted means a new task: the coordinator
-  // generates the uuid and returns it. Re-offering a finished attempt passes
-  // the existing task id, which increments the attempt.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {uuid: true}
-    }
-  ];
-  // The bounded work itself: objective, allowed scope, constraints, the
-  // acceptance checks a candidate must prove, and the context artifacts.
-  TaskSpec spec = 3 [
-    (ai.protomolt.proto.validate.v1.field).required = true
-  ];
-  // How long the lease runs without renewal. Omitted means 300 seconds, the
-  // coordinator's default. The upper bound is one day: a lease longer than
-  // that is a standing assignment, which this protocol does not model.
-  int32 lease_seconds = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      int32: {gte: 1, lte: 86400}
-    }
-  ];
-  // Resume point into a prior attempt's recorded checkpoints. Absent means
-  // the attempt starts from the spec alone.
+  // The admitted worker the offer addresses. Slug-shaped, matching the registered identity.
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
+  // The task the offer belongs to. Omitted means a new task; the coordinator generates the uuid.
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}}];
+  // The bounded work itself: objective, allowed scope, constraints, checks, and context artifacts.
+  TaskSpec spec = 3 [(ai.protomolt.proto.validate.v1.field).required = true];
+  // How long the lease runs without renewal. Omitted means 300 seconds; upper bound is one day.
+  int32 lease_seconds = 4 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, int32: {gte: 1, lte: 86400}}];
+  // Resume point into a prior attempt's recorded checkpoints. Absent starts from the spec alone.
   CheckpointReference resume_from = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one accepted offer emitted.
@@ -91,39 +60,27 @@ message OfferTaskResponse {
   bool ok = 1;
   // The task the offer belongs to, generated when the request omitted it.
   string task_id = 2;
-  // The emitted offer, including the attempt number and lease expiry the
-  // coordinator assigned.
+  // The emitted offer, including the attempt number and lease expiry assigned.
   TaskOffer offer = 3;
 }
 
 // Routes a bounded task attempt across connected, admitted workers by
 // evaluating the poster's RoutingPolicy over their registered ModelProfiles.
 message RouteTaskRequest {
-  // The task the offer belongs to. Omitted means a new task: the coordinator
-  // generates the uuid and returns it.
-  string task_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {uuid: true}
-    }
-  ];
-  // The bounded work itself: objective, allowed scope, constraints, required
-  // acceptance checks, context artifacts, and optional deliverable contract.
-  TaskSpec spec = 2 [
-    (ai.protomolt.proto.validate.v1.field).required = true
-  ];
+  // The task the offer belongs to. Omitted means a new task; the coordinator generates the uuid.
+  string task_id = 1 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}}];
+  // The bounded work itself: objective, allowed scope, constraints, checks, context, and contract.
+  TaskSpec spec = 2 [(ai.protomolt.proto.validate.v1.field).required = true];
   // How long the lease runs without renewal. Omitted means 300 seconds.
-  int32 lease_seconds = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      int32: {gte: 1, lte: 86400}
-    }
-  ];
+  int32 lease_seconds = 3 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, int32: {gte: 1, lte: 86400}}];
   // Resume point into a prior attempt's recorded checkpoints, when continuing.
   CheckpointReference resume_from = 4;
-  // Optional explicit poster RoutingPolicy for this call; omitted uses the
-  // coordinator's registered poster RoutingPolicy.
+  // Optional explicit poster RoutingPolicy for this call; omitted uses the coordinator's policy.
   RoutingPolicy policy = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one policy-routed offer emitted.
@@ -143,34 +100,17 @@ message RouteTaskResponse {
 // The worker takes the open offer for a task's current attempt.
 message AcceptTaskRequest {
   // The registered worker taking the lease.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
   // The offered task.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
-  // The open offer's attempt number. Required: accepting without naming the
-  // attempt would let a stale acceptance take a lease it was never offered.
-  int32 attempt = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      int32: {gte: 1, lte: 1024}
-    }
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // The open offer's attempt number. Required to prevent stale acceptances.
+  int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}}];
   // Optional ModelProfile identifier the worker host selected for this attempt.
-  string profile_id = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
+  string profile_id = 4 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {slug: true, max_len: 128}}];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 5 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one acceptance took.
@@ -187,28 +127,19 @@ message AcceptTaskResponse {
 // This is the request/response adapter for the existing TaskReject stream frame.
 message RejectTaskRequest {
   // The admitted worker addressed by the offer; supplied by the worker host.
-  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {
-    required: true
-    string: {slug: true, max_len: 128}
-  }];
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
   // The offered task.
-  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {
-    required: true
-    string: {uuid: true}
-  }];
-  // Must match the current offered attempt. The handler refuses stale attempts,
-  // another worker's offer, and attempts already accepted or otherwise settled.
-  int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field) = {
-    required: true
-    int32: {gte: 1, lte: 1024}
-  }];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // Must match the current offered attempt.
+  int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}}];
   // Why this worker cannot take the task. Bounds match TaskReject.reason.
-  string reason = 4 [(ai.protomolt.proto.validate.v1.field) = {
-    required: true
-    string: {max_len: 2048}
-  }];
+  string reason = 4 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 2048}}];
   // Advisory only: another worker may be suitable. Does not automatically retry.
   bool retryable = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // A recorded rejection ends this attempt. A later offer uses a new attempt.
@@ -216,10 +147,7 @@ message RejectTaskResponse {
   // A successful response means the rejection was recorded durably.
   bool ok = 1 [(ai.protomolt.proto.validate.v1.field).bool.const = true];
   // The task whose offer was declined.
-  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {
-    required: true
-    string: {uuid: true}
-  }];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
   // The rejected attempt, echoed from the validated request.
   int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}];
 }
@@ -227,20 +155,13 @@ message RejectTaskResponse {
 // Cancels a task's open offer, lease, or candidate review.
 message CancelTaskRequest {
   // The task whose open attempt is cancelled.
-  string task_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
-  // Why the work is called off. Required: a cancellation without a reason is
-  // not auditable. Bounded as the Cancellation frame bounds it.
-  string reason = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {max_len: 2048}
-    }
-  ];
+  string task_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // Why the work is called off. Required for auditability.
+  string reason = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 2048}}];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 3 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one cancellation ended.
@@ -254,42 +175,23 @@ message CancelTaskResponse {
 // Submits one revision of completion evidence for coordinator review.
 message SubmitCandidateRequest {
   // The registered worker submitting the candidate.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
   // The task the candidate completes.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
-  // The evidence itself: the attempt, the revision, a summary, one passing
-  // entry per required check, and at least one commit or artifact.
-  CompletionCandidate candidate = 3 [
-    (ai.protomolt.proto.validate.v1.field).required = true
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // The evidence itself: attempt, revision, summary, per-check evidence, and outputs.
+  CompletionCandidate candidate = 3 [(ai.protomolt.proto.validate.v1.field).required = true];
   // Concrete model identifier reported by the worker host after turn execution.
-  string model_used = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {
-        max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
-      }
-    }
-  ];
+  string model_used = 4 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
   // Host-measured input or prompt tokens consumed while producing this candidate.
-  int64 input_tokens = 5 [
-    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
-  ];
+  int64 input_tokens = 5 [(ai.protomolt.proto.validate.v1.field).int64.gte = 0];
   // Host-measured output or completion tokens consumed while producing this candidate.
-  int64 output_tokens = 6 [
-    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
-  ];
+  int64 output_tokens = 6 [(ai.protomolt.proto.validate.v1.field).int64.gte = 0];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 7 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one submitted candidate registered.
@@ -307,53 +209,30 @@ message SubmitCandidateResponse {
 // Records one resumable checkpoint of worker state on the leased attempt.
 message RecordCheckpointRequest {
   // The registered worker recording the checkpoint.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
   // The task being checkpointed.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
-  // The leased attempt the checkpoint belongs to. Required: a checkpoint
-  // outside its attempt cannot be resumed from.
-  int32 attempt = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      int32: {gte: 1, lte: 1024}
-    }
-  ];
-  // The opaque token a later offer's resume_from echoes back. Bounded as the
-  // Checkpoint frame bounds it; larger state belongs in the state artifact.
-  string resume_token = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {max_len: 512}
-    }
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // The leased attempt the checkpoint belongs to.
+  int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}}];
+  // The opaque token a later offer's resume_from echoes back.
+  string resume_token = 4 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 512}}];
   // What the checkpoint covers. Absent means the token alone describes it.
-  string note = 5 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 1024
-  ];
-  // The checkpointed state as a content-addressed artifact, for state too
-  // large for the token. Absent means the token carries everything.
+  string note = 5 [(ai.protomolt.proto.validate.v1.field).string.max_len = 1024];
+  // The checkpointed state as a content-addressed artifact, when state exceeds the token.
   ai.protomolt.proto.grpc.workflow.v1.ArtifactReference state = 6;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 7 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one checkpoint recorded.
 message RecordCheckpointResponse {
   // True when the coordinator recorded the checkpoint.
   bool ok = 1;
-  // The sequence the coordinator assigned inside the attempt; sequences
-  // never regress.
+  // The sequence the coordinator assigned inside the attempt; sequences never regress.
   int32 checkpoint_seq = 2;
-  // The resume token, echoed so a caller can store the pair it will resume
-  // from without re-reading its own request.
+  // The resume token, echoed so a caller can store the pair it will resume from.
   string resume_token = 3;
 }
 
@@ -373,109 +252,58 @@ message SendTaskMessageRequest {
   };
 
   // The task the message concerns.
-  string task_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
+  string task_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
   // Who is speaking: the literal "coordinator", or a registered worker id.
-  string sender = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
-  // Who the message is for. A coordinator message must name its worker. A
-  // worker message may omit it or name "coordinator"; either way it reaches
-  // the coordinator, because the coordinator relays nothing between workers.
-  string recipient = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
-  // What the message is: question, answer, guidance, or note. UNSPECIFIED is
-  // refused, because intent is what makes a recorded message readable.
-  TaskMessageKind kind = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      enum: {defined_only: true, not_in: [0]}
-    }
-  ];
-  // The message body. Bounded as the TaskMessage frame bounds it; long
-  // content belongs in artifacts.
-  string text = 5 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {max_len: 8192}
-    }
-  ];
-  // The message this answers, when it continues a thread. Absent means the
-  // message opens one.
-  string reply_to = 6 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {uuid: true}
-    }
-  ];
+  string sender = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
+  // Who the message is for. Coordinator messages name the worker; worker messages reach coordinator.
+  string recipient = 3 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {slug: true, max_len: 128}}];
+  // What the message is: question, answer, guidance, or note. UNSPECIFIED is refused.
+  TaskMessageKind kind = 4 [(ai.protomolt.proto.validate.v1.field) = {required: true, enum: {defined_only: true, not_in: [0]}}];
+  // The message body. Long content belongs in artifacts.
+  string text = 5 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 8192}}];
+  // The message this answers, when it continues a thread. Absent opens a new thread.
+  string reply_to = 6 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}}];
   // Content-addressed artifacts the message refers to, by reference only.
-  // Bounded as the TaskMessage frame bounds it.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 7 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 32
   ];
   // Optional structured token and model_used settlement note supplied by the host.
   TaskSettlement settlement = 8;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 9 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one task message recorded.
 message SendTaskMessageResponse {
   // True when the coordinator recorded the message.
   bool ok = 1;
-  // The recorded message, including the message id a later reply_to names
-  // and the timestamp the sender was stamped with.
+  // The recorded message, including its generated id and timestamp.
   TaskMessage message = 2;
 }
 
 // Reports one monotonic progress note from the worker on its leased attempt.
 message ReportProgressRequest {
   // The registered worker reporting progress.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
   // The task being worked.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
-  // The leased attempt the progress belongs to. Required: progress outside
-  // its attempt cannot be sequenced.
-  int32 attempt = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      int32: {gte: 1, lte: 1024}
-    }
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
+  // The leased attempt the progress belongs to.
+  int32 attempt = 3 [(ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}}];
   // What advanced. Bounded as the ProgressEvent frame bounds it.
-  string message = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {max_len: 4096}
-    }
-  ];
+  string message = 4 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 4096}}];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 5 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one progress note recorded.
 message ReportProgressResponse {
   // True when the coordinator recorded the note.
   bool ok = 1;
-  // The sequence the coordinator assigned; sequences strictly increase
-  // inside the attempt.
+  // The sequence the coordinator assigned; sequences strictly increase inside the attempt.
   int32 progress_seq = 2;
 }
 
@@ -500,51 +328,25 @@ message ReviewCandidateRequest {
   };
 
   // The task with an open candidate under review.
-  string task_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {uuid: true}
-    }
-  ];
+  string task_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}}];
   // Whether the candidate is accepted or returned for revision.
-  ReviewDecision decision = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      enum: {defined_only: true, not_in: [0]}
-    }
-  ];
-  // The one-line acceptance verdict, for review display. Required with
-  // ACCEPT, absent otherwise. Bounded as the CompletionAccepted frame
-  // bounds it.
-  string verdict = 3 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 2048
-  ];
-  // What must change. Required with REVISE, absent otherwise. Bounded as
-  // the RevisionRequested frame bounds it.
-  string feedback = 4 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 8192
-  ];
-  // The required checks whose evidence did not convince the reviewer. Only
-  // meaningful with REVISE. Bounded as the RevisionRequested frame bounds
-  // it, and each entry names a check, so it carries the check-name shape.
+  ReviewDecision decision = 2 [(ai.protomolt.proto.validate.v1.field) = {required: true, enum: {defined_only: true, not_in: [0]}}];
+  // The one-line acceptance verdict, required with ACCEPT.
+  string verdict = 3 [(ai.protomolt.proto.validate.v1.field).string.max_len = 2048];
+  // What must change, required with REVISE.
+  string feedback = 4 [(ai.protomolt.proto.validate.v1.field).string.max_len = 8192];
+  // The required checks whose evidence did not convince the reviewer. Only meaningful with REVISE.
   repeated string failed_checks = 5 [
-    (ai.protomolt.proto.validate.v1.field).repeated = {
-      max_items: 64
-      items: {
-        string: {slug: true, max_len: 128}
-      }
-    }
+    (ai.protomolt.proto.validate.v1.field).repeated = {max_items: 64, items: {string: {slug: true, max_len: 128}}}
   ];
-  // The task attempt that produced the candidate. The decision is refused when
-  // a later attempt is currently under review.
-  int32 attempt = 6 [
-    (ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}
-  ];
-  // The completion revision this decision reviewed. The decision is refused
-  // when the worker has already submitted a newer revision.
-  int32 revision = 7 [
-    (ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}
-  ];
+  // The task attempt that produced the candidate.
+  int32 attempt = 6 [(ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}];
+  // The completion revision this decision reviewed.
+  int32 revision = 7 [(ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 8 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // What one review decided.
@@ -559,26 +361,12 @@ message ReviewCandidateResponse {
 
 // Reads a bounded slice of the recorded delegation transcript from a cursor.
 message ReadTranscriptRequest {
-  // Resume position: the read returns events strictly after this cursor.
-  // Omitted (0) reads from the beginning.
-  int64 after_cursor = 1 [
-    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
-  ];
+  // Resume position: returns events strictly after this cursor. Omitted (0) reads from the start.
+  int64 after_cursor = 1 [(ai.protomolt.proto.validate.v1.field).int64.gte = 0];
   // Restricts the read to one task. Absent reads every task's events.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {uuid: true}
-    }
-  ];
-  // The largest slice one call returns. Omitted means 100. The upper bound
-  // keeps a single tool result renderable; follow the cursor for more.
-  int32 max_entries = 3 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      int32: {gte: 1, lte: 500}
-    }
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}}];
+  // Largest slice one call returns. Omitted means 100.
+  int32 max_entries = 3 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, int32: {gte: 1, lte: 500}}];
 }
 
 // One bounded slice of the recorded transcript.
@@ -587,8 +375,7 @@ message ReadTranscriptResponse {
   bool ok = 1;
   // The events in recorded order.
   repeated ObservedEvent events = 2;
-  // The cursor to resume from: the last returned event's cursor. Absent
-  // when the slice is empty, because nothing moved the position.
+  // The cursor to resume from: the last returned event's cursor, or 0 when empty.
   int64 cursor = 3;
   // True when more events were available than the slice returned.
   bool truncated = 4;
@@ -596,33 +383,14 @@ message ReadTranscriptResponse {
 
 // Long-polls the coordinator's event feed from a caller-owned cursor.
 message WatchEventsRequest {
-  // Resume position: the watch returns events strictly after this cursor.
-  // Omitted (0) reads from the beginning.
-  int64 after_cursor = 1 [
-    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
-  ];
+  // Resume position: returns events strictly after this cursor. Omitted (0) reads from the start.
+  int64 after_cursor = 1 [(ai.protomolt.proto.validate.v1.field).int64.gte = 0];
   // Restricts the watch to one task. Absent watches every task's events.
-  string task_id = 2 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      string: {uuid: true}
-    }
-  ];
-  // How long to wait for the first event, in milliseconds, maximum 30000.
-  // Omitted means 1000. Explicit presence, because 0 is a legal request
-  // (poll and return immediately) and would otherwise be indistinguishable
-  // from omission. The upper bound keeps one call inside a normal request
-  // deadline; longer waits belong in a client-side watch loop.
-  optional int32 timeout_ms = 3 [
-    (ai.protomolt.proto.validate.v1.field).int32 = {gte: 0, lte: 30000}
-  ];
-  // The largest batch one call returns. Omitted means 64.
-  int32 max_events = 4 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true
-      int32: {gte: 1, lte: 256}
-    }
-  ];
+  string task_id = 2 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}}];
+  // How long to wait for the first event, in milliseconds, maximum 30000. Omitted means 1000.
+  optional int32 timeout_ms = 3 [(ai.protomolt.proto.validate.v1.field).int32 = {gte: 0, lte: 30000}];
+  // Largest batch one call returns. Omitted means 64.
+  int32 max_events = 4 [(ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, int32: {gte: 1, lte: 256}}];
 }
 
 // One long poll's outcome.
@@ -631,8 +399,7 @@ message WatchEventsResponse {
   bool ok = 1;
   // The events in recorded order; empty on a timeout.
   repeated ObservedEvent events = 2;
-  // The cursor to resume from. On a timeout this is the cursor the caller
-  // asked from, so a reconnecting session resumes without a gap.
+  // The cursor to resume from.
   int64 cursor = 3;
   // True when more events were available than the batch returned.
   bool truncated = 4;
@@ -642,13 +409,11 @@ message WatchEventsResponse {
 
 // One cursor-addressable frame of the recorded delegation feed.
 message ObservedEvent {
-  // The event's position in the feed; watches and transcript reads resume
-  // strictly after a cursor.
+  // The event's position in the feed; watches and reads resume strictly after a cursor.
   int64 cursor = 1;
   // The worker whose stream carried the frame.
   string worker_id = 2;
-  // The task the frame concerns; empty for frames outside any task, such as
-  // a worker handshake.
+  // The task the frame concerns; empty for session frames.
   string task_id = 3;
   // Which side emitted the frame.
   Lane lane = 4;
@@ -656,9 +421,7 @@ message ObservedEvent {
   TranscriptEntry entry = 5;
 }
 
-// Lists the coordinator's worker registrations. The verb takes no input:
-// the listing is the coordinator's whole roster, which is small by
-// construction and bounded by the response.
+// Lists the coordinator's worker registrations.
 message ListWorkersRequest {}
 
 // The coordinator's worker roster.
@@ -675,11 +438,9 @@ message ListWorkersResponse {
 message WorkerRegistrationSummary {
   // The worker's stable identity.
   string worker_id = 1;
-  // Whether the coordinator admitted this worker; only an admitted worker
-  // may be offered a task.
+  // Whether the coordinator admitted this worker.
   bool admitted = 2;
-  // Whether the worker's delegation stream is currently open. An admitted
-  // worker that is not connected has registered before and can re-register.
+  // Whether the worker's delegation stream is currently open.
   bool connected = 3;
   // The provider the worker drives. Metadata only.
   string provider = 4;
@@ -697,116 +458,72 @@ message WorkerRegistrationSummary {
 
 // Registers a worker: opens its delegation stream and sends the handshake.
 message RegisterWorkerRequest {
-  // Stable identity for this worker's session. One live stream per identity;
-  // re-registering the same identity replaces the stream.
-  string worker_id = 1 [
-    (ai.protomolt.proto.validate.v1.field) = {
-      required: true
-      string: {slug: true, max_len: 128}
-    }
-  ];
-  // The provider the worker drives (for example "kimi" or "codex"). Absent
-  // for a deterministic worker. Metadata only: admission never reads it.
-  string provider = 2 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 128
-  ];
+  // Stable identity for this worker's session.
+  string worker_id = 1 [(ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}}];
+  // The provider the worker drives. Metadata only.
+  string provider = 2 [(ai.protomolt.proto.validate.v1.field).string.max_len = 128];
   // The model the provider runs, when one is configured.
-  string model = 3 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 256
-  ];
+  string model = 3 [(ai.protomolt.proto.validate.v1.field).string.max_len = 256];
   // The provider-reported model version or digest, when reported.
-  string model_version = 4 [
-    (ai.protomolt.proto.validate.v1.field).string.max_len = 512
-  ];
-  // What the worker can do, most relevant first. Bounded as the WorkerHello
-  // frame bounds it.
-  repeated WorkerCapability capabilities = 5 [
-    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
-  ];
+  string model_version = 4 [(ai.protomolt.proto.validate.v1.field).string.max_len = 512];
+  // What the worker can do, most relevant first.
+  repeated WorkerCapability capabilities = 5 [(ai.protomolt.proto.validate.v1.field).repeated.max_items = 64];
   // Registered ModelProfile identifiers this worker host can serve.
   repeated string profile_ids = 6 [
-    (ai.protomolt.proto.validate.v1.field).repeated = {
-      max_items: 64
-      unique: true
-      items: {
-        string: {slug: true, max_len: 128}
-      }
-    }
+    (ai.protomolt.proto.validate.v1.field).repeated = {max_items: 64, unique: true, items: {string: {slug: true, max_len: 128}}}
   ];
   // Full ModelProfile declarations this worker host can serve.
-  repeated ModelProfile profiles = 7 [
-    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
-  ];
+  repeated ModelProfile profiles = 7 [(ai.protomolt.proto.validate.v1.field).repeated.max_items = 64];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 8 [(ai.protomolt.proto.validate.v1.field) = {
+    ignore_if_zero: true, string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+  }];
 }
 
 // The coordinator's admission verdict on one registration.
 message RegisterWorkerResponse {
-  // True when the registration reached the coordinator, whether or not the
-  // worker was admitted.
+  // True when the registration reached the coordinator, whether or not admitted.
   bool ok = 1;
   // The registered identity.
   string worker_id = 2;
-  // Whether the worker may receive offers. Check this before accepting work.
+  // Whether the worker may receive offers.
   bool admitted = 3;
-  // The coordinator's session id; empty when the worker was not admitted.
+  // The coordinator's session id; empty when not admitted.
   string session_id = 4;
-  // Why admission was refused; empty when the worker was admitted.
+  // Why admission was refused; empty when admitted.
   string reason = 5;
 }
 
 // The delegation coordinator's task protocol as a typed service.
-//
-// Every verb the delegation role contributes to the action catalog is one
-// method here, taking the same request message the verb accepts. A caller may
-// reach the coordinator as an RPC or as a catalog verb; the contract is the
-// same either way, because it is stated once.
 service DelegationService {
   // Offers a bounded task to an admitted worker.
   rpc OfferTask(OfferTaskRequest) returns (OfferTaskResponse);
-
   // Routes and offers a bounded task across connected workers by policy.
   rpc RouteTask(RouteTaskRequest) returns (RouteTaskResponse);
-
   // Takes the open offer's attempt lease.
   rpc AcceptTask(AcceptTaskRequest) returns (AcceptTaskResponse);
-
   // Declines the addressed open offer without taking its lease.
   rpc RejectTask(RejectTaskRequest) returns (RejectTaskResponse);
-
   // Cancels a task's open attempt; terminal the moment the coordinator emits it.
   rpc CancelTask(CancelTaskRequest) returns (CancelTaskResponse);
-
   // Submits a completion candidate for review against an expected revision.
   rpc SubmitCandidate(SubmitCandidateRequest) returns (SubmitCandidateResponse);
-
   // Records one resumable checkpoint on the leased attempt.
   rpc RecordCheckpoint(RecordCheckpointRequest) returns (RecordCheckpointResponse);
-
   // Sends a non-transitioning task message in either direction.
   rpc SendTaskMessage(SendTaskMessageRequest) returns (SendTaskMessageResponse);
-
   // Reports one bounded progress note in a strictly increasing sequence.
   rpc ReportProgress(ReportProgressRequest) returns (ReportProgressResponse);
-
   // Applies the verdict on an open candidate: accept, or revise with feedback.
   rpc ReviewCandidate(ReviewCandidateRequest) returns (ReviewCandidateResponse);
-
-  // Retries the current failed review under worker-coordinate authority. Exact
-  // committed retry-key replay returns its original invocation even after the
-  // task ends. Changed intent conflicts. Deferred/manual reviews cannot retry.
-  // Losing the reply does not cancel review or undo remote fixture effects.
+  // Retries the current failed review under worker-coordinate authority.
   rpc RetryCandidateReview(RetryCandidateReviewRequest) returns (RetryCandidateReviewResponse);
-
   // Reads the recorded transcript from a cursor.
   rpc ReadTranscript(ReadTranscriptRequest) returns (ReadTranscriptResponse);
-
-  // Long-polls the event feed: blocks until an event appears after a cursor,
-  // then returns a bounded batch.
+  // Long-polls the event feed from a cursor.
   rpc WatchEvents(WatchEventsRequest) returns (WatchEventsResponse);
-
   // Lists registered workers with identity, admission and lease state.
   rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse);
-
   // Registers this agent as a worker and opens its stream.
   rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
 }

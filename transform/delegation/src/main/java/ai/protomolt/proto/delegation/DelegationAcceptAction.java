@@ -41,16 +41,19 @@ final class DelegationAcceptAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         AcceptTaskRequest request = CatalogContract.as(
                 input, AcceptTaskRequest.getDefaultInstance(), name());
-        try {
-            bridge.accept(request.getWorkerId(), request.getTaskId(),
-                    request.getAttempt(), request.getProfileId());
-        } catch (RuntimeException e) {
-            throw failure(request.getWorkerId(), e);
-        }
-        return AcceptTaskResponse.newBuilder()
-                .setOk(true)
-                .setTaskId(request.getTaskId())
-                .setAttempt(request.getAttempt())
-                .build();
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                AcceptTaskResponse.parser(), () -> {
+                    try {
+                        bridge.accept(request.getWorkerId(), request.getTaskId(),
+                                request.getAttempt(), request.getProfileId());
+                    } catch (RuntimeException e) {
+                        throw failure(request.getWorkerId(), e);
+                    }
+                    return AcceptTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setAttempt(request.getAttempt())
+                            .build();
+                });
     }
 }

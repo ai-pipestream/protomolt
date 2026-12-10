@@ -53,6 +53,12 @@ final class DelegationRouteAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         RouteTaskRequest request = CatalogContract.as(
                 input, RouteTaskRequest.getDefaultInstance(), name());
+        String scope = request.getTaskId().isEmpty() ? "global" : request.getTaskId();
+        return executeIdempotent(scope, request.getIdempotencyKey(), request,
+                RouteTaskResponse.parser(), () -> executeRoute(request));
+    }
+
+    private RouteTaskResponse executeRoute(RouteTaskRequest request) throws ActionException {
         String taskId = request.getTaskId().isEmpty()
                 ? UUID.randomUUID().toString()
                 : request.getTaskId();

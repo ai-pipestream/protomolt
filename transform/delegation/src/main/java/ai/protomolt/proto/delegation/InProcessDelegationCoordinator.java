@@ -189,8 +189,12 @@ public final class InProcessDelegationCoordinator
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
+        CoordinatorCheckpointReoffer checkpointReoffer = new CoordinatorCheckpointReoffer(
+                publication, taskDispatch, routing);
+        this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
         this.workerSessions = new CoordinatorWorkerSessions(
-                admissionPolicy, publication, reviewRuntime, leaseSchedule, routing);
+                admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
+                checkpointReoffer);
         lock.lock();
         try {
             transcripts.load().ifPresent(transcript ->
@@ -538,6 +542,58 @@ public final class InProcessDelegationCoordinator
         try {
             projection.requireOpen();
             return reducer.reduce(projection.transcriptBuilder().build());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Returns {@code true} when transcript publication is fenced after a conflict or failure. */
+    public boolean isPublicationFenced() {
+        lock.lock();
+        try {
+            return projection.publicationFailed;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Reconciles this coordinator from authoritative persisted transcript storage, clearing any
+     * publication fence without overwriting newer committed events from competing coordinators.
+     */
+    public void reloadFromTranscript() {
+        lock.lock();
+        try {
+            publication.recoverFromTranscript(() -> {
+                projection.sessions.values().stream()
+                        .filter(s -> s.admitted)
+                        .forEach(s -> routing.recordWorkerProfiles(s.hello));
+                routing.syncPersistedProfiles();
+                reviewRuntime.recordInterruptedReviews();
+            });
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Reconciles this coordinator from authoritative persisted transcript storage and returns the
+     * authoritative reduced state of {@code taskId}, if present.
+     */
+    public Optional<DelegationReducer.TaskState> reloadTaskFromTranscript(String taskId) {
+        Objects.requireNonNull(taskId, "taskId");
+        lock.lock();
+        try {
+            publication.recoverFromTranscript(() -> {
+                projection.sessions.values().stream()
+                        .filter(s -> s.admitted)
+                        .forEach(s -> routing.recordWorkerProfiles(s.hello));
+                routing.syncPersistedProfiles();
+                reviewRuntime.recordInterruptedReviews();
+            });
+            DelegationReducer.Result reduced = reducer.reduce(
+                    projection.transcriptBuilder().build());
+            return Optional.ofNullable(reduced.tasks().get(taskId));
         } finally {
             lock.unlock();
         }

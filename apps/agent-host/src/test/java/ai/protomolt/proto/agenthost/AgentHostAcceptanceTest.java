@@ -105,9 +105,9 @@ class AgentHostAcceptanceTest {
 
             assertThat(worker.pollOnce()).isTrue();
             assertThat(provider.prompt)
-                    .contains("delegation-progress={taskId,attempt,message}")
+                    .contains("delegation-progress={taskId,attempt,message,idempotencyKey}")
                     .contains("delegation-checkpoint={taskId,attempt,resumeToken,note,"
-                            + "state{sha256,mediaType,sizeBytes,redacted}}")
+                            + "state{sha256,mediaType,sizeBytes,redacted},idempotencyKey}")
                     .contains("evidence[{checkName,verdict(CHECK_VERDICT_PASSED"
                             + "|CHECK_VERDICT_FAILED),ranAt,detail,artifacts[{...}]}]")
                     .contains("a completion candidate must reference at least one commit "

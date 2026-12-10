@@ -51,4 +51,14 @@ public interface TranscriptRepository {
      * @throws RuntimeException if the backing store reports a conflict or transport failure
      */
     void save(Transcript transcript);
+
+    /**
+     * Returns an unfenced repository view bound to the same backing store for explicit conflict
+     * recovery after a compare-and-set conflict or transient persistence failure.
+     *
+     * @return a fresh repository instance ready to {@link #load()} authoritative state
+     */
+    default TranscriptRepository freshForRecovery() {
+        return this;
+    }
 }
