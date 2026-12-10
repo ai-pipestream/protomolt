@@ -36,6 +36,26 @@ class DelegationIdempotencyTest {
     private static final String WORKER = "idempotent-worker";
 
     @Test
+    void failedFileCommitLeavesNoReplayAndCanBeRetried(@TempDir Path directory) throws Exception {
+        Path parent = directory.resolve("state");
+        Path ledger = parent.resolve("ledger");
+        var store = DelegationIdempotencyStore.fileBacked(ledger);
+        var key = new DelegationIdempotencyStore.Key("delegation-message", "task", "retry-1");
+        var entry = new DelegationIdempotencyStore.Entry(key, "a".repeat(64),
+                SendTaskMessageResponse.getDescriptor().getFullName(),
+                SendTaskMessageResponse.newBuilder().setOk(true).build().toByteArray());
+
+        java.nio.file.Files.createFile(parent);
+        assertThatThrownBy(() -> store.record(entry)).isInstanceOf(IllegalStateException.class);
+        assertThat(store.find(key)).isEmpty();
+        java.nio.file.Files.delete(parent);
+
+        store.record(entry);
+        var reopened = DelegationIdempotencyStore.fileBacked(ledger);
+        assertThat(reopened.find(key).orElseThrow().responseBytes()).isEqualTo(entry.responseBytes());
+    }
+
+    @Test
     void exactReplayReturnsRecordedResponseWithoutDuplicatingTranscriptEvents(@TempDir Path dir)
             throws Exception {
         Path ledger = dir.resolve("idempotency.ledger");

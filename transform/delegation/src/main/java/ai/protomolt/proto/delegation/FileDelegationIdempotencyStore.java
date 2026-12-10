@@ -58,8 +58,10 @@ public final class FileDelegationIdempotencyStore implements DelegationIdempoten
                 }
                 return;
             }
+            Map<Key, Entry> candidate = new LinkedHashMap<>(entries);
+            candidate.put(entry.key(), entry);
+            persistAll(candidate);
             entries.put(entry.key(), entry);
-            persistAll();
         } finally {
             lock.unlock();
         }
@@ -90,14 +92,14 @@ public final class FileDelegationIdempotencyStore implements DelegationIdempoten
         }
     }
 
-    private void persistAll() {
+    private void persistAll(Map<Key, Entry> candidate) {
         try {
             Path parent = storageFile.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
             StringBuilder out = new StringBuilder(HEADER).append('\n');
-            for (Entry entry : entries.values()) {
+            for (Entry entry : candidate.values()) {
                 out.append(encodeToken(entry.key().operation())).append('\t')
                         .append(encodeToken(entry.key().scope())).append('\t')
                         .append(encodeToken(entry.key().idempotencyKey())).append('\t')
