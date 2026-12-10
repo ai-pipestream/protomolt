@@ -20,10 +20,10 @@ import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
-import org.apache.jena.sparql.algebra.OpWalker;
 import org.apache.jena.sparql.algebra.op.OpDatasetNames;
 import org.apache.jena.sparql.algebra.op.OpGraph;
 import org.apache.jena.sparql.algebra.op.OpService;
+import org.apache.jena.sparql.algebra.walker.Walker;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DynamicDatasets;
 import org.apache.jena.sparql.core.Quad;
@@ -197,7 +197,8 @@ public final class SparqlDatasetAuthorizer {
             });
         }
         Op algebra = Algebra.compile(parsed);
-        OpWalker.walk(algebra, new OpVisitorBase() {
+        // EXISTS and NOT EXISTS can carry a graph pattern inside a filter or projection expression.
+        Walker.walk(algebra, new OpVisitorBase() {
             @Override
             public void visit(OpService opService) {
                 if (!federationAllowed) {
