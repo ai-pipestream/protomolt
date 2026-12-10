@@ -56,6 +56,7 @@ class ExternalPublicationCoordinatesTest {
             assertSegment(buffer, address.getGraphAddressId());
             assertSegment(buffer, address.getDocId());
             assertThat(buffer.hasRemaining()).isFalse();
+            assertThat(ExternalPublicationCoordinates.decodeLogicalSourceKey(encoded)).isEqualTo(address);
             for (int j = i + 1; j < samples.size(); j++) {
                 assertThat(encoded).isNotEqualTo(
                         ExternalPublicationCoordinates.logicalSourceKey(samples.get(j)));
@@ -92,6 +93,44 @@ class ExternalPublicationCoordinatesTest {
                 .isNotEqualTo(ExternalPublicationCoordinates.ledgerDocId(right));
         assertThat(ExternalPublicationCoordinates.ledgerAddress("acct", "search-prod", left))
                 .isNotEqualTo(ExternalPublicationCoordinates.ledgerAddress("acct", "search-prod", right));
+    }
+
+    @Test
+    void decodeLogicalSourceKeyRejectsCorruptVersionShortAndTrailingBytes() {
+        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(new byte[10]))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too short");
+
+        NodeAddress valid = NodeAddress.newBuilder()
+                .setAccountId("acct")
+                .setGraphId("intake:acct")
+                .setGraphAddressId("ds")
+                .setDocId("doc")
+                .build();
+        byte[] encoded = ExternalPublicationCoordinates.logicalSourceKey(valid);
+
+        byte[] wrongVersion = encoded.clone();
+        wrongVersion[0] = 2;
+        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(wrongVersion))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("version");
+
+        byte[] trailing = new byte[encoded.length + 1];
+        System.arraycopy(encoded, 0, trailing, 0, encoded.length);
+        trailing[encoded.length] = 0x7f;
+        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(trailing))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("trailing");
+
+        ByteBuffer badLen = ByteBuffer.allocate(17);
+        badLen.put((byte) 1);
+        badLen.putInt(-1);
+        badLen.putInt(0);
+        badLen.putInt(0);
+        badLen.putInt(0);
+        assertThatThrownBy(() -> ExternalPublicationCoordinates.decodeLogicalSourceKey(badLen.array()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("segment length");
     }
 
     @Test

@@ -156,8 +156,42 @@ public final class ExternalPublicationCoordinates {
     }
 
     /**
+     * Decodes a binary key produced by {@link #logicalSourceKey(NodeAddress)} back into
+     * its exact {@link NodeAddress}, rejecting unknown versions, negative/truncated lengths,
+     * or trailing bytes.
+     *
+     * @param key the binary source key bytes
+     * @return the reconstructed {@link NodeAddress}
+     */
+    public static NodeAddress decodeLogicalSourceKey(byte[] key) {
+        Objects.requireNonNull(key, "key");
+        if (key.length < 1 + (4 * Integer.BYTES)) {
+            throw new IllegalArgumentException("logicalSourceKey is too short");
+        }
+        ByteBuffer buffer = ByteBuffer.wrap(key);
+        byte version = buffer.get();
+        if (version != LOGICAL_SOURCE_KEY_VERSION) {
+            throw new IllegalArgumentException(
+                    "Unsupported logicalSourceKey version: " + version);
+        }
+        String accountId = readSegment(buffer);
+        String graphId = readSegment(buffer);
+        String graphAddressId = readSegment(buffer);
+        String docId = readSegment(buffer);
+        if (buffer.hasRemaining()) {
+            throw new IllegalArgumentException("logicalSourceKey carries trailing bytes");
+        }
+        return NodeAddress.newBuilder()
+                .setAccountId(accountId)
+                .setGraphId(graphId)
+                .setGraphAddressId(graphAddressId)
+                .setDocId(docId)
+                .build();
+    }
+
+    /**
      * Computes the collision-free document identifier for an external publication ledger
-     * from the injective Base64url encoding of {@link #logicalSourceKey(NodeAddress)}.
+     * from the bijective Base64url encoding of {@link #logicalSourceKey(NodeAddress)}.
      *
      * @param sourceAddress the non-internal source document address
      * @return the injective ledger {@code doc_id}
@@ -313,5 +347,18 @@ public final class ExternalPublicationCoordinates {
     private static void putSegment(ByteBuffer buffer, byte[] utf8) {
         buffer.putInt(utf8.length);
         buffer.put(utf8);
+    }
+
+    private static String readSegment(ByteBuffer buffer) {
+        if (buffer.remaining() < Integer.BYTES) {
+            throw new IllegalArgumentException("Truncated segment length in logicalSourceKey");
+        }
+        int length = buffer.getInt();
+        if (length < 0 || length > buffer.remaining()) {
+            throw new IllegalArgumentException("Invalid segment length in logicalSourceKey: " + length);
+        }
+        byte[] utf8 = new byte[length];
+        buffer.get(utf8);
+        return new String(utf8, StandardCharsets.UTF_8);
     }
 }
