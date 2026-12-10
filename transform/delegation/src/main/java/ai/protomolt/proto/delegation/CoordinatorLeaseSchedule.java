@@ -51,7 +51,10 @@ final class CoordinatorLeaseSchedule {
         this.frames = Objects.requireNonNull(frames, "frames");
     }
 
-    /** Attaches dispatch once both objects exist, so an expiry can open the next attempt. */
+    /**
+     * Sets the dispatch that re-offers an expired attempt. Called once, before any lease
+     * is armed.
+     */
     void bindDispatch(CoordinatorTaskDispatch dispatch) {
         this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
     }
@@ -119,8 +122,9 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Emits the lease-expired frame for one task and settles its attempt. Callers hold
-     * the coordinator monitor.
+     * Emits the lease-expired frame for one task and settles its attempt, then re-offers
+     * the task when that attempt recorded a checkpoint. On return the task is either
+     * expired or offered on its next attempt. Callers hold the coordinator monitor.
      */
     void expire(TaskRuntime task, String reason) {
         LeaseExpired expired = LeaseExpired.newBuilder()
@@ -132,14 +136,13 @@ final class CoordinatorLeaseSchedule {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
                 });
-        if (dispatch != null) {
-            dispatch.reofferExpiredAttempt(task);
-        }
+        dispatch.reofferExpiredAttempt(task);
     }
 
     /**
      * Re-arms expiry timers for one session's restored leases: a lease that elapsed while
      * the coordinator was offline expires immediately; a live one gets its timer back.
+     * Then re-offers the worker's expired attempts that recorded a checkpoint.
      * Callers hold the coordinator monitor.
      */
     void resumeRestoredLeases(Session session) {
@@ -157,9 +160,7 @@ final class CoordinatorLeaseSchedule {
                 scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
             }
         }
-        if (dispatch != null) {
-            dispatch.reofferExpiredAttempts(session);
-        }
+        dispatch.reofferExpiredAttempts(session);
     }
 
     /**

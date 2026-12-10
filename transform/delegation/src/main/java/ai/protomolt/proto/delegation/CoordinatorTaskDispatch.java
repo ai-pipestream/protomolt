@@ -45,6 +45,8 @@ import java.util.function.Supplier;
  */
 final class CoordinatorTaskDispatch {
 
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
     private static final int MAX_WORKER_ID_LENGTH = 128;
     private static final int CANONICAL_UUID_LENGTH = 36;
 
@@ -220,20 +222,22 @@ final class CoordinatorTaskDispatch {
     }
 
     /**
-     * Opens the next attempt from the expired attempt's latest checkpoint when that
-     * worker's stream is up. An attempt with no recorded checkpoint stays expired.
-     * Callers hold the publication lock.
+     * Offers an expired task's next attempt to the same worker, resuming from the latest
+     * checkpoint the expired attempt recorded. The attempt stays expired when it recorded
+     * no checkpoint, the worker's stream is down, or the offer is refused. Callers hold
+     * the coordinator monitor.
      */
     void reofferExpiredAttempt(TaskRuntime task) {
-        if (task.phase != DelegationReducer.Phase.EXPIRED || task.offer == null) {
+        if (task.phase != DelegationReducer.Phase.EXPIRED) {
             return;
         }
-        CheckpointReference resume = latestCheckpoint(publication.state(), task);
-        if (resume == null) {
-            return;
-        }
-        Session session = publication.state().sessions.get(task.workerId);
+        DelegationCoordinatorState state = publication.state();
+        Session session = state.sessions.get(task.workerId);
         if (session == null || !session.admitted || !session.connected) {
+            return;
+        }
+        CheckpointReference resume = latestCheckpoint(state, task);
+        if (resume == null) {
             return;
         }
         var recordedLease = task.offer.getLeaseDuration();
@@ -244,11 +248,17 @@ final class CoordinatorTaskDispatch {
         try {
             offer(task.workerId, task.taskId, task.offer.getSpec(), lease, resume);
         } catch (IllegalArgumentException refused) {
-            // The expired attempt stands when the resumed offer is refused.
+            LOG.log(System.Logger.Level.WARNING,
+                    "re-offer of task " + task.taskId + " attempt " + task.attempt
+                            + " was refused: " + refused.getMessage(),
+                    refused);
         }
     }
 
-    /** Re-offers every expired checkpointed attempt owned by a worker that just reconnected. */
+    /**
+     * Re-offers each of one worker's expired attempts that recorded a checkpoint.
+     * Callers hold the coordinator monitor.
+     */
     void reofferExpiredAttempts(Session session) {
         List<TaskRuntime> expired = new ArrayList<>();
         for (TaskRuntime task : publication.state().tasks.values()) {
@@ -406,6 +416,11 @@ final class CoordinatorTaskDispatch {
         return offer;
     }
 
+    /**
+     * The last checkpoint the task's current attempt recorded, or null when it recorded
+     * none. Every recorded entry passed the reducer, so an attempt's checkpoint sequences
+     * only advance and each sequence has one token.
+     */
     private static CheckpointReference latestCheckpoint(DelegationCoordinatorState state,
             TaskRuntime task) {
         Checkpoint latest = null;
