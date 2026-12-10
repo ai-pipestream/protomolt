@@ -249,9 +249,8 @@ final class CoordinatorTaskDispatch {
             offer(task.workerId, task.taskId, task.offer.getSpec(), lease, resume);
         } catch (IllegalArgumentException refused) {
             LOG.log(System.Logger.Level.WARNING,
-                    "re-offer of task " + task.taskId + " attempt " + task.attempt
-                            + " was refused: " + refused.getMessage(),
-                    refused);
+                    "Automatic re-offer of task {0} after attempt {1} was refused",
+                    task.taskId, task.attempt);
         }
     }
 
