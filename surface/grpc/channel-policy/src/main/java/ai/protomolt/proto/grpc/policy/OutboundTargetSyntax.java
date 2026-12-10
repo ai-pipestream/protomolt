@@ -14,7 +14,7 @@ final class OutboundTargetSyntax {
     }
 
     record ParsedTarget(String original, String scheme, String host, int port,
-            String canonicalTarget) {
+                        String canonicalTarget) {
     }
 
     static ParsedTarget parse(String rawTarget) {
