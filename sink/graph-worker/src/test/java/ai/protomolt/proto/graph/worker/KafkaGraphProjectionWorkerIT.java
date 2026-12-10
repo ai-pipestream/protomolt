@@ -252,6 +252,35 @@ class KafkaGraphProjectionWorkerIT {
     }
 
     @Test
+    void cancellationAfterPollingLeavesTheRecordAvailableToTheSameLoop() throws Exception {
+        NodeAddress article = address(account, "retry-article");
+        documentService.saveDocument(saveCreate("retry-create", article, docWithPayload(
+                account, "retry-article", "Retry article", null, List.of())));
+        assertThat(relayAllPendingToKafka()).isOne();
+
+        KafkaConfig cfg = KafkaConfig.registryFree(REDPANDA.getBootstrapServers(), topic, "retry-group");
+        try (var provider = JenaGraphProvider.createInMemory(
+                        JenaGraphProvider.defaultCapabilities("retry-test"));
+                var loop = new KafkaGraphProjectionLoop(
+                        new GraphProjectionWorker(buildRetainedReader(), provider), cfg)) {
+            assertThatThrownBy(() -> {
+                long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+                while (System.nanoTime() < deadline) {
+                    // Allow the poll, then cancel before the first returned record is projected.
+                    AtomicInteger checks = new AtomicInteger();
+                    loop.pollOnce(Duration.ofMillis(500), () -> checks.getAndIncrement() > 0);
+                }
+            }).isInstanceOfSatisfying(GraphProviderException.class,
+                    error -> assertThat(error.code()).isEqualTo(Status.Code.CANCELLED));
+
+            assertThat(loop.pollOnce(Duration.ofSeconds(5), Cancellation.NONE)).isOne();
+            assertThat(provider.readGraph(new GraphReadSelection.TargetGraph(
+                    GraphTargetSpec.namedGraph(SnapshotProjector.graphIri(article, View.LINKS)), true),
+                    Cancellation.NONE).exists()).isTrue();
+        }
+    }
+
+    @Test
     void liveKafkaWorkerProjectsToTdb2AndNettyGrpcEnforcesPurgeFencesAndDatasetScopedBroaderQueries()
             throws Exception {
         NodeAddress schemeDoc = address(account, "doc-scheme");

@@ -71,6 +71,26 @@ class GraphProjectionWorkerTest {
             .build();
 
     @Test
+    void rejectsATombstoneForAnotherAddressOrRevisionBeforePublishing() {
+        var store = new InMemoryReadPort();
+        var reader = new RetainedRevisionReader(store,
+                new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null));
+        store.putTombstone(DOC_A, 2L);
+        var revisions = store.byDoc.get(InMemoryReadPort.key(DOC_A));
+        var original = revisions.get(2L);
+        NodeAddress other = DOC_A.toBuilder().setDocId("doc-b").build();
+        for (var wrong : List.of(
+                original.manifest().toBuilder().setAddress(other).build(),
+                original.manifest().toBuilder().setRevision(3L).build())) {
+            revisions.put(2L, new InMemoryReadPort.StoredRev(
+                    wrong, original.validation(), original.coreBytes()));
+            assertThatThrownBy(() -> reader.readRevision(DOC_A, 2L, "op-a2", null, Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.DATA_LOSS));
+        }
+    }
+
+    @Test
     void enforcesPurgeFencingDeduplicationStaleSkipAllowlistAndDataLossChecks() throws Exception {
         var store = new InMemoryReadPort();
         store.putLiveRevision(DOC_A, 1L, "First");

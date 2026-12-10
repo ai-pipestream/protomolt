@@ -90,16 +90,28 @@ public final class KafkaGraphProjectionLoop implements AutoCloseable {
         }
         var offsetsToCommit = new HashMap<TopicPartition, OffsetAndMetadata>();
         int processed = 0;
-        for (TopicPartition partition : records.partitions()) {
-            for (ConsumerRecord<String, Message> record : records.records(partition)) {
-                cancellation.check();
-                DocumentEvent event = (DocumentEvent) record.value();
-                worker.process(
-                        new EventEnvelope(event, record.topic(), record.partition(), record.offset()),
-                        cancellation);
-                offsetsToCommit.put(partition, new OffsetAndMetadata(record.offset() + 1L));
-                processed++;
+        try {
+            for (TopicPartition partition : records.partitions()) {
+                for (ConsumerRecord<String, Message> record : records.records(partition)) {
+                    cancellation.check();
+                    DocumentEvent event = (DocumentEvent) record.value();
+                    worker.process(
+                            new EventEnvelope(event, record.topic(), record.partition(), record.offset()),
+                            cancellation);
+                    offsetsToCommit.put(partition, new OffsetAndMetadata(record.offset() + 1L));
+                    processed++;
+                }
             }
+        } catch (RuntimeException failure) {
+            // poll advances every assigned position before projection starts. Resume each partition
+            // at its first unprocessed record when the caller retries on this consumer.
+            for (TopicPartition partition : records.partitions()) {
+                OffsetAndMetadata completed = offsetsToCommit.get(partition);
+                consumer.seek(partition, completed == null
+                        ? records.records(partition).getFirst().offset()
+                        : completed.offset());
+            }
+            throw failure;
         }
         if (!offsetsToCommit.isEmpty()) {
             consumer.commitSync(offsetsToCommit);

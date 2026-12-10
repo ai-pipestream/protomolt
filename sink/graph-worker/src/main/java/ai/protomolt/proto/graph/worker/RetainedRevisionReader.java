@@ -229,6 +229,10 @@ public final class RetainedRevisionReader {
         }
 
         DocumentManifest manifest = manifestResp.getManifest();
+        if (!manifest.getAddress().equals(address) || manifest.getRevision() != revision) {
+            throw new GraphProviderException(Status.Code.DATA_LOSS,
+                    "Retained manifest does not match the requested document and revision");
+        }
         RevisionValidation validation = manifestResp.getValidation();
         DocumentCoordinate coordinate = toCoordinate(address);
         String guardIri = SnapshotProjector.graphIri(address);
