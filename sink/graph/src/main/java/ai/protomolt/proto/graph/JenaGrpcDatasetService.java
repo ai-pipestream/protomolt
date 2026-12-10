@@ -71,10 +71,24 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
     private final JenaGrpcServerSessions sessions;
     private final ServiceImpl serviceImpl = new ServiceImpl();
 
-    /** Wraps {@code provider} in an {@code RdfDatasetService} gRPC endpoint. */
+    /**
+     * Wraps {@code provider} in an {@code RdfDatasetService} gRPC endpoint with a fail-closed
+     * SPARQL visibility policy (no graphs visible until an authenticated
+     * {@link SparqlVisibilityResolver} is configured).
+     */
     public JenaGrpcDatasetService(JenaGraphProvider provider) {
+        this(provider, SparqlVisibilityResolver.failClosed());
+    }
+
+    /**
+     * Wraps {@code provider} in an {@code RdfDatasetService} gRPC endpoint enforcing
+     * server-side SPARQL graph visibility via {@code visibilityResolver}.
+     */
+    public JenaGrpcDatasetService(
+            JenaGraphProvider provider, SparqlVisibilityResolver visibilityResolver) {
         this.provider = Objects.requireNonNull(provider, "provider");
-        this.sessions = new JenaGrpcServerSessions(provider);
+        this.sessions = new JenaGrpcServerSessions(
+                provider, Objects.requireNonNull(visibilityResolver, "visibilityResolver"));
     }
 
     @Override
@@ -226,9 +240,10 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                             "QUERY_RESULT_FORM_JSON is forbidden; use binary PB_RDF result frames", null);
                 }
                 String txnId = resolveTxnId(request.getTxnId());
+                Context callContext = Context.current();
                 SparqlQueryResult result = sessions.runInOptionalTxn(
                         txnId,
-                        () -> provider.query(sessions.decodeQueryCall(request), cancellation));
+                        () -> provider.query(sessions.decodeQueryCall(request, callContext), cancellation));
                 sessions.emitQueryResult(result, responseObserver, cancellation);
                 responseObserver.onCompleted();
             } catch (Throwable ex) {

@@ -102,6 +102,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -281,6 +282,55 @@ class KafkaGraphProjectionWorkerIT {
     }
 
     @Test
+    void quietBackfillScanPersistsHighWaterOffsetSoLiveLoopResumesWithoutReplayingHistory()
+            throws Exception {
+        NodeAddress first = address(account, "quiet-doc-1");
+        NodeAddress second = address(account, "quiet-doc-2");
+        documentService.saveDocument(saveCreate("op-q1", first, docWithPayload(
+                account, "quiet-doc-1", "Quiet 1", null, List.of())));
+        documentService.saveDocument(saveCreate("op-q2", second, docWithPayload(
+                account, "quiet-doc-2", "Quiet 2", null, List.of())));
+        assertThat(relayAllPendingToKafka()).isEqualTo(2);
+
+        Path quietTdb2Dir = Files.createDirectories(tempDir.resolve("quiet-backfill-tdb2"));
+        RetainedRevisionReader reader = buildRetainedReader();
+        try (JenaGraphProvider target = JenaGraphProvider.openTdb2(
+                quietTdb2Dir, JenaGraphProvider.defaultCapabilities("apache-jena-tdb2"))) {
+            var worker = new GraphProjectionWorker(reader, target);
+            var coordinator = new GraphBackfillCoordinator(worker);
+            BackfillReport report = coordinator.backfillFromKafka(
+                    KafkaConfig.registryFree(REDPANDA.getBootstrapServers(), topic, "quiet-bf"),
+                    false,
+                    null,
+                    Cancellation.NONE);
+            assertThat(report.scannedDocuments()).isEqualTo(2);
+            assertThat(report.replayedFeedEvents()).isZero();
+            assertThat(report.highWaterOffsets()).containsEntry(0, 2L);
+            assertThat(target.partitionCheckpoint(topic, 0)).isEqualTo(OptionalLong.of(2L));
+
+            KafkaConfig liveCfg = KafkaConfig.registryFree(
+                    REDPANDA.getBootstrapServers(), topic, "quiet-live-" + UUID.randomUUID());
+            try (KafkaGraphProjectionLoop loop = new KafkaGraphProjectionLoop(worker, liveCfg)) {
+                // Live loop resumes from persisted offset 2 and does not replay offsets 0 and 1.
+                assertThat(loop.pollOnce(Duration.ofSeconds(2), Cancellation.NONE)).isZero();
+
+                NodeAddress third = address(account, "quiet-doc-3");
+                documentService.saveDocument(saveCreate("op-q3", third, docWithPayload(
+                        account, "quiet-doc-3", "Quiet 3", null, List.of())));
+                assertThat(relayAllPendingToKafka()).isOne();
+
+                int received = 0;
+                long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+                while (received == 0 && System.nanoTime() < deadline) {
+                    received += loop.pollOnce(Duration.ofMillis(400), Cancellation.NONE);
+                }
+                assertThat(received).isOne();
+                assertThat(target.partitionCheckpoint(topic, 0)).isEqualTo(OptionalLong.of(3L));
+            }
+        }
+    }
+
+    @Test
     void liveKafkaWorkerProjectsToTdb2AndNettyGrpcEnforcesPurgeFencesAndDatasetScopedBroaderQueries()
             throws Exception {
         NodeAddress schemeDoc = address(account, "doc-scheme");
@@ -314,11 +364,17 @@ class KafkaGraphProjectionWorkerIT {
         Path remoteTdb2Dir = Files.createDirectories(tempDir.resolve("worker-remote-tdb2"));
         GraphProviderCapabilities remoteCaps =
                 JenaGraphProvider.defaultCapabilities("apache-jena-grpc");
+        String schemeGraph = SnapshotProjector.graphIri(schemeDoc, View.SCHEME);
+        String articleAGraph = SnapshotProjector.graphIri(articleA, View.LINKS);
+        String articleBGraph = SnapshotProjector.graphIri(articleB, View.LINKS);
+        var authorizedGraphs = new AtomicReference<>(
+                Set.of(schemeGraph, articleAGraph));
 
         try (JenaGraphProvider localTdb2 = JenaGraphProvider.openTdb2(
                         localTdb2Dir, JenaGraphProvider.defaultCapabilities("apache-jena-tdb2"));
                 JenaGraphProvider serverBacking = JenaGraphProvider.openTdb2(remoteTdb2Dir, remoteCaps);
-                JenaGrpcDatasetService grpcDatasetSvc = new JenaGrpcDatasetService(serverBacking)) {
+                JenaGrpcDatasetService grpcDatasetSvc = new JenaGrpcDatasetService(
+                        serverBacking, callCtx -> authorizedGraphs.get())) {
 
             Server nettyServer = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
                     .addService(grpcDatasetSvc)
@@ -356,11 +412,6 @@ class KafkaGraphProjectionWorkerIT {
                 }
 
                 // 3. Verify dataset-restricted skos:broader* SPARQL query + immediate ACL revocation on remoteGrpc.
-                String schemeGraph = SnapshotProjector.graphIri(schemeDoc, View.SCHEME);
-                String articleAGraph = SnapshotProjector.graphIri(articleA, View.LINKS);
-                String articleBGraph = SnapshotProjector.graphIri(articleB, View.LINKS);
-                var authorizedGraphs = new AtomicReference<>(
-                        Set.of(schemeGraph, articleAGraph));
                 CallerGraphPolicy<String> policy = callerId -> authorizedGraphs.get();
 
                 var broaderRows = (SparqlQueryResult.Select) SparqlDatasetAuthorizer.executeScoped(

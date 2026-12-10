@@ -4,6 +4,7 @@ import ai.protomolt.proto.graph.SnapshotProjector;
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProviderException;
+import ai.protomolt.proto.graph.spi.RepositoryPublicationContracts.EventCheckpoint;
 import ai.protomolt.proto.graph.worker.GraphProjectionWorker.EventEnvelope;
 import ai.protomolt.proto.graph.worker.KafkaGraphProjectionLoop.KafkaConfig;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.RevisionSnapshot;
@@ -208,7 +209,15 @@ public final class GraphBackfillCoordinator {
                 consumer.seek(tp, start);
                 active.add(tp);
             } else if (end > 0L) {
-                // Ensure durable checkpoint reflects the empty high-water window.
+                // Durably persist the monotonic partition high-water offset before closing the
+                // temporary consumer so live handoff starts at end without replaying old history.
+                worker.provider().recordCheckpoint(
+                        new EventCheckpoint(
+                                "backfill-hwm:" + tp.topic() + ":" + tp.partition() + ":" + end,
+                                tp.topic(),
+                                tp.partition(),
+                                end),
+                        cancellation);
                 consumer.seek(tp, end);
             }
         }

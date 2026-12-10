@@ -298,11 +298,14 @@ public final class RetainedRevisionReader {
             RevisionSelector exact,
             DocumentManifest manifest,
             Cancellation cancellation) {
+        Map<PartSelector, PartManifestEntry> expected = collectExpectedManifestParts(manifest);
         var selection = PartSelection.newBuilder()
                 .addSelectors(CORE_SELECTOR)
                 .addSelectors(PARSED_SELECTOR)
                 .build();
         var buffers = new LinkedHashMap<PartSelector, ByteString.Output>();
+        var verifiedParts = new LinkedHashMap<PartSelector, ByteString>();
+        long totalBufferedBytes = 0L;
         boolean sawComplete = false;
         try {
             Iterator<ReadDocumentResponse> stream = readPort.readDocument(
@@ -315,16 +318,14 @@ public final class RetainedRevisionReader {
             while (stream.hasNext()) {
                 cancellation.check();
                 ReadDocumentResponse frame = stream.next();
+                if (sawComplete) {
+                    throw new GraphProviderException(
+                            Status.Code.DATA_LOSS,
+                            "Unexpected trailing frame after ReadComplete in ReadDocument stream");
+                }
                 if (frame.hasPartData()) {
-                    PartData pd = frame.getPartData();
-                    ByteString.Output out = buffers.computeIfAbsent(
-                            pd.getSelector(), ignored -> ByteString.newOutput());
-                    if (pd.getOffset() != out.size()) {
-                        throw new GraphProviderException(
-                                Status.Code.DATA_LOSS,
-                                "Non-contiguous PartData frame offset for " + pd.getSelector());
-                    }
-                    pd.getData().writeTo(out);
+                    totalBufferedBytes = acceptPartFrame(
+                            frame.getPartData(), expected, buffers, verifiedParts, totalBufferedBytes);
                 } else if (frame.hasComplete()) {
                     sawComplete = true;
                 }
@@ -339,8 +340,12 @@ public final class RetainedRevisionReader {
             throw new GraphProviderException(
                     Status.Code.DATA_LOSS, "ReadDocument stream ended without ReadComplete frame");
         }
+        return finalizeExpectedParts(expected, buffers, verifiedParts);
+    }
 
-        var completeParts = new ArrayList<PartData>();
+    private Map<PartSelector, PartManifestEntry> collectExpectedManifestParts(DocumentManifest manifest) {
+        var expected = new LinkedHashMap<PartSelector, PartManifestEntry>();
+        long totalDeclared = 0L;
         for (PartManifestEntry entry : manifest.getPartsList()) {
             if (entry.getState() != PartState.PART_STATE_PRESENT) {
                 continue;
@@ -349,15 +354,92 @@ public final class RetainedRevisionReader {
             if (!sel.equals(CORE_SELECTOR) && !sel.equals(PARSED_SELECTOR)) {
                 continue;
             }
-            ByteString.Output out = buffers.get(sel);
-            if (out == null) {
+            long declaredSize = entry.getSizeBytes();
+            if (declaredSize < 0L) {
                 throw new GraphProviderException(
-                        Status.Code.DATA_LOSS, "Missing PRESENT part in ReadDocument stream: " + sel);
+                        Status.Code.DATA_LOSS, "Negative manifest size for " + sel);
             }
-            ByteString bytes = out.toByteString();
-            if (bytes.size() != entry.getSizeBytes() || !sha256Hex(bytes).equals(entry.getSha256())) {
-                throw new GraphProviderException(
-                        Status.Code.DATA_LOSS, "PartData digest or length mismatch for " + sel);
+            if (declaredSize > limits.maxFragmentBytes()) {
+                throw GraphProviderException.resourceExhausted(
+                        "Manifest part size " + declaredSize + " exceeds maxFragmentBytes "
+                                + limits.maxFragmentBytes() + " for " + sel);
+            }
+            totalDeclared += declaredSize;
+            if (totalDeclared > limits.maxDecodedBytes()) {
+                throw GraphProviderException.resourceExhausted(
+                        "Cumulative manifest part size " + totalDeclared + " exceeds maxDecodedBytes "
+                                + limits.maxDecodedBytes());
+            }
+            expected.put(sel, entry);
+        }
+        return expected;
+    }
+
+    private long acceptPartFrame(
+            PartData pd,
+            Map<PartSelector, PartManifestEntry> expected,
+            Map<PartSelector, ByteString.Output> buffers,
+            Map<PartSelector, ByteString> verifiedParts,
+            long totalBufferedBytes) throws IOException {
+        PartSelector sel = pd.getSelector();
+        PartManifestEntry entry = expected.get(sel);
+        if (entry == null) {
+            throw new GraphProviderException(
+                    Status.Code.DATA_LOSS, "Unexpected or unrequested PartData selector: " + sel);
+        }
+        if (verifiedParts.containsKey(sel)) {
+            throw new GraphProviderException(
+                    Status.Code.DATA_LOSS, "Trailing PartData frame after final chunk for " + sel);
+        }
+        ByteString.Output out = buffers.computeIfAbsent(sel, ignored -> ByteString.newOutput());
+        if (pd.getOffset() != out.size()) {
+            throw new GraphProviderException(
+                    Status.Code.DATA_LOSS, "Non-contiguous PartData frame offset for " + sel);
+        }
+        long chunkLen = pd.getData().size();
+        long nextPartSize = (long) out.size() + chunkLen;
+        long nextTotalSize = totalBufferedBytes + chunkLen;
+        if (nextPartSize > limits.maxFragmentBytes()) {
+            throw GraphProviderException.resourceExhausted(
+                    "PartData size " + nextPartSize + " exceeds maxFragmentBytes "
+                            + limits.maxFragmentBytes() + " for " + sel);
+        }
+        if (nextTotalSize > limits.maxDecodedBytes()) {
+            throw GraphProviderException.resourceExhausted(
+                    "Cumulative PartData size " + nextTotalSize + " exceeds maxDecodedBytes "
+                            + limits.maxDecodedBytes());
+        }
+        if (nextPartSize > entry.getSizeBytes()) {
+            throw new GraphProviderException(
+                    Status.Code.DATA_LOSS,
+                    "PartData size " + nextPartSize + " exceeds manifest declared size "
+                            + entry.getSizeBytes() + " for " + sel);
+        }
+        pd.getData().writeTo(out);
+        if (pd.getLast()) {
+            ByteString bytes = verifyPartBytes(sel, entry, out.toByteString());
+            verifiedParts.put(sel, bytes);
+            buffers.remove(sel);
+        }
+        return nextTotalSize;
+    }
+
+    private List<PartData> finalizeExpectedParts(
+            Map<PartSelector, PartManifestEntry> expected,
+            Map<PartSelector, ByteString.Output> buffers,
+            Map<PartSelector, ByteString> verifiedParts) {
+        var completeParts = new ArrayList<PartData>(expected.size());
+        for (var item : expected.entrySet()) {
+            PartSelector sel = item.getKey();
+            PartManifestEntry entry = item.getValue();
+            ByteString bytes = verifiedParts.get(sel);
+            if (bytes == null) {
+                ByteString.Output out = buffers.get(sel);
+                if (out == null) {
+                    throw new GraphProviderException(
+                            Status.Code.DATA_LOSS, "Missing PRESENT part in ReadDocument stream: " + sel);
+                }
+                bytes = verifyPartBytes(sel, entry, out.toByteString());
             }
             completeParts.add(PartData.newBuilder()
                     .setSelector(sel)
@@ -367,6 +449,15 @@ public final class RetainedRevisionReader {
                     .build());
         }
         return completeParts;
+    }
+
+    private static ByteString verifyPartBytes(
+            PartSelector sel, PartManifestEntry entry, ByteString bytes) {
+        if (bytes.size() != entry.getSizeBytes() || !sha256Hex(bytes).equals(entry.getSha256())) {
+            throw new GraphProviderException(
+                    Status.Code.DATA_LOSS, "PartData digest or length mismatch for " + sel);
+        }
+        return bytes;
     }
 
     private List<ViewSnapshot> deriveViews(

@@ -84,7 +84,6 @@ message GraphProviderCapabilities {
         min_len: 1
         max_len: 128
         path_safe_name: true
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
       }
     },
     (buf.validate.field) = {
@@ -92,7 +91,11 @@ message GraphProviderCapabilities {
       string: {
         min_len: 1
         max_len: 128
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      }
+      cel: {
+        id: "graph-provider-name-path-safe"
+        message: "provider_name must start with an ASCII letter or digit and contain only ASCII letters, digits, '.', '_', or '-'"
+        expression: "size(this) == 0 || ('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.contains(this.charAt(0)) && this.split('').all(c, size(c) == 1 && 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-'.contains(c)))"
       }
     }
   ];
@@ -104,7 +107,11 @@ message GraphProviderCapabilities {
       string: {
         min_len: 1
         max_len: 128
-        pattern: ".*\\S.*"
+      }
+      cel: {
+        id: "graph-provider-version-non-blank"
+        message: "provider_version must contain at least one non-whitespace character"
+        expression: "this.trim() != ''"
       }
     },
     (buf.validate.field) = {
@@ -112,7 +119,11 @@ message GraphProviderCapabilities {
       string: {
         min_len: 1
         max_len: 128
-        pattern: ".*\\S.*"
+      }
+      cel: {
+        id: "graph-provider-version-non-blank"
+        message: "provider_version must contain at least one non-whitespace character"
+        expression: "this.trim() != ''"
       }
     }
   ];

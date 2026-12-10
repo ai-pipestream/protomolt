@@ -36,6 +36,7 @@ import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_UNDEF;
 import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_Var;
 import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_VarTuple;
 import ai.protomolt.proto.graph.v1.GraphCapability;
+import io.grpc.Context;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ServerCallStreamObserver;
@@ -61,10 +62,12 @@ import org.apache.jena.sparql.core.Transactional.Promote;
  */
 final class JenaGrpcServerSessions implements AutoCloseable {
     private final JenaGraphProvider provider;
+    private final SparqlVisibilityResolver visibilityResolver;
     private final Map<String, RemoteTxnWorker> activeTransactions = new ConcurrentHashMap<>();
 
-    JenaGrpcServerSessions(JenaGraphProvider provider) {
+    JenaGrpcServerSessions(JenaGraphProvider provider, SparqlVisibilityResolver visibilityResolver) {
         this.provider = provider;
+        this.visibilityResolver = visibilityResolver;
     }
 
     <T> T runInOptionalTxn(String txnId, Callable<T> action) throws Exception {
@@ -305,25 +308,41 @@ final class JenaGrpcServerSessions implements AutoCloseable {
         }
     }
 
-    SparqlQueryCall decodeQueryCall(ExecuteQueryRequest request) {
+    SparqlQueryCall decodeQueryCall(ExecuteQueryRequest request, Context callContext) {
+        Set<String> rawPermitted = visibilityResolver.visibleNamedGraphs(callContext);
+        if (rawPermitted == null) {
+            throw GraphProviderException.permissionDenied(
+                    "No server-side SPARQL visibility policy for caller");
+        }
+        var permitted = new LinkedHashSet<String>();
+        for (String uri : rawPermitted) {
+            if (uri != null && !uri.isEmpty() && !SparqlDatasetAuthorizer.isInternalControlGraph(uri)) {
+                permitted.add(uri);
+            }
+        }
+
         var defaultGraphs = new LinkedHashSet<String>();
+        boolean sawSentinel = false;
         for (String uri : request.getDefaultGraphUrisList()) {
-            if (!SparqlDatasetAuthorizer.EMPTY_RESTRICTION_SENTINEL.equals(uri)) {
+            if (SparqlDatasetAuthorizer.EMPTY_RESTRICTION_SENTINEL.equals(uri)) {
+                sawSentinel = true;
+            } else {
+                requireServerPermitted(uri, permitted, "default_graph_uri");
                 defaultGraphs.add(uri);
             }
         }
         var namedGraphs = new LinkedHashSet<String>();
-        boolean sawSentinel = false;
         for (String uri : request.getNamedGraphUrisList()) {
             if (SparqlDatasetAuthorizer.EMPTY_RESTRICTION_SENTINEL.equals(uri)) {
                 sawSentinel = true;
             } else {
+                requireServerPermitted(uri, permitted, "named_graph_uri");
                 namedGraphs.add(uri);
             }
         }
         if (!sawSentinel && defaultGraphs.isEmpty() && namedGraphs.isEmpty()) {
-            Set<String> allVisible = listUserNamedGraphs();
-            namedGraphs.addAll(allVisible);
+            defaultGraphs.addAll(permitted);
+            namedGraphs.addAll(permitted);
         }
         return new SparqlQueryCall(
                 request.getQuery(),
@@ -331,16 +350,11 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                 SparqlDatasetRestriction.scoped(defaultGraphs, namedGraphs));
     }
 
-    private Set<String> listUserNamedGraphs() {
-        GraphReadResult all = provider.readGraph(new GraphReadSelection.EntireDataset(), Cancellation.NONE);
-        var names = new LinkedHashSet<String>();
-        for (RdfQuad q : all.quads()) {
-            if (q.graph() instanceof RdfTerm.Iri iri
-                    && !SparqlDatasetAuthorizer.isInternalControlGraph(iri.iri())) {
-                names.add(iri.iri());
-            }
+    private static void requireServerPermitted(String uri, Set<String> permitted, String field) {
+        if (SparqlDatasetAuthorizer.isInternalControlGraph(uri) || !permitted.contains(uri)) {
+            throw GraphProviderException.permissionDenied(
+                    "Unauthorized graph URI in " + field + ": " + uri);
         }
-        return names;
     }
 
     static SparqlUpdateCall toUpdateCall(ExecuteUpdateRequest req) {

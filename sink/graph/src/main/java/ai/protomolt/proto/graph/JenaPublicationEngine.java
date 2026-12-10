@@ -20,16 +20,13 @@ import ai.protomolt.proto.graph.v1.GraphCapability;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
 import ai.protomolt.proto.graph.v1.GraphPublicationOutcome;
 import ai.protomolt.proto.graph.v1.GraphPublicationReceipt;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.apache.jena.rdf.model.Model;
-import org.apache.jena.rdf.model.ModelFactory;
 import org.apache.jena.rdf.model.Property;
 import org.apache.jena.rdf.model.RDFNode;
 import org.apache.jena.rdf.model.Resource;
@@ -49,8 +46,6 @@ final class JenaPublicationEngine {
     private static final Property RELATION_PAIRING = prop("relationPairing");
     private static final Property PURGED = prop("purged");
     private static final Property PURGE_ID = prop("purgeId");
-    private static final Property EVENT_PROCESSED = prop("eventProcessed");
-    private static final Property NEXT_OFFSET = prop("nextOffset");
 
     private JenaPublicationEngine() {}
 
@@ -67,16 +62,19 @@ final class JenaPublicationEngine {
 
         return provider.inWriteTransaction(session -> {
             cancellation.check();
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, cancellation);
+            Model control = ControlGraphStore.loadSubjectModel(session, intent.documentGuardIri(), cancellation);
             try {
+                List<RdfTriple> beforeState = ControlGraphStore.extractTriples(control);
                 Resource state = control.createResource(intent.documentGuardIri());
                 verifyNoLegacySingleGraphLayout(session, state, intent.documentGuardIri(), cancellation);
 
                 // Permanent revision-zero purge fence takes precedence over any delayed historical revision.
                 if (isMarkedPurged(state)) {
-                    boolean checkpointUpdated = applyCheckpoint(control, intent.checkpoint());
-                    if (checkpointUpdated) {
-                        saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
+                    var toDelete = new ArrayList<RdfTriple>();
+                    var toAdd = new ArrayList<RdfTriple>();
+                    if (ControlGraphStore.planCheckpointDelta(
+                            session, intent.checkpoint(), toDelete, toAdd, cancellation)) {
+                        ControlGraphStore.applyControlDelta(provider, session, toDelete, toAdd, cancellation);
                     }
                     return buildReceipt(
                             caps,
@@ -91,9 +89,9 @@ final class JenaPublicationEngine {
 
                 RevisionSpec spec = intent.revisionSpec();
                 if (spec.tombstone()) {
-                    return applyTombstone(session, caps, control, state, intent, cancellation);
+                    return applyTombstone(provider, session, caps, control, beforeState, state, intent, cancellation);
                 }
-                return applyLiveViews(session, caps, control, state, intent, cancellation);
+                return applyLiveViews(provider, session, caps, control, beforeState, state, intent, cancellation);
             } finally {
                 control.close();
             }
@@ -110,8 +108,9 @@ final class JenaPublicationEngine {
 
         return provider.inWriteTransaction(session -> {
             cancellation.check();
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, cancellation);
+            Model control = ControlGraphStore.loadSubjectModel(session, intent.documentGuardIri(), cancellation);
             try {
+                List<RdfTriple> beforeState = ControlGraphStore.extractTriples(control);
                 for (String viewIri : intent.allViewGraphIris()) {
                     session.writeGraph(
                             GraphWriteCommand.clearGraph(GraphTargetSpec.namedGraph(viewIri)),
@@ -122,8 +121,8 @@ final class JenaPublicationEngine {
                         .addLiteral(DELETED, true)
                         .addLiteral(PURGED, true)
                         .addLiteral(PURGE_ID, intent.purgeId());
-                applyCheckpoint(control, intent.checkpoint());
-                saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
+                ControlGraphStore.commitSubjectAndCheckpoint(
+                        provider, session, beforeState, control, intent.checkpoint(), cancellation);
                 return buildReceipt(
                         caps,
                         intent.document(),
@@ -143,45 +142,37 @@ final class JenaPublicationEngine {
         Objects.requireNonNull(eventId, "eventId");
         GraphCapabilityGuards.requireCapability(
                 provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
-        return provider.inReadTransaction(session -> {
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, Cancellation.NONE);
-            try {
-                Resource evt = control.createResource(eventIri(eventId));
-                return evt.hasLiteral(EVENT_PROCESSED, true);
-            } finally {
-                control.close();
-            }
-        }, Cancellation.NONE);
+        return provider.inReadTransaction(
+                session -> ControlGraphStore.hasControlQuad(
+                        session,
+                        ControlGraphStore.eventIri(eventId),
+                        ControlGraphStore.EVENT_PROCESSED_TERM,
+                        ControlGraphStore.TRUE_TERM,
+                        Cancellation.NONE),
+                Cancellation.NONE);
     }
 
     static boolean isPurgeFenced(GraphProvider provider, String documentGuardIri) {
         Objects.requireNonNull(documentGuardIri, "documentGuardIri");
         GraphCapabilityGuards.requireCapability(
                 provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
-        return provider.inReadTransaction(session -> {
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, Cancellation.NONE);
-            try {
-                return isMarkedPurged(control.createResource(documentGuardIri));
-            } finally {
-                control.close();
-            }
-        }, Cancellation.NONE);
+        return provider.inReadTransaction(
+                session -> ControlGraphStore.hasControlQuad(
+                        session,
+                        documentGuardIri,
+                        ControlGraphStore.PURGED_TERM,
+                        ControlGraphStore.TRUE_TERM,
+                        Cancellation.NONE),
+                Cancellation.NONE);
     }
 
     static OptionalLong partitionCheckpoint(GraphProvider provider, String topic, int partition) {
         Objects.requireNonNull(topic, "topic");
         GraphCapabilityGuards.requireCapability(
                 provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
-        return provider.inReadTransaction(session -> {
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, Cancellation.NONE);
-            try {
-                Resource cp = control.createResource(checkpointIri(topic, partition));
-                Statement stmt = cp.getProperty(NEXT_OFFSET);
-                return stmt == null ? OptionalLong.empty() : OptionalLong.of(stmt.getLong());
-            } finally {
-                control.close();
-            }
-        }, Cancellation.NONE);
+        return provider.inReadTransaction(
+                session -> ControlGraphStore.readPartitionCheckpoint(session, topic, partition, Cancellation.NONE),
+                Cancellation.NONE);
     }
 
     static void recordCheckpoint(
@@ -191,22 +182,21 @@ final class JenaPublicationEngine {
         GraphCapabilityGuards.requireCapability(
                 provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION);
         provider.inWriteTransaction(session -> {
-            Model control = loadModel(session, SnapshotProjector.CONTROL_GRAPH, cancellation);
-            try {
-                if (applyCheckpoint(control, checkpoint)) {
-                    saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
-                }
-                return null;
-            } finally {
-                control.close();
+            var toDelete = new ArrayList<RdfTriple>();
+            var toAdd = new ArrayList<RdfTriple>();
+            if (ControlGraphStore.planCheckpointDelta(session, checkpoint, toDelete, toAdd, cancellation)) {
+                ControlGraphStore.applyControlDelta(provider, session, toDelete, toAdd, cancellation);
             }
+            return null;
         }, cancellation);
     }
 
     private static GraphPublicationReceipt applyTombstone(
+            GraphProvider provider,
             TransactionSession session,
             GraphProviderCapabilities caps,
             Model control,
+            List<RdfTriple> beforeState,
             Resource state,
             PublicationIntent intent,
             Cancellation cancellation) {
@@ -224,8 +214,11 @@ final class JenaPublicationEngine {
                     throw GraphProviderException.failedPrecondition(
                             "Conflicting tombstone replay or mapping version at revision " + prevRev);
                 }
-                if (applyCheckpoint(control, intent.checkpoint())) {
-                    saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
+                var toDelete = new ArrayList<RdfTriple>();
+                var toAdd = new ArrayList<RdfTriple>();
+                if (ControlGraphStore.planCheckpointDelta(
+                        session, intent.checkpoint(), toDelete, toAdd, cancellation)) {
+                    ControlGraphStore.applyControlDelta(provider, session, toDelete, toAdd, cancellation);
                 }
                 return buildReceipt(
                         caps,
@@ -245,8 +238,8 @@ final class JenaPublicationEngine {
                 .addLiteral(REVISION, spec.revision())
                 .addLiteral(DELETED, true)
                 .addLiteral(VERSION, spec.mappingVersion());
-        applyCheckpoint(control, intent.checkpoint());
-        saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
+        ControlGraphStore.commitSubjectAndCheckpoint(
+                provider, session, beforeState, control, intent.checkpoint(), cancellation);
         return buildReceipt(
                 caps,
                 intent.document(),
@@ -259,9 +252,11 @@ final class JenaPublicationEngine {
     }
 
     private static GraphPublicationReceipt applyLiveViews(
+            GraphProvider provider,
             TransactionSession session,
             GraphProviderCapabilities caps,
             Model control,
+            List<RdfTriple> beforeState,
             Resource state,
             PublicationIntent intent,
             Cancellation cancellation) {
@@ -277,7 +272,7 @@ final class JenaPublicationEngine {
             }
             if (spec.revision() == prevRev) {
                 return applySameRevisionViews(
-                        session, caps, control, state, intent, candidatePairings, cancellation);
+                        provider, session, caps, control, beforeState, state, intent, candidatePairings, cancellation);
             }
         }
 
@@ -309,8 +304,8 @@ final class JenaPublicationEngine {
         for (String pairing : candidatePairings) {
             state.addLiteral(RELATION_PAIRING, pairing);
         }
-        applyCheckpoint(control, intent.checkpoint());
-        saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
+        ControlGraphStore.commitSubjectAndCheckpoint(
+                provider, session, beforeState, control, intent.checkpoint(), cancellation);
 
         return buildReceipt(
                 caps,
@@ -324,9 +319,11 @@ final class JenaPublicationEngine {
     }
 
     private static GraphPublicationReceipt applySameRevisionViews(
+            GraphProvider provider,
             TransactionSession session,
             GraphProviderCapabilities caps,
             Model control,
+            List<RdfTriple> beforeState,
             Resource state,
             PublicationIntent intent,
             Set<String> candidatePairings,
@@ -347,8 +344,8 @@ final class JenaPublicationEngine {
         long writtenTriples = 0L;
         for (ViewSnapshot view : intent.views()) {
             if (state.hasProperty(PRESENT_VIEW, view.kind())) {
-                Model existing = loadModel(session, view.viewGraphIri(), cancellation);
-                Model candidate = triplesToModel(view.triples());
+                Model existing = ControlGraphStore.loadNamedGraph(session, view.viewGraphIri(), cancellation);
+                Model candidate = ControlGraphStore.triplesToModel(view.triples());
                 try {
                     if (!existing.isIsomorphicWith(candidate)) {
                         throw GraphProviderException.failedPrecondition(
@@ -373,10 +370,8 @@ final class JenaPublicationEngine {
                 anyReplaced = true;
             }
         }
-        boolean checkpointChanged = applyCheckpoint(control, intent.checkpoint());
-        if (anyReplaced || checkpointChanged) {
-            saveModel(session, SnapshotProjector.CONTROL_GRAPH, control, cancellation);
-        }
+        ControlGraphStore.commitSubjectAndCheckpoint(
+                provider, session, beforeState, control, intent.checkpoint(), cancellation);
         return buildReceipt(
                 caps,
                 intent.document(),
@@ -407,57 +402,6 @@ final class JenaPublicationEngine {
             throw GraphProviderException.failedPrecondition(
                     "Single-graph payload detected at " + guardIri + ". Rebuild into a fresh dataset.");
         }
-    }
-
-    private static boolean applyCheckpoint(Model control, EventCheckpoint checkpoint) {
-        if (checkpoint == null) {
-            return false;
-        }
-        boolean changed = false;
-        Resource evt = control.createResource(eventIri(checkpoint.eventId()));
-        if (!evt.hasLiteral(EVENT_PROCESSED, true)) {
-            evt.removeAll(EVENT_PROCESSED).addLiteral(EVENT_PROCESSED, true);
-            changed = true;
-        }
-        if (checkpoint.hasPartitionOffset()) {
-            Resource cp = control.createResource(checkpointIri(checkpoint.topic(), checkpoint.partition()));
-            Statement prev = cp.getProperty(NEXT_OFFSET);
-            if (prev == null || checkpoint.nextOffset() > prev.getLong()) {
-                cp.removeAll(NEXT_OFFSET).addLiteral(NEXT_OFFSET, checkpoint.nextOffset());
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private static Model loadModel(
-            TransactionSession session, String graphIri, Cancellation cancellation) {
-        GraphReadResult read = session.readGraph(
-                new GraphReadSelection.TargetGraph(GraphTargetSpec.namedGraph(graphIri), false),
-                cancellation);
-        return triplesToModel(read.triples());
-    }
-
-    private static void saveModel(
-            TransactionSession session, String graphIri, Model model, Cancellation cancellation) {
-        var triples = new ArrayList<RdfTriple>();
-        var iter = model.getGraph().find();
-        try {
-            while (iter.hasNext()) {
-                triples.add(PbRdfCodec.fromJenaTriple(iter.next()));
-            }
-        } finally {
-            iter.close();
-        }
-        session.writeGraph(GraphWriteCommand.replaceNamedGraph(graphIri, triples), cancellation);
-    }
-
-    private static Model triplesToModel(List<RdfTriple> triples) {
-        Model model = ModelFactory.createDefaultModel();
-        for (RdfTriple triple : triples) {
-            model.getGraph().add(PbRdfCodec.toJenaTriple(triple));
-        }
-        return model;
     }
 
     private static Set<String> unifyRelationPairings(List<ViewSnapshot> views) {
@@ -531,19 +475,5 @@ final class JenaPublicationEngine {
 
     private static Property prop(String local) {
         return ResourceFactory.createProperty(SnapshotProjector.NS + local);
-    }
-
-    private static String eventIri(String eventId) {
-        return SnapshotProjector.NS + "event:" + encodeToken(eventId);
-    }
-
-    private static String checkpointIri(String topic, int partition) {
-        return SnapshotProjector.NS + "checkpoint:" + encodeToken(topic) + ":" + partition;
-    }
-
-    private static String encodeToken(String text) {
-        return Base64.getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(text.getBytes(StandardCharsets.UTF_8));
     }
 }

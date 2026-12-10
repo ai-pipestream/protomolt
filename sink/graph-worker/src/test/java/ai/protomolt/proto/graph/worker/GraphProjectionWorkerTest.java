@@ -15,6 +15,7 @@ import ai.protomolt.proto.graph.worker.GraphProjectionWorker.EventEnvelope;
 import ai.protomolt.proto.graph.worker.GraphProjectionWorker.StepOutcome;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.Config;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.DocumentReadPort;
+import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.OwnershipContext;
@@ -179,6 +180,139 @@ class GraphProjectionWorkerTest {
                     .isEqualTo(StepOutcome.SKIPPED_FENCED);
             assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(7L));
         }
+    }
+
+    @Test
+    void rejectsOversizedChunksUnexpectedSelectorsLengthMismatchAndTrailingFrames() throws Exception {
+        var baseStore = new InMemoryReadPort();
+        baseStore.putLiveRevision(DOC_A, 1L, "Bounded-Doc");
+        var stored = baseStore.byDoc.get(InMemoryReadPort.key(DOC_A)).get(1L);
+        var config = new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null);
+        ByteString validBytes = stored.coreBytes();
+
+        // 1. Oversized chunk exceeding maxFragmentBytes is rejected before buffering subsequent frames.
+        var tightLimits = new DocumentSchemaAdmission.Limits(
+                4, validBytes.size(), 4, 1024L, 4, 1024L, validBytes.size(), 1000L, 16, 100);
+        var framesRead = new int[1];
+        DocumentReadPort oversizedPort = overrideStream(baseStore, req -> new Iterator<>() {
+            private final List<ReadDocumentResponse> frames = List.of(
+                    ReadDocumentResponse.newBuilder()
+                            .setPartData(PartData.newBuilder()
+                                    .setSelector(CORE)
+                                    .setOffset(0L)
+                                    .setData(ByteString.copyFrom(new byte[validBytes.size() + 1]))
+                                    .setLast(false))
+                            .build(),
+                    ReadDocumentResponse.newBuilder()
+                            .setComplete(ReadComplete.getDefaultInstance())
+                            .build());
+            private int idx;
+
+            @Override
+            public boolean hasNext() {
+                return idx < frames.size();
+            }
+
+            @Override
+            public ReadDocumentResponse next() {
+                framesRead[0]++;
+                return frames.get(idx++);
+            }
+        });
+        var tightReader = new RetainedRevisionReader(oversizedPort, config, tightLimits, bytes -> () -> {});
+        assertThatThrownBy(() -> tightReader.readRevision(DOC_A, 1L, "op-oversize", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
+        assertThat(framesRead[0]).isEqualTo(1);
+
+        // 2. Unexpected/unrequested selector frame is rejected immediately with DATA_LOSS.
+        PartSelector unrequested = PartSelector.newBuilder()
+                .setPart(DocumentPart.DOCUMENT_PART_PARSED)
+                .build();
+        DocumentReadPort unexpectedSelectorPort = overrideStream(baseStore, req -> List.of(
+                ReadDocumentResponse.newBuilder()
+                        .setPartData(PartData.newBuilder()
+                                .setSelector(unrequested)
+                                .setOffset(0L)
+                                .setData(ByteString.copyFromUtf8("unexpected"))
+                                .setLast(true))
+                        .build(),
+                ReadDocumentResponse.newBuilder().setComplete(ReadComplete.getDefaultInstance()).build())
+                .iterator());
+        var reader = new RetainedRevisionReader(unexpectedSelectorPort, config);
+        assertThatThrownBy(() -> reader.readRevision(DOC_A, 1L, "op-unreq", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.DATA_LOSS));
+
+        // 3. Length mismatch (truncated part marked last=true) is rejected with DATA_LOSS.
+        DocumentReadPort truncatedPort = overrideStream(baseStore, req -> List.of(
+                ReadDocumentResponse.newBuilder()
+                        .setPartData(PartData.newBuilder()
+                                .setSelector(CORE)
+                                .setOffset(0L)
+                                .setData(validBytes.substring(0, validBytes.size() - 1))
+                                .setLast(true))
+                        .build(),
+                ReadDocumentResponse.newBuilder().setComplete(ReadComplete.getDefaultInstance()).build())
+                .iterator());
+        assertThatThrownBy(() -> new RetainedRevisionReader(truncatedPort, config)
+                        .readRevision(DOC_A, 1L, "op-trunc", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.DATA_LOSS));
+
+        // 4. Trailing frame after ReadComplete is rejected with DATA_LOSS.
+        DocumentReadPort trailingPort = overrideStream(baseStore, req -> List.of(
+                ReadDocumentResponse.newBuilder()
+                        .setPartData(PartData.newBuilder()
+                                .setSelector(CORE)
+                                .setOffset(0L)
+                                .setData(validBytes)
+                                .setLast(true))
+                        .build(),
+                ReadDocumentResponse.newBuilder().setComplete(ReadComplete.getDefaultInstance()).build(),
+                ReadDocumentResponse.newBuilder()
+                        .setPartData(PartData.newBuilder()
+                                .setSelector(CORE)
+                                .setOffset(validBytes.size())
+                                .setData(ByteString.copyFromUtf8("x"))
+                                .setLast(true))
+                        .build())
+                .iterator());
+        assertThatThrownBy(() -> new RetainedRevisionReader(trailingPort, config)
+                        .readRevision(DOC_A, 1L, "op-trailing", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        err -> assertThat(err.code()).isEqualTo(Status.Code.DATA_LOSS));
+    }
+
+    private static DocumentReadPort overrideStream(
+            DocumentReadPort delegate,
+            java.util.function.Function<ReadDocumentRequest, Iterator<ReadDocumentResponse>> streamFn) {
+        return new DocumentReadPort() {
+            @Override
+            public GetManifestResponse getManifest(GetManifestRequest request) {
+                return delegate.getManifest(request);
+            }
+
+            @Override
+            public Iterator<ReadDocumentResponse> readDocument(ReadDocumentRequest request) {
+                return streamFn.apply(request);
+            }
+
+            @Override
+            public ListLinksResponse listLinks(ListLinksRequest request) {
+                return delegate.listLinks(request);
+            }
+
+            @Override
+            public ByteString getSchemaDescriptor(GetSchemaDescriptorRequest request) {
+                return delegate.getSchemaDescriptor(request);
+            }
+
+            @Override
+            public ListDocumentsResponse listDocuments(ListDocumentsRequest request) {
+                return delegate.listDocuments(request);
+            }
+        };
     }
 
     private static DocumentEvent accessionEvent(
