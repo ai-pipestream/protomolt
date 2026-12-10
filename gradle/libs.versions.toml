@@ -37,7 +37,7 @@ opennlp = "0.1.0-alpha4-SNAPSHOT"
 # Pinned Apache OpenNLP model artifacts on Maven Central (the deterministic,
 # offline model source; version bumps are deliberate re-derivations)
 opennlp-models = "1.3.0"
-apicurio = "3.3.6"
+apicurio = "3.4.0"
 # Container image tag for the OpenSearch integration suites and the compose
 # stack. The apicurio key above doubles as the registry image tag; the root
 # build injects both into every Test task as system properties, so the
@@ -72,7 +72,7 @@ hadoop = "3.5.0"
 iceberg = "1.12.0"
 duckdb = "2.0.1.0"
 sqlite-jdbc = "3.55.0.0"
-awssdk = "2.60.2"
+awssdk = "2.60.3"
 maven-resolver = "1.9.27"
 # Pairs with the maven-resolver 1.9.x line above; 3.10.x pulls in maven-resolver 2.x,
 # which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.
@@ -81,7 +81,7 @@ graalvm-buildtools = "1.1.21"
 # Persistence stack (framework-free): Hibernate ORM + HikariCP + Flyway.
 hibernate = "7.4.18.Final"
 hikari = "7.1.0"
-flyway = "13.13.0"
+flyway = "13.14.0"
 postgresql = "42.7.15"
 jedis = "8.1.0"
 
