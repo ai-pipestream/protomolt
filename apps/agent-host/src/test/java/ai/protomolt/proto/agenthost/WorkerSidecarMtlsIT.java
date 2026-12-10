@@ -9,6 +9,7 @@ import ai.protomolt.proto.delegation.v1.WorkspaceResourceLimits;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskProgress;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskResult;
+import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -63,6 +64,15 @@ class WorkerSidecarMtlsIT {
         try (WorkerSidecarServer server = WorkerSidecarServer.startLoopback(
                 0, "local-worker-1", workspace, serverTls, allowClient,
                 (req, emitter, cancelled) -> {
+                    if (req.getPrompt().equals("measure result")) {
+                        return WorkspaceTaskResult.newBuilder()
+                                .setResponseText("é")
+                                .addArtifacts(ArtifactReference.newBuilder()
+                                        .setSha256("a".repeat(64))
+                                        .setMediaType("text/plain")
+                                        .setSizeBytes(1))
+                                .build();
+                    }
                     emitter.progress(1, "inspecting workspace");
                     emitter.checkpoint(WorkspaceTaskCheckpoint.newBuilder()
                             .setCheckpointSeq(1)
@@ -106,6 +116,7 @@ class WorkerSidecarMtlsIT {
                 assertThat(observedCheckpoints.getFirst().getResumeToken())
                         .isEqualTo("sidecar-cp-1");
                 persistedSessionId = provider.sessionId();
+                verifyResultBounds(client, workspace);
 
                 // Path traversal inside allowed_paths is refused with PERMISSION_DENIED.
                 ExecuteWorkspaceTaskRequest escapeReq = ExecuteWorkspaceTaskRequest.newBuilder()
@@ -181,6 +192,30 @@ class WorkerSidecarMtlsIT {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("loopback");
         assertThat(WorkerProviderRegistry.defaults().names()).contains("sidecar");
+    }
+
+    private static void verifyResultBounds(WorkerSidecarClient client, Path workspace) {
+        var request = ExecuteWorkspaceTaskRequest.newBuilder()
+                .setTaskId(UUID.randomUUID().toString())
+                .setAttempt(1)
+                .setPrompt("measure result")
+                .setPathPolicy(WorkspacePathPolicy.newBuilder().setWorkspaceRoot(workspace.toString()))
+                .setLimits(WorkspaceResourceLimits.newBuilder()
+                        .setTimeout(com.google.protobuf.Duration.newBuilder().setSeconds(10))
+                        .setMaxOutputBytes(2)
+                        .setMaxArtifacts(1));
+        var exact = client.executeTask(request.build(), event -> { });
+        assertThat(exact.getCompleted().getResponseText()).isEqualTo("é");
+        assertThat(exact.getCompleted().getArtifactsCount()).isOne();
+
+        request.getLimitsBuilder().setMaxOutputBytes(1);
+        var oversized = client.executeTask(request.build(), event -> { });
+        assertThat(oversized.getFailed().getCode()).isEqualTo("result-limit-exceeded");
+        assertThat(oversized.getFailed().getMessage()).doesNotContain("é");
+
+        request.getLimitsBuilder().setMaxOutputBytes(2).setMaxArtifacts(0);
+        var unexpectedArtifact = client.executeTask(request.build(), event -> { });
+        assertThat(unexpectedArtifact.getFailed().getCode()).isEqualTo("result-limit-exceeded");
     }
 
     private record Pki(Path dir, Path caCert, Path serverCert, Path serverKey,

@@ -75,7 +75,6 @@ public final class WorkerSidecarServer implements AutoCloseable {
     private final String workerIdentity;
     private final Path workspaceRoot;
     private final Server server;
-    private final ConcurrentHashMap<String, AtomicBoolean> activeTasks = new ConcurrentHashMap<>();
 
     private WorkerSidecarServer(String workerIdentity, Path workspaceRoot, Server server) {
         this.workerIdentity = workerIdentity;
@@ -115,9 +114,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 .addService(service)
                 .build()
                 .start();
-        WorkerSidecarServer wrapper = new WorkerSidecarServer(workerIdentity, normalizedRoot, server);
-        wrapper.activeTasks.putAll(active);
-        return wrapper;
+        return new WorkerSidecarServer(workerIdentity, normalizedRoot, server);
     }
 
     /** Returns the bound loopback port. */
@@ -275,6 +272,10 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 if (result == null) {
                     emitFailure(observer, request, "empty-result",
                             "workspace worker returned no result", true);
+                } else if (result.getResponseTextBytes().size() > request.getLimits().getMaxOutputBytes()
+                        || result.getArtifactsCount() > request.getLimits().getMaxArtifacts()) {
+                    emitFailure(observer, request, "result-limit-exceeded",
+                            "workspace result exceeds the requested output or artifact limit", false);
                 } else {
                     observer.onNext(ExecuteWorkspaceTaskResponse.newBuilder()
                             .setTaskId(request.getTaskId())
