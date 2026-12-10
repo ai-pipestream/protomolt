@@ -72,7 +72,7 @@ hadoop = "3.5.0"
 iceberg = "1.12.0"
 duckdb = "2.0.1.0"
 sqlite-jdbc = "3.55.0.0"
-awssdk = "2.60.2"
+awssdk = "2.60.3"
 maven-resolver = "1.9.27"
 # Pairs with the maven-resolver 1.9.x line above; 3.10.x pulls in maven-resolver 2.x,
 # which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.
