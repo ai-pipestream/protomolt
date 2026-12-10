@@ -5,13 +5,16 @@ import java.util.List;
 
 /**
  * Parses a gRPC target string into a scheme, host, port, and the canonical
- * {@code dns:///host:port} form a managed channel can resolve. Parsing checks
- * shape only: it does not resolve DNS or apply the policy allowlists.
+ * {@code dns:///host:port} form a managed channel can resolve. Parsing checks shape only: it does
+ * not resolve DNS or apply the policy allowlists.
  */
 final class OutboundTargetSyntax {
 
+    private OutboundTargetSyntax() {
+    }
+
     record ParsedTarget(String original, String scheme, String host, int port,
-                                String canonicalTarget) {
+            String canonicalTarget) {
     }
 
     static ParsedTarget parse(String rawTarget) {

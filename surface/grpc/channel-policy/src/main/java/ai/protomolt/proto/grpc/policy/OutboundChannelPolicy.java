@@ -323,7 +323,6 @@ public final class OutboundChannelPolicy {
         }
     }
 
-
     private static boolean hostMatches(String rule, String host) {
         host = host.toLowerCase(Locale.ROOT);
         if (rule.startsWith("*.")) {
