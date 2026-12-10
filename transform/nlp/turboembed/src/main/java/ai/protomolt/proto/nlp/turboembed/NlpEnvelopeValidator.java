@@ -6,6 +6,7 @@ import ai.protomolt.proto.nlp.v1.NlpLayerReceipt;
 import ai.protomolt.proto.nlp.v1.NlpProcessingReceipt;
 import ai.protomolt.proto.nlp.v1.NlpProcessingStatus;
 import ai.protomolt.proto.nlp.v1.NlpTruncationReason;
+import ai.protomolt.proto.nlp.v1.NlpViewChain;
 import ai.protomolt.proto.nlp.v1.PiiAuditAckRecord;
 import ai.protomolt.proto.nlp.v1.PiiDisclosureDecision;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
@@ -50,6 +51,16 @@ public final class NlpEnvelopeValidator {
                     "edit_chain is required");
         }
         StepwiseEditChainMapper.validateChain(envelope.getEditChain());
+        NlpViewChain source = envelope.getEditChain().getViews(0);
+        SourceTextBinding binding = envelope.getInputBinding().getSourceTextBinding();
+        if (Integer.toUnsignedLong(source.getTextLen()) != binding.getUtf8Length()
+                || (!source.getTextDigest().isEmpty()
+                        && !HexAndDigestSupport.toLowerHex(source.getTextDigest().toByteArray())
+                                .equals(binding.getResolvedTextSha256()))) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.DIGEST_MISMATCH,
+                    "source view does not match the resolved input text");
+        }
         validateDisclosure(
                 envelope.hasDisclosure() ? envelope.getDisclosure() : null,
                 envelope.getReceipt(),

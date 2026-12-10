@@ -29,7 +29,7 @@ public final class TurboAuditEventId {
     private static final byte[] EVENT_DOMAIN =
             "turbo-pii-access-v1\0".getBytes(StandardCharsets.US_ASCII);
 
-    private static final Comparator<PiiAccessMention> MENTION_ORDER = (a, b) -> {
+    static final Comparator<PiiAccessMention> MENTION_ORDER = (a, b) -> {
         int layerCmp = compareUtf8Unsigned(a.getLayerInstance(), b.getLayerInstance());
         if (layerCmp != 0) {
             return layerCmp;
@@ -56,8 +56,7 @@ public final class TurboAuditEventId {
         Objects.requireNonNull(event, "event");
         List<PiiAccessMention> mentions = new ArrayList<>(event.getMentionsList());
         mentions.sort(MENTION_ORDER);
-        List<PiiAccessKindGrant> effective = new ArrayList<>(event.getEffectiveList());
-        effective.sort(EFFECTIVE_ORDER);
+        List<PiiAccessKindGrant> effective = orderedGrants(event);
 
         MessageDigest md = sha256();
         md.update(EVENT_DOMAIN);
@@ -94,6 +93,10 @@ public final class TurboAuditEventId {
 
         updateLengthPrefixed(md, event.getPolicyDigest().toByteArray());
         return HexAndDigestSupport.toLowerHex(md.digest());
+    }
+
+    static List<PiiAccessKindGrant> orderedGrants(PiiAccessEvent event) {
+        return event.getEffectiveList().stream().sorted(EFFECTIVE_ORDER).toList();
     }
 
     private static int compareUtf8Unsigned(String a, String b) {

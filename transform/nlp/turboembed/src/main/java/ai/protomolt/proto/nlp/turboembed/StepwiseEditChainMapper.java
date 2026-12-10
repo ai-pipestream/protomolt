@@ -65,12 +65,10 @@ public final class StepwiseEditChainMapper {
     }
 
     /** Result of mapping a single signed byte span from one view to another. */
-    public record MappedSpan(int startByte, int endByte, NlpSpanOutcome outcome) {
-    }
+    public record MappedSpan(int startByte, int endByte, NlpSpanOutcome outcome) {}
 
     /** Result of mapping a single unsigned 32-bit byte span from one view to another. */
-    public record UnsignedMappedSpan(long startByte, long endByte, NlpSpanOutcome outcome) {
-    }
+    public record UnsignedMappedSpan(long startByte, long endByte, NlpSpanOutcome outcome) {}
 
     /** Validated compressed edit run keeping O(1) memory regardless of {@code count}. */
     record ValidatedRun(
@@ -83,11 +81,9 @@ public final class StepwiseEditChainMapper {
             long count) {
     }
 
-    private record ViewNode(NlpViewChain view, long textLen, List<ValidatedRun> runs) {
-    }
+    private record ViewNode(NlpViewChain view, long textLen, List<ValidatedRun> runs) {}
 
-    private StepwiseEditChainMapper() {
-    }
+    private StepwiseEditChainMapper() {}
 
     /** Validates the edit chain structure and compressed runs without expanding them. */
     public static void validateChain(NlpEditChain chain) {
@@ -154,11 +150,7 @@ public final class StepwiseEditChainMapper {
      * {@code toViewId} stepwise through their lowest common ancestor.
      */
     public static MappedSpan mapSpan(
-            NlpEditChain chain,
-            int fromViewId,
-            int toViewId,
-            int startByte,
-            int endByte) {
+            NlpEditChain chain, int fromViewId, int toViewId, int startByte, int endByte) {
         if (startByte < 0 || endByte < startByte) {
             throw invalidOffset("byte span [" + startByte + ", " + endByte + ") must be non-negative");
         }
@@ -174,12 +166,12 @@ public final class StepwiseEditChainMapper {
      * to {@code toViewId} stepwise through their lowest common ancestor in O(runs) time.
      */
     public static UnsignedMappedSpan mapUnsignedSpan(
-            NlpEditChain chain,
-            int fromViewId,
-            int toViewId,
-            long startByte,
-            long endByte) {
-        Map<Integer, ViewNode> nodes = indexViews(chain);
+            NlpEditChain chain, int fromViewId, int toViewId, long startByte, long endByte) {
+        return mapUnsignedSpan(indexViews(chain), fromViewId, toViewId, startByte, endByte);
+    }
+
+    private static UnsignedMappedSpan mapUnsignedSpan(
+            Map<Integer, ViewNode> nodes, int fromViewId, int toViewId, long startByte, long endByte) {
         ViewNode source = requireView(nodes, fromViewId);
         requireView(nodes, toViewId);
         validateUnsignedByteSpan(startByte, endByte, source.textLen());
@@ -212,7 +204,7 @@ public final class StepwiseEditChainMapper {
             NlpEditChain chain,
             int fromViewId,
             int toViewId,
-            List<Span> nativeByteFragments,
+            List<UnsignedSpan> nativeByteFragments,
             String targetViewText,
             OffsetUnit targetUnit) {
         Objects.requireNonNull(nativeByteFragments, "nativeByteFragments");
@@ -220,24 +212,26 @@ public final class StepwiseEditChainMapper {
         if (targetUnit == OffsetUnit.OFFSET_UNIT_UNSPECIFIED) {
             throw invalidOffset("target offset unit must be specified");
         }
+        Map<Integer, ViewNode> nodes = indexViews(chain);
         List<ProjectedEntry> entries = new ArrayList<>(nativeByteFragments.size());
         for (int i = 0; i < nativeByteFragments.size(); i++) {
-            Span nativeSpan = nativeByteFragments.get(i);
-            MappedSpan mapped = mapSpan(chain, fromViewId, toViewId, nativeSpan.start(), nativeSpan.end());
+            UnsignedSpan nativeSpan = nativeByteFragments.get(i);
+            UnsignedMappedSpan mapped = mapUnsignedSpan(
+                    nodes, fromViewId, toViewId, nativeSpan.start(), nativeSpan.end());
             entries.add(new ProjectedEntry(mapped.startByte(), mapped.endByte(), i, mapped.outcome()));
         }
         entries.sort(Comparator
-                .comparingInt(ProjectedEntry::start)
-                .thenComparingInt(ProjectedEntry::end)
+                .comparingLong(ProjectedEntry::start)
+                .thenComparingLong(ProjectedEntry::end)
                 .thenComparingInt(ProjectedEntry::nativeIndex));
 
         List<CoalescedGroup> groups = coalesce(entries);
         List<NlpSpanFragment> result = new ArrayList<>(groups.size());
         for (CoalescedGroup group : groups) {
-            Span converted = convertFromUtf8Bytes(group.start, group.end, targetViewText, targetUnit);
+            UnsignedSpan converted = convertFromUtf8Bytes(group.start, group.end, targetViewText, targetUnit);
             NlpSpanFragment.Builder builder = NlpSpanFragment.newBuilder()
-                    .setStart(converted.start())
-                    .setEnd(converted.end())
+                    .setStart((int) converted.start())
+                    .setEnd((int) converted.end())
                     .setOutcome(group.outcome)
                     .setUnit(targetUnit);
             if (group.members.size() > 1) {
@@ -282,16 +276,20 @@ public final class StepwiseEditChainMapper {
         return count * width;
     }
 
-    private static Span convertFromUtf8Bytes(
-            int startByte, int endByte, String targetViewText, OffsetUnit targetUnit) {
+    private static UnsignedSpan convertFromUtf8Bytes(
+            long startByte, long endByte, String targetViewText, OffsetUnit targetUnit) {
         if (targetUnit == OffsetUnit.OFFSET_UNIT_UTF8_BYTE) {
-            return new Span(startByte, endByte);
+            return new UnsignedSpan(startByte, endByte);
         }
         if (targetViewText == null) {
             throw invalidOffset("target view text is required to convert offsets outside UTF-8 bytes");
         }
-        return convertSpan(targetViewText, new Span(startByte, endByte),
+        if (endByte > Integer.MAX_VALUE) {
+            throw invalidOffset("target byte span exceeds the Java text conversion range");
+        }
+        Span converted = convertSpan(targetViewText, new Span((int) startByte, (int) endByte),
                 OffsetUnit.OFFSET_UNIT_UTF8_BYTE, targetUnit);
+        return new UnsignedSpan(converted.start(), converted.end());
     }
 
     private static Map<Integer, ViewNode> indexViews(NlpEditChain chain) {
@@ -483,12 +481,11 @@ public final class StepwiseEditChainMapper {
         return offset + delta;
     }
 
-    private record ProjectedEntry(int start, int end, int nativeIndex, NlpSpanOutcome outcome) {
-    }
+    private record ProjectedEntry(long start, long end, int nativeIndex, NlpSpanOutcome outcome) {}
 
     private static final class CoalescedGroup {
-        int start;
-        int end;
+        long start;
+        long end;
         NlpSpanOutcome outcome;
         final List<NlpFragmentMember> members = new ArrayList<>();
 

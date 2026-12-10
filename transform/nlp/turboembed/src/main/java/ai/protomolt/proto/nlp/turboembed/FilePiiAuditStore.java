@@ -57,6 +57,7 @@ public final class FilePiiAuditStore implements PiiAuditStore {
                             NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
                             "conflicting PII audit event payload for existing event_id");
                 }
+                DurableFileSupport.syncDirectory(rootDir);
                 return RecordOutcome.IDEMPOTENT_REPLAY;
             }
             DurableFileSupport.writeAtomicDurable(target, TEMP_PREFIX, event.toByteArray());
@@ -104,9 +105,16 @@ public final class FilePiiAuditStore implements PiiAuditStore {
      * {@code time_unix_nanos} as specified by the Turboembed audit contract.
      */
     static boolean sameImmutablePayload(PiiAccessEvent a, PiiAccessEvent b) {
-        PiiAccessEvent normA = a.toBuilder().clearAttemptId().clearTimeUnixNanos().build();
-        PiiAccessEvent normB = b.toBuilder().clearAttemptId().clearTimeUnixNanos().build();
-        return normA.equals(normB);
+        return immutablePayload(a).equals(immutablePayload(b));
+    }
+
+    private static PiiAccessEvent immutablePayload(PiiAccessEvent event) {
+        return event.toBuilder()
+                .clearAttemptId()
+                .clearTimeUnixNanos()
+                .clearEffective()
+                .addAllEffective(TurboAuditEventId.orderedGrants(event))
+                .build();
     }
 
     private Path eventFile(String eventId) {

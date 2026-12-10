@@ -26,7 +26,7 @@ import java.util.Optional;
  *
  * <p>Reads the exact requested {@code (address, documentRevision)} selecting only
  * {@code DOCUMENT_PART_CORE} and {@code DOCUMENT_PART_PARSED}, verifies the returned
- * manifest revision, resolves the named {@link ParserResult} and source text body,
+ * manifest address, revision and document identity, resolves the named {@link ParserResult} and source text body,
  * and computes the deterministic SHA-256 digest of the stored parse artifact.
  */
 public final class RepositoryParseArtifactLookup
@@ -74,15 +74,18 @@ public final class RepositoryParseArtifactLookup
         }
         if (response == null
                 || !response.hasManifest()
+                || !address.equals(response.getManifest().getAddress())
                 || response.getManifest().getRevision() != documentRevision
-                || !response.hasDocument()) {
+                || response.getManifest().getTombstone()
+                || !response.hasDocument()
+                || !address.getDocId().equals(response.getDocument().getDocId())) {
             return Optional.empty();
         }
         Document doc = response.getDocument();
         ParserResult parsed = doc.getParserResultsMap().get(parseArtifactId);
         if (parsed == null
-                || parsed.getStatus() == ParseStatus.PARSE_STATUS_UNSPECIFIED
-                || parsed.getStatus() == ParseStatus.PARSE_STATUS_FAILED) {
+                || (parsed.getStatus() != ParseStatus.PARSE_STATUS_OK
+                        && parsed.getStatus() != ParseStatus.PARSE_STATUS_PARTIAL)) {
             return Optional.empty();
         }
         if (!doc.hasSearchMetadata() || !doc.getSearchMetadata().hasBody()) {

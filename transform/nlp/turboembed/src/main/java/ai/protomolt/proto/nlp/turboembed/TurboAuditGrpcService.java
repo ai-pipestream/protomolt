@@ -187,8 +187,7 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
     }
 
     private Status validateMentions(PiiAccessEvent event) {
-        String prevLayer = null;
-        long prevIndex = -1;
+        PiiAccessMention previous = null;
         for (PiiAccessMention mention : event.getMentionsList()) {
             if (!mention.getUnknownFields().asMap().isEmpty()) {
                 return Status.INVALID_ARGUMENT.withDescription("unsupported audit mention fields");
@@ -202,17 +201,11 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
                     || form == PiiAccessForm.UNRECOGNIZED) {
                 return Status.INVALID_ARGUMENT.withDescription("mention form must not be UNSPECIFIED");
             }
-            String layer = mention.getLayerInstance();
-            long index = Integer.toUnsignedLong(mention.getIndex());
-            if (prevLayer != null) {
-                int cmp = layer.compareTo(prevLayer);
-                if (cmp < 0 || (cmp == 0 && index <= prevIndex)) {
-                    return Status.INVALID_ARGUMENT.withDescription(
-                            "mentions must be strictly ordered and unique by (layer_instance, index)");
-                }
+            if (previous != null && TurboAuditEventId.MENTION_ORDER.compare(previous, mention) >= 0) {
+                return Status.INVALID_ARGUMENT.withDescription(
+                        "mentions must be strictly ordered and unique by (layer_instance, index)");
             }
-            prevLayer = layer;
-            prevIndex = index;
+            previous = mention;
 
             Status redactionErr = validateRedactionPolicyFields(mention);
             if (redactionErr != null) {

@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * In-process versioned {@code DocumentService} gRPC harness storing exact document
@@ -40,7 +41,14 @@ final class InProcessDocumentRepository
     private final Server server;
     private final ManagedChannel channel;
 
+    private final Consumer<GetDocumentResponse.Builder> customizeResponse;
+
     InProcessDocumentRepository() throws Exception {
+        this(response -> {});
+    }
+
+    InProcessDocumentRepository(Consumer<GetDocumentResponse.Builder> customizeResponse) throws Exception {
+        this.customizeResponse = customizeResponse;
         String name = "repo-nlp-it-" + UUID.randomUUID();
         this.server = InProcessServerBuilder.forName(name)
                 .directExecutor()
@@ -125,12 +133,13 @@ final class InProcessDocumentRepository
         if (includeParsed) {
             filtered.putAllParserResults(stored.getParserResultsMap());
         }
-        responseObserver.onNext(GetDocumentResponse.newBuilder()
+        GetDocumentResponse.Builder response = GetDocumentResponse.newBuilder()
                 .setDocument(filtered.build())
                 .setManifest(DocumentManifest.newBuilder()
                         .setAddress(request.getAddress())
-                        .setRevision(revision))
-                .build());
+                        .setRevision(revision));
+        customizeResponse.accept(response);
+        responseObserver.onNext(response.build());
         responseObserver.onCompleted();
     }
 

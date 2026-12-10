@@ -279,6 +279,41 @@ class TurboPiiAuditMtlsIT {
     }
 
     @Test
+    void acceptsMentionsInUnsignedUtf8LayerOrderOverMtls() throws Exception {
+        int port = auditServer.getPort();
+        var profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        var config = pki.tlsConfig(PROFILE_NAME, ENDPOINT_NAME, port,
+                pki.auditProducer.certPem(), pki.auditProducer.keyPem());
+        var base = canonicalEvent("unicode", "attempt-1",
+                pki.grantedRecipient.sha256Fingerprint(), PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        var builder = base.toBuilder().clearMentions()
+                .addMentions(base.getMentions(0).toBuilder().setLayerInstance("\uE000"))
+                .addMentions(base.getMentions(0).toBuilder().setLayerInstance("\uD800\uDC00"));
+        var event = builder.setEventId(TurboAuditEventId.compute(builder.build())).build();
+        try (var channel = new TurboMtlsChannelSupport(profile, profile.getEndpoints(0),
+                ProfileTlsConfigs.toResolver(config, pki.pkiDir))) {
+            var gate = new PiiReleaseAuditGate(channel);
+            assertThat(gate.authorizeAndRecord(event, Duration.ofSeconds(5)).getEventId())
+                    .isEqualTo(event.getEventId());
+        }
+    }
+
+    @Test
+    void identicalEffectiveGrantsInDifferentOrderReplayOneEvent() {
+        var base = canonicalEvent("grants", "attempt-1",
+                pki.grantedRecipient.sha256Fingerprint(), PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        var builder = base.toBuilder().addEffective(base.getEffective(0).toBuilder().setBuiltinKind(8));
+        var event = builder.setEventId(TurboAuditEventId.compute(builder.build())).build();
+        var retry = builder.setAttemptId("attempt-2").clearEffective()
+                .addEffective(event.getEffective(1)).addEffective(event.getEffective(0)).build();
+        assertThat(TurboAuditEventId.compute(retry)).isEqualTo(event.getEventId());
+        var store = new FilePiiAuditStore(auditStoreDir);
+        assertThat(store.record(event)).isEqualTo(PiiAuditStore.RecordOutcome.RECORDED_NEW);
+        assertThat(store.record(retry)).isEqualTo(PiiAuditStore.RecordOutcome.IDEMPOTENT_REPLAY);
+        assertThat(store.listAll()).containsExactly(event);
+    }
+
+    @Test
     void deduplicatesSafelyAcrossCompetingIndependentAuditStoreInstancesAndRestart() throws Exception {
         Path sharedDir = tempDir.resolve("multi-writer-audit");
         FilePiiAuditStore storeA = new FilePiiAuditStore(sharedDir);

@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -52,7 +51,7 @@ final class DurableFileSupport {
     /**
      * Atomically writes {@code payload} to {@code target} in {@code target.getParent()}
      * using a unique temporary file, file fsync, atomic rename, and parent directory fsync.
-     * Any failure removes the temporary file so no partial state remains.
+     * A failed directory sync leaves a complete record whose durability a retry must confirm.
      */
     static void writeAtomicDurable(Path target, String tempPrefix, byte[] payload) {
         Path parent = target.getParent();
@@ -73,12 +72,10 @@ final class DurableFileSupport {
                 }
                 out.force(true);
             }
-            moveAtomic(tmp, target);
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
             moved = true;
             syncDirectory(parent);
-        } catch (NlpRetentionException e) {
-            throw e;
-        } catch (IOException e) {
+        } catch (IOException | UnsupportedOperationException e) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.STORAGE_FAILURE,
                     "failed to durably commit store record",
@@ -94,19 +91,15 @@ final class DurableFileSupport {
         }
     }
 
-    private static void moveAtomic(Path tmp, Path target) throws IOException {
-        try {
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void syncDirectory(Path dir) {
+    /** A prior attempt may have renamed the record before its directory sync failed. */
+    static void syncDirectory(Path dir) {
         try (FileChannel dirChannel = FileChannel.open(dir, StandardOpenOption.READ)) {
             dirChannel.force(true);
-        } catch (IOException | UnsupportedOperationException ignored) {
-            // Some virtual filesystems do not support directory fsync.
+        } catch (IOException | UnsupportedOperationException e) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.STORAGE_FAILURE,
+                    "failed to synchronize durable store directory",
+                    e);
         }
     }
 }

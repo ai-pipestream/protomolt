@@ -149,7 +149,7 @@ public final class HistoricalNlpEnvelopeReader {
 
         List<ProjectedAnnotation> projected = new ArrayList<>(envelope.getAnnotationsCount());
         for (NlpAnnotationRecord record : envelope.getAnnotationsList()) {
-            List<StepwiseEditChainMapper.Span> nativeByteSpans = extractUtf8Spans(
+            List<StepwiseEditChainMapper.UnsignedSpan> nativeByteSpans = extractUtf8Spans(
                     record, historicalArtifact.sourceText());
             List<NlpSpanFragment> fragments = StepwiseEditChainMapper.projectFragments(
                     envelope.getEditChain(),
@@ -168,17 +168,18 @@ public final class HistoricalNlpEnvelopeReader {
         return new HistoricalReadResult(envelope, List.copyOf(projected));
     }
 
-    private static List<StepwiseEditChainMapper.Span> extractUtf8Spans(
+    private static List<StepwiseEditChainMapper.UnsignedSpan> extractUtf8Spans(
             NlpAnnotationRecord record, String sourceText) {
-        List<StepwiseEditChainMapper.Span> spans = new ArrayList<>(record.getSpansCount());
+        List<StepwiseEditChainMapper.UnsignedSpan> spans = new ArrayList<>(record.getSpansCount());
         for (NlpSpanFragment fragment : record.getSpansList()) {
-            StepwiseEditChainMapper.Span raw = new StepwiseEditChainMapper.Span(
-                    fragment.getStart(), fragment.getEnd());
             if (fragment.getUnit() == OffsetUnit.OFFSET_UNIT_UTF8_BYTE) {
-                spans.add(raw);
+                spans.add(new StepwiseEditChainMapper.UnsignedSpan(
+                        Integer.toUnsignedLong(fragment.getStart()), Integer.toUnsignedLong(fragment.getEnd())));
             } else if (record.getNativeViewId() == 0) {
-                spans.add(StepwiseEditChainMapper.convertSpan(
-                        sourceText, raw, fragment.getUnit(), OffsetUnit.OFFSET_UNIT_UTF8_BYTE));
+                var raw = new StepwiseEditChainMapper.Span(fragment.getStart(), fragment.getEnd());
+                var bytes = StepwiseEditChainMapper.convertSpan(
+                        sourceText, raw, fragment.getUnit(), OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
+                spans.add(new StepwiseEditChainMapper.UnsignedSpan(bytes.start(), bytes.end()));
             } else {
                 throw new NlpRetentionException(
                         NlpRetentionException.Code.INVALID_OFFSET,

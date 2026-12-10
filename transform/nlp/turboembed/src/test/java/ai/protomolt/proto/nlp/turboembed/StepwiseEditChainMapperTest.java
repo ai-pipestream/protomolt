@@ -176,9 +176,9 @@ class StepwiseEditChainMapperTest {
                 0,
                 1,
                 List.of(
-                        new StepwiseEditChainMapper.Span(0, 1),
-                        new StepwiseEditChainMapper.Span(1, 2),
-                        new StepwiseEditChainMapper.Span(4, 6)),
+                        new StepwiseEditChainMapper.UnsignedSpan(0, 1),
+                        new StepwiseEditChainMapper.UnsignedSpan(1, 2),
+                        new StepwiseEditChainMapper.UnsignedSpan(4, 6)),
                 "abc",
                 OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
 

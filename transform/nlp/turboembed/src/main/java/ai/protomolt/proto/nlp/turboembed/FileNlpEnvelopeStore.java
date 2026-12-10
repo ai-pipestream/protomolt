@@ -3,6 +3,7 @@ package ai.protomolt.proto.nlp.turboembed;
 import ai.protomolt.proto.nlp.v1.NlpInputBinding;
 import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.repo.v1.NodeAddress;
+import com.google.protobuf.CodedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -12,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -31,8 +33,6 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     private static final String TEMP_PREFIX = ".env-";
     private static final int RECORD_MAGIC = 0x504D4E45;
     private static final int RECORD_VERSION = 1;
-    private static final int MAX_STRING_BYTES = 1_048_576;
-    private static final int MAX_ENVELOPE_BYTES = 64 * 1024 * 1024;
 
     private record StoredRecord(OperationIntent intent, RetainedNlpEnvelope envelope) {
     }
@@ -79,6 +79,7 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
                             NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
                             "operation_key reused with altered input or processing configuration");
                 }
+                DurableFileSupport.syncDirectory(recordsDir);
                 return existing.envelope();
             }
             byte[] encoded = encodeRecord(intent, envelope);
@@ -184,8 +185,8 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     }
 
     private static byte[] encodeRecord(OperationIntent intent, RetainedNlpEnvelope envelope) {
-        byte[] envelopeBytes = envelope.toByteArray();
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(envelopeBytes.length + 256);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        // Write the small intent first so the graph can be appended without growing a second graph-sized buffer.
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(RECORD_MAGIC);
             out.writeInt(RECORD_VERSION);
@@ -194,15 +195,27 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
             writeUtf8(out, intent.parseArtifactDigestHex());
             writeUtf8(out, intent.processingConfigDigestHex());
             writeUtf8(out, intent.envelopeKey());
-            out.writeInt(envelopeBytes.length);
-            out.write(envelopeBytes);
+            out.writeInt(envelope.getSerializedSize());
         } catch (IOException e) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.STORAGE_FAILURE,
                     "failed to encode retained NLP envelope record",
                     e);
         }
-        return baos.toByteArray();
+        byte[] header = baos.toByteArray();
+        byte[] record = Arrays.copyOf(header, Math.addExact(header.length, envelope.getSerializedSize()));
+        CodedOutputStream payload = CodedOutputStream.newInstance(
+                record, header.length, envelope.getSerializedSize());
+        try {
+            envelope.writeTo(payload);
+            payload.checkNoSpaceLeft();
+            return record;
+        } catch (IOException e) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.STORAGE_FAILURE,
+                    "failed to encode retained NLP envelope payload",
+                    e);
+        }
     }
 
     private static StoredRecord readRecord(Path file) {
@@ -221,14 +234,12 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
                         readUtf8(in),
                         readUtf8(in));
                 int envLen = in.readInt();
-                if (envLen < 0 || envLen > MAX_ENVELOPE_BYTES) {
-                    throw new IOException("corrupt envelope payload length: " + envLen);
+                // The byte-array stream reports the exact number of bytes remaining in this record.
+                if (envLen <= 0 || envLen != in.available()) {
+                    throw new IOException("invalid envelope payload length: " + envLen);
                 }
-                byte[] envBytes = in.readNBytes(envLen);
-                if (envBytes.length != envLen || in.read() != -1) {
-                    throw new IOException("truncated or trailing bytes in envelope record");
-                }
-                return new StoredRecord(intent, RetainedNlpEnvelope.parseFrom(envBytes));
+                return new StoredRecord(intent,
+                        RetainedNlpEnvelope.parser().parseFrom(raw, raw.length - envLen, envLen));
             }
         } catch (IOException e) {
             throw new NlpRetentionException(
@@ -246,7 +257,7 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
 
     private static String readUtf8(DataInputStream in) throws IOException {
         int len = in.readInt();
-        if (len < 0 || len > MAX_STRING_BYTES) {
+        if (len < 0 || len > in.available()) {
             throw new IOException("corrupt intent string length: " + len);
         }
         byte[] bytes = in.readNBytes(len);
