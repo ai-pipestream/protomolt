@@ -36,7 +36,7 @@ class KafkaOutboxPublisherIT {
     @Container static final RedpandaContainer REDPANDA = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     @Test void publishesAcknowledgedEventsUnderTheRelayKey() throws Exception {
         var topic = "outbox-publisher-" + UUID.randomUUID();
