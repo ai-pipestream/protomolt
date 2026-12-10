@@ -4,11 +4,12 @@ import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 
-import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
+import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
@@ -150,7 +151,7 @@ class DelegationCoordinationRecoveryTest {
     }
 
     @Test
-    void reofferCarriesTheRecordedCheckpointFromThePreviousAttempt() {
+    void leaseExpiryReoffersFromTheLatestRecordedCheckpoint() {
         MutableClock clock = new MutableClock(START);
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
@@ -160,19 +161,56 @@ class DelegationCoordinationRecoveryTest {
             bridge.accept(WORKER, TASK, 1);
             assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1",
                     "saved after the first check", null)).isEqualTo(1);
-            coordinator.expireLeases(START.plusSeconds(31));
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-2",
+                    "saved after the second check", null)).isEqualTo(2);
 
-            CheckpointReference resume = CheckpointReference.newBuilder()
-                    .setAttempt(1).setCheckpointSeq(1).setResumeToken("resume-token-1")
-                    .build();
-            var reoffer = bridge.offer(WORKER, TASK, spec("tests"),
-                    Duration.ofSeconds(30), resume);
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
 
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            TaskOffer reoffer = latestOffer(coordinator);
             assertThat(reoffer.getAttempt()).isEqualTo(2);
             assertThat(reoffer.hasResumeFrom()).isTrue();
             assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
-            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
-            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-1");
+            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-2");
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void restartAfterAnElapsedLeaseReoffersTheLatestCheckpoint() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            register(bridge);
+            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1);
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1", "first", null))
+                    .isEqualTo(1);
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-2", "second", null))
+                    .isEqualTo(2);
+        }
+
+        clock.advance(Duration.ofSeconds(31));
+        var reloaded = new InMemoryTranscriptRepository();
+        reloaded.save(Transcript.parseFrom(repository.load().orElseThrow().toByteArray()));
+        try (var restored = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, reloaded);
+             var bridge = new DelegationBridge(restored)) {
+            register(bridge);
+
+            assertThat(restored.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(restored.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            TaskOffer reoffer = latestOffer(restored);
+            assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
+            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-2");
+            assertThat(restored.state().clean()).isTrue();
         }
     }
 
@@ -211,6 +249,17 @@ class DelegationCoordinationRecoveryTest {
                 .filter(entry -> entry.getCoordinatorFrame().hasAccepted())
                 .findFirst().orElseThrow();
         assertThat(accepted.getCoordinatorFrame().getAccepted().getAttempt()).isEqualTo(2);
+    }
+
+    private static TaskOffer latestOffer(InProcessDelegationCoordinator coordinator) {
+        TaskOffer offer = null;
+        for (TranscriptEntry entry : coordinator.transcript().getEntriesList()) {
+            if (entry.getCoordinatorFrame().hasOffer()) {
+                offer = entry.getCoordinatorFrame().getOffer();
+            }
+        }
+        assertThat(offer).isNotNull();
+        return offer;
     }
 
     private static void register(DelegationBridge bridge) {

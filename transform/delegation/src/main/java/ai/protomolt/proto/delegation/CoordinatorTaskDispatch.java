@@ -9,9 +9,12 @@ import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.Cancellation;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
+import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
@@ -21,6 +24,7 @@ import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.JsonFormat;
 
 import java.time.Duration;
@@ -216,6 +220,48 @@ final class CoordinatorTaskDispatch {
         }
     }
 
+    /**
+     * Opens the next attempt from the expired attempt's latest checkpoint when that
+     * worker's stream is up. An attempt with no recorded checkpoint stays expired.
+     * Callers hold the publication lock.
+     */
+    void reofferExpiredAttempt(TaskRuntime task) {
+        if (task.phase != DelegationReducer.Phase.EXPIRED || task.offer == null) {
+            return;
+        }
+        CheckpointReference resume = latestCheckpoint(publication.state(), task);
+        if (resume == null) {
+            return;
+        }
+        Session session = publication.state().sessions.get(task.workerId);
+        if (session == null || !session.admitted || !session.connected) {
+            return;
+        }
+        Duration lease = Duration.ofMillis(Durations.toMillis(task.offer.getLeaseDuration()));
+        if (lease.isZero() || lease.isNegative()) {
+            return;
+        }
+        try {
+            offer(task.workerId, task.taskId, task.offer.getSpec(), lease, resume);
+        } catch (IllegalArgumentException refused) {
+            // The expired attempt stands when the resumed offer is refused.
+        }
+    }
+
+    /** Re-offers every expired checkpointed attempt owned by a worker that just reconnected. */
+    void reofferExpiredAttempts(Session session) {
+        List<TaskRuntime> expired = new ArrayList<>();
+        for (TaskRuntime task : publication.state().tasks.values()) {
+            if (session.workerId.equals(task.workerId)
+                    && task.phase == DelegationReducer.Phase.EXPIRED) {
+                expired.add(task);
+            }
+        }
+        for (TaskRuntime task : expired) {
+            reofferExpiredAttempt(task);
+        }
+    }
+
     /** Sends a non-transitioning task message from the coordinator to an admitted worker. */
     TaskMessage sendMessage(String workerId, OutboundMessage content) {
         publication.lock().lock();
@@ -358,6 +404,35 @@ final class CoordinatorTaskDispatch {
         leaseSchedule.scheduleExpiry(target.taskId(), target.attempt(),
                 task.leaseGeneration, expiry);
         return offer;
+    }
+
+    private static CheckpointReference latestCheckpoint(DelegationCoordinatorState state,
+            TaskRuntime task) {
+        Checkpoint latest = null;
+        for (TranscriptEntry entry : state.entries) {
+            if (entry.getLane() != Lane.LANE_WORKER || !entry.hasWorkerFrame()) {
+                continue;
+            }
+            DelegateRequest frame = entry.getWorkerFrame();
+            if (!frame.hasCheckpoint() || !frame.getTaskId().equals(task.taskId)) {
+                continue;
+            }
+            Checkpoint checkpoint = frame.getCheckpoint();
+            if (checkpoint.getAttempt() != task.attempt) {
+                continue;
+            }
+            if (latest == null || checkpoint.getCheckpointSeq() > latest.getCheckpointSeq()) {
+                latest = checkpoint;
+            }
+        }
+        if (latest == null) {
+            return null;
+        }
+        return CheckpointReference.newBuilder()
+                .setAttempt(latest.getAttempt())
+                .setCheckpointSeq(latest.getCheckpointSeq())
+                .setResumeToken(latest.getResumeToken())
+                .build();
     }
 
     private static TranscriptEntry findFirstOffer(DelegationCoordinatorState state,

@@ -10,16 +10,19 @@ import com.google.protobuf.util.Durations;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The coordinator's lease clock: renewals, re-arming after a revision request, expiry
- * timers, and deadline sweeps. The lease clock covers the worker's obligation only: a
- * submitted candidate waits for its review without a deadline, so a task in the candidate
- * phase never expires here, and a revision request re-arms the lease when it hands the
- * task back.
+ * timers, and deadline sweeps. An expired attempt that recorded a checkpoint is re-offered
+ * from that checkpoint while the worker's stream is up; an attempt with no checkpoint stays
+ * expired. The lease clock covers the worker's obligation only: a submitted candidate waits
+ * for its review without a deadline, so a task in the candidate phase never expires here,
+ * and a revision request re-arms the lease when it hands the task back.
  *
  * <p>The single lock is preserved: the mutating methods are called with the
  * coordinator's {@code lock} (passed to the constructor) already held, and the expiry
@@ -35,6 +38,7 @@ final class CoordinatorLeaseSchedule {
     private final boolean scheduleLeaseExpiries;
     private final ExecutorService runtimeTasks;
     private final CoordinatorFrames frames;
+    private CoordinatorTaskDispatch dispatch;
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             boolean scheduleLeaseExpiries, ExecutorService runtimeTasks,
@@ -45,6 +49,11 @@ final class CoordinatorLeaseSchedule {
         this.scheduleLeaseExpiries = scheduleLeaseExpiries;
         this.runtimeTasks = Objects.requireNonNull(runtimeTasks, "runtimeTasks");
         this.frames = Objects.requireNonNull(frames, "frames");
+    }
+
+    /** Attaches dispatch once both objects exist, so an expiry can open the next attempt. */
+    void bindDispatch(CoordinatorTaskDispatch dispatch) {
+        this.dispatch = Objects.requireNonNull(dispatch, "dispatch");
     }
 
     /**
@@ -96,15 +105,17 @@ final class CoordinatorLeaseSchedule {
      * returns how many leases expired. Callers hold the coordinator monitor.
      */
     int expireLeases(Instant now) {
-        int expired = 0;
+        List<TaskRuntime> due = new ArrayList<>();
         for (TaskRuntime task : state.tasks.values()) {
             if (task.phase == DelegationReducer.Phase.LEASED
                     && !task.expiry.isAfter(now)) {
-                expire(task, "lease deadline elapsed");
-                expired++;
+                due.add(task);
             }
         }
-        return expired;
+        for (TaskRuntime task : due) {
+            expire(task, "lease deadline elapsed");
+        }
+        return due.size();
     }
 
     /**
@@ -121,6 +132,9 @@ final class CoordinatorLeaseSchedule {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
                 });
+        if (dispatch != null) {
+            dispatch.reofferExpiredAttempt(task);
+        }
     }
 
     /**
@@ -129,16 +143,22 @@ final class CoordinatorLeaseSchedule {
      * Callers hold the coordinator monitor.
      */
     void resumeRestoredLeases(Session session) {
+        List<TaskRuntime> restored = new ArrayList<>();
         for (TaskRuntime task : state.tasks.values()) {
-            if (!task.workerId.equals(session.workerId)
-                    || task.phase != DelegationReducer.Phase.LEASED) {
-                continue;
+            if (task.workerId.equals(session.workerId)
+                    && task.phase == DelegationReducer.Phase.LEASED) {
+                restored.add(task);
             }
+        }
+        for (TaskRuntime task : restored) {
             if (!task.expiry.isAfter(clock.instant())) {
                 expire(task, "lease deadline elapsed while the coordinator was offline");
             } else {
                 scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
             }
+        }
+        if (dispatch != null) {
+            dispatch.reofferExpiredAttempts(session);
         }
     }
 
