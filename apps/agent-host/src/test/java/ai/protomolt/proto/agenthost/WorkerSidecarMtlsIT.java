@@ -76,12 +76,14 @@ class WorkerSidecarMtlsIT {
         SidecarWorkloadIdentity.TlsMaterial rogueTls = new SidecarWorkloadIdentity.TlsMaterial(
                 pki.rogueCert(), pki.rogueKey(), pki.caCert());
 
+        AtomicReference<ExecuteWorkspaceTaskRequest> lastRequest = new AtomicReference<>();
         List<WorkspaceTaskProgress> observedProgress = new ArrayList<>();
         List<WorkspaceTaskCheckpoint> observedCheckpoints = new ArrayList<>();
 
         try (WorkerSidecarServer server = WorkerSidecarServer.startLoopback(
                 0, "local-worker-1", workspace, serverTls, allowClient,
                 (req, emitter, cancelled) -> {
+                    lastRequest.set(req);
                     if (req.getPrompt().equals("measure result")) {
                         return WorkspaceTaskResult.newBuilder()
                                 .setResponseText("é")
@@ -114,7 +116,8 @@ class WorkerSidecarMtlsIT {
                          server.endpoint(), clientTls, allowServer, Duration.ofSeconds(15));
                  SidecarAgentProvider provider = new SidecarAgentProvider(
                          client, workspace, "", Duration.ofSeconds(15),
-                         List.of("src"), observedProgress::add, observedCheckpoints::add)) {
+                         List.of("src"), List.of("src/private"), true,
+                         observedProgress::add, observedCheckpoints::add)) {
                 HealthCheckResponse health = client.healthCheck();
                 assertThat(health.getHealthy()).isTrue();
                 assertThat(health.getWorkerIdentity()).isEqualTo("local-worker-1");
@@ -135,6 +138,7 @@ class WorkerSidecarMtlsIT {
                         .isEqualTo("sidecar-cp-1");
                 persistedSessionId = provider.sessionId();
                 verifyResultBounds(client, workspace);
+                verifyTurnBounds(provider, lastRequest);
 
                 // Path traversal inside allowed_paths is refused with PERMISSION_DENIED.
                 ExecuteWorkspaceTaskRequest escapeReq = ExecuteWorkspaceTaskRequest.newBuilder()
@@ -238,6 +242,7 @@ class WorkerSidecarMtlsIT {
         AtomicReference<Long> attempt2Cursor = new AtomicReference<>(0L);
         CountDownLatch cancelTaskStarted = new CountDownLatch(1);
         AtomicBoolean cancelTaskSawCancelled = new AtomicBoolean(false);
+        AtomicReference<ExecuteWorkspaceTaskRequest> malformedReplyRequest = new AtomicReference<>();
         List<WorkspaceTaskProgress> hostProgress = new CopyOnWriteArrayList<>();
         List<WorkspaceTaskCheckpoint> hostCheckpoints = new CopyOnWriteArrayList<>();
 
@@ -257,6 +262,9 @@ class WorkerSidecarMtlsIT {
                              }
                              cancelTaskSawCancelled.set(cancelled.get());
                              throw new IllegalStateException("expected cancellation");
+                         }
+                         if (malformedReplyRequest.compareAndSet(null, req)) {
+                             return WorkspaceTaskResult.newBuilder().setResponseText("invalid reply").build();
                          }
                          capturedResumeReq.set(req);
                          emitter.progress(1, "resuming attempt " + req.getAttempt());
@@ -337,6 +345,12 @@ class WorkerSidecarMtlsIT {
                     assertThat(host2.pollOnce()).isTrue();
                     ExecuteWorkspaceTaskRequest sent = capturedResumeReq.get();
                     assertThat(sent).isNotNull();
+                    ExecuteWorkspaceTaskRequest initial = malformedReplyRequest.get();
+                    assertThat(sent.getPrompt()).isNotEqualTo(initial.getPrompt());
+                    assertThat(sent.getTaskId()).isEqualTo(initial.getTaskId());
+                    assertThat(sent.getAttempt()).isEqualTo(initial.getAttempt());
+                    assertThat(sent.getPathPolicy()).isEqualTo(initial.getPathPolicy());
+                    assertThat(sent.getResumeFrom()).isEqualTo(initial.getResumeFrom());
                     assertThat(sent.getTaskId()).isEqualTo(resumedTaskId);
                     assertThat(sent.getAttempt()).isEqualTo(2);
                     assertThat(sent.getPathPolicy().getWorkspaceRoot())
@@ -385,6 +399,8 @@ class WorkerSidecarMtlsIT {
                 pki.clientCert(), pki.clientKey(), pki.caCert());
 
         List<String> cleanedTaskIds = new CopyOnWriteArrayList<>();
+        CountDownLatch resistantStarted = new CountDownLatch(1);
+        CountDownLatch releaseResistant = new CountDownLatch(1);
         CountDownLatch timeoutInterrupted = new CountDownLatch(1);
         CountDownLatch disconnectStarted = new CountDownLatch(1);
         CountDownLatch disconnectInterrupted = new CountDownLatch(1);
@@ -394,7 +410,19 @@ class WorkerSidecarMtlsIT {
         try (WorkerSidecarServer server = WorkerSidecarServer.startLoopback(
                 0, "timeout-worker", workspace, serverTls, allowClient,
                 (req, emitter, cancelled) -> {
-                    if (req.getPrompt().equals("normal")) {
+                    if (req.getPrompt().equals("resistant")) {
+                        resistantStarted.countDown();
+                        while (releaseResistant.getCount() != 0) {
+                            try {
+                                if (!releaseResistant.await(10, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException("test did not release the worker");
+                                }
+                            } catch (InterruptedException ignored) {
+                                // An executor outside the host can keep writing after interruption.
+                            }
+                        }
+                    }
+                    if (req.getPrompt().equals("normal") || req.getPrompt().equals("resistant")) {
                         return WorkspaceTaskResult.newBuilder()
                                 .setResponseText("ok-within-deadline")
                                 .build();
@@ -431,8 +459,8 @@ class WorkerSidecarMtlsIT {
             ExecuteWorkspaceTaskResponse normal = client.executeTask(
                     workspaceReq(normalId, workspace, "normal", Duration.ofSeconds(5)), e -> { });
             assertThat(normal.getCompleted().getResponseText()).isEqualTo("ok-within-deadline");
-            assertThat(cleanedTaskIds).contains(normalId);
-            assertThat(client.healthCheck().getActiveTasks()).isZero();
+            awaitWorkerIdle(client);
+            assertThat(cleanedTaskIds).containsOnlyOnce(normalId);
 
             // 2. Server-side hard wall-clock timeout with non-cooperative blocking executor
             //    (client gRPC deadline is 15s, so the server's 250ms timer enforces DEADLINE_EXCEEDED).
@@ -454,8 +482,30 @@ class WorkerSidecarMtlsIT {
                         .isEqualTo(Status.Code.DEADLINE_EXCEEDED);
                 assertThat(timeoutInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
                 assertThat(timeoutSawCancelled.get()).isTrue();
-                assertThat(cleanedTaskIds).contains(timeoutId);
-                assertThat(client.healthCheck().getActiveTasks()).isZero();
+                awaitWorkerIdle(client);
+                assertThat(cleanedTaskIds).containsOnlyOnce(timeoutId);
+
+                String resistantId = UUID.randomUUID().toString();
+                try {
+                    var stream = rawStub.withDeadlineAfter(10, TimeUnit.SECONDS)
+                            .executeWorkspaceTask(workspaceReq(
+                                    resistantId, workspace, "resistant", Duration.ofMillis(500)));
+                    assertThat(resistantStarted.await(3, TimeUnit.SECONDS)).isTrue();
+                    assertThatThrownBy(stream::hasNext).isInstanceOf(StatusRuntimeException.class)
+                            .extracting(e -> ((StatusRuntimeException) e).getStatus().getCode())
+                            .isEqualTo(Status.Code.DEADLINE_EXCEEDED);
+                    assertThatThrownBy(() -> client.executeTask(workspaceReq(
+                            resistantId, workspace, "normal", Duration.ofSeconds(3)), e -> { }))
+                            .isInstanceOf(AgentHostException.class).hasMessageContaining("ALREADY_EXISTS");
+                    assertThat(client.healthCheck().getActiveTasks()).isOne();
+                } finally {
+                    releaseResistant.countDown();
+                }
+                awaitWorkerIdle(client);
+                assertThat(cleanedTaskIds).containsOnlyOnce(resistantId);
+                assertThat(client.executeTask(workspaceReq(resistantId, workspace, "normal",
+                        Duration.ofSeconds(3)), e -> { }).hasCompleted()).isTrue();
+                awaitWorkerIdle(client);
 
                 // 3. Client disconnect mid-task triggers server cancellation and cleanup.
                 String disconnectId = UUID.randomUUID().toString();
@@ -478,8 +528,8 @@ class WorkerSidecarMtlsIT {
                     cancellable.cancel(null);
                     assertThat(disconnectInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
                     assertThat(disconnectSawCancelled.get()).isTrue();
-                    assertThat(cleanedTaskIds).contains(disconnectId);
-                    assertThat(client.healthCheck().getActiveTasks()).isZero();
+                    awaitWorkerIdle(client);
+                    assertThat(cleanedTaskIds).containsOnlyOnce(disconnectId);
                 } finally {
                     cancellable.close();
                 }
@@ -487,6 +537,15 @@ class WorkerSidecarMtlsIT {
                 rawChannel.shutdownNow();
             }
         }
+    }
+
+    private static void awaitWorkerIdle(WorkerSidecarClient client) throws InterruptedException {
+        long start = System.nanoTime();
+        while (client.healthCheck().getActiveTasks() != 0
+                && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5)) {
+            Thread.sleep(10);
+        }
+        assertThat(client.healthCheck().getActiveTasks()).isZero();
     }
 
     private static ExecuteWorkspaceTaskRequest workspaceReq(
@@ -505,6 +564,28 @@ class WorkerSidecarMtlsIT {
                         .setMaxOutputBytes(1024)
                         .setMaxArtifacts(4))
                 .build();
+    }
+
+    private static void verifyTurnBounds(
+            SidecarAgentProvider provider, AtomicReference<ExecuteWorkspaceTaskRequest> captured) {
+        String task = UUID.randomUUID().toString();
+        for (String forbidden : List.of("src-backup", "src/../ops", "other", " ", "src/\0bad")) {
+            provider.prepareTurn(new AgentProvider.TurnContext(task, 2, List.of(forbidden),
+                    List.of(), false, null, null, null));
+            assertThatThrownBy(() -> provider.prompt("outside host policy"))
+                    .isInstanceOf(AgentHostException.class);
+        }
+        provider.prepareTurn(new AgentProvider.TurnContext(task, 2, List.of("src/main"),
+                List.of("src/main/private"), false, null, null, null));
+        provider.prompt("bounded offer");
+        WorkspacePathPolicy sent = captured.get().getPathPolicy();
+        assertThat(sent.getAllowedPathsList()).containsExactly("src/main");
+        assertThat(sent.getDeniedPathsList()).containsExactly("src/private", "src/main/private");
+        assertThat(sent.getReadOnly()).isTrue();
+        provider.prompt("independent turn");
+        assertThat(captured.get().getTaskId()).isNotEqualTo(task);
+        assertThat(captured.get().getAttempt()).isOne();
+        assertThat(captured.get().getPathPolicy().getAllowedPathsList()).containsExactly("src");
     }
 
     private static void verifyResultBounds(WorkerSidecarClient client, Path workspace) {

@@ -246,7 +246,7 @@ final class AgentHost implements AutoCloseable {
         packet.put("kind", "bootstrap");
         packet.put("objective", objective);
         packet.set("workers", workers.path("workers"));
-        AgentTurn turn = prompt(packet, List.of());
+        AgentTurn turn = prompt(packet, List.of(), null);
         if (turn.commands().stream().noneMatch(
                 command -> "delegation-offer".equals(command.tool()))) {
             throw new AgentHostException("coordinator bootstrap must offer at least one task");
@@ -329,16 +329,13 @@ final class AgentHost implements AutoCloseable {
             }
             propagateCancellations(turnPlan.promptEvents());
             AgentProvider.TurnContext turnContext = extractTurnContext(turnPlan.promptEvents());
-            if (turnContext != null) {
-                provider.prepareTurn(turnContext);
-            }
             ObjectNode packet = MAPPER.createObjectNode();
             packet.put("kind", "delegation-events");
             packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
             packet.put("identity", config.identity());
             packet.set("events", HostPromptFormatter.presented(turnPlan.promptEvents()));
             AgentProvider.Usage usageBefore = provider.usage().orElse(null);
-            AgentTurn turn = prompt(packet, turnPlan.promptCursors());
+            AgentTurn turn = prompt(packet, turnPlan.promptCursors(), turnContext);
             AgentProvider.Usage usageAfter = provider.usage().orElse(null);
             bidRouter.recordTurnUsage(turnPlan.promptEvents(), usageBefore, usageAfter);
             finalCommands.addAll(bidRouter.assembleAndEnrich(
@@ -399,10 +396,7 @@ final class AgentHost implements AutoCloseable {
         }
         List<String> out = new ArrayList<>();
         for (JsonNode item : node) {
-            String text = item.asText("").trim();
-            if (!text.isEmpty()) {
-                out.add(text);
-            }
+            out.add(item.asText(""));
         }
         return List.copyOf(out);
     }
@@ -540,12 +534,20 @@ final class AgentHost implements AutoCloseable {
         return Collections.unmodifiableMap(new LinkedHashMap<>(contracts));
     }
 
-    private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors) {
+    private String promptProvider(String prompt, AgentProvider.TurnContext context) {
+        if (context != null) {
+            provider.prepareTurn(context);
+        }
+        return provider.prompt(prompt);
+    }
+
+    private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors,
+                             AgentProvider.TurnContext context) {
         String prompt = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, null);
         AgentHostException firstFailure;
         try {
-            String response = provider.prompt(prompt);
+            String response = promptProvider(prompt, context);
             syncProviderSession();
             return parseTurn(response, packet, expectedCursors);
         } catch (AgentHostException e) {
@@ -557,7 +559,7 @@ final class AgentHost implements AutoCloseable {
         }
         String repair = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, firstFailure.getMessage());
-        String response = provider.prompt(repair);
+        String response = promptProvider(repair, context);
         syncProviderSession();
         return parseTurn(response, packet, expectedCursors);
     }

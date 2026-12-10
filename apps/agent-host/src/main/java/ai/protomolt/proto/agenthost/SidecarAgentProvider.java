@@ -12,8 +12,10 @@ import ai.protomolt.proto.delegation.v1.WorkspaceTaskProgress;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskResult;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -155,12 +157,15 @@ public final class SidecarAgentProvider implements AgentProvider {
     public String prompt(String prompt) {
         Objects.requireNonNull(prompt, "prompt");
         TurnContext turn = this.activeTurn;
+        activeTurn = null;
         String taskId = (turn != null && !turn.taskId().isEmpty())
                 ? turn.taskId() : UUID.randomUUID().toString();
         int attempt = turn != null ? turn.attempt() : 1;
         List<String> allowedPaths = resolveAllowedPaths(turn);
-        List<String> deniedPaths = (turn != null && !turn.deniedPaths().isEmpty())
-                ? turn.deniedPaths() : defaultDeniedPaths;
+        var deniedPaths = new LinkedHashSet<>(defaultDeniedPaths);
+        if (turn != null) {
+            deniedPaths.addAll(turn.deniedPaths());
+        }
         boolean readOnly = defaultReadOnly || (turn != null && turn.readOnly());
         CheckpointReference resumeFrom = turn != null ? turn.resumeFrom() : null;
 
@@ -220,21 +225,38 @@ public final class SidecarAgentProvider implements AgentProvider {
     }
 
     private List<String> resolveAllowedPaths(TurnContext turn) {
-        if (turn != null && !turn.allowedPaths().isEmpty()) {
-            List<String> turnPaths = normalizeBounds(turn.allowedPaths());
-            if (!turnPaths.isEmpty()) {
-                return turnPaths;
+        if (turn == null || turn.allowedPaths().isEmpty()) {
+            return defaultAllowedPaths;
+        }
+        List<String> requested = normalizeBounds(turn.allowedPaths());
+        for (String bound : requested) {
+            Path path = workspaceRoot.resolve(bound).normalize();
+            if (defaultAllowedPaths.stream().noneMatch(prefix ->
+                    path.startsWith(workspaceRoot.resolve(prefix).normalize()))) {
+                throw new AgentHostException("delegated path exceeds the sidecar workspace policy");
             }
         }
-        return defaultAllowedPaths;
+        return requested;
     }
 
     private static List<String> normalizeBounds(List<String> raw) {
-        return raw.stream()
-                .filter(Objects::nonNull)
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .toList();
+        return raw.stream().map(bound -> {
+            Path path;
+            try {
+                path = Path.of(bound);
+            } catch (InvalidPathException invalid) {
+                throw new AgentHostException("invalid sidecar workspace bound", invalid);
+            }
+            if (bound.isBlank() || path.isAbsolute()) {
+                throw new AgentHostException("sidecar bounds must be relative workspace paths");
+            }
+            for (Path part : path) {
+                if (part.toString().equals("..")) {
+                    throw new AgentHostException("sidecar bounds cannot traverse parent directories");
+                }
+            }
+            return bound;
+        }).toList();
     }
 
     @Override

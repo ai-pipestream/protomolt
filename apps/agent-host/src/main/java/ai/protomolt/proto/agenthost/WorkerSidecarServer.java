@@ -201,7 +201,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean timedOut = new AtomicBoolean(false);
         private final AtomicBoolean finished = new AtomicBoolean(false);
-        private final AtomicBoolean cleanedUp = new AtomicBoolean(false);
+        private boolean cleanedUp;
         private final AtomicReference<Thread> workerThread = new AtomicReference<>();
         private final ReentrantLock observerLock = new ReentrantLock();
         private final Runnable cleanup;
@@ -219,8 +219,16 @@ public final class WorkerSidecarServer implements AutoCloseable {
             return first;
         }
 
-        void runCleanupOnce() {
-            if (cleanedUp.compareAndSet(false, true)) {
+        void disconnected() {
+            if (finished.compareAndSet(false, true)) {
+                cancelNow();
+                Thread.startVirtualThread(this::runCleanupOnce);
+            }
+        }
+
+        synchronized void runCleanupOnce() {
+            if (!cleanedUp) {
+                cleanedUp = true;
                 cleanup.run();
             }
         }
@@ -323,15 +331,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 return;
             }
             String key = taskKey(request.getTaskId(), request.getAttempt());
-            AtomicReference<ActiveExecution> ref = new AtomicReference<>();
-            ActiveExecution execution = new ActiveExecution(() -> {
-                ActiveExecution self = ref.get();
-                if (self != null) {
-                    activeTasks.remove(key, self);
-                }
-                onCleanup.accept(request);
-            });
-            ref.set(execution);
+            ActiveExecution execution = new ActiveExecution(() -> onCleanup.accept(request));
             if (activeTasks.putIfAbsent(key, execution) != null) {
                 observer.onError(Status.ALREADY_EXISTS.withDescription(
                         "workspace task attempt is already active").asRuntimeException());
@@ -349,17 +349,9 @@ public final class WorkerSidecarServer implements AutoCloseable {
         private void attachDisconnectHandler(StreamObserver<ExecuteWorkspaceTaskResponse> observer,
                                              ActiveExecution execution) {
             if (observer instanceof ServerCallStreamObserver<?> serverObserver) {
-                serverObserver.setOnCancelHandler(() -> {
-                    execution.cancelNow();
-                    execution.finished.set(true);
-                    execution.runCleanupOnce();
-                });
+                serverObserver.setOnCancelHandler(execution::disconnected);
             }
-            Context.current().addListener(ctx -> {
-                execution.cancelNow();
-                execution.finished.set(true);
-                execution.runCleanupOnce();
-            }, Runnable::run);
+            Context.current().addListener(ctx -> execution.disconnected(), Runnable::run);
         }
 
         private ScheduledFuture<?> scheduleHardDeadline(
@@ -368,8 +360,8 @@ public final class WorkerSidecarServer implements AutoCloseable {
             return deadlineScheduler.schedule(() -> {
                 execution.timedOut.set(true);
                 execution.cancelNow();
-                execution.runCleanupOnce();
                 if (execution.finished.compareAndSet(false, true)) {
+                    Thread.startVirtualThread(execution::runCleanupOnce);
                     execution.observerLock.lock();
                     try {
                         observer.onError(Status.DEADLINE_EXCEEDED.withDescription(
@@ -416,10 +408,11 @@ public final class WorkerSidecarServer implements AutoCloseable {
                              ActiveExecution execution, ScheduledFuture<?> deadline,
                              TaskEventEmitter emitter) {
             execution.workerThread.set(Thread.currentThread());
-            if (execution.cancelled.get()) {
-                Thread.currentThread().interrupt();
-            }
             try {
+                if (execution.cancelled.get()) {
+                    finishWithResult(request, observer, execution, null);
+                    return;
+                }
                 WorkspaceTaskResult result = executor.execute(request, emitter, execution.cancelled);
                 finishWithResult(request, observer, execution, result);
             } catch (Exception e) {
@@ -427,7 +420,13 @@ public final class WorkerSidecarServer implements AutoCloseable {
             } finally {
                 execution.workerThread.set(null);
                 deadline.cancel(false);
-                execution.runCleanupOnce();
+                // Cancellation can complete the RPC while an executor still owns the workspace.
+                // Keep the attempt reserved until the executor actually returns.
+                try {
+                    execution.runCleanupOnce();
+                } finally {
+                    activeTasks.remove(taskKey(request.getTaskId(), request.getAttempt()), execution);
+                }
             }
         }
 
