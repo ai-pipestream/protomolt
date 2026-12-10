@@ -24,7 +24,6 @@ import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.Descriptors.Descriptor;
-import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.JsonFormat;
 
 import java.time.Duration;
@@ -237,7 +236,8 @@ final class CoordinatorTaskDispatch {
         if (session == null || !session.admitted || !session.connected) {
             return;
         }
-        Duration lease = Duration.ofMillis(Durations.toMillis(task.offer.getLeaseDuration()));
+        var recordedLease = task.offer.getLeaseDuration();
+        Duration lease = Duration.ofSeconds(recordedLease.getSeconds(), recordedLease.getNanos());
         if (lease.isZero() || lease.isNegative()) {
             return;
         }

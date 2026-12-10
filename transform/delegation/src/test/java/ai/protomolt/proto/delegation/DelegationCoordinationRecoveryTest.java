@@ -16,6 +16,8 @@ import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.util.Timestamps;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -150,14 +152,17 @@ class DelegationCoordinationRecoveryTest {
         }
     }
 
-    @Test
-    void leaseExpiryReoffersFromTheLatestRecordedCheckpoint() {
+    @ParameterizedTest
+    @ValueSource(longs = {30_000_000_000L, 30_000_123_456L, 500_000L})
+    void leaseExpiryReoffersFromTheLatestRecordedCheckpoint(long leaseNanos) {
         MutableClock clock = new MutableClock(START);
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
-                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock,
+                     new InMemoryTranscriptRepository(), false);
              DelegationBridge bridge = new DelegationBridge(coordinator)) {
             register(bridge);
-            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            TaskOffer original = bridge.offer(WORKER, TASK, spec("tests"),
+                    Duration.ofNanos(leaseNanos), null);
             bridge.accept(WORKER, TASK, 1);
             assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1",
                     "saved after the first check", null)).isEqualTo(1);
@@ -171,6 +176,7 @@ class DelegationCoordinationRecoveryTest {
             assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
             TaskOffer reoffer = latestOffer(coordinator);
             assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getLeaseDuration()).isEqualTo(original.getLeaseDuration());
             assertThat(reoffer.hasResumeFrom()).isTrue();
             assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
             assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
