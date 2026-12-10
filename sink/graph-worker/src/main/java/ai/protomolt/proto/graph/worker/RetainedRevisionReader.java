@@ -45,6 +45,7 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.grpc.Context;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
@@ -307,6 +308,9 @@ public final class RetainedRevisionReader {
         var verifiedParts = new LinkedHashMap<PartSelector, ByteString>();
         long totalBufferedBytes = 0L;
         boolean sawComplete = false;
+        // Leaving a blocking iterator early does not cancel the server's remaining work.
+        var streamContext = Context.current().withCancellation();
+        Context parent = streamContext.attach();
         try {
             Iterator<ReadDocumentResponse> stream = readPort.readDocument(
                     ReadDocumentRequest.newBuilder()
@@ -315,6 +319,19 @@ public final class RetainedRevisionReader {
                             .setSelection(selection)
                             .setAllowOpaque(true)
                             .build());
+            cancellation.check();
+            if (!stream.hasNext()) {
+                throw new GraphProviderException(Status.Code.DATA_LOSS, "Missing ReadDocument manifest");
+            }
+            var header = stream.next();
+            var selectedManifest = manifest.toBuilder();
+            for (var part : selectedManifest.getPartsBuilderList()) {
+                part.setContentIncluded(expected.containsKey(part.getSelector()));
+            }
+            if (!header.hasManifest() || !header.getManifest().equals(selectedManifest.build())) {
+                throw new GraphProviderException(
+                        Status.Code.DATA_LOSS, "ReadDocument must start with the selected revision manifest");
+            }
             while (stream.hasNext()) {
                 cancellation.check();
                 ReadDocumentResponse frame = stream.next();
@@ -328,30 +345,40 @@ public final class RetainedRevisionReader {
                             frame.getPartData(), expected, buffers, verifiedParts, totalBufferedBytes);
                 } else if (frame.hasComplete()) {
                     sawComplete = true;
+                } else {
+                    throw new GraphProviderException(
+                            Status.Code.DATA_LOSS, "Expected PartData or ReadComplete after the manifest");
                 }
             }
         } catch (StatusRuntimeException sre) {
             throw GraphProviderException.fromGrpc(sre);
         } catch (IOException ioe) {
             throw new GraphProviderException(Status.Code.INTERNAL, "Failed buffering PartData", ioe);
+        } finally {
+            streamContext.detach(parent);
+            streamContext.cancel(null);
         }
 
         if (!sawComplete) {
             throw new GraphProviderException(
                     Status.Code.DATA_LOSS, "ReadDocument stream ended without ReadComplete frame");
         }
-        return finalizeExpectedParts(expected, buffers, verifiedParts);
+        return finalizeExpectedParts(expected.keySet(), verifiedParts);
     }
 
     private Map<PartSelector, PartManifestEntry> collectExpectedManifestParts(DocumentManifest manifest) {
         var expected = new LinkedHashMap<PartSelector, PartManifestEntry>();
+        var seen = new LinkedHashSet<PartSelector>();
         long totalDeclared = 0L;
         for (PartManifestEntry entry : manifest.getPartsList()) {
-            if (entry.getState() != PartState.PART_STATE_PRESENT) {
-                continue;
-            }
             PartSelector sel = entry.getSelector();
             if (!sel.equals(CORE_SELECTOR) && !sel.equals(PARSED_SELECTOR)) {
+                continue;
+            }
+            if (!seen.add(sel)) {
+                throw new GraphProviderException(Status.Code.DATA_LOSS, "Duplicate part in manifest: " + sel);
+            }
+            if (entry.getState() != PartState.PART_STATE_PRESENT) {
                 continue;
             }
             long declaredSize = entry.getSizeBytes();
@@ -424,22 +451,14 @@ public final class RetainedRevisionReader {
         return nextTotalSize;
     }
 
-    private List<PartData> finalizeExpectedParts(
-            Map<PartSelector, PartManifestEntry> expected,
-            Map<PartSelector, ByteString.Output> buffers,
-            Map<PartSelector, ByteString> verifiedParts) {
+    private static List<PartData> finalizeExpectedParts(
+            Set<PartSelector> expected, Map<PartSelector, ByteString> verifiedParts) {
         var completeParts = new ArrayList<PartData>(expected.size());
-        for (var item : expected.entrySet()) {
-            PartSelector sel = item.getKey();
-            PartManifestEntry entry = item.getValue();
+        for (PartSelector sel : expected) {
             ByteString bytes = verifiedParts.get(sel);
             if (bytes == null) {
-                ByteString.Output out = buffers.get(sel);
-                if (out == null) {
-                    throw new GraphProviderException(
-                            Status.Code.DATA_LOSS, "Missing PRESENT part in ReadDocument stream: " + sel);
-                }
-                bytes = verifyPartBytes(sel, entry, out.toByteString());
+                throw new GraphProviderException(
+                        Status.Code.DATA_LOSS, "Missing final PartData frame for " + sel);
             }
             completeParts.add(PartData.newBuilder()
                     .setSelector(sel)

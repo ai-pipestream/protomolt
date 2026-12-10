@@ -58,7 +58,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 
 class GraphProjectionWorkerTest {
 
@@ -182,6 +184,61 @@ class GraphProjectionWorkerTest {
         }
     }
 
+    private static ReadDocumentResponse manifestFrame(DocumentManifest manifest) {
+        var streamManifest = manifest.toBuilder();
+        streamManifest.getPartsBuilder(0).setContentIncluded(true);
+        return ReadDocumentResponse.newBuilder().setManifest(streamManifest).build();
+    }
+
+    @Test
+    void rejectsDuplicateManifestSelectorsBeforeOpeningThePartStream() throws Exception {
+        var store = new InMemoryReadPort();
+        store.putLiveRevision(DOC_A, 1L, "Duplicate");
+        var revisions = store.byDoc.get(InMemoryReadPort.key(DOC_A));
+        var pinned = revisions.get(1L);
+        var repeated = pinned.manifest().toBuilder().addParts(pinned.manifest().getParts(0)).build();
+        revisions.put(1L, new InMemoryReadPort.StoredRev(repeated, pinned.validation(), pinned.coreBytes()));
+        var port = overrideStream(store, req -> {
+            throw new AssertionError("Invalid manifest must fail before ReadDocument");
+        });
+        var config = new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null);
+        assertThatThrownBy(() -> new RetainedRevisionReader(port, config)
+                        .readRevision(DOC_A, 1L, "duplicate", null, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        error -> assertThat(error.code()).isEqualTo(Status.Code.DATA_LOSS));
+    }
+
+    @TestFactory
+    List<DynamicTest> rejectsMalformedStreamEvenWhenCoreBytesMatchThePinnedDigest() throws Exception {
+        var store = new InMemoryReadPort();
+        store.putLiveRevision(DOC_A, 1L, "Pinned");
+        var revision = store.byDoc.get(InMemoryReadPort.key(DOC_A)).get(1L);
+        var header = manifestFrame(revision.manifest());
+        var wrongRevision = manifestFrame(revision.manifest().toBuilder().setRevision(2L).build());
+        var unselected = ReadDocumentResponse.newBuilder().setManifest(revision.manifest()).build();
+        var data = ReadDocumentResponse.newBuilder().setPartData(PartData.newBuilder()
+                .setSelector(CORE).setData(revision.coreBytes()).setLast(true)).build();
+        var unfinished = data.toBuilder().setPartData(data.getPartData().toBuilder().setLast(false)).build();
+        var end = ReadDocumentResponse.newBuilder().setComplete(ReadComplete.getDefaultInstance()).build();
+        var cases = Map.of(
+                "no header", List.of(data, end),
+                "repeated header", List.of(header, header, data, end),
+                "different revision", List.of(wrongRevision, data, end),
+                "missing selection flag", List.of(unselected, data, end),
+                "unset frame", List.of(header, ReadDocumentResponse.getDefaultInstance(), data, end),
+                "no final chunk", List.of(header, unfinished, end),
+                "second final chunk", List.of(header, data, data, end),
+                "missing completion", List.of(header, data),
+                "second completion", List.of(header, data, end, end));
+        var config = new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null);
+        return cases.entrySet().stream().map(test -> DynamicTest.dynamicTest(test.getKey(), () -> {
+            var reader = new RetainedRevisionReader(overrideStream(store, req -> test.getValue().iterator()), config);
+            assertThatThrownBy(() -> reader.readRevision(DOC_A, 1L, "pinned", null, Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.DATA_LOSS));
+        })).toList();
+    }
+
     @Test
     void rejectsOversizedChunksUnexpectedSelectorsLengthMismatchAndTrailingFrames() throws Exception {
         var baseStore = new InMemoryReadPort();
@@ -196,6 +253,7 @@ class GraphProjectionWorkerTest {
         var framesRead = new int[1];
         DocumentReadPort oversizedPort = overrideStream(baseStore, req -> new Iterator<>() {
             private final List<ReadDocumentResponse> frames = List.of(
+                    manifestFrame(stored.manifest()),
                     ReadDocumentResponse.newBuilder()
                             .setPartData(PartData.newBuilder()
                                     .setSelector(CORE)
@@ -223,13 +281,14 @@ class GraphProjectionWorkerTest {
         assertThatThrownBy(() -> tightReader.readRevision(DOC_A, 1L, "op-oversize", null, Cancellation.NONE))
                 .isInstanceOfSatisfying(GraphProviderException.class,
                         err -> assertThat(err.code()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED));
-        assertThat(framesRead[0]).isEqualTo(1);
+        assertThat(framesRead[0]).isEqualTo(2);
 
         // 2. Unexpected/unrequested selector frame is rejected immediately with DATA_LOSS.
         PartSelector unrequested = PartSelector.newBuilder()
                 .setPart(DocumentPart.DOCUMENT_PART_PARSED)
                 .build();
         DocumentReadPort unexpectedSelectorPort = overrideStream(baseStore, req -> List.of(
+                manifestFrame(stored.manifest()),
                 ReadDocumentResponse.newBuilder()
                         .setPartData(PartData.newBuilder()
                                 .setSelector(unrequested)
@@ -246,6 +305,7 @@ class GraphProjectionWorkerTest {
 
         // 3. Length mismatch (truncated part marked last=true) is rejected with DATA_LOSS.
         DocumentReadPort truncatedPort = overrideStream(baseStore, req -> List.of(
+                manifestFrame(stored.manifest()),
                 ReadDocumentResponse.newBuilder()
                         .setPartData(PartData.newBuilder()
                                 .setSelector(CORE)
@@ -262,6 +322,7 @@ class GraphProjectionWorkerTest {
 
         // 4. Trailing frame after ReadComplete is rejected with DATA_LOSS.
         DocumentReadPort trailingPort = overrideStream(baseStore, req -> List.of(
+                manifestFrame(stored.manifest()),
                 ReadDocumentResponse.newBuilder()
                         .setPartData(PartData.newBuilder()
                                 .setSelector(CORE)
@@ -298,6 +359,7 @@ class GraphProjectionWorkerTest {
         ByteString corruptedSameLength = ByteString.copyFrom(flipped);
         assertThat(corruptedSameLength.size()).isEqualTo(validBytes.size());
         DocumentReadPort corruptedPort = overrideStream(baseStore, req -> List.of(
+                manifestFrame(stored.manifest()),
                 ReadDocumentResponse.newBuilder()
                         .setPartData(PartData.newBuilder()
                                 .setSelector(CORE)
@@ -472,7 +534,7 @@ class GraphProjectionWorkerTest {
                     .build());
             StoredRev found = byDoc.get(key(request.getAddress())).get(m.getManifest().getRevision());
             return List.of(
-                    ReadDocumentResponse.newBuilder().setManifest(found.manifest()).build(),
+                    manifestFrame(found.manifest()),
                     ReadDocumentResponse.newBuilder()
                             .setPartData(PartData.newBuilder()
                                     .setSelector(CORE)
