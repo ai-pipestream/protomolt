@@ -61,6 +61,29 @@ public final class Identifiers {
         return true;
     }
 
+    /**
+     * A scoped token: an ASCII letter or digit followed by letters, digits and
+     * {@code .}, {@code _}, {@code :}, {@code /} or {@code -}. Used for caller-supplied
+     * idempotency keys and model identifiers where colon and slash namespace separators
+     * are valid. Length is unconstrained here; compose with the len rules for bounds.
+     */
+    public static boolean isScopedToken(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        if (!isAsciiAlphanumeric(value.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!isAsciiAlphanumeric(c) && c != '.' && c != '_' && c != ':'
+                    && c != '/' && c != '-') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isAsciiAlphanumeric(char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     }

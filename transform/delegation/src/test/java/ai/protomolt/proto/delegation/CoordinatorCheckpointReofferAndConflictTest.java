@@ -5,6 +5,12 @@ import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
+import ai.protomolt.proto.delegation.v1.LatencyClass;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RoutingAction;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
+import ai.protomolt.proto.delegation.v1.RoutingRule;
+import ai.protomolt.proto.delegation.v1.StructuredOutput;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
@@ -199,6 +205,147 @@ class CoordinatorCheckpointReofferAndConflictTest {
             assertThat(coordinator.isPublicationFenced()).isFalse();
             assertThat(coordinator.transcript()).isEqualTo(valid);
         }
+    }
+
+    @Test
+    void perOfferRoutingPolicyOverrideRejectsPromptedFallbackOnLiveCheckpointReoffer() {
+        MutableClock clock = new MutableClock(START);
+        String taskId = UUID.randomUUID().toString();
+        ModelProfile enforced = profile("enforced-profile", "openai", "gpt-5-mini",
+                StructuredOutput.STRUCTURED_OUTPUT_ENFORCED);
+        ModelProfile prompted = profile("prompted-profile", "cursor", "auto",
+                StructuredOutput.STRUCTURED_OUTPUT_PROMPTED);
+        RoutingPolicy enforcedOnly = enforcedOnlyPolicy();
+
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock,
+                     new InMemoryTranscriptRepository(), false);
+             DelegationBridge bridgeA = new DelegationBridge(coordinator);
+             DelegationBridge bridgeB = new DelegationBridge(coordinator)) {
+            bridgeA.registerWorker(helloWithProfile(WORKER_A, enforced));
+            bridgeB.registerWorker(helloWithProfile(WORKER_B, prompted));
+
+            // Coordinator has no global poster policy; only the per-offer override requires ENFORCED.
+            var routed = bridgeA.routeOffer(taskId, spec("strictly enforced task"),
+                    Duration.ofSeconds(30), null, enforcedOnly);
+            assertThat(routed.workerId()).isEqualTo(WORKER_A);
+            assertThat(routed.offer().getRoutingPolicy()).isEqualTo(enforcedOnly);
+            bridgeA.accept(WORKER_A, taskId, 1, enforced.getProfileId());
+            bridgeA.checkpoint(WORKER_A, taskId, 1, "cp-enforced-1", "saved", null);
+
+            // Disconnect the ENFORCED worker so only the PROMPTED worker remains connected.
+            bridgeA.close();
+            clock.advance(Duration.ofSeconds(31));
+            assertThat(coordinator.expireLeases(clock.instant())).isEqualTo(1);
+
+            // Attempt 2 MUST NOT re-offer to the PROMPTED-only worker.
+            DelegationReducer.TaskState afterExpiry = coordinator.state().tasks().get(taskId);
+            assertThat(afterExpiry.attempt()).isEqualTo(1);
+            assertThat(afterExpiry.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+
+            // Once an ENFORCED worker connects, automatic checkpoint re-offer succeeds with policy intact.
+            try (DelegationBridge bridgeC = new DelegationBridge(coordinator)) {
+                bridgeC.registerWorker(helloWithProfile("worker-enforced-2", enforced));
+                DelegationReducer.TaskState reoffered = coordinator.state().tasks().get(taskId);
+                assertThat(reoffered.attempt()).isEqualTo(2);
+                assertThat(reoffered.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
+                TaskOffer attempt2 = latestOffer(coordinator.transcript(), taskId);
+                assertThat(attempt2.getResumeFrom().getResumeToken()).isEqualTo("cp-enforced-1");
+                assertThat(attempt2.getAllowedProfileIdsList())
+                        .containsExactly(enforced.getProfileId());
+                assertThat(attempt2.getRoutingPolicy()).isEqualTo(enforcedOnly);
+                assertThat(coordinator.state().clean()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void perOfferRoutingPolicyOverridePersistsAcrossRestartAndRejectsPromptedWorker() {
+        MutableClock clock = new MutableClock(START);
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        String taskId = UUID.randomUUID().toString();
+        ModelProfile enforced = profile("enforced-profile", "openai", "gpt-5-mini",
+                StructuredOutput.STRUCTURED_OUTPUT_ENFORCED);
+        ModelProfile prompted = profile("prompted-profile", "cursor", "auto",
+                StructuredOutput.STRUCTURED_OUTPUT_PROMPTED);
+        RoutingPolicy enforcedOnly = enforcedOnlyPolicy();
+
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(helloWithProfile(WORKER_A, enforced));
+            bridge.routeOffer(taskId, spec("restart enforced task"),
+                    Duration.ofSeconds(30), null, enforcedOnly);
+            bridge.accept(WORKER_A, taskId, 1, enforced.getProfileId());
+            bridge.checkpoint(WORKER_A, taskId, 1, "cp-restart-enforced", "saved", null);
+        }
+
+        // Advance past expiry while offline, then start a fresh coordinator with no global policy.
+        clock.advance(Duration.ofSeconds(60));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
+            // Connecting a PROMPTED-only worker and sweeping elapsed leases MUST reject PROMPTED.
+            restartedBridge.registerWorker(helloWithProfile(WORKER_B, prompted));
+            assertThat(restarted.expireLeases(clock.instant())).isEqualTo(1);
+            DelegationReducer.TaskState rejectedState = restarted.state().tasks().get(taskId);
+            assertThat(rejectedState.attempt()).isEqualTo(1);
+            assertThat(rejectedState.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+
+            // Connecting an ENFORCED worker re-offers attempt 2 with the persisted policy intact.
+            restartedBridge.registerWorker(helloWithProfile(WORKER_A, enforced));
+            DelegationReducer.TaskState reoffered = restarted.state().tasks().get(taskId);
+            assertThat(reoffered.attempt()).isEqualTo(2);
+            assertThat(reoffered.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
+            TaskOffer attempt2 = latestOffer(restarted.transcript(), taskId);
+            assertThat(attempt2.getResumeFrom().getResumeToken()).isEqualTo("cp-restart-enforced");
+            assertThat(attempt2.getAllowedProfileIdsList())
+                    .containsExactly(enforced.getProfileId());
+            assertThat(attempt2.getRoutingPolicy()).isEqualTo(enforcedOnly);
+            assertThat(restarted.state().clean()).isTrue();
+        }
+    }
+
+    private static RoutingPolicy enforcedOnlyPolicy() {
+        return RoutingPolicy.newBuilder()
+                .setPolicyId("enforced-only-override")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("require-enforced")
+                        .setWhen("profile.structured_output == ENFORCED")
+                        .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
+                        .setMessage("task requires ENFORCED structured output")
+                        .build())
+                .build();
+    }
+
+    private static ModelProfile profile(String id, String provider, String model,
+                                        StructuredOutput output) {
+        return ModelProfile.newBuilder()
+                .setProfileId(id)
+                .setProvider(provider)
+                .setModelId(model)
+                .addTierTags("tier-1")
+                .addSkillTags("java-gradle")
+                .setStructuredOutput(output)
+                .setToolUse(true)
+                .setContextWindow(128000)
+                .setLatencyClass(LatencyClass.LATENCY_CLASS_STANDARD)
+                .setMaxTurn(com.google.protobuf.Duration.newBuilder().setSeconds(1800).build())
+                .setCostInput(1.0)
+                .setCostOutput(2.0)
+                .setCurrency("USD")
+                .build();
+    }
+
+    private static WorkerHello helloWithProfile(String workerId, ModelProfile profile) {
+        return WorkerHello.newBuilder()
+                .setWorkerId(workerId)
+                .setProtocolVersion(1)
+                .setProvider(profile.getProvider())
+                .setModel(profile.getModelId())
+                .addProfileIds(profile.getProfileId())
+                .addProfiles(profile)
+                .build();
     }
 
     private static TaskOffer latestOffer(Transcript transcript, String taskId) {

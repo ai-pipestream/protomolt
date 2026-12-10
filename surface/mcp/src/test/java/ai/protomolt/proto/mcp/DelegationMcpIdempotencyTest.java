@@ -9,6 +9,11 @@ import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.DelegationIdempotencyStore;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
+import ai.protomolt.proto.delegation.v1.OfferTaskRequest;
+import ai.protomolt.proto.delegation.v1.TaskSpec;
+import ai.protomolt.proto.delegation.v1.WorkspaceTaskResult;
+import ai.protomolt.proto.validate.ProtoValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -94,6 +99,81 @@ class DelegationMcpIdempotencyTest {
                     DelegationResources.TASKS_URI + "/" + taskId + "/transcript");
             assertThat(transcriptAfterRestart.path("entries").size())
                     .isEqualTo(transcriptEntriesAfterOffer);
+        }
+    }
+
+    @Test
+    void scopedTokenValidationEnforcesCharsetInitialCharSpacesAndLengthBoundsInProtoAndMcp() {
+        ProtoValidator offerValidator = ProtoValidator.forMessageType(
+                OfferTaskRequest.getDescriptor());
+        ProtoValidator resultValidator = ProtoValidator.forMessageType(
+                WorkspaceTaskResult.getDescriptor());
+        TaskSpec baseSpec = TaskSpec.newBuilder()
+                .setObjective("validate scoped token")
+                .addRequiredChecks(AcceptanceCheck.newBuilder()
+                        .setName("check").setDescription("passes"))
+                .build();
+
+        // Generated protobuf validation on OfferTaskRequest.idempotency_key (max 128, optional).
+        assertThat(offerValidator.validate(OfferTaskRequest.newBuilder()
+                .setWorkerId(WORKER).setSpec(baseSpec).build()).valid()).isTrue();
+        for (String accepted : java.util.List.of(
+                "Offer-Key-1", "offer-req:1", "ns/team:offer_1.2", "A".repeat(128))) {
+            assertThat(offerValidator.validate(OfferTaskRequest.newBuilder()
+                    .setWorkerId(WORKER).setSpec(baseSpec)
+                    .setIdempotencyKey(accepted).build()).valid())
+                    .as("expected valid idempotency_key: %s", accepted).isTrue();
+        }
+        for (String rejected : java.util.List.of(
+                ":leading-colon", "/leading-slash", "-leading-dash", ".leading-dot",
+                "has space", "trailing ", "A".repeat(129))) {
+            assertThat(offerValidator.validate(OfferTaskRequest.newBuilder()
+                    .setWorkerId(WORKER).setSpec(baseSpec)
+                    .setIdempotencyKey(rejected).build()).valid())
+                    .as("expected invalid idempotency_key: %s", rejected).isFalse();
+        }
+
+        // Generated protobuf validation on WorkspaceTaskResult.model_used (max 256, optional).
+        assertThat(resultValidator.validate(WorkspaceTaskResult.newBuilder()
+                .setResponseText("ok").build()).valid()).isTrue();
+        for (String accepted : java.util.List.of(
+                "GPT-5.2/codex:latest", "anthropic/claude-4.5_sonnet", "M".repeat(256))) {
+            assertThat(resultValidator.validate(WorkspaceTaskResult.newBuilder()
+                    .setResponseText("ok").setModelUsed(accepted).build()).valid())
+                    .as("expected valid model_used: %s", accepted).isTrue();
+        }
+        for (String rejected : java.util.List.of(
+                "/leading-slash", ":leading-colon", "gpt 5", "M".repeat(257))) {
+            assertThat(resultValidator.validate(WorkspaceTaskResult.newBuilder()
+                    .setResponseText("ok").setModelUsed(rejected).build()).valid())
+                    .as("expected invalid model_used: %s", rejected).isFalse();
+        }
+
+        // End-to-end MCP boundary enforcement on delegation-offer.
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), new InMemoryTranscriptRepository());
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            McpServer.Session session = initialize(newServer(bridge));
+            ObjectNode regArgs = MAPPER.createObjectNode().put("workerId", WORKER);
+            assertThat(callTool(session, 2, "delegation-worker-register", regArgs)
+                    .path("result").path("isError").asBoolean()).isFalse();
+
+            int id = 3;
+            for (String accepted : java.util.List.of(
+                    "Offer-Req:1/v2", "A".repeat(128))) {
+                ObjectNode resp = callTool(session, id++, "delegation-offer",
+                        offerArgs("valid key " + id, accepted));
+                assertThat(resp.path("result").path("isError").asBoolean())
+                        .as("MCP should accept key %s: %s", accepted, resp).isFalse();
+            }
+            for (String rejected : java.util.List.of(
+                    ":bad-start", "/bad-start", "bad space", "A".repeat(129))) {
+                ObjectNode resp = callTool(session, id++, "delegation-offer",
+                        offerArgs("invalid key " + id, rejected));
+                assertThat(resp.path("result").path("isError").asBoolean())
+                        .as("MCP should reject key %s: %s", rejected, resp).isTrue();
+            }
         }
     }
 

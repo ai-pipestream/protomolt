@@ -90,4 +90,33 @@ public interface DelegationIdempotencyStore {
             throw new IllegalStateException("failed to fingerprint delegation request", e);
         }
     }
+
+    /**
+     * Derives a deterministic canonical lowercase RFC 4122 UUID from an idempotent mutation key
+     * so retries after a crash or lost acknowledgement converge on the same task identity.
+     */
+    static String deterministicTaskId(String operation, String scope, String idempotencyKey) {
+        Key key = new Key(operation, scope, idempotencyKey);
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("protomolt-delegation-task-id-v1\0".getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8));
+            digest.update(key.operation().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(key.scope().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(key.idempotencyKey().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] hash = digest.digest();
+            hash[6] = (byte) ((hash[6] & 0x0f) | 0x50);
+            hash[8] = (byte) ((hash[8] & 0x3f) | 0x80);
+            String hex = HexFormat.of().formatHex(hash, 0, 16);
+            return hex.substring(0, 8) + "-"
+                    + hex.substring(8, 12) + "-"
+                    + hex.substring(12, 16) + "-"
+                    + hex.substring(16, 20) + "-"
+                    + hex.substring(20, 32);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("failed to derive deterministic task UUID", e);
+        }
+    }
 }

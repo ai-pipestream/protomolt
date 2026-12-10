@@ -2,14 +2,24 @@ package ai.protomolt.proto.agenthost;
 
 import ai.protomolt.proto.delegation.v1.CancelWorkspaceTaskRequest;
 import ai.protomolt.proto.delegation.v1.ExecuteWorkspaceTaskRequest;
+import ai.protomolt.proto.delegation.v1.ExecuteWorkspaceTaskResponse;
 import ai.protomolt.proto.delegation.v1.HealthCheckResponse;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.WorkerWorkspaceExecutionServiceGrpc;
 import ai.protomolt.proto.delegation.v1.WorkspacePathPolicy;
 import ai.protomolt.proto.delegation.v1.WorkspaceResourceLimits;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskProgress;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskResult;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
+import ai.protomolt.proto.serve.ProtoMoltServe;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.grpc.Context;
+import io.grpc.Grpc;
+import io.grpc.ManagedChannel;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -26,6 +36,14 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -192,6 +210,301 @@ class WorkerSidecarMtlsIT {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("loopback");
         assertThat(WorkerProviderRegistry.defaults().names()).contains("sidecar");
+    }
+
+    @Test
+    void agentHostCarriesDelegatedContextResumeProgressAndLiveCancellationEndToEnd(@TempDir Path dir)
+            throws Exception {
+        Path workspace = Files.createDirectories(dir.resolve("workspace"));
+        Files.createDirectories(workspace.resolve("src/main"));
+        Pki pki = issueTestPki(dir.resolve("pki"));
+        SidecarWorkloadIdentity.PeerIdentity serverId =
+                SidecarWorkloadIdentity.fromPemFile(pki.serverCert());
+        SidecarWorkloadIdentity.PeerIdentity clientId =
+                SidecarWorkloadIdentity.fromPemFile(pki.clientCert());
+        SidecarWorkloadIdentity.Policy allowClient = new SidecarWorkloadIdentity.Policy(
+                Set.of(clientId.subjectDn()), Set.of(clientId.sha256Fingerprint()));
+        SidecarWorkloadIdentity.Policy allowServer = new SidecarWorkloadIdentity.Policy(
+                Set.of(serverId.subjectDn()), Set.of(serverId.sha256Fingerprint()));
+        SidecarWorkloadIdentity.TlsMaterial serverTls = new SidecarWorkloadIdentity.TlsMaterial(
+                pki.serverCert(), pki.serverKey(), pki.caCert());
+        SidecarWorkloadIdentity.TlsMaterial clientTls = new SidecarWorkloadIdentity.TlsMaterial(
+                pki.clientCert(), pki.clientKey(), pki.caCert());
+
+        ObjectMapper mapper = new ObjectMapper();
+        String resumedTaskId = UUID.randomUUID().toString();
+        String cancelledTaskId = UUID.randomUUID().toString();
+        AtomicReference<ExecuteWorkspaceTaskRequest> capturedResumeReq = new AtomicReference<>();
+        AtomicReference<Long> attempt2Cursor = new AtomicReference<>(0L);
+        CountDownLatch cancelTaskStarted = new CountDownLatch(1);
+        AtomicBoolean cancelTaskSawCancelled = new AtomicBoolean(false);
+        List<WorkspaceTaskProgress> hostProgress = new CopyOnWriteArrayList<>();
+        List<WorkspaceTaskCheckpoint> hostCheckpoints = new CopyOnWriteArrayList<>();
+
+        try (ProtoMoltServe serve = ProtoMoltServe.start(
+                     new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
+             WorkerSidecarServer server = WorkerSidecarServer.startLoopback(
+                     0, "sidecar-worker-1", workspace, serverTls, allowClient,
+                     (req, emitter, cancelled) -> {
+                         if (req.getTaskId().equals(cancelledTaskId)) {
+                             cancelTaskStarted.countDown();
+                             try {
+                                 new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+                             } catch (InterruptedException e) {
+                                 cancelTaskSawCancelled.set(cancelled.get());
+                                 Thread.currentThread().interrupt();
+                                 throw e;
+                             }
+                             cancelTaskSawCancelled.set(cancelled.get());
+                             throw new IllegalStateException("expected cancellation");
+                         }
+                         capturedResumeReq.set(req);
+                         emitter.progress(1, "resuming attempt " + req.getAttempt());
+                         emitter.checkpoint(WorkspaceTaskCheckpoint.newBuilder()
+                                 .setCheckpointSeq(1)
+                                 .setResumeToken("sidecar-attempt2-cp")
+                                 .setNote("resumed ok")
+                                 .build());
+                         return WorkspaceTaskResult.newBuilder()
+                                 .setResponseText("{\"handledEventCursors\":["
+                                         + attempt2Cursor.get()
+                                         + "],\"commands\":[{\"tool\":\"delegation-accept\","
+                                         + "\"arguments\":{\"workerId\":\"sidecar-w1\","
+                                         + "\"taskId\":\"" + resumedTaskId
+                                         + "\",\"attempt\":2}}]}")
+                                 .setSessionId("sidecar-host-session")
+                                 .setModelUsed("gpt-5.2-codex")
+                                 .build();
+                     });
+             WorkerSidecarClient sidecarClient = WorkerSidecarClient.connect(
+                     server.endpoint(), clientTls, allowServer, Duration.ofSeconds(15));
+             SidecarAgentProvider provider = new SidecarAgentProvider(
+                     sidecarClient, workspace, "", Duration.ofSeconds(15));
+             McpHttpClient mcp = new McpHttpClient(
+                     URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null);
+             McpHttpClient coord = new McpHttpClient(
+                     URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
+            AgentHostStateStore states = new AgentHostStateStore(dir.resolve("host-state.json"));
+            AgentHostState initialState = states.loadOrCreate(
+                    "sidecar-w1", AgentRole.WORKER, "sidecar", workspace);
+            AgentHost host = new AgentHost(
+                    new AgentHost.Config(AgentRole.WORKER, "sidecar-w1", "gpt-5.2-codex",
+                            workspace, Duration.ofMillis(200), 16),
+                    mcp, provider, states, initialState)
+                    .withTurnListeners(hostProgress::add, hostCheckpoints::add);
+            try (host; ExecutorService bg = Executors.newSingleThreadExecutor()) {
+                host.connect();
+
+                // Seed attempt 1 -> accept -> checkpoint -> cancel, then offer attempt 2 with resumeFrom.
+                ObjectNode spec = mapper.createObjectNode().put("objective", "resume bounded work");
+                spec.putArray("allowedScope").add("src/main");
+                spec.putArray("requiredChecks").addObject()
+                        .put("name", "tests").put("description", "pass");
+                coord.callTool("delegation-offer", mapper.createObjectNode()
+                        .put("workerId", "sidecar-w1").put("taskId", resumedTaskId)
+                        .put("leaseSeconds", 60).set("spec", spec));
+                coord.callTool("delegation-accept", mapper.createObjectNode()
+                        .put("workerId", "sidecar-w1").put("taskId", resumedTaskId)
+                        .put("attempt", 1));
+                coord.callTool("delegation-checkpoint", mapper.createObjectNode()
+                        .put("workerId", "sidecar-w1").put("taskId", resumedTaskId)
+                        .put("attempt", 1).put("resumeToken", "cp-attempt-1")
+                        .put("note", "prior checkpoint"));
+                coord.callTool("delegation-cancel", mapper.createObjectNode()
+                        .put("taskId", resumedTaskId).put("reason", "re-offering attempt 2"));
+                // Advance host past attempt 1 events so the next poll delivers attempt 2 cleanly.
+                ObjectNode watched = coord.callTool("delegation-watch", mapper.createObjectNode()
+                        .put("afterCursor", 0).put("timeoutMs", 0).put("maxEvents", 50));
+                long cursorBeforeAttempt2 = watched.path("cursor").asLong();
+                attempt2Cursor.set(cursorBeforeAttempt2 + 1);
+                states.save(initialState.withCursor(cursorBeforeAttempt2));
+
+                ObjectNode offer2 = mapper.createObjectNode()
+                        .put("workerId", "sidecar-w1").put("taskId", resumedTaskId)
+                        .put("leaseSeconds", 60);
+                offer2.set("spec", spec);
+                offer2.putObject("resumeFrom").put("attempt", 1)
+                        .put("checkpointSeq", 1).put("resumeToken", "cp-attempt-1");
+                coord.callTool("delegation-offer", offer2);
+
+                // Reopen host at cursorBeforeAttempt2 and poll attempt 2 through the real sidecar.
+                try (AgentHost host2 = new AgentHost(
+                        new AgentHost.Config(AgentRole.WORKER, "sidecar-w1", "gpt-5.2-codex",
+                                workspace, Duration.ofMillis(200), 16),
+                        mcp, provider, states,
+                        states.loadOrCreate("sidecar-w1", AgentRole.WORKER, "sidecar", workspace))
+                        .withTurnListeners(hostProgress::add, hostCheckpoints::add)) {
+                    assertThat(host2.pollOnce()).isTrue();
+                    ExecuteWorkspaceTaskRequest sent = capturedResumeReq.get();
+                    assertThat(sent).isNotNull();
+                    assertThat(sent.getTaskId()).isEqualTo(resumedTaskId);
+                    assertThat(sent.getAttempt()).isEqualTo(2);
+                    assertThat(sent.getPathPolicy().getWorkspaceRoot())
+                            .isEqualTo(workspace.toAbsolutePath().normalize().toString());
+                    assertThat(sent.getPathPolicy().getAllowedPathsList())
+                            .containsExactly("src/main");
+                    assertThat(sent.hasResumeFrom()).isTrue();
+                    assertThat(sent.getResumeFrom().getAttempt()).isEqualTo(1);
+                    assertThat(sent.getResumeFrom().getResumeToken()).isEqualTo("cp-attempt-1");
+                    assertThat(hostProgress).extracting(WorkspaceTaskProgress::getMessage)
+                            .containsExactly("resuming attempt 2");
+                    assertThat(hostCheckpoints).extracting(WorkspaceTaskCheckpoint::getResumeToken)
+                            .containsExactly("sidecar-attempt2-cp");
+
+                    // Now offer a blocking task and cancel it live by its real delegated taskId.
+                    coord.callTool("delegation-offer", mapper.createObjectNode()
+                            .put("workerId", "sidecar-w1").put("taskId", cancelledTaskId)
+                            .put("leaseSeconds", 60).set("spec", spec));
+                    Future<?> pollFuture = bg.submit(host2::pollOnce);
+                    assertThat(cancelTaskStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(host2.cancelActiveTurn(cancelledTaskId, 1, "live stop")).isTrue();
+                    assertThatThrownBy(() -> pollFuture.get(5, TimeUnit.SECONDS))
+                            .hasCauseInstanceOf(AgentHostException.class);
+                    assertThat(cancelTaskSawCancelled.get()).isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
+    void serverEnforcesHardWallClockTimeoutClientDisconnectAndNormalCompletion(@TempDir Path dir)
+            throws Exception {
+        Path workspace = Files.createDirectories(dir.resolve("workspace-timeout"));
+        Pki pki = issueTestPki(dir.resolve("pki-timeout"));
+        SidecarWorkloadIdentity.PeerIdentity serverId =
+                SidecarWorkloadIdentity.fromPemFile(pki.serverCert());
+        SidecarWorkloadIdentity.PeerIdentity clientId =
+                SidecarWorkloadIdentity.fromPemFile(pki.clientCert());
+        SidecarWorkloadIdentity.Policy allowClient = new SidecarWorkloadIdentity.Policy(
+                Set.of(clientId.subjectDn()), Set.of(clientId.sha256Fingerprint()));
+        SidecarWorkloadIdentity.Policy allowServer = new SidecarWorkloadIdentity.Policy(
+                Set.of(serverId.subjectDn()), Set.of(serverId.sha256Fingerprint()));
+        SidecarWorkloadIdentity.TlsMaterial serverTls = new SidecarWorkloadIdentity.TlsMaterial(
+                pki.serverCert(), pki.serverKey(), pki.caCert());
+        SidecarWorkloadIdentity.TlsMaterial clientTls = new SidecarWorkloadIdentity.TlsMaterial(
+                pki.clientCert(), pki.clientKey(), pki.caCert());
+
+        List<String> cleanedTaskIds = new CopyOnWriteArrayList<>();
+        CountDownLatch timeoutInterrupted = new CountDownLatch(1);
+        CountDownLatch disconnectStarted = new CountDownLatch(1);
+        CountDownLatch disconnectInterrupted = new CountDownLatch(1);
+        AtomicBoolean timeoutSawCancelled = new AtomicBoolean(false);
+        AtomicBoolean disconnectSawCancelled = new AtomicBoolean(false);
+
+        try (WorkerSidecarServer server = WorkerSidecarServer.startLoopback(
+                0, "timeout-worker", workspace, serverTls, allowClient,
+                (req, emitter, cancelled) -> {
+                    if (req.getPrompt().equals("normal")) {
+                        return WorkspaceTaskResult.newBuilder()
+                                .setResponseText("ok-within-deadline")
+                                .build();
+                    }
+                    if (req.getPrompt().equals("disconnect")) {
+                        disconnectStarted.countDown();
+                        try {
+                            new CountDownLatch(1).await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            disconnectSawCancelled.set(cancelled.get());
+                            disconnectInterrupted.countDown();
+                            Thread.currentThread().interrupt();
+                            throw e;
+                        }
+                        throw new IllegalStateException("expected disconnect interrupt");
+                    }
+                    // Non-cooperative blocking executor: ignores cancelled flag until interrupted.
+                    try {
+                        new CountDownLatch(1).await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        timeoutSawCancelled.set(cancelled.get());
+                        timeoutInterrupted.countDown();
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                    throw new IllegalStateException("expected hard timeout interrupt");
+                },
+                req -> cleanedTaskIds.add(req.getTaskId()));
+             WorkerSidecarClient client = WorkerSidecarClient.connect(
+                     server.endpoint(), clientTls, allowServer, Duration.ofSeconds(15))) {
+
+            // 1. Normal completion within deadline.
+            String normalId = UUID.randomUUID().toString();
+            ExecuteWorkspaceTaskResponse normal = client.executeTask(
+                    workspaceReq(normalId, workspace, "normal", Duration.ofSeconds(5)), e -> { });
+            assertThat(normal.getCompleted().getResponseText()).isEqualTo("ok-within-deadline");
+            assertThat(cleanedTaskIds).contains(normalId);
+            assertThat(client.healthCheck().getActiveTasks()).isZero();
+
+            // 2. Server-side hard wall-clock timeout with non-cooperative blocking executor
+            //    (client gRPC deadline is 15s, so the server's 250ms timer enforces DEADLINE_EXCEEDED).
+            ManagedChannel rawChannel = Grpc.newChannelBuilderForAddress(
+                    server.endpoint().host(), server.endpoint().port(),
+                    clientTls.toChannelCredentials(allowServer)).build();
+            try {
+                var rawStub = WorkerWorkspaceExecutionServiceGrpc.newBlockingStub(rawChannel);
+                String timeoutId = UUID.randomUUID().toString();
+                assertThatThrownBy(() -> {
+                    var stream = rawStub.withDeadlineAfter(15, TimeUnit.SECONDS)
+                            .executeWorkspaceTask(workspaceReq(
+                                    timeoutId, workspace, "block-forever", Duration.ofMillis(250)));
+                    while (stream.hasNext()) {
+                        stream.next();
+                    }
+                }).isInstanceOf(StatusRuntimeException.class)
+                        .extracting(e -> ((StatusRuntimeException) e).getStatus().getCode())
+                        .isEqualTo(Status.Code.DEADLINE_EXCEEDED);
+                assertThat(timeoutInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(timeoutSawCancelled.get()).isTrue();
+                assertThat(cleanedTaskIds).contains(timeoutId);
+                assertThat(client.healthCheck().getActiveTasks()).isZero();
+
+                // 3. Client disconnect mid-task triggers server cancellation and cleanup.
+                String disconnectId = UUID.randomUUID().toString();
+                Context.CancellableContext cancellable = Context.current().withCancellation();
+                try (ExecutorService bg = Executors.newSingleThreadExecutor()) {
+                    bg.submit(() -> cancellable.run(() -> {
+                        try {
+                            var stream = rawStub.withDeadlineAfter(15, TimeUnit.SECONDS)
+                                    .executeWorkspaceTask(workspaceReq(
+                                            disconnectId, workspace, "disconnect",
+                                            Duration.ofSeconds(15)));
+                            while (stream.hasNext()) {
+                                stream.next();
+                            }
+                        } catch (StatusRuntimeException ignored) {
+                            // Expected when client cancels mid-stream.
+                        }
+                    }));
+                    assertThat(disconnectStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                    cancellable.cancel(null);
+                    assertThat(disconnectInterrupted.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(disconnectSawCancelled.get()).isTrue();
+                    assertThat(cleanedTaskIds).contains(disconnectId);
+                    assertThat(client.healthCheck().getActiveTasks()).isZero();
+                } finally {
+                    cancellable.close();
+                }
+            } finally {
+                rawChannel.shutdownNow();
+            }
+        }
+    }
+
+    private static ExecuteWorkspaceTaskRequest workspaceReq(
+            String taskId, Path workspace, String prompt, Duration timeout) {
+        return ExecuteWorkspaceTaskRequest.newBuilder()
+                .setTaskId(taskId)
+                .setAttempt(1)
+                .setPrompt(prompt)
+                .setPathPolicy(WorkspacePathPolicy.newBuilder()
+                        .setWorkspaceRoot(workspace.toString())
+                        .addAllowedPaths("."))
+                .setLimits(WorkspaceResourceLimits.newBuilder()
+                        .setTimeout(com.google.protobuf.Duration.newBuilder()
+                                .setSeconds(timeout.getSeconds())
+                                .setNanos(timeout.getNano()))
+                        .setMaxOutputBytes(1024)
+                        .setMaxArtifacts(4))
+                .build();
     }
 
     private static void verifyResultBounds(WorkerSidecarClient client, Path workspace) {

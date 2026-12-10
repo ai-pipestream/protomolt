@@ -404,6 +404,10 @@ message TaskOffer {
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Optional per-task poster routing policy override recorded at offer time so
+  // automatic checkpoint re-offers and restarted coordinators enforce the same
+  // policy on every subsequent attempt.
+  RoutingPolicy routing_policy = 9 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // The bounded definition of one delegated task: what to achieve, where the

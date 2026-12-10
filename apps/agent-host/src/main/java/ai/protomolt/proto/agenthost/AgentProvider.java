@@ -1,10 +1,16 @@
 package ai.protomolt.proto.agenthost;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
+import ai.protomolt.proto.delegation.v1.WorkspaceTaskProgress;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /** One resumable model session driven by event packets from the delegation coordinator. */
 public interface AgentProvider extends AutoCloseable {
@@ -65,6 +71,37 @@ public interface AgentProvider extends AutoCloseable {
      * multi-profile worker host.
      */
     default void selectProfile(ModelProfile profile) {
+    }
+
+    /** Delegated task metadata bound to the current provider turn. */
+    record TurnContext(String taskId,
+                       int attempt,
+                       List<String> allowedPaths,
+                       List<String> deniedPaths,
+                       boolean readOnly,
+                       CheckpointReference resumeFrom,
+                       Consumer<WorkspaceTaskProgress> progressListener,
+                       Consumer<WorkspaceTaskCheckpoint> checkpointListener) {
+        public TurnContext {
+            taskId = taskId == null ? "" : taskId;
+            if (attempt < 1) {
+                throw new IllegalArgumentException("attempt must be >= 1");
+            }
+            allowedPaths = allowedPaths == null ? List.of() : List.copyOf(allowedPaths);
+            deniedPaths = deniedPaths == null ? List.of() : List.copyOf(deniedPaths);
+            progressListener = progressListener == null ? ignored -> { } : progressListener;
+            checkpointListener = checkpointListener == null ? ignored -> { } : checkpointListener;
+        }
+    }
+
+    /** Supplies the real delegated task metadata, path bounds, and resume point before a turn. */
+    default void prepareTurn(TurnContext context) {
+        Objects.requireNonNull(context, "context");
+    }
+
+    /** Requests live cancellation of an active delegated task attempt by its real task identity. */
+    default boolean cancelTurn(String taskId, int attempt, String reason) {
+        return false;
     }
 
     @Override

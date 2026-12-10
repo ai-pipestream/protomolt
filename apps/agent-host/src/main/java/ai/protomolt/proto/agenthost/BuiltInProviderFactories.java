@@ -200,6 +200,12 @@ public final class BuiltInProviderFactories {
         public static final String ENV_PEER_FINGERPRINT = "PROTOMOLT_SIDECAR_PEER_FINGERPRINT";
         /** Environment variable for the expected server certificate RFC 2253 subject DN. */
         public static final String ENV_PEER_SUBJECT = "PROTOMOLT_SIDECAR_PEER_SUBJECT";
+        /** Comma-separated relative allowed workspace path prefixes for sidecar execution. */
+        public static final String ENV_ALLOWED_PATHS = "PROTOMOLT_SIDECAR_ALLOWED_PATHS";
+        /** Comma-separated relative denied workspace path prefixes for sidecar execution. */
+        public static final String ENV_DENIED_PATHS = "PROTOMOLT_SIDECAR_DENIED_PATHS";
+        /** Set to {@code true} to run the sidecar workspace in read-only mode. */
+        public static final String ENV_READ_ONLY = "PROTOMOLT_SIDECAR_READ_ONLY";
 
         @Override
         public String name() {
@@ -238,11 +244,37 @@ public final class BuiltInProviderFactories {
             try {
                 WorkerSidecarClient client = WorkerSidecarClient.connect(
                         endpoint, tls, policy, config.settings().turnTimeout());
+                List<String> allowedPaths = parseCsv(System.getenv(ENV_ALLOWED_PATHS));
+                List<String> deniedPaths = parseCsv(System.getenv(ENV_DENIED_PATHS));
+                boolean readOnly = Boolean.parseBoolean(System.getenv(ENV_READ_ONLY));
                 return new SidecarAgentProvider(client, config.session().workspace(),
-                        config.session().savedSessionId(), config.settings().turnTimeout());
+                        config.session().savedSessionId(), config.settings().turnTimeout(),
+                        allowedPaths.isEmpty() ? List.of(".") : allowedPaths,
+                        deniedPaths, readOnly, progress -> { }, checkpoint -> { });
             } catch (IOException e) {
                 throw new AgentHostException("failed to connect local mTLS worker sidecar", e);
             }
+        }
+
+        private static List<String> parseCsv(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return List.of();
+            }
+            List<String> items = new ArrayList<>();
+            int start = 0;
+            while (start <= raw.length()) {
+                int comma = raw.indexOf(',', start);
+                int end = comma < 0 ? raw.length() : comma;
+                String token = raw.substring(start, end).trim();
+                if (!token.isEmpty()) {
+                    items.add(token);
+                }
+                if (comma < 0) {
+                    break;
+                }
+                start = comma + 1;
+            }
+            return List.copyOf(items);
         }
 
         private static String requireEnv(String name) {

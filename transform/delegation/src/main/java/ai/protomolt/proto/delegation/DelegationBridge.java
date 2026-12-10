@@ -364,11 +364,28 @@ public final class DelegationBridge implements AutoCloseable {
         return coordinator.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
     }
 
+    /** Offers a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public TaskOffer offerIdempotent(String workerId, String taskId, TaskSpec spec,
+                                     Duration leaseDuration, CheckpointReference resumeFrom,
+                                     String startBindingSha256) {
+        return coordinator.offerIdempotent(workerId, taskId, spec, leaseDuration,
+                resumeFrom, startBindingSha256);
+    }
+
     /** Routes a task attempt across connected workers using the poster's routing policy. */
     public InProcessDelegationCoordinator.RoutedOffer routeOffer(
             String taskId, TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
         return coordinator.routeOffer(taskId, spec, leaseDuration, resumeFrom, policyOverride);
+    }
+
+    /** Routes a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public InProcessDelegationCoordinator.RoutedOffer routeOffer(
+            String taskId, TaskSpec spec, Duration leaseDuration,
+            CheckpointReference resumeFrom, RoutingPolicy policyOverride,
+            String startBindingSha256) {
+        return coordinator.routeOffer(taskId, spec, leaseDuration, resumeFrom,
+                policyOverride, startBindingSha256);
     }
 
     /** Atomically create or replay the first bound offer for a task UUID. */

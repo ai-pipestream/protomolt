@@ -3,6 +3,7 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.v1.ObservedEvent;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
@@ -52,13 +53,13 @@ abstract class DelegationAction implements ProtoAction {
             Optional<DelegationIdempotencyStore.Entry> existing =
                     bridge.idempotencyStore().find(key);
             if (existing.isPresent()) {
-                DelegationIdempotencyStore.Entry stored = existing.get();
-                if (!stored.requestSha256().equals(fingerprint)) {
-                    throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
-                }
-                return parseStoredResponse(stored, responseParser);
+                return replayStored(existing.get(), fingerprint, idempotencyKey, responseParser);
             }
-            T response = execution.run();
+            if (bridge.coordinator().isPublicationFenced()) {
+                bridge.coordinator().reloadFromTranscript();
+            }
+            T response = runWithConflictRecovery(key, fingerprint, idempotencyKey,
+                    responseParser, execution);
             bridge.idempotencyStore().record(new DelegationIdempotencyStore.Entry(
                     key, fingerprint, response.getDescriptorForType().getFullName(),
                     response.toByteArray()));
@@ -66,6 +67,35 @@ abstract class DelegationAction implements ProtoAction {
         } finally {
             lock.unlock();
         }
+    }
+
+    private <T extends Message> T runWithConflictRecovery(
+            DelegationIdempotencyStore.Key key, String fingerprint, String idempotencyKey,
+            Parser<T> responseParser, ActionExecution<T> execution) throws ActionException {
+        try {
+            return execution.run();
+        } catch (TranscriptConflictException conflict) {
+            bridge.coordinator().reloadFromTranscript();
+            Optional<DelegationIdempotencyStore.Entry> afterReload =
+                    bridge.idempotencyStore().find(key);
+            if (afterReload.isPresent()) {
+                return replayStored(afterReload.get(), fingerprint, idempotencyKey, responseParser);
+            }
+            try {
+                return execution.run();
+            } catch (TranscriptConflictException secondConflict) {
+                throw failure(secondConflict);
+            }
+        }
+    }
+
+    private <T extends Message> T replayStored(DelegationIdempotencyStore.Entry stored,
+                                               String fingerprint, String idempotencyKey,
+                                               Parser<T> responseParser) throws ActionException {
+        if (!stored.requestSha256().equals(fingerprint)) {
+            throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
+        }
+        return parseStoredResponse(stored, responseParser);
     }
 
     private <T extends Message> T parseStoredResponse(DelegationIdempotencyStore.Entry stored,

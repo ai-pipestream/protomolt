@@ -59,11 +59,18 @@ final class CoordinatorTaskDispatch {
 
     /** Terms of a policy-routed offer across connected workers. */
     record RouteRequest(String taskId, TaskSpec spec, Duration leaseDuration,
-                        CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+                        CheckpointReference resumeFrom, RoutingPolicy policyOverride,
+                        String startBindingSha256) {
         RouteRequest {
             Objects.requireNonNull(taskId, "taskId");
             Objects.requireNonNull(spec, "spec");
             Objects.requireNonNull(leaseDuration, "leaseDuration");
+            startBindingSha256 = startBindingSha256 == null ? "" : startBindingSha256;
+        }
+
+        RouteRequest(String taskId, TaskSpec spec, Duration leaseDuration,
+                     CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+            this(taskId, spec, leaseDuration, resumeFrom, policyOverride, "");
         }
     }
 
@@ -83,7 +90,7 @@ final class CoordinatorTaskDispatch {
 
     private record OfferTerms(TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, String startBindingSha256,
-            Predicate<TaskOffer> matchesStartBinding) {
+            Predicate<TaskOffer> matchesStartBinding, RoutingPolicy routingPolicyOverride) {
     }
 
     private record ProfileSelection(String selectedProfileId, List<String> allowedProfileIds) {
@@ -93,10 +100,27 @@ final class CoordinatorTaskDispatch {
     /** Offers a new task attempt with an optional checkpoint from a prior attempt. */
     TaskOffer offer(String workerId, String taskId, TaskSpec spec,
             Duration leaseDuration, CheckpointReference resumeFrom) {
+        return offer(workerId, taskId, spec, leaseDuration, resumeFrom, "");
+    }
+
+    /**
+     * Offers a new task attempt with an optional start binding recorded atomically inside the
+     * authoritative {@code TaskOffer} transcript entry. When {@code startBindingSha256} is
+     * non-empty and {@code resumeFrom} is null, a matching committed first offer for
+     * {@code taskId} is replayed without creating a duplicate task, while a mismatched first
+     * offer fails closed with {@link TaskStartConflictException}.
+     */
+    TaskOffer offer(String workerId, String taskId, TaskSpec spec,
+            Duration leaseDuration, CheckpointReference resumeFrom, String startBindingSha256) {
         Objects.requireNonNull(spec, "spec");
         Objects.requireNonNull(leaseDuration, "leaseDuration");
         if (leaseDuration.isZero() || leaseDuration.isNegative()) {
             throw new IllegalArgumentException("leaseDuration must be positive");
+        }
+        String binding = startBindingSha256 == null ? "" : startBindingSha256;
+        if (!binding.isEmpty() && !Formats.isSha256Hex(binding)) {
+            throw new IllegalArgumentException(
+                    "start binding must be a lowercase SHA-256 digest");
         }
         // A contract is linked here rather than at the first candidate: an offer naming a
         // type its own descriptor set does not declare is refused while the caller is still
@@ -106,6 +130,19 @@ final class CoordinatorTaskDispatch {
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
+            if (!binding.isEmpty() && resumeFrom == null) {
+                TranscriptEntry firstOffer = findFirstOffer(state, taskId);
+                if (firstOffer != null) {
+                    TaskOffer committed = firstOffer.getCoordinatorFrame().getOffer();
+                    if (firstOffer.getWorkerId().equals(workerId)
+                            && committed.getAttempt() == 1
+                            && committed.getStartBindingSha256().equals(binding)) {
+                        return committed;
+                    }
+                    throw new TaskStartConflictException(
+                            "task UUID already has a different committed offer");
+                }
+            }
             Session session = state.requireAdmittedSession(workerId);
             TaskRuntime existing = state.tasks.get(taskId);
             if (existing != null && !existing.attemptTerminal()) {
@@ -116,7 +153,7 @@ final class CoordinatorTaskDispatch {
                     session, offeredSpec, leaseDuration, attempt);
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, existing, attempt),
-                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, "", null),
+                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, binding, null, null),
                     new ProfileSelection("", allowedProfiles));
         } finally {
             publication.lock().unlock();
@@ -128,6 +165,11 @@ final class CoordinatorTaskDispatch {
         if (request.leaseDuration().isZero() || request.leaseDuration().isNegative()) {
             throw new IllegalArgumentException("leaseDuration must be positive");
         }
+        String binding = request.startBindingSha256();
+        if (!binding.isEmpty() && !Formats.isSha256Hex(binding)) {
+            throw new IllegalArgumentException(
+                    "start binding must be a lowercase SHA-256 digest");
+        }
         RoutingPolicies.CompiledPolicy override = request.policyOverride() == null
                 ? null
                 : RoutingPolicies.compile(request.policyOverride());
@@ -136,6 +178,19 @@ final class CoordinatorTaskDispatch {
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
+            if (!binding.isEmpty() && request.resumeFrom() == null) {
+                TranscriptEntry firstOffer = findFirstOffer(state, request.taskId());
+                if (firstOffer != null) {
+                    TaskOffer committed = firstOffer.getCoordinatorFrame().getOffer();
+                    if (committed.getAttempt() == 1
+                            && committed.getStartBindingSha256().equals(binding)) {
+                        return new RoutedOffer(firstOffer.getWorkerId(),
+                                committed.getSelectedProfileId(), committed);
+                    }
+                    throw new TaskStartConflictException(
+                            "task UUID already has a different committed routed offer");
+                }
+            }
             TaskRuntime existing = state.tasks.get(request.taskId());
             if (existing != null && !existing.attemptTerminal()) {
                 throw new IllegalStateException("task already has an open attempt");
@@ -147,7 +202,7 @@ final class CoordinatorTaskDispatch {
                     new OfferTarget(selected.session(), selected.workerId(),
                             request.taskId(), existing, attempt),
                     new OfferTerms(offeredSpec, request.leaseDuration(),
-                            request.resumeFrom(), "", null),
+                            request.resumeFrom(), binding, null, request.policyOverride()),
                     new ProfileSelection(
                             selected.selectedProfileId(), selected.allowedProfileIds()));
             return new RoutedOffer(selected.workerId(), selected.selectedProfileId(), emitted);
@@ -209,7 +264,7 @@ final class CoordinatorTaskDispatch {
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, null, 1),
                     new OfferTerms(rendered, initial.leaseDuration(), null,
-                            initial.startBindingSha256(), matchesCommitted),
+                            initial.startBindingSha256(), matchesCommitted, null),
                     ProfileSelection.NONE);
         } finally {
             publication.lock().unlock();
@@ -278,7 +333,9 @@ final class CoordinatorTaskDispatch {
         publication.lock().lock();
         try {
             DelegationCoordinatorState state = publication.state();
-            state.requireOpen();
+            if (state.closed) {
+                throw new IllegalStateException("coordinator is closed");
+            }
             for (TaskRuntime task : state.tasks.values()) {
                 if (task.offer == null || !task.offer.getSpec().hasContract()) {
                     continue;
@@ -323,10 +380,13 @@ final class CoordinatorTaskDispatch {
                                     Duration leaseDuration, CheckpointReference resumeFrom,
                                     String selectedProfileId, List<String> allowedProfileIds) {
         int nextAttempt = existing.attempt + 1;
+        RoutingPolicy persistedPolicy = existing.offer.hasRoutingPolicy()
+                ? existing.offer.getRoutingPolicy() : null;
         return commitOffer(
                 new OfferTarget(targetSession, targetSession.workerId,
                         existing.taskId, existing, nextAttempt),
-                new OfferTerms(existing.offer.getSpec(), leaseDuration, resumeFrom, "", null),
+                new OfferTerms(existing.offer.getSpec(), leaseDuration, resumeFrom, "", null,
+                        persistedPolicy),
                 new ProfileSelection(selectedProfileId, allowedProfileIds));
     }
 
@@ -349,6 +409,9 @@ final class CoordinatorTaskDispatch {
         }
         if (!selection.allowedProfileIds().isEmpty()) {
             offerBuilder.addAllAllowedProfileIds(selection.allowedProfileIds());
+        }
+        if (terms.routingPolicyOverride() != null) {
+            offerBuilder.setRoutingPolicy(terms.routingPolicyOverride());
         }
         TaskOffer offer = offerBuilder.build();
         DelegationValidation.validate(offer);

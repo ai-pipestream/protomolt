@@ -1,5 +1,7 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.delegation.v1.CancelWorkspaceTaskRequest;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.ExecuteWorkspaceTaskRequest;
 import ai.protomolt.proto.delegation.v1.ExecuteWorkspaceTaskResponse;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
@@ -31,11 +33,14 @@ public final class SidecarAgentProvider implements AgentProvider {
 
     private static final long DEFAULT_MAX_OUTPUT_BYTES = 262_144L;
     private static final int DEFAULT_MAX_ARTIFACTS = 32;
+    private static final List<String> DEFAULT_ALLOWED_PATHS = List.of(".");
 
     private final WorkerSidecarClient client;
     private final Path workspaceRoot;
     private final Duration turnTimeout;
-    private final List<String> allowedPaths;
+    private final List<String> defaultAllowedPaths;
+    private final List<String> defaultDeniedPaths;
+    private final boolean defaultReadOnly;
     private final Consumer<WorkspaceTaskProgress> progressListener;
     private final Consumer<WorkspaceTaskCheckpoint> checkpointListener;
     private final List<WorkspaceTaskCheckpoint> observedCheckpoints = new CopyOnWriteArrayList<>();
@@ -45,12 +50,13 @@ public final class SidecarAgentProvider implements AgentProvider {
     private String activeProfileId = "";
     private String lastModelUsed = "";
     private Usage cumulativeUsage;
+    private TurnContext activeTurn;
 
     /** Creates a sidecar provider over an already-connected {@link WorkerSidecarClient}. */
     public SidecarAgentProvider(WorkerSidecarClient client, Path workspaceRoot,
                                 String savedSessionId, Duration turnTimeout) {
-        this(client, workspaceRoot, savedSessionId, turnTimeout, List.of(),
-                progress -> { }, checkpoint -> { });
+        this(client, workspaceRoot, savedSessionId, turnTimeout, DEFAULT_ALLOWED_PATHS,
+                List.of(), false, progress -> { }, checkpoint -> { });
     }
 
     /** Creates a sidecar provider with explicit path bounds and streaming progress/checkpoint hooks. */
@@ -61,12 +67,31 @@ public final class SidecarAgentProvider implements AgentProvider {
                                 List<String> allowedPaths,
                                 Consumer<WorkspaceTaskProgress> progressListener,
                                 Consumer<WorkspaceTaskCheckpoint> checkpointListener) {
+        this(client, workspaceRoot, savedSessionId, turnTimeout, allowedPaths, List.of(), false,
+                progressListener, checkpointListener);
+    }
+
+    /** Creates a sidecar provider with full workspace path bounds, read-only posture, and hooks. */
+    public SidecarAgentProvider(WorkerSidecarClient client,
+                                Path workspaceRoot,
+                                String savedSessionId,
+                                Duration turnTimeout,
+                                List<String> allowedPaths,
+                                List<String> deniedPaths,
+                                boolean readOnly,
+                                Consumer<WorkspaceTaskProgress> progressListener,
+                                Consumer<WorkspaceTaskCheckpoint> checkpointListener) {
         this.client = Objects.requireNonNull(client, "client");
         this.workspaceRoot = Objects.requireNonNull(workspaceRoot, "workspaceRoot")
                 .toAbsolutePath().normalize();
         this.sessionId = savedSessionId == null ? "" : savedSessionId;
         this.turnTimeout = Objects.requireNonNull(turnTimeout, "turnTimeout");
-        this.allowedPaths = List.copyOf(Objects.requireNonNull(allowedPaths, "allowedPaths"));
+        List<String> normalizedAllowed = normalizeBounds(
+                Objects.requireNonNull(allowedPaths, "allowedPaths"));
+        this.defaultAllowedPaths = normalizedAllowed.isEmpty()
+                ? DEFAULT_ALLOWED_PATHS : normalizedAllowed;
+        this.defaultDeniedPaths = List.copyOf(Objects.requireNonNull(deniedPaths, "deniedPaths"));
+        this.defaultReadOnly = readOnly;
         this.progressListener = Objects.requireNonNull(progressListener, "progressListener");
         this.checkpointListener = Objects.requireNonNull(checkpointListener, "checkpointListener");
     }
@@ -92,6 +117,26 @@ public final class SidecarAgentProvider implements AgentProvider {
     }
 
     @Override
+    public void prepareTurn(TurnContext context) {
+        this.activeTurn = Objects.requireNonNull(context, "context");
+    }
+
+    @Override
+    public boolean cancelTurn(String taskId, int attempt, String reason) {
+        Objects.requireNonNull(taskId, "taskId");
+        if (taskId.isBlank() || attempt < 1) {
+            return false;
+        }
+        String effectiveReason = reason == null || reason.isBlank()
+                ? "cancelled by agent host" : reason;
+        return client.cancelTask(CancelWorkspaceTaskRequest.newBuilder()
+                .setTaskId(taskId)
+                .setAttempt(attempt)
+                .setReason(effectiveReason)
+                .build()).getCancelled();
+    }
+
+    @Override
     public Optional<Usage> usage() {
         return Optional.ofNullable(cumulativeUsage);
     }
@@ -109,29 +154,49 @@ public final class SidecarAgentProvider implements AgentProvider {
     @Override
     public String prompt(String prompt) {
         Objects.requireNonNull(prompt, "prompt");
-        ExecuteWorkspaceTaskRequest request = ExecuteWorkspaceTaskRequest.newBuilder()
-                .setTaskId(UUID.randomUUID().toString())
-                .setAttempt(1)
+        TurnContext turn = this.activeTurn;
+        String taskId = (turn != null && !turn.taskId().isEmpty())
+                ? turn.taskId() : UUID.randomUUID().toString();
+        int attempt = turn != null ? turn.attempt() : 1;
+        List<String> allowedPaths = resolveAllowedPaths(turn);
+        List<String> deniedPaths = (turn != null && !turn.deniedPaths().isEmpty())
+                ? turn.deniedPaths() : defaultDeniedPaths;
+        boolean readOnly = defaultReadOnly || (turn != null && turn.readOnly());
+        CheckpointReference resumeFrom = turn != null ? turn.resumeFrom() : null;
+
+        ExecuteWorkspaceTaskRequest.Builder reqBuilder = ExecuteWorkspaceTaskRequest.newBuilder()
+                .setTaskId(taskId)
+                .setAttempt(attempt)
                 .setSessionId(sessionId)
                 .setPrompt(prompt)
                 .setOutputSchemaJson(outputSchemaJson)
                 .setProfileId(activeProfileId)
                 .setPathPolicy(WorkspacePathPolicy.newBuilder()
                         .setWorkspaceRoot(workspaceRoot.toString())
-                        .addAllAllowedPaths(allowedPaths))
+                        .addAllAllowedPaths(allowedPaths)
+                        .addAllDeniedPaths(deniedPaths)
+                        .setReadOnly(readOnly))
                 .setLimits(WorkspaceResourceLimits.newBuilder()
                         .setTimeout(com.google.protobuf.Duration.newBuilder()
                                 .setSeconds(turnTimeout.getSeconds())
                                 .setNanos(turnTimeout.getNano()))
                         .setMaxOutputBytes(DEFAULT_MAX_OUTPUT_BYTES)
-                        .setMaxArtifacts(DEFAULT_MAX_ARTIFACTS))
-                .build();
-        ExecuteWorkspaceTaskResponse terminal = client.executeTask(request, event -> {
+                        .setMaxArtifacts(DEFAULT_MAX_ARTIFACTS));
+        if (resumeFrom != null) {
+            reqBuilder.setResumeFrom(resumeFrom);
+        }
+        ExecuteWorkspaceTaskResponse terminal = client.executeTask(reqBuilder.build(), event -> {
             if (event.hasProgress()) {
                 progressListener.accept(event.getProgress());
+                if (turn != null) {
+                    turn.progressListener().accept(event.getProgress());
+                }
             } else if (event.hasCheckpoint()) {
                 observedCheckpoints.add(event.getCheckpoint());
                 checkpointListener.accept(event.getCheckpoint());
+                if (turn != null) {
+                    turn.checkpointListener().accept(event.getCheckpoint());
+                }
             }
         });
         if (terminal.hasFailed()) {
@@ -152,6 +217,24 @@ public final class SidecarAgentProvider implements AgentProvider {
                     : this.cumulativeUsage.plus(turnUsage.promptTokens(), turnUsage.outputTokens());
         }
         return result.getResponseText();
+    }
+
+    private List<String> resolveAllowedPaths(TurnContext turn) {
+        if (turn != null && !turn.allowedPaths().isEmpty()) {
+            List<String> turnPaths = normalizeBounds(turn.allowedPaths());
+            if (!turnPaths.isEmpty()) {
+                return turnPaths;
+            }
+        }
+        return defaultAllowedPaths;
+    }
+
+    private static List<String> normalizeBounds(List<String> raw) {
+        return raw.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
     }
 
     @Override

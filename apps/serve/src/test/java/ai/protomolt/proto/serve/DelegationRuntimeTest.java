@@ -1,5 +1,8 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.actions.ActionCatalog;
+import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.repository.RepositoryServiceTranscriptRepository;
@@ -8,6 +11,9 @@ import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
+import ai.protomolt.proto.mcp.CompositeResources;
+import ai.protomolt.proto.mcp.DelegationResources;
+import ai.protomolt.proto.mcp.McpServer;
 import ai.protomolt.proto.repo.v2.Accession;
 import ai.protomolt.proto.repo.v2.DocumentManifest;
 import ai.protomolt.proto.repo.v2.DocumentPart;
@@ -25,6 +31,8 @@ import ai.protomolt.proto.repo.v2.SaveDocumentRequest;
 import ai.protomolt.proto.repo.v2.SaveDocumentResponse;
 import ai.protomolt.proto.repo.v2.SaveOwner;
 import ai.protomolt.proto.repo.v2.ValidationStatus;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.Any;
 import com.google.protobuf.Timestamp;
 import io.grpc.Server;
@@ -40,7 +48,13 @@ import org.junit.jupiter.api.Test;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -55,6 +69,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class DelegationRuntimeTest {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String WORKER = "serve-worker";
     private static final byte[] KEY = "0123456789abcdef0123456789abcdef"
             .getBytes(StandardCharsets.US_ASCII);
@@ -238,6 +253,171 @@ class DelegationRuntimeTest {
         assertThat(opened.get().awaitTermination(5, TimeUnit.SECONDS)).isTrue();
     }
 
+    @Test
+    void mcpIdempotentOfferSurvivesLostAckAfterCommitWithoutDuplicatingTask() {
+        ProtoMoltServe.DelegationOptions options = options();
+        try (DelegationRuntime runtime = DelegationRuntime.open(options, KEYS)) {
+            McpServer.Session session = openMcpSession(runtime.bridge());
+            assertThat(callTool(session, 2, "delegation-worker-register", workerRegisterArgs())
+                    .path("result").path("isError").asBoolean()).isFalse();
+
+            // Inject a lost acknowledgement right after the transcript commit lands in storage.
+            documents.dropNextSaveAckForDoc(options.objectKey());
+            ObjectNode offerArgs = offerArgs("deliver atomic idempotent task", "offer-lost-ack-1");
+            ObjectNode first = callTool(session, 3, "delegation-offer", offerArgs);
+            assertThat(first.path("result").path("isError").asBoolean()).isTrue();
+
+            // Retrying the exact keyed offer must reconcile and return the committed task.
+            ObjectNode retry = callTool(session, 4, "delegation-offer", offerArgs);
+            assertThat(retry.has("result")).as(retry.toString()).isTrue();
+            assertThat(retry.path("result").path("isError").asBoolean()).isFalse();
+            String taskId = retry.path("result").path("structuredContent").path("taskId").asText();
+            assertThat(taskId).isNotBlank();
+            assertThat(runtime.bridge().coordinator().state().tasks()).hasSize(1);
+            assertThat(runtime.bridge().coordinator().state().tasks()).containsKey(taskId);
+
+            // Conflicting payload under the same key fails closed without adding a second task.
+            ObjectNode conflict = callTool(session, 5, "delegation-offer",
+                    offerArgs("different objective", "offer-lost-ack-1"));
+            assertThat(conflict.path("result").path("isError").asBoolean()).isTrue();
+            assertThat(conflict.path("result").path("structuredContent").path("error").asText())
+                    .isEqualTo("idempotency-conflict");
+            assertThat(runtime.bridge().coordinator().state().tasks()).hasSize(1);
+        }
+    }
+
+    @Test
+    void mcpIdempotentOfferSurvivesCleanRestartOfRepositoryBackedRuntime() {
+        ProtoMoltServe.DelegationOptions options = options();
+        ObjectNode offerArgs = offerArgs("survive clean serve restart", "offer-restart-1");
+        String taskId;
+        int entriesAfterFirst;
+        try (DelegationRuntime runtime = DelegationRuntime.open(options, KEYS)) {
+            McpServer.Session session = openMcpSession(runtime.bridge());
+            assertThat(callTool(session, 2, "delegation-worker-register", workerRegisterArgs())
+                    .path("result").path("isError").asBoolean()).isFalse();
+            ObjectNode first = callTool(session, 3, "delegation-offer", offerArgs);
+            assertThat(first.path("result").path("isError").asBoolean()).isFalse();
+            taskId = first.path("result").path("structuredContent").path("taskId").asText();
+            entriesAfterFirst = runtime.bridge().coordinator().transcript().getEntriesCount();
+            assertThat(runtime.bridge().coordinator().state().tasks()).hasSize(1);
+        }
+
+        // Clean restart over the same repository service restores durable idempotency ledger.
+        try (DelegationRuntime restarted = DelegationRuntime.open(options, KEYS)) {
+            McpServer.Session session = openMcpSession(restarted.bridge());
+            ObjectNode replay = callTool(session, 2, "delegation-offer", offerArgs);
+            assertThat(replay.path("result").path("isError").asBoolean()).isFalse();
+            assertThat(replay.path("result").path("structuredContent").path("taskId").asText())
+                    .isEqualTo(taskId);
+            assertThat(restarted.bridge().coordinator().state().tasks()).hasSize(1);
+            assertThat(restarted.bridge().coordinator().transcript().getEntriesCount())
+                    .isEqualTo(entriesAfterFirst);
+        }
+    }
+
+    @Test
+    void concurrentWritersRacingOnSameIdempotencyKeyCreateSingleTask() throws Exception {
+        ProtoMoltServe.DelegationOptions options = options();
+        try (DelegationRuntime bootstrap = DelegationRuntime.open(options, KEYS)) {
+            assertThat(bootstrap.bridge().registerWorker(hello()).admitted()).isTrue();
+        }
+
+        try (DelegationRuntime writerA = DelegationRuntime.open(options, KEYS);
+             DelegationRuntime writerB = DelegationRuntime.open(options, KEYS);
+             ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            // Writer A registers at rev 2; Writer B reloads and registers at rev 4. Both hold
+            // connected sessions while racing on the same idempotency key over shared CAS storage.
+            assertThat(writerA.bridge().registerWorker(hello()).admitted()).isTrue();
+            writerB.bridge().coordinator().reloadFromTranscript();
+            assertThat(writerB.bridge().registerWorker(hello()).admitted()).isTrue();
+
+            McpServer.Session sessionA = openMcpSession(writerA.bridge());
+            McpServer.Session sessionB = openMcpSession(writerB.bridge());
+            ObjectNode offerArgs = offerArgs("race on same key", "offer-race-1");
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch go = new CountDownLatch(1);
+
+            Future<ObjectNode> futA = pool.submit(() -> {
+                ready.countDown();
+                go.await(5, TimeUnit.SECONDS);
+                return callTool(sessionA, 10, "delegation-offer", offerArgs);
+            });
+            Future<ObjectNode> futB = pool.submit(() -> {
+                ready.countDown();
+                go.await(5, TimeUnit.SECONDS);
+                return callTool(sessionB, 11, "delegation-offer", offerArgs);
+            });
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+
+            ObjectNode respA = futA.get(10, TimeUnit.SECONDS);
+            ObjectNode respB = futB.get(10, TimeUnit.SECONDS);
+            assertThat(respA.path("result").path("isError").asBoolean()).isFalse();
+            assertThat(respB.path("result").path("isError").asBoolean()).isFalse();
+            String taskIdA = respA.path("result").path("structuredContent").path("taskId").asText();
+            String taskIdB = respB.path("result").path("structuredContent").path("taskId").asText();
+            assertThat(taskIdA).isNotBlank().isEqualTo(taskIdB);
+        }
+
+        try (DelegationRuntime verify = DelegationRuntime.open(options, KEYS)) {
+            assertThat(verify.bridge().coordinator().state().tasks()).hasSize(1);
+        }
+    }
+
+    private static McpServer.Session openMcpSession(DelegationBridge bridge) {
+        ActionCatalog catalog = DelegationActions.register(
+                ActionCatalog.defaults(ActionContext.create()), bridge);
+        McpServer server = new McpServer(catalog,
+                CompositeResources.of(new DelegationResources(bridge)),
+                "protomolt-serve-test", "0.0-test");
+        McpServer.Session session = server.openSession();
+        ObjectNode init = MAPPER.createObjectNode();
+        init.put("jsonrpc", "2.0");
+        init.put("id", 1);
+        init.put("method", "initialize");
+        init.putObject("params").put("protocolVersion", McpServer.PROTOCOL_VERSION);
+        session.handle(init);
+        ObjectNode initialized = MAPPER.createObjectNode();
+        initialized.put("jsonrpc", "2.0");
+        initialized.put("method", "notifications/initialized");
+        session.handle(initialized);
+        return session;
+    }
+
+    private static ObjectNode callTool(McpServer.Session session, int id,
+                                       String toolName, ObjectNode arguments) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("jsonrpc", "2.0");
+        req.put("id", id);
+        req.put("method", "tools/call");
+        ObjectNode params = req.putObject("params");
+        params.put("name", toolName);
+        params.set("arguments", arguments);
+        return session.handle(req).orElseThrow();
+    }
+
+    private static ObjectNode workerRegisterArgs() {
+        ObjectNode args = MAPPER.createObjectNode();
+        args.put("workerId", WORKER);
+        args.put("provider", "kimi");
+        return args;
+    }
+
+    private static ObjectNode offerArgs(String objective, String idempotencyKey) {
+        ObjectNode args = MAPPER.createObjectNode();
+        args.put("workerId", WORKER);
+        args.put("leaseSeconds", 60);
+        args.put("idempotencyKey", idempotencyKey);
+        ObjectNode spec = args.putObject("spec");
+        spec.put("objective", objective);
+        spec.putArray("allowedScope").add("apps/serve/**");
+        ObjectNode check = spec.putArray("requiredChecks").addObject();
+        check.put("name", "unit-tests");
+        check.put("description", "serve tests pass");
+        return args;
+    }
+
     private ProtoMoltServe.DelegationOptions options() {
         return new ProtoMoltServe.DelegationOptions(endpoint, false,
                 ProtoMoltServe.DelegationOptions.DEFAULT_DRIVE,
@@ -265,10 +445,12 @@ class DelegationRuntimeTest {
 
     private static final class FakeDocumentService
             extends DocumentServiceGrpc.DocumentServiceImplBase {
-        private volatile ai.protomolt.proto.repo.v1.Document stored;
-        private volatile long revision;
+        private final Map<String, ai.protomolt.proto.repo.v1.Document> stored =
+                new ConcurrentHashMap<>();
+        private final Map<String, Long> revisions = new ConcurrentHashMap<>();
         private volatile SaveDocumentRequest lastSave;
         private volatile boolean hangReads;
+        private final AtomicReference<String> dropNextSaveAckDoc = new AtomicReference<>();
 
         private static final Timestamp COMMITTED_AT =
                 Timestamp.newBuilder().setSeconds(1786449600L).build();
@@ -281,18 +463,28 @@ class DelegationRuntimeTest {
                 .setProcessAuthority(ProcessAuthorityEvidence.newBuilder().setPrincipal("serve-test"))
                 .build();
 
+        void dropNextSaveAckForDoc(String docId) {
+            dropNextSaveAckDoc.set(docId);
+        }
+
+        private static String key(ai.protomolt.proto.repo.v1.NodeAddress address) {
+            return address.getAccountId() + "/" + address.getDocId();
+        }
+
         @Override
         public synchronized void getDocument(GetDocumentRequest request,
                                              StreamObserver<GetDocumentResponse> observer) {
             if (hangReads) {
                 return;
             }
-            if (stored == null) {
+            String k = key(request.getAddress());
+            ai.protomolt.proto.repo.v1.Document doc = stored.get(k);
+            if (doc == null) {
                 observer.onError(Status.NOT_FOUND.asRuntimeException());
                 return;
             }
-            observer.onNext(GetDocumentResponse.newBuilder().setDocument(stored)
-                    .setManifest(manifest(request.getAddress(), revision))
+            observer.onNext(GetDocumentResponse.newBuilder().setDocument(doc)
+                    .setManifest(manifest(request.getAddress(), revisions.get(k)))
                     .setValidation(VALIDATION).build());
             observer.onCompleted();
         }
@@ -301,22 +493,33 @@ class DelegationRuntimeTest {
         public synchronized void saveDocument(SaveDocumentRequest request,
                                               StreamObserver<SaveDocumentResponse> observer) {
             lastSave = request;
+            String k = key(request.getTarget().getAddress());
+            long current = revisions.getOrDefault(k, 0L);
             long expected = request.getExpected().hasNone() ? 0 : request.getExpected().getRevision();
-            if (stored == null ? expected != 0 : revision != expected) {
+            if (current != expected) {
                 var detail = RevisionConflict.newBuilder().setAddress(request.getTarget().getAddress())
-                        .setExpected(request.getExpected()).setCurrentRevision(revision).build();
+                        .setExpected(request.getExpected()).setCurrentRevision(current).build();
                 observer.onError(StatusProto.toStatusRuntimeException(com.google.rpc.Status.newBuilder()
                         .setCode(Status.Code.ABORTED.value()).setMessage("conditional write conflict")
                         .addDetails(Any.pack(detail)).build()));
                 return;
             }
-            stored = request.getDocument();
-            revision++;
+            stored.put(k, request.getDocument());
+            long next = current + 1;
+            revisions.put(k, next);
+            String dropDoc = dropNextSaveAckDoc.get();
+            if (dropDoc != null && dropDoc.equals(request.getTarget().getAddress().getDocId())
+                    && dropNextSaveAckDoc.compareAndSet(dropDoc, null)) {
+                observer.onError(Status.UNAVAILABLE
+                        .withDescription("simulated lost acknowledgement after commit")
+                        .asRuntimeException());
+                return;
+            }
             observer.onNext(SaveDocumentResponse.newBuilder().setOperationId(request.getOperationId())
                     .setAccession(Accession.newBuilder().setAddress(request.getTarget().getAddress())
-                            .setRevision(revision).setPreviousRevision(expected)
+                            .setRevision(next).setPreviousRevision(expected)
                             .setCommittedAt(COMMITTED_AT)
-                            .setManifest(manifest(request.getTarget().getAddress(), revision))
+                            .setManifest(manifest(request.getTarget().getAddress(), next))
                             .setValidation(VALIDATION)
                             .setOwner(OWNER))
                     .build());

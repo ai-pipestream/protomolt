@@ -246,14 +246,28 @@ public final class InProcessDelegationCoordinator
         return taskDispatch.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
     }
 
+    /** Offers a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public TaskOffer offerIdempotent(String workerId, String taskId, TaskSpec spec,
+            Duration leaseDuration, CheckpointReference resumeFrom, String startBindingSha256) {
+        return taskDispatch.offer(workerId, taskId, spec, leaseDuration,
+                resumeFrom, startBindingSha256);
+    }
+
     /**
      * Routes a task attempt across connected, admitted workers using the coordinator's
      * registered poster {@link RoutingPolicy} (or {@code policyOverride} when non-null).
      */
     public RoutedOffer routeOffer(String taskId, TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+        return routeOffer(taskId, spec, leaseDuration, resumeFrom, policyOverride, "");
+    }
+
+    /** Routes a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public RoutedOffer routeOffer(String taskId, TaskSpec spec, Duration leaseDuration,
+            CheckpointReference resumeFrom, RoutingPolicy policyOverride,
+            String startBindingSha256) {
         return taskDispatch.routeOffer(new CoordinatorTaskDispatch.RouteRequest(
-                taskId, spec, leaseDuration, resumeFrom, policyOverride));
+                taskId, spec, leaseDuration, resumeFrom, policyOverride, startBindingSha256));
     }
 
     /** Attaches a backing {@link ModelProfileStore} and synchronizes empirical scorecards. */

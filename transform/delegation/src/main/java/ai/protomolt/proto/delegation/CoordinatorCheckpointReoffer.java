@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
+import ai.protomolt.proto.delegation.contract.RoutingPolicies;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 
@@ -43,13 +44,15 @@ final class CoordinatorCheckpointReoffer {
         var recordedLease = task.offer.getLeaseDuration();
         Duration leaseDuration = Duration.ofSeconds(recordedLease.getSeconds(), recordedLease.getNanos());
         int nextAttempt = task.attempt + 1;
-        Session target = selectEligibleWorker(task, leaseDuration, nextAttempt);
+        RoutingPolicies.CompiledPolicy taskPolicy = task.offer.hasRoutingPolicy()
+                ? RoutingPolicies.compile(task.offer.getRoutingPolicy()) : null;
+        Session target = selectEligibleWorker(task, leaseDuration, nextAttempt, taskPolicy);
         if (target == null) {
             return false;
         }
         CheckpointReference resumeFrom = task.latestCheckpoint;
         List<String> allowedProfiles = routing.evaluateAllowedProfilesForWorker(
-                target, task.offer.getSpec(), leaseDuration, nextAttempt);
+                target, task.offer.getSpec(), leaseDuration, nextAttempt, taskPolicy);
         String selectedProfile = task.acceptedProfileId != null
                 && allowedProfiles.contains(task.acceptedProfileId)
                 ? task.acceptedProfileId
@@ -86,15 +89,16 @@ final class CoordinatorCheckpointReoffer {
     }
 
     private Session selectEligibleWorker(TaskRuntime task, Duration leaseDuration,
-                                         int nextAttempt) {
+                                         int nextAttempt,
+                                         RoutingPolicies.CompiledPolicy taskPolicy) {
         DelegationCoordinatorState state = publication.state();
         Session original = state.sessions.get(task.workerId);
-        if (isSessionEligible(original, task, leaseDuration, nextAttempt)) {
+        if (isSessionEligible(original, task, leaseDuration, nextAttempt, taskPolicy)) {
             return original;
         }
         for (Session candidate : state.sessions.values()) {
             if (candidate != original
-                    && isSessionEligible(candidate, task, leaseDuration, nextAttempt)) {
+                    && isSessionEligible(candidate, task, leaseDuration, nextAttempt, taskPolicy)) {
                 return candidate;
             }
         }
@@ -102,13 +106,14 @@ final class CoordinatorCheckpointReoffer {
     }
 
     private boolean isSessionEligible(Session session, TaskRuntime task,
-                                      Duration leaseDuration, int nextAttempt) {
+                                      Duration leaseDuration, int nextAttempt,
+                                      RoutingPolicies.CompiledPolicy taskPolicy) {
         if (session == null || !session.admitted || !session.connected) {
             return false;
         }
         try {
             routing.evaluateAllowedProfilesForWorker(
-                    session, task.offer.getSpec(), leaseDuration, nextAttempt);
+                    session, task.offer.getSpec(), leaseDuration, nextAttempt, taskPolicy);
             return true;
         } catch (IllegalArgumentException | IllegalStateException excluded) {
             return false;

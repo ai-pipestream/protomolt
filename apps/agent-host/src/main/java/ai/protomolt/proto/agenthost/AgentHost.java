@@ -1,11 +1,15 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
+import ai.protomolt.proto.delegation.v1.WorkspaceTaskProgress;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -116,6 +120,8 @@ final class AgentHost implements AutoCloseable {
 
     private HostBidRouter bidRouter;
     private AgentHostState state;
+    private Consumer<WorkspaceTaskProgress> progressListener = ignored -> { };
+    private Consumer<WorkspaceTaskCheckpoint> checkpointListener = ignored -> { };
 
     AgentHost(Config config, McpHttpClient mcp, AgentProvider provider,
               AgentHostStateStore states, AgentHostState state) {
@@ -152,6 +158,19 @@ final class AgentHost implements AutoCloseable {
                 java.util.Objects.requireNonNull(routingConfig, "routingConfig"),
                 states.path());
         return this;
+    }
+
+    /** Registers live progress and checkpoint observers forwarded to sidecar providers. */
+    AgentHost withTurnListeners(Consumer<WorkspaceTaskProgress> onProgress,
+                                Consumer<WorkspaceTaskCheckpoint> onCheckpoint) {
+        this.progressListener = java.util.Objects.requireNonNull(onProgress, "onProgress");
+        this.checkpointListener = java.util.Objects.requireNonNull(onCheckpoint, "onCheckpoint");
+        return this;
+    }
+
+    /** Cancels an active delegated task attempt on the underlying provider by real task identity. */
+    boolean cancelActiveTurn(String taskId, int attempt, String reason) {
+        return provider.cancelTurn(taskId, attempt, reason);
     }
 
     /** Registers a worker when necessary, or verifies that its durable stream is still live. */
@@ -308,6 +327,11 @@ final class AgentHost implements AutoCloseable {
             if (turnPlan.activeProfile() != null) {
                 provider.selectProfile(turnPlan.activeProfile());
             }
+            propagateCancellations(turnPlan.promptEvents());
+            AgentProvider.TurnContext turnContext = extractTurnContext(turnPlan.promptEvents());
+            if (turnContext != null) {
+                provider.prepareTurn(turnContext);
+            }
             ObjectNode packet = MAPPER.createObjectNode();
             packet.put("kind", "delegation-events");
             packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
@@ -323,6 +347,75 @@ final class AgentHost implements AutoCloseable {
             turnsForReporting.add(turn);
         }
         return finalCommands;
+    }
+
+    private void propagateCancellations(ArrayNode promptEvents) {
+        for (JsonNode event : promptEvents) {
+            JsonNode cancellation = event.path("entry").path("coordinatorFrame")
+                    .path("cancellation");
+            if (!cancellation.isObject()) {
+                continue;
+            }
+            String taskId = event.path("taskId").asText("");
+            int attempt = cancellation.path("attempt").asInt(0);
+            String reason = cancellation.path("reason").asText("cancelled by coordinator");
+            if (!taskId.isEmpty() && attempt >= 1) {
+                provider.cancelTurn(taskId, attempt, reason);
+            }
+        }
+    }
+
+    private AgentProvider.TurnContext extractTurnContext(ArrayNode promptEvents) {
+        String taskId = "";
+        int attempt = 1;
+        List<String> allowedPaths = List.of();
+        CheckpointReference resumeFrom = null;
+        for (JsonNode event : promptEvents) {
+            String candidateTaskId = event.path("taskId").asText("");
+            if (!candidateTaskId.isEmpty()) {
+                taskId = candidateTaskId;
+            }
+            JsonNode coord = event.path("entry").path("coordinatorFrame");
+            if (coord.has("offer")) {
+                JsonNode offer = coord.path("offer");
+                attempt = Math.max(1, offer.path("attempt").asInt(1));
+                allowedPaths = readStringArray(offer.path("spec").path("allowedScope"));
+                resumeFrom = parseResumeFrom(offer.path("resumeFrom"));
+            } else if (coord.has("revisionRequested")) {
+                attempt = Math.max(1, coord.path("revisionRequested").path("attempt").asInt(attempt));
+            }
+        }
+        if (taskId.isEmpty()) {
+            return null;
+        }
+        return new AgentProvider.TurnContext(
+                taskId, attempt, allowedPaths, List.of(), false, resumeFrom,
+                progressListener, checkpointListener);
+    }
+
+    private static List<String> readStringArray(JsonNode node) {
+        if (!node.isArray() || node.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonNode item : node) {
+            String text = item.asText("").trim();
+            if (!text.isEmpty()) {
+                out.add(text);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static CheckpointReference parseResumeFrom(JsonNode node) {
+        if (!node.isObject() || node.path("resumeToken").asText("").isEmpty()) {
+            return null;
+        }
+        return CheckpointReference.newBuilder()
+                .setAttempt(Math.max(1, node.path("attempt").asInt(1)))
+                .setCheckpointSeq(Math.max(1, node.path("checkpointSeq").asInt(1)))
+                .setResumeToken(node.path("resumeToken").asText())
+                .build();
     }
 
     /**
@@ -456,6 +549,9 @@ final class AgentHost implements AutoCloseable {
             syncProviderSession();
             return parseTurn(response, packet, expectedCursors);
         } catch (AgentHostException e) {
+            if (e.getMessage() != null && e.getMessage().contains("(cancelled)")) {
+                throw e;
+            }
             firstFailure = e;
             syncProviderSession();
         }

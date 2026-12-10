@@ -465,6 +465,9 @@ required set.
 | `PROTOMOLT_SIDECAR_TLS_CA` | PEM CA trust bundle path used by `--provider sidecar` to verify the local worker gRPC sidecar |
 | `PROTOMOLT_SIDECAR_PEER_FINGERPRINT` | expected lowercase SHA-256 X.509 certificate fingerprint of the local worker gRPC sidecar |
 | `PROTOMOLT_SIDECAR_PEER_SUBJECT` | expected RFC 2253 X.509 subject DN of the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_ALLOWED_PATHS` | comma-separated relative workspace path prefixes allowed by `--provider sidecar` (defaults to `.`) |
+| `PROTOMOLT_SIDECAR_DENIED_PATHS` | comma-separated relative workspace path prefixes denied by `--provider sidecar` |
+| `PROTOMOLT_SIDECAR_READ_ONLY` | set to `true` to enforce read-only workspace execution in `--provider sidecar` |
 
 ## gRPC tools over MCP (`apps/grpc-mcp`)
 

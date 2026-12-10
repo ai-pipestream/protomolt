@@ -164,13 +164,25 @@ final class CoordinatorRoutingRuntime {
 
     List<String> evaluateAllowedProfilesForWorker(Session session, TaskSpec spec,
                                                   Duration leaseDuration, int attempt) {
+        return evaluateAllowedProfilesForWorker(session, spec, leaseDuration, attempt, null);
+    }
+
+    List<String> evaluateAllowedProfilesForWorker(Session session, TaskSpec spec,
+                                                  Duration leaseDuration, int attempt,
+                                                  RoutingPolicies.CompiledPolicy policyOverride) {
+        RoutingPolicies.CompiledPolicy activePolicy = policyOverride != null
+                ? policyOverride : posterPolicy;
         List<ModelProfile> available = workerProfiles(session);
         if (available.isEmpty()) {
+            if (!activePolicy.rules().isEmpty()) {
+                throw new IllegalArgumentException("poster routing policy rejected worker '"
+                        + session.workerId + "': worker registered no model profiles");
+            }
             return List.of();
         }
         RoutingOffer routingOffer = RoutingOffers.fromSpec(spec, leaseDuration, attempt);
         RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
-                posterPolicy, routingOffer, available);
+                activePolicy, routingOffer, available);
         if (eval.eligible().isEmpty()) {
             throw new IllegalArgumentException("poster routing policy rejected worker '"
                     + session.workerId + "': " + eval.refusalSummary());
@@ -234,7 +246,10 @@ final class CoordinatorRoutingRuntime {
             throw new IllegalArgumentException(
                     "acceptance must name one of the offer's allowed profiles " + offerAllowed);
         }
-        boolean mustCheckPolicy = !posterPolicy.rules().isEmpty() || !bidProfileId.isEmpty();
+        RoutingPolicies.CompiledPolicy activePolicy = task.offer.hasRoutingPolicy()
+                ? RoutingPolicies.compile(task.offer.getRoutingPolicy())
+                : posterPolicy;
+        boolean mustCheckPolicy = !activePolicy.rules().isEmpty() || !bidProfileId.isEmpty();
         if (!mustCheckPolicy) {
             return;
         }
@@ -250,7 +265,7 @@ final class CoordinatorRoutingRuntime {
         }
         RoutingOffer routingOffer = RoutingOffers.fromOffer(task.offer);
         RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
-                posterPolicy, routingOffer, available);
+                activePolicy, routingOffer, available);
         if (!bidProfileId.isEmpty()) {
             if (!eval.allows(bidProfileId)) {
                 throw new IllegalArgumentException("poster routing policy rejected profile '"
