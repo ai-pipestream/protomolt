@@ -91,6 +91,9 @@ final class OutboundTargetSyntax {
     }
 
     private static int parsePort(String value) {
+        if (!isAsciiDigits(value)) {
+            throw new OutboundChannelPolicyException("gRPC target port must contain only ASCII digits");
+        }
         try {
             int port = Integer.parseInt(value);
             if (port < 1 || port > 65535) {
@@ -119,8 +122,7 @@ final class OutboundTargetSyntax {
             }
             for (String octet : octets) {
                 try {
-                    if (octet.isEmpty() || octet.length() > 3
-                            || !octet.chars().allMatch(Character::isDigit)
+                    if (octet.length() > 3 || !isAsciiDigits(octet)
                             || Integer.parseInt(octet) > 255) {
                         throw new NumberFormatException();
                     }
@@ -212,7 +214,7 @@ final class OutboundTargetSyntax {
         List<String> groups = splitKeepEmpty(section, ':');
         for (String group : groups) {
             if (group.isEmpty() || group.length() > 4
-                    || !group.chars().allMatch(value -> Character.digit(value, 16) >= 0)) {
+                    || !group.chars().allMatch(value -> value < 128 && Character.digit(value, 16) >= 0)) {
                 return -1;
             }
         }
