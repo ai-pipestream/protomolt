@@ -200,7 +200,21 @@ jobs:
           npm run typecheck
           npm run build
           npx playwright install --with-deps chromium
-          npm run test:preview-browser
+
+      - name: Run console preview browser tests
+        id: preview
+        run: npm run test:preview-browser -- --trace retain-on-failure
+
+      - name: Upload failed preview traces and error context
+        if: failure() && steps.preview.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: console-preview-failures-${{ github.run_attempt }}
+          path: |
+            apps/console/test-results/**/trace.zip
+            apps/console/test-results/**/error-context.md
+          if-no-files-found: warn
+          retention-days: 3
 
   # Scores the validation executor against buf's own protovalidate-conformance
   # binary, so the documented full-suite pass rate is enforced on every push,
