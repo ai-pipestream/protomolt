@@ -6,6 +6,7 @@
 //   jsonrpc-version   every response claims "jsonrpc": "1.0"
 //   tool-schema       tools/list returns an inputSchema that is not an object schema
 //   response-id       responses carry an id the client never sent
+import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const BREAK = process.env.MCP_BREAK ?? "";
@@ -21,7 +22,14 @@ function reply(id, result) {
     id: BREAK === "response-id" ? `not-${id}` : id,
     result,
   };
-  process.stdout.write(JSON.stringify(message) + "\n");
+  const frame = JSON.stringify(message);
+  process.stdout.write(frame + "\n", () => {
+    // Record the flushed initialize reply so the harness can distinguish an
+    // ignored frame from a fixture that never produced any output.
+    if (process.argv[2] && result.serverInfo && (BREAK === "jsonrpc-version" || BREAK === "response-id")) {
+      writeFileSync(process.argv[2], frame, { flag: "wx" });
+    }
+  });
 }
 
 function fail(id, code, message) {
