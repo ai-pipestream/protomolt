@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Install the same pinned Chromium build for both native and clean-bundle tests.
+# Use the console's locked Playwright runtime so starter checks exercise the same Chromium build.
 set -euo pipefail
-test -n "${RUNNER_TEMP:-}" && test -n "${GITHUB_ENV:-}"
+cd "$(dirname "$0")/../.."
+: "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
 INSTALL_DIR="$RUNNER_TEMP/protomolt-agents-playwright"
-npm install --prefix "$INSTALL_DIR" --no-save --package-lock=false playwright@1.63.0
+PLAYWRIGHT_VERSION=$(jq -er '.packages["node_modules/playwright"].version | strings | select(length > 0)' \
+  apps/console/package-lock.json) || {
+  echo "The console lockfile must specify the Playwright runtime version" >&2
+  exit 1
+}
+npm install --prefix "$INSTALL_DIR" --no-save --package-lock=false "playwright@$PLAYWRIGHT_VERSION"
 "$INSTALL_DIR/node_modules/.bin/playwright" install --with-deps chromium
 CHROME_BIN=$(node -e 'console.log(require(process.argv[1]).chromium.executablePath())' \
   "$INSTALL_DIR/node_modules/playwright")

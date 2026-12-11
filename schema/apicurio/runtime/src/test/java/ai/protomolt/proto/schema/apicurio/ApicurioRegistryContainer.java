@@ -11,19 +11,15 @@ import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /**
- * Apicurio Registry 3.x as a Testcontainer, modeled on Quarkus dev services'
- * ApicurioRegistryContainer: the registry listens on 8080 inside the container and runs
- * under the prod Quarkus profile. No official testcontainers module exists for Apicurio,
- * so a plain GenericContainer it is. The wait probes the native v3 API directly: the 3.3.x
- * image dropped the /health/ready endpoint the compose stack's 3.0.13 healthcheck polls,
- * while system/info answers 200 once the app serves either facade (v3 or ccompat).
+ * Runs Apicurio Registry with the production profile. A successful response from
+ * the native v3 system information endpoint signals that the registry is ready.
  */
 final class ApicurioRegistryContainer extends GenericContainer<ApicurioRegistryContainer> {
 
     // The root build injects the catalog's apicurio version as a system property;
     // the literal is only the fallback for IDE runs outside Gradle.
     static final String IMAGE =
-            System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:3.3.6");
+            System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:3.4.0");
 
     private static final int REGISTRY_PORT = 8080; // inside the container
     private final BoundedLogTail logTail = new BoundedLogTail(64 * 1024);
