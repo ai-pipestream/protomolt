@@ -36,10 +36,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      # Key the release cache on the pinned checkout's Gradle files, which are
-      # all this job resolves. Keyed on main's, every Gradle change on main
-      # started it cold, and a cold mirror sends every request upstream
-      # (641c012 and 6310ece each failed on the first run of a new key).
+      # The consumer resolves the pinned build, so its cache follows that checkout.
       - uses: ./.github/actions/public-maven-cache
         with:
           build-root: published-toolkit/
@@ -64,6 +61,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Check the mirror retry properties
+        run: java tests/public-maven-cache/RetryPropertiesTest.java
       - uses: ./.github/actions/public-maven-cache
       - name: Stage candidate Maven artifacts
         run: >-
