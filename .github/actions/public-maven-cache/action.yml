@@ -1,5 +1,14 @@
 name: Cache public Maven artifacts
 description: Serve Central and Gradle Plugin Portal artifacts from a job-local Reposilite
+inputs:
+  build-root:
+    # The release cache is keyed on the Gradle files under this prefix. A job
+    # that builds a pinned checkout in a subdirectory (toolkit-consumer's
+    # published-consumer) passes that directory with a trailing slash, so
+    # Gradle changes on main, which it does not resolve, leave its key alone.
+    description: Workspace-relative prefix, ending in /, of the Gradle build this job resolves
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -9,7 +18,7 @@ runs:
       shell: bash
       env:
         # Keep the pinned published consumer and the changing candidate graph separate.
-        CACHE_KEY: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/libs.versions.toml', '**/gradle-wrapper.properties', '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
+        CACHE_KEY: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles(format('{0}**/*.gradle', inputs.build-root), format('{0}**/*.gradle.kts', inputs.build-root), format('{0}**/libs.versions.toml', inputs.build-root), format('{0}**/gradle-wrapper.properties', inputs.build-root), '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
       run: echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_KEY" >> "$GITHUB_ENV"
 
     - name: Restore public releases (read only)

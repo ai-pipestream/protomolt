@@ -36,10 +36,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      # Key the release cache on the pinned checkout's Gradle files, which are
+      # all this job resolves. Keyed on main's, every Gradle change on main
+      # started it cold, and a cold mirror sends every request upstream
+      # (641c012 and 6310ece each failed on the first run of a new key).
       - uses: ./.github/actions/public-maven-cache
+        with:
+          build-root: published-toolkit/
       - name: Run the standalone consumer against public Maven artifacts
         working-directory: published-toolkit
         run: ./gradlew -I "$GITHUB_WORKSPACE/gradle/public-maven.init.gradle" -p examples/protobuf-toolkit run --refresh-dependencies --console=plain
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
       - name: Save generated OpenAPI
         uses: actions/upload-artifact@v7
         with:
@@ -69,6 +78,9 @@ jobs:
           -PtoolkitRepository="${{ runner.temp }}/toolkit-maven"
           -PprotomoltVersion=0.1.0-consumer-candidate-SNAPSHOT
           run --console=plain
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
       - name: Save candidate OpenAPI
         uses: actions/upload-artifact@v7
         with:

@@ -26,6 +26,15 @@ for _ in {1..30}; do
   fi
   if [[ -f "$data/.local/reposilite.address" ]] &&
       curl --fail --silent --max-time 2 --output /dev/null http://127.0.0.1:18081/api/maven/details/releases; then
+    # Reposilite passes an upstream 429 from Central or the Plugin Portal
+    # straight to Gradle. Gradle's default is 3 tries 1 s and 2 s apart, after
+    # which it disables the whole repository (runs 48169699082, 48602804236).
+    # 6 tries from a 2 s backoff ride out about a minute of throttling.
+    mkdir -p "$RUNNER_TEMP/toolkit-gradle-home"
+    cat >> "$RUNNER_TEMP/toolkit-gradle-home/gradle.properties" <<'PROPS'
+systemProp.org.gradle.internal.repository.max.tentatives=6
+systemProp.org.gradle.internal.repository.initial.backoff=2000
+PROPS
     echo "GRADLE_USER_HOME=$RUNNER_TEMP/toolkit-gradle-home" >> "$GITHUB_ENV"
     echo 'PROTOMOLT_PUBLIC_MAVEN_URL=http://127.0.0.1:18081/releases' >> "$GITHUB_ENV"
     exit 0
