@@ -15,7 +15,7 @@
 # on /tmp.
 #
 # Digest pins are the multi-arch index digests from the DHI Hub catalog
-# (Temurin 25.0.4.1 on Debian 13 / trixie, linux/amd64 + linux/arm64):
+# (Temurin 25 on Debian 13 / trixie, linux/amd64 + linux/arm64):
 #   https://hub.docker.com/hardened-images/catalog/dhi/eclipse-temurin/images/eclipse-temurin%2Fdebian-13%2Fjre-25/specifications
 #   https://hub.docker.com/hardened-images/catalog/dhi/eclipse-temurin/images/eclipse-temurin%2Fdebian-13%2Fjdk-25-dev/specifications
 # After `docker login dhi.io`, refresh with:
