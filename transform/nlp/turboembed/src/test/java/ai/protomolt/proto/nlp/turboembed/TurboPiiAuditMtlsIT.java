@@ -254,10 +254,19 @@ class TurboPiiAuditMtlsIT {
 
         auditServer.shutdownNow();
         auditServer.awaitTermination(5, TimeUnit.SECONDS);
-        auditServer = startAuditServer(port);
+        // The restarted receiver binds a fresh ephemeral port: rebinding the old one
+        // races any other process that took it meanwhile. Same store, new profile.
+        auditServer = startAuditServer(0);
+        int restartedPort = auditServer.getPort();
+        ServiceProfile restartedProfile =
+                TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, restartedPort);
+        FileProfileTlsResolver restartedResolver = ProfileTlsConfigs.toResolver(
+                pki.tlsConfig(PROFILE_NAME, ENDPOINT_NAME, restartedPort,
+                        pki.auditProducer.certPem(), pki.auditProducer.keyPem()),
+                pki.pkiDir);
 
-        try (TurboMtlsChannelSupport retrySupport =
-                     new TurboMtlsChannelSupport(profile, endpoint, producerResolver)) {
+        try (TurboMtlsChannelSupport retrySupport = new TurboMtlsChannelSupport(
+                restartedProfile, restartedProfile.getEndpoints(0), restartedResolver)) {
             PiiReleaseAuditGate gate = new PiiReleaseAuditGate(retrySupport);
             PiiAccessEvent retryEvent = initial.toBuilder()
                     .setAttemptId("attempt-2-retry")
@@ -408,6 +417,33 @@ class TurboPiiAuditMtlsIT {
                         assertThat(nre.code()).isEqualTo(NlpRetentionException.Code.CREDENTIAL_UNAVAILABLE);
                         assertThat(nre.getMessage()).doesNotContain("CORRUPTED-SECRET-MATERIAL");
                         assertThat(nre.getMessage()).doesNotContain(pki.auditProducer.keyBodyLine());
+                        // The cause is chained now; nothing in the chain may carry key text either.
+                        assertThat(nre.getCause()).isNotNull();
+                        for (Throwable t = nre.getCause(); t != null; t = t.getCause()) {
+                            assertThat(String.valueOf(t.getMessage()))
+                                    .doesNotContain("CORRUPTED-SECRET-MATERIAL")
+                                    .doesNotContain(pki.auditProducer.keyBodyLine());
+                        }
+                    });
+        }
+    }
+
+    @Test
+    void refusesAnEndpointWithoutAClientCertificateAsMtls() throws Exception {
+        int port = auditServer.getPort();
+        ServiceProfile profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        ServiceEndpoint trustOnly = profile.getEndpoints(0).toBuilder().clearClientCertificateRef().build();
+        FileProfileTlsResolver resolver = ProfileTlsConfigs.toResolver(
+                pki.tlsConfig(PROFILE_NAME, ENDPOINT_NAME, port,
+                        pki.auditProducer.certPem(), pki.auditProducer.keyPem()),
+                pki.pkiDir);
+        try (TurboMtlsChannelSupport support = new TurboMtlsChannelSupport(profile, trustOnly, resolver)) {
+            assertThatThrownBy(support::channel)
+                    .isInstanceOf(NlpRetentionException.class)
+                    .satisfies(ex -> {
+                        NlpRetentionException nre = (NlpRetentionException) ex;
+                        assertThat(nre.code()).isEqualTo(NlpRetentionException.Code.CREDENTIAL_UNAVAILABLE);
+                        assertThat(nre.getMessage()).contains("client_certificate_ref");
                     });
         }
     }

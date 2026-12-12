@@ -4,6 +4,14 @@ syntax = "proto3";
 // Before a server puts a token, ciphertext, or clear value into an answer, it
 // records one access event with this service and waits for acknowledgement.
 // Any call that fails, times out, or acknowledges another event aborts release.
+//
+// This file mirrors Turboembed's own turbo.audit.v1 wire contract byte for byte,
+// so it is exempt from the house rule that every proto field carries validate.v1
+// and buf.validate annotations: adding them here would fork the mirror from its
+// upstream. TurboAuditGrpcService enforces the receiver's rules in code
+// (canonical event_id, exactly one of builtin_kind or custom_kind, grants). The
+// Java stubs use the foreign turbo.audit.v1 package; if Turboembed ever publishes
+// its own Java stubs, consumers must not put both on one classpath.
 package turbo.audit.v1;
 
 option java_multiple_files = true;

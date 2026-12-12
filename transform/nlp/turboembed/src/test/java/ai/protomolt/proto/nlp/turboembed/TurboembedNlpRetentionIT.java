@@ -26,10 +26,10 @@ import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import com.google.protobuf.ByteString;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -37,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -248,40 +249,212 @@ class TurboembedNlpRetentionIT {
             assertThat(reopened.listByAddressAndRevision(DOC_ADDRESS, 1L, "parse-shared"))
                     .extracting(e -> e.getReceipt().getOperationKey())
                     .containsExactly("op-1", "op-2");
-            assertThat(reopened.findByOperationKey("op-1"))
+            assertThat(reopened.findByOperationKey(DOC_ADDRESS, "op-1"))
                     .isPresent()
                     .get()
                     .extracting(e -> e.getModels(0).getBundleId())
                     .isEqualTo("model-a");
-            assertThat(reopened.findByOperationKey("op-2"))
+            assertThat(reopened.findByOperationKey(DOC_ADDRESS, "op-2"))
                     .isPresent()
                     .get()
                     .extracting(e -> e.getModels(0).getBundleId())
                     .isEqualTo("model-b");
 
-            // Inject commit failure on a fresh store by making records/ read-only
-            Path failStoreDir = tempDir.resolve("fail-atomic-store");
-            FileNlpEnvelopeStore failStore = new FileNlpEnvelopeStore(failStoreDir);
-            NlpEnvelopeRetentionService failService =
-                    new NlpEnvelopeRetentionService(failStore, repoLookup);
-            Path recordsDir = failStoreDir.resolve("records");
-            Files.setPosixFilePermissions(recordsDir, PosixFilePermissions.fromString("r-xr-xr-x"));
-            try {
+            // Without an operation key the shared revision is ambiguous: refused, not
+            // answered with whichever operation sorts first.
+            HistoricalNlpEnvelopeReader reader = new HistoricalNlpEnvelopeReader(reopened, repoLookup);
+            assertThatThrownBy(() -> reader.readHistorical(
+                    DOC_ADDRESS, 1L, "parse-shared", 0, text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.AMBIGUOUS_ENVELOPE);
+            assertThat(reader.readHistorical(
+                            DOC_ADDRESS, 1L, "parse-shared", "op-2", 0, text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                    .envelope().getModels(0).getBundleId())
+                    .isEqualTo("model-b");
+
+            // Inject a failure at each commit stage through the store's seam; permission
+            // bits are not used because root ignores them. Before the rename nothing is
+            // left; after it the complete record is in place but unacknowledged. Either
+            // way no temp file remains and a retry recovers.
+            for (DurableFileSupport.Stage stage : DurableFileSupport.Stage.values()) {
+                Path failStoreDir = tempDir.resolve("fail-" + stage);
+                AtomicBoolean armed = new AtomicBoolean(false);
+                FileNlpEnvelopeStore failStore = new FileNlpEnvelopeStore(failStoreDir, at -> {
+                    if (armed.get() && at == stage) {
+                        throw new IOException("injected failure at " + at);
+                    }
+                });
+                NlpEnvelopeRetentionService failService =
+                        new NlpEnvelopeRetentionService(failStore, repoLookup);
+                armed.set(true);
                 assertThatThrownBy(() -> failService.retain(op1))
+                        .as(stage.name())
                         .isInstanceOf(NlpRetentionException.class)
                         .extracting(e -> ((NlpRetentionException) e).code())
                         .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
-            } finally {
-                Files.setPosixFilePermissions(recordsDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+                try (Stream<Path> files = Files.walk(failStoreDir)) {
+                    assertThat(files.filter(f -> f.getFileName().toString().endsWith(".tmp")).toList())
+                            .as(stage.name())
+                            .isEmpty();
+                }
+                FileNlpEnvelopeStore afterFailure = new FileNlpEnvelopeStore(failStoreDir);
+                if (stage == DurableFileSupport.Stage.MOVED) {
+                    assertThat(afterFailure.findByOperationKey(DOC_ADDRESS, "op-1")).contains(op1);
+                } else {
+                    assertThat(afterFailure.listByAddress(DOC_ADDRESS)).as(stage.name()).isEmpty();
+                    assertThat(afterFailure.findByOperationKey(DOC_ADDRESS, "op-1")).as(stage.name()).isEmpty();
+                }
+                armed.set(false);
+                assertThat(failService.retain(op1)).isEqualTo(op1);
+                assertThat(new FileNlpEnvelopeStore(failStoreDir).listByAddress(DOC_ADDRESS))
+                        .as(stage.name())
+                        .containsExactly(op1);
             }
 
-            // Reopen after failed commit: ZERO partial or unindexed envelopes and ZERO leftover temp files
-            FileNlpEnvelopeStore afterFailure = new FileNlpEnvelopeStore(failStoreDir);
-            assertThat(afterFailure.listByAddress(DOC_ADDRESS)).isEmpty();
-            assertThat(afterFailure.findByOperationKey("op-1")).isEmpty();
-            try (Stream<Path> files = Files.list(recordsDir)) {
-                assertThat(files.toList()).isEmpty();
+            // A crash between createTempFile and the rename leaves a temp file with
+            // envelope bytes; the next open removes it.
+            Path crashDir = tempDir.resolve("fail-" + DurableFileSupport.Stage.MOVED)
+                    .resolve("records");
+            Path stale;
+            try (Stream<Path> dirs = Files.walk(crashDir, 2)) {
+                Path envelopeDir = dirs.filter(Files::isDirectory)
+                        .filter(d -> crashDir.relativize(d).getNameCount() == 2)
+                        .findFirst().orElseThrow();
+                stale = Files.writeString(envelopeDir.resolve(".env-crashed.tmp"), "partial TGRF bytes");
             }
+            new FileNlpEnvelopeStore(crashDir.getParent());
+            assertThat(stale).doesNotExist();
+        }
+    }
+
+    @Test
+    void lookupsReadOnlyTheirOwnAddressSoACorruptOrLargeRecordElsewhereDoesNotBreakThem()
+            throws Exception {
+        String text = "Small lookup document";
+        NodeAddress otherAccount = DOC_ADDRESS.toBuilder().setAccountId("acct-other").build();
+        NodeAddress thirdDoc = DOC_ADDRESS.toBuilder().setDocId("doc-large").build();
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] digest = repo.putRevision(DOC_ADDRESS, 1L, "parse-small", text);
+            byte[] otherDigest = repo.putRevision(otherAccount, 1L, "parse-small", text);
+            byte[] largeDigest = repo.putRevision(thirdDoc, 1L, "parse-small", text);
+            Path storeDir = tempDir.resolve("isolation-store");
+            NlpEnvelopeRetentionService service =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repo.lookup());
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
+            RetainedNlpEnvelope small = buildEnvelope(
+                    1L, "parse-small", digest, text, "op-small", "attempt-1",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+            RetainedNlpEnvelope other = rebind(buildEnvelope(
+                    1L, "parse-small", otherDigest, text, "op-other", "attempt-1",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of()), otherAccount);
+            byte[] graph = new byte[16 * 1024 * 1024];
+            TgrfDigestVerification largeEvidence = TgrfDigestVerifier.verifyBytes(
+                    NlpArtifactKind.NLP_ARTIFACT_KIND_FULL_TGRF, 1, graph);
+            RetainedNlpEnvelope base = rebind(buildEnvelope(
+                    1L, "parse-small", largeDigest, text, "op-large", "attempt-1",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of()), thirdDoc);
+            RetainedNlpEnvelope large = base.toBuilder()
+                    .setTgrfBytes(ByteString.copyFrom(graph))
+                    .setResultIdentity(base.getResultIdentity().toBuilder()
+                            .setTgrfVerification(largeEvidence)
+                            .setResultId(HexAndDigestSupport.toLowerHex(
+                                    largeEvidence.getContentDigest().toByteArray())))
+                    .build();
+            service.retain(small);
+            service.retain(other);
+            service.retain(large);
+
+            // Truncate the other account's record: a partial copy or a disk error.
+            Path otherRecord;
+            try (Stream<Path> files = Files.walk(storeDir.resolve("records"))) {
+                otherRecord = files.filter(f -> f.getFileName().toString().equals(
+                                HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8("op-other")) + ".rec"))
+                        .findFirst().orElseThrow();
+            }
+            try (var channel = Files.newByteChannel(otherRecord, java.nio.file.StandardOpenOption.WRITE)) {
+                channel.truncate(Files.size(otherRecord) / 2);
+            }
+
+            FileNlpEnvelopeStore reopened = new FileNlpEnvelopeStore(storeDir);
+            assertThat(reopened.findByAddressAndRevision(DOC_ADDRESS, 1L, "parse-small")).contains(small);
+            assertThat(reopened.findByOperationKey(DOC_ADDRESS, "op-small")).contains(small);
+            assertThat(reopened.listByAddress(DOC_ADDRESS)).containsExactly(small);
+            assertThat(new HistoricalNlpEnvelopeReader(reopened, repo.lookup())
+                    .readHistorical(DOC_ADDRESS, 1L, "parse-small", 0, text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                    .envelope()).isEqualTo(small);
+            // The corrupt record still fails loudly where it is actually read.
+            assertThatThrownBy(() -> reopened.findByOperationKey(otherAccount, "op-other"))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
+            assertThatThrownBy(() -> reopened.listByAddress(otherAccount))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
+        }
+    }
+
+    @Test
+    void aNonTerminalCheckpointSettlesIntoItsTerminalResultOnceAndOtherDifferencesConflict()
+            throws Exception {
+        String text = "Checkpointed stream document";
+        try (InProcessDocumentRepository repo = new InProcessDocumentRepository()) {
+            byte[] digest = repo.putRevision(DOC_ADDRESS, 1L, "parse-ckpt", text);
+            Path storeDir = tempDir.resolve("checkpoint-store");
+            NlpEnvelopeRetentionService service =
+                    new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(storeDir), repo.lookup());
+            NlpEditChain chain = NlpEditChain.newBuilder()
+                    .setMappingSchemaVersion(1)
+                    .addViews(NlpViewChain.newBuilder()
+                            .setViewId(0)
+                            .setTextLen(text.getBytes(StandardCharsets.UTF_8).length))
+                    .build();
+            RetainedNlpEnvelope partial = buildEnvelope(
+                    1L, "parse-ckpt", digest, text, "op-1", "attempt-1",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_PARTIAL, false, 0,
+                    chain, List.of());
+            RetainedNlpEnvelope complete = buildEnvelope(
+                    1L, "parse-ckpt", digest, text, "op-1", "attempt-2",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0,
+                    chain, List.of());
+
+            assertThat(service.retain(partial)).isEqualTo(partial);
+            // The retry under the same key with the terminal result replaces the checkpoint.
+            assertThat(service.retain(complete)).isEqualTo(complete);
+            FileNlpEnvelopeStore reopened = new FileNlpEnvelopeStore(storeDir);
+            RetainedNlpEnvelope stored = reopened.findByOperationKey(DOC_ADDRESS, "op-1").orElseThrow();
+            assertThat(stored).isEqualTo(complete);
+            assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(stored)).isTrue();
+
+            // A replay of the same result under a new attempt id is idempotent.
+            RetainedNlpEnvelope replay = complete.toBuilder()
+                    .setReceipt(complete.getReceipt().toBuilder().setAttemptId("attempt-3"))
+                    .build();
+            assertThat(service.retain(replay)).isEqualTo(complete);
+
+            // The settled result is never replaced: neither by the old checkpoint nor by
+            // a different terminal result. Both are refused, not dropped silently.
+            RetainedNlpEnvelope failed = buildEnvelope(
+                    1L, "parse-ckpt", digest, text, "op-1", "attempt-4",
+                    "model-a", "cfg-a", NlpProcessingStatus.NLP_PROCESSING_STATUS_FAILED, true, 0,
+                    chain, List.of());
+            for (RetainedNlpEnvelope later : List.of(partial, failed)) {
+                assertThatThrownBy(() -> service.retain(later))
+                        .isInstanceOf(NlpRetentionException.class)
+                        .extracting(e -> ((NlpRetentionException) e).code())
+                        .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
+            }
+            assertThat(new FileNlpEnvelopeStore(storeDir).findByOperationKey(DOC_ADDRESS, "op-1"))
+                    .contains(complete);
         }
     }
 
@@ -352,13 +525,27 @@ class TurboembedNlpRetentionIT {
                     .extracting(e -> ((NlpRetentionException) e).code())
                     .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
 
-            // Reusing same operation_key against a different address/revision fails closed
-            RetainedNlpEnvelope otherAccountRetry = env.toBuilder()
+            // Operation keys are scoped by address: another account using the same key
+            // neither collides with this one nor learns that it exists.
+            RetainedNlpEnvelope otherAccountSameKey = env.toBuilder()
                     .setInputBinding(env.getInputBinding().toBuilder()
                             .setDocumentAddress(otherAccount)
                             .setParseArtifactDigest(ByteString.copyFrom(otherDigest)))
                     .build();
-            assertThatThrownBy(() -> restarted.retain(otherAccountRetry))
+            assertThat(restarted.retain(otherAccountSameKey)).isEqualTo(otherAccountSameKey);
+            FileNlpEnvelopeStore scoped = new FileNlpEnvelopeStore(storeDir);
+            assertThat(scoped.findByOperationKey(otherAccount, "op-shared-key")).contains(otherAccountSameKey);
+            assertThat(scoped.findByOperationKey(DOC_ADDRESS, "op-shared-key").orElseThrow()
+                    .getInputBinding().getDocumentAddress()).isEqualTo(DOC_ADDRESS);
+
+            // Reusing the key on the same address for another revision fails closed.
+            byte[] parseDigest2 = repo.putRevision(DOC_ADDRESS, 2L, "parse-c1", text);
+            RetainedNlpEnvelope otherRevision = env.toBuilder()
+                    .setInputBinding(env.getInputBinding().toBuilder()
+                            .setDocumentRevision(2L)
+                            .setParseArtifactDigest(ByteString.copyFrom(parseDigest2)))
+                    .build();
+            assertThatThrownBy(() -> restarted.retain(otherRevision))
                     .isInstanceOf(NlpRetentionException.class)
                     .extracting(e -> ((NlpRetentionException) e).code())
                     .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
@@ -409,6 +596,12 @@ class TurboembedNlpRetentionIT {
         NodeAddress second = DOC_ADDRESS.toBuilder().setGraphAddressId("a").setDocId("b\0c").build();
         assertThat(FileNlpEnvelopeStore.envelopeStorageKey(first, 1, "parse"))
                 .isNotEqualTo(FileNlpEnvelopeStore.envelopeStorageKey(second, 1, "parse"));
+    }
+
+    private static RetainedNlpEnvelope rebind(RetainedNlpEnvelope envelope, NodeAddress address) {
+        return envelope.toBuilder()
+                .setInputBinding(envelope.getInputBinding().toBuilder().setDocumentAddress(address))
+                .build();
     }
 
     private static RetainedNlpEnvelope buildEnvelope(

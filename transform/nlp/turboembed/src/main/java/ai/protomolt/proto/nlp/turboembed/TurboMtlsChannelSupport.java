@@ -17,8 +17,9 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>No raw key material is ever placed in profiles, descriptors, logs, or exceptions.
  * When the underlying {@link ProfileTlsResolver} returns fresh {@link ChannelCredentials}
- * after a certificate rotation on disk, the previous channel is gracefully shut down and
- * replaced by a new channel carrying the rotated client certificate.
+ * after a certificate rotation on disk, the previous channel is shut down in order (its
+ * running calls complete) and replaced by a new channel carrying the rotated client
+ * certificate.
  */
 public final class TurboMtlsChannelSupport implements AutoCloseable {
 
@@ -46,37 +47,54 @@ public final class TurboMtlsChannelSupport implements AutoCloseable {
      */
     public ManagedChannel channel() {
         ChannelCredentials resolved = resolveCredentials();
+        ManagedChannel previous;
+        ManagedChannel current;
         synchronized (lock) {
             if (activeChannel != null && !activeChannel.isShutdown() && activeCredentials == resolved) {
                 return activeChannel;
             }
-            ManagedChannel previous = activeChannel;
+            previous = activeChannel;
             activeCredentials = resolved;
             activeChannel = Grpc.newChannelBuilderForAddress(
                             endpoint.getHost(), endpoint.getPort(), resolved)
                     .build();
-            if (previous != null) {
-                shutdownQuietly(previous);
-            }
-            return activeChannel;
+            current = activeChannel;
         }
+        if (previous != null) {
+            // Rotation: an orderly shutdown outside the lock. Calls already running on
+            // the old channel (another thread's audit RPC) finish; only new calls are
+            // refused, and they now get the rotated channel.
+            previous.shutdown();
+        }
+        return current;
     }
 
-    /** Resolves mTLS {@link ChannelCredentials} fail-closed without leaking file paths or key bytes. */
+    /**
+     * Resolves mTLS {@link ChannelCredentials} fail-closed without leaking file paths or key bytes.
+     * The endpoint must name a {@code client_certificate_ref}: {@code trust_ref} alone is
+     * server-authenticated TLS, which the audit receiver refuses as unauthenticated.
+     */
     public ChannelCredentials resolveCredentials() {
+        if (endpoint.getClientCertificateRef().isBlank()) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.CREDENTIAL_UNAVAILABLE,
+                    "endpoint must configure client_certificate_ref for mTLS;"
+                            + " trust_ref alone authenticates only the server");
+        }
         try {
             ChannelCredentials creds = ProfileTlsConfigs.customChannelCredentials(
                     profile, endpoint, tlsResolver);
             if (creds == null) {
                 throw new NlpRetentionException(
                         NlpRetentionException.Code.CREDENTIAL_UNAVAILABLE,
-                        "endpoint must configure trust_ref or client_certificate_ref for mTLS");
+                        "endpoint must configure trust_ref and client_certificate_ref for mTLS");
             }
             return creds;
         } catch (ActionException e) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.CREDENTIAL_UNAVAILABLE,
-                    "mTLS credentials unavailable: " + e.getMessage());
+                    "mTLS credentials unavailable: " + e.getMessage(),
+                    e);
         }
     }
 

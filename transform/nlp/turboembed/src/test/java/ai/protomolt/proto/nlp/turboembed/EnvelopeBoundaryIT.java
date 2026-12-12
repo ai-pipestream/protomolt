@@ -19,7 +19,6 @@ import com.google.protobuf.ByteString;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -35,17 +34,35 @@ class EnvelopeBoundaryIT {
         var binding = sampleEnvelope(NLP_PROCESSING_STATUS_COMPLETE, true, 0).getInputBinding();
         var address = binding.getDocumentAddress();
         String parseId = binding.getParseArtifactId();
-        List<Consumer<GetDocumentResponse.Builder>> substitutions = List.of(
-                r -> r.getManifestBuilder().getAddressBuilder().setAccountId("other-account"),
-                r -> r.getDocumentBuilder().setDocId("other-document"),
-                r -> r.getManifestBuilder().setTombstone(true),
-                r -> r.getDocumentBuilder().putParserResults(parseId,
-                        r.getDocument().getParserResultsOrThrow(parseId).toBuilder().setStatusValue(99).build()));
+        // A wrong answer is not a missing artifact: each refusal keeps its own reason.
+        List<java.util.Map.Entry<NlpRetentionException.Code, Consumer<GetDocumentResponse.Builder>>> substitutions =
+                List.of(
+                        java.util.Map.entry(NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                                r -> r.getManifestBuilder().getAddressBuilder().setAccountId("other-account")),
+                        java.util.Map.entry(NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                                r -> r.getManifestBuilder().setRevision(2)),
+                        java.util.Map.entry(NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                                r -> r.getDocumentBuilder().setDocId("other-document")),
+                        java.util.Map.entry(NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                                r -> r.getManifestBuilder().setTombstone(true)),
+                        java.util.Map.entry(NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                                r -> r.getDocumentBuilder().putParserResults(parseId,
+                                        r.getDocument().getParserResultsOrThrow(parseId).toBuilder()
+                                                .setStatusValue(99).build())));
         for (var substitution : substitutions) {
-            try (var repo = new InProcessDocumentRepository(substitution)) {
+            try (var repo = new InProcessDocumentRepository(substitution.getValue())) {
                 repo.putRevision(address, 1, parseId, SAMPLE_TEXT);
-                assertThat(repo.lookup().find(address, 1, parseId)).isEmpty();
+                assertThatThrownBy(() -> repo.lookup().find(address, 1, parseId))
+                        .isInstanceOf(NlpRetentionException.class)
+                        .extracting(e -> ((NlpRetentionException) e).code())
+                        .isEqualTo(substitution.getKey());
             }
+        }
+        // Missing stays missing: no such revision, or no parse result of that name.
+        try (var repo = new InProcessDocumentRepository()) {
+            repo.putRevision(address, 1, parseId, SAMPLE_TEXT);
+            assertThat(repo.lookup().find(address, 2, parseId)).isEmpty();
+            assertThat(repo.lookup().find(address, 1, "no-such-parse")).isEmpty();
         }
     }
 
@@ -59,7 +76,15 @@ class EnvelopeBoundaryIT {
             var altered = envelope.toBuilder()
                     .setEditChain(envelope.getEditChain().toBuilder().setViews(0, inconsistent))
                     .build();
-            assertThat(NlpEnvelopeRetentionService.canPublishAsComplete(altered)).isFalse();
+            // Invalid, not incomplete: both checks report the digest mismatch itself.
+            assertThatThrownBy(() -> NlpEnvelopeRetentionService.canPublishAsComplete(altered))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+            assertThatThrownBy(() -> NlpEnvelopeRetentionService.requirePublishableComplete(altered))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
         }
     }
 
@@ -104,7 +129,9 @@ class EnvelopeBoundaryIT {
                     .setInputBinding(input.toBuilder().setParseArtifactDigest(ByteString.copyFrom(digest))).build());
             new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(dir), repo.lookup()).retain(large);
             var reopened = new FileNlpEnvelopeStore(dir);
-            assertThat(reopened.findByOperationKey(large.getReceipt().getOperationKey()).orElseThrow())
+            assertThat(reopened.findByOperationKey(
+                            large.getInputBinding().getDocumentAddress(), large.getReceipt().getOperationKey())
+                    .orElseThrow())
                     .isEqualTo(large);
         }
     }
@@ -130,8 +157,8 @@ class EnvelopeBoundaryIT {
                     .setInputBinding(input.toBuilder().setParseArtifactDigest(ByteString.copyFrom(digest))).build();
             new NlpEnvelopeRetentionService(new FileNlpEnvelopeStore(dir), repo.lookup()).retain(envelope);
             Path record;
-            try (var files = Files.list(dir.resolve("records"))) {
-                record = files.findFirst().orElseThrow();
+            try (var files = Files.walk(dir.resolve("records"))) {
+                record = files.filter(p -> p.getFileName().toString().endsWith(".rec")).findFirst().orElseThrow();
             }
             long size = Files.size(record);
             Files.write(record, new byte[] {1}, StandardOpenOption.APPEND);
@@ -145,7 +172,8 @@ class EnvelopeBoundaryIT {
 
     private void assertUnreadable(RetainedNlpEnvelope envelope) {
         assertThatThrownBy(() -> new FileNlpEnvelopeStore(dir)
-                .findByOperationKey(envelope.getReceipt().getOperationKey()))
+                .findByOperationKey(
+                        envelope.getInputBinding().getDocumentAddress(), envelope.getReceipt().getOperationKey()))
                 .isInstanceOf(NlpRetentionException.class)
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
@@ -153,22 +181,50 @@ class EnvelopeBoundaryIT {
 
     @Test
     void refusesToAcknowledgeAuditRecordsWhenDirectorySyncFailsEvenOnRetry() throws Exception {
-        var store = new FilePiiAuditStore(dir);
+        // Injected through the commit seam, not permission bits, which root ignores.
+        var failSync = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var store = new FilePiiAuditStore(dir, stage -> {
+            if (failSync.get() && stage == DurableFileSupport.Stage.DIRECTORY_SYNC) {
+                throw new java.io.IOException("injected directory sync failure");
+            }
+        });
         var event = PiiAccessEvent.newBuilder().setOperationKey("release").build();
         var keyed = event.toBuilder().setEventId(TurboAuditEventId.compute(event)).build();
-        var permissions = Files.getPosixFilePermissions(dir);
-        Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("-wx------"));
-        try {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                assertThatThrownBy(() -> store.record(keyed))
-                        .isInstanceOf(NlpRetentionException.class)
-                        .extracting(e -> ((NlpRetentionException) e).code())
-                        .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
-            }
-        } finally {
-            Files.setPosixFilePermissions(dir, permissions);
+        failSync.set(true);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThatThrownBy(() -> store.record(keyed))
+                    .isInstanceOf(NlpRetentionException.class)
+                    .extracting(e -> ((NlpRetentionException) e).code())
+                    .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
         }
-        store.record(keyed);
+        failSync.set(false);
+        assertThat(store.record(keyed)).isEqualTo(PiiAuditStore.RecordOutcome.IDEMPOTENT_REPLAY);
         assertThat(new FilePiiAuditStore(dir).listAll()).containsExactly(keyed);
+    }
+
+    @Test
+    void auditCommitFailingBeforeTheRenameLeavesNothingAndAStaleTempIsRemovedOnOpen() throws Exception {
+        var failWrite = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var store = new FilePiiAuditStore(dir, stage -> {
+            if (failWrite.get() && stage == DurableFileSupport.Stage.TEMP_WRITTEN) {
+                throw new java.io.IOException("injected failure after the temp write");
+            }
+        });
+        var event = PiiAccessEvent.newBuilder().setOperationKey("release-2").build();
+        var keyed = event.toBuilder().setEventId(TurboAuditEventId.compute(event)).build();
+        assertThatThrownBy(() -> store.record(keyed))
+                .isInstanceOf(NlpRetentionException.class)
+                .extracting(e -> ((NlpRetentionException) e).code())
+                .isEqualTo(NlpRetentionException.Code.STORAGE_FAILURE);
+        assertThat(store.listAll()).isEmpty();
+        try (var files = Files.list(dir)) {
+            assertThat(files.filter(p -> p.getFileName().toString().endsWith(".tmp")).toList()).isEmpty();
+        }
+        // A crash (no cleanup at all) leaves a temp file; the next open removes it.
+        Path crashed = Files.writeString(dir.resolve(".audit-crashed.tmp"), "partial audit bytes");
+        new FilePiiAuditStore(dir);
+        assertThat(crashed).doesNotExist();
+        failWrite.set(false);
+        assertThat(store.record(keyed)).isEqualTo(PiiAuditStore.RecordOutcome.RECORDED_NEW);
     }
 }

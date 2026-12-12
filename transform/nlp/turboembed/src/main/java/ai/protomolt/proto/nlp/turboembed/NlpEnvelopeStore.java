@@ -22,21 +22,33 @@ public interface NlpEnvelopeStore {
 
     /**
      * Atomically checks {@code intent} against any previously recorded intent for
-     * {@code intent.operationKey()}, persists {@code envelope} if new or idempotent,
-     * and returns the stored envelope.
+     * {@code intent.operationKey()} on the same document address, persists
+     * {@code envelope} if new, and returns the stored envelope.
      *
-     * <p>Distinct operation keys on the same {@code (address, revision, parseArtifactId)}
-     * are retained independently without overwriting each other.
+     * <p>Operation keys are scoped by document address: two addresses may use the
+     * same key independently. Distinct operation keys on the same
+     * {@code (address, revision, parseArtifactId)} are retained independently without
+     * overwriting each other.
      *
-     * <p>Throws {@link NlpRetentionException} with {@code OPERATION_KEY_CONFLICT} when
-     * the same operation key was previously used with different input or configuration.
+     * <p>A retry under a stored key returns the stored envelope when it carries the same
+     * result (only {@code attempt_id} and {@code recorded_at} may differ). A stored
+     * checkpoint whose receipt is not terminal is replaced, atomically and once, by a
+     * retry with the same intent whose receipt is terminal. Every other difference
+     * throws {@link NlpRetentionException} with {@code OPERATION_KEY_CONFLICT}, as does
+     * reusing the key with different input or configuration; a differing envelope is
+     * never dropped silently.
      */
     RetainedNlpEnvelope saveIdempotent(OperationIntent intent, RetainedNlpEnvelope envelope);
 
-    /** Returns the retained envelope for an exact {@code operationKey}, if present. */
-    Optional<RetainedNlpEnvelope> findByOperationKey(String operationKey);
+    /** Returns the retained envelope for an exact {@code operationKey} on {@code address}, if present. */
+    Optional<RetainedNlpEnvelope> findByOperationKey(NodeAddress address, String operationKey);
 
-    /** Returns a retained envelope for an exact address, revision, and parse artifact, if present. */
+    /**
+     * Returns the retained envelope for an exact address, revision, and parse artifact, if
+     * present. Throws {@link NlpRetentionException} with {@code AMBIGUOUS_ENVELOPE} when
+     * more than one operation retained an envelope there: the caller must then name the
+     * operation key instead of receiving one of them by an implicit order.
+     */
     Optional<RetainedNlpEnvelope> findByAddressAndRevision(
             NodeAddress address, long documentRevision, String parseArtifactId);
 

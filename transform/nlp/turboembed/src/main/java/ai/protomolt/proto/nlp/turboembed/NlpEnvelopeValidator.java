@@ -13,6 +13,8 @@ import ai.protomolt.proto.nlp.v1.RetainedNlpEnvelope;
 import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.validate.ProtoValidator;
+import ai.protomolt.proto.validate.ValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Objects;
@@ -25,6 +27,8 @@ public final class NlpEnvelopeValidator {
 
     /** Current supported reader contract version. */
     public static final int CURRENT_READER_CONTRACT_VERSION = 1;
+
+    private static final ProtoValidator SCHEMA = ProtoValidator.create();
 
     private NlpEnvelopeValidator() {
     }
@@ -65,6 +69,34 @@ public final class NlpEnvelopeValidator {
                 envelope.hasDisclosure() ? envelope.getDisclosure() : null,
                 envelope.getReceipt(),
                 envelope.getInputBinding().getSourceTextBinding());
+        validateSchema(envelope);
+    }
+
+    /**
+     * Enforces every {@code validate.v1} and {@code buf.validate} rule that
+     * {@code nlp_retention.proto} declares (operation_key length, model provenance
+     * identifiers, annotation layers, defined span enums and the rest) through the
+     * shared {@link ProtoValidator}. The hand-written checks above keep their own
+     * codes for the cases they already covered and for the cross-field rules the
+     * schema cannot express; this catches everything else the schema declares.
+     */
+    static void validateSchema(RetainedNlpEnvelope envelope) {
+        ValidationResult result = SCHEMA.validate(envelope);
+        if (result.valid()) {
+            return;
+        }
+        // Paths and rule ids only: a rule message may quote a field value, and these
+        // messages must stay safe for logs and wire errors.
+        StringBuilder detail = new StringBuilder();
+        for (ValidationResult.Violation violation : result.violations()) {
+            if (!detail.isEmpty()) {
+                detail.append("; ");
+            }
+            detail.append(violation.path()).append(" (").append(violation.ruleId()).append(')');
+        }
+        throw new NlpRetentionException(
+                NlpRetentionException.Code.SCHEMA_VIOLATION,
+                "retained NLP envelope breaks its schema rules: " + detail);
     }
 
     /** Validates exact repository address, positive revision, parse digest, and source text binding. */

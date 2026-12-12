@@ -45,13 +45,26 @@ public final class RepositoryParseArtifactLookup
         this.documents = Objects.requireNonNull(documents, "documents");
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Empty means missing: the repository has no such revision ({@code NOT_FOUND}) or
+     * the revision has no parse result named {@code parseArtifactId}. Everything else is
+     * not "missing" and throws: an answer for another address, revision or document is
+     * {@code UNVERIFIED_PROVENANCE}; a tombstoned revision, a parse result that is
+     * neither OK nor PARTIAL, or a revision without {@code search_metadata.body} is
+     * {@code HISTORICAL_ARTIFACT_UNAVAILABLE}; a non-positive revision or blank parse
+     * artifact id is {@code INVALID_BINDING}.
+     */
     @Override
     public Optional<HistoricalNlpEnvelopeReader.HistoricalParseArtifact> find(
             NodeAddress address, long documentRevision, String parseArtifactId) {
         Objects.requireNonNull(address, "address");
         Objects.requireNonNull(parseArtifactId, "parseArtifactId");
         if (documentRevision <= 0 || HexAndDigestSupport.isBlank(parseArtifactId)) {
-            return Optional.empty();
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.INVALID_BINDING,
+                    "parse artifact lookup needs a positive document_revision and a parse_artifact_id");
         }
         GetDocumentRequest request = GetDocumentRequest.newBuilder()
                 .setAddress(address)
@@ -72,24 +85,38 @@ public final class RepositoryParseArtifactLookup
                     "repository lookup failed with status " + e.getStatus().getCode(),
                     e);
         }
-        if (response == null
-                || !response.hasManifest()
-                || !address.equals(response.getManifest().getAddress())
+        if (response == null || !response.hasManifest() || !response.hasDocument()) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                    "repository answer carries no manifest or document for the requested revision");
+        }
+        if (!address.equals(response.getManifest().getAddress())
                 || response.getManifest().getRevision() != documentRevision
-                || response.getManifest().getTombstone()
-                || !response.hasDocument()
                 || !address.getDocId().equals(response.getDocument().getDocId())) {
-            return Optional.empty();
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.UNVERIFIED_PROVENANCE,
+                    "repository answered for a different address, revision or document than requested");
+        }
+        if (response.getManifest().getTombstone()) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                    "the requested document revision is a tombstone");
         }
         Document doc = response.getDocument();
         ParserResult parsed = doc.getParserResultsMap().get(parseArtifactId);
-        if (parsed == null
-                || (parsed.getStatus() != ParseStatus.PARSE_STATUS_OK
-                        && parsed.getStatus() != ParseStatus.PARSE_STATUS_PARTIAL)) {
+        if (parsed == null) {
             return Optional.empty();
         }
+        if (parsed.getStatus() != ParseStatus.PARSE_STATUS_OK
+                && parsed.getStatus() != ParseStatus.PARSE_STATUS_PARTIAL) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                    "parse artifact status " + parsed.getStatusValue() + " is neither OK nor PARTIAL");
+        }
         if (!doc.hasSearchMetadata() || !doc.getSearchMetadata().hasBody()) {
-            return Optional.empty();
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,
+                    "the requested document revision has no search_metadata.body source text");
         }
         byte[] digest = parseArtifactDigest(parsed);
         return Optional.of(new HistoricalNlpEnvelopeReader.HistoricalParseArtifact(

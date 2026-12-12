@@ -27,7 +27,11 @@ public final class NlpRetentionException extends RuntimeException {
         AUDIT_FAILED,
         PERMISSION_DENIED,
         CREDENTIAL_UNAVAILABLE,
-        STORAGE_FAILURE
+        STORAGE_FAILURE,
+        /** More than one retained envelope answers a lookup that names no operation key. */
+        AMBIGUOUS_ENVELOPE,
+        /** The envelope breaks a rule its protobuf schema declares (validate.v1 or buf.validate). */
+        SCHEMA_VIOLATION
     }
 
     private final Code code;

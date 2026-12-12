@@ -24,6 +24,12 @@ import java.util.stream.Stream;
  * Restart-safe filesystem implementation of {@link NlpEnvelopeStore} storing each
  * operation's intent and native protobuf {@link RetainedNlpEnvelope} payload in a
  * single crash-atomic record file protected by cross-process file locking.
+ *
+ * <p>Records live at {@code records/<addressKey>/<envelopeKey>/<sha256(operation_key)>.rec},
+ * where {@code addressKey} is the SHA-256 of the document address and {@code envelopeKey}
+ * is {@link #envelopeStorageKey}. A lookup reads only the records of the address (or of
+ * the exact revision and parse artifact) it names, so a corrupt or very large record of
+ * another document never touches it.
  */
 public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
 
@@ -33,26 +39,33 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     private static final String TEMP_PREFIX = ".env-";
     private static final int RECORD_MAGIC = 0x504D4E45;
     private static final int RECORD_VERSION = 1;
+    /** records/address/envelope/file. */
+    private static final int LAYOUT_DEPTH = 3;
 
     private record StoredRecord(OperationIntent intent, RetainedNlpEnvelope envelope) {
     }
 
     private final Path recordsDir;
     private final Path lockFile;
+    private final DurableFileSupport.Faults faults;
 
     /** Opens or initializes a durable envelope store rooted at {@code rootDir}. */
     public FileNlpEnvelopeStore(Path rootDir) {
+        this(rootDir, DurableFileSupport.Faults.NONE);
+    }
+
+    /** As {@link #FileNlpEnvelopeStore(Path)}, failing commits where {@code faults} says (tests). */
+    FileNlpEnvelopeStore(Path rootDir, DurableFileSupport.Faults faults) {
         Objects.requireNonNull(rootDir, "rootDir");
+        this.faults = Objects.requireNonNull(faults, "faults");
         this.recordsDir = rootDir.resolve(RECORDS_DIR);
         this.lockFile = rootDir.resolve(LOCK_FILE);
-        try {
-            Files.createDirectories(recordsDir);
-        } catch (IOException e) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.STORAGE_FAILURE,
-                    "failed to initialize NLP envelope store directories",
-                    e);
-        }
+        DurableFileSupport.ensureDirectory(rootDir, faults);
+        DurableFileSupport.ensureDirectory(recordsDir, faults);
+        // A crash between createTempFile and the rename leaves a temp file that can be
+        // as large as a graph and hold PII-bearing TGRF bytes; nothing else removes it.
+        DurableFileSupport.withExclusiveLock(lockFile, () ->
+                DurableFileSupport.removeStaleTempFiles(recordsDir, TEMP_PREFIX, LAYOUT_DEPTH));
     }
 
     @Override
@@ -68,37 +81,65 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
                     NlpRetentionException.Code.INVALID_BINDING,
                     "operation intent must identify the supplied envelope");
         }
+        Path addressDir = addressDir(binding.getDocumentAddress());
         return DurableFileSupport.withExclusiveLock(lockFile, () -> {
-            Path target = recordFile(intent.operationKey());
-            if (Files.exists(target)) {
-                StoredRecord existing = readRecord(target);
-                if (!existing.intent().equals(intent)
-                        || !existing.envelope().getInputBinding().equals(binding)
-                        || !existing.envelope().getReceipt().getOperationKey().equals(intent.operationKey())) {
-                    throw new NlpRetentionException(
-                            NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
-                            "operation_key reused with altered input or processing configuration");
-                }
-                DurableFileSupport.syncDirectory(recordsDir);
+            Optional<Path> stored = operationFile(addressDir, intent.operationKey());
+            if (stored.isEmpty()) {
+                Path target = addressDir.resolve(key).resolve(operationFileName(intent.operationKey()));
+                DurableFileSupport.ensureDirectory(addressDir, faults);
+                DurableFileSupport.ensureDirectory(target.getParent(), faults);
+                DurableFileSupport.writeAtomicDurable(
+                        target, TEMP_PREFIX, encodeRecord(intent, envelope), faults);
+                return envelope;
+            }
+            Path target = stored.get();
+            StoredRecord existing = readRecord(target);
+            if (!existing.intent().equals(intent)
+                    || !existing.envelope().getInputBinding().equals(binding)
+                    || !existing.envelope().getReceipt().getOperationKey().equals(intent.operationKey())) {
+                throw new NlpRetentionException(
+                        NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
+                        "operation_key reused with altered input or processing configuration");
+            }
+            if (sameResult(existing.envelope(), envelope)) {
+                DurableFileSupport.syncDirectory(target.getParent(), faults);
                 return existing.envelope();
             }
-            byte[] encoded = encodeRecord(intent, envelope);
-            DurableFileSupport.writeAtomicDurable(target, TEMP_PREFIX, encoded);
-            return envelope;
+            if (!existing.envelope().getReceipt().getTerminalReceiptReceived()
+                    && envelope.getReceipt().getTerminalReceiptReceived()) {
+                // The one forward transition: a non-terminal checkpoint settles into the
+                // terminal result of the same operation, replaced in a single rename.
+                DurableFileSupport.writeAtomicDurable(
+                        target, TEMP_PREFIX, encodeRecord(intent, envelope), faults);
+                return envelope;
+            }
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
+                    "operation_key already retains a different "
+                            + (existing.envelope().getReceipt().getTerminalReceiptReceived()
+                                    ? "terminal" : "non-terminal")
+                            + " envelope (status "
+                            + existing.envelope().getReceipt().getStatus()
+                            + "); only a non-terminal checkpoint is replaced, by a terminal result");
         });
     }
 
     @Override
-    public Optional<RetainedNlpEnvelope> findByOperationKey(String operationKey) {
+    public Optional<RetainedNlpEnvelope> findByOperationKey(NodeAddress address, String operationKey) {
+        Objects.requireNonNull(address, "address");
         Objects.requireNonNull(operationKey, "operationKey");
+        Path addressDir = addressDir(address);
         return DurableFileSupport.withExclusiveLock(lockFile, () -> {
-            Path target = recordFile(operationKey);
-            if (!Files.exists(target)) {
+            Optional<Path> target = operationFile(addressDir, operationKey);
+            if (target.isEmpty()) {
                 return Optional.empty();
             }
-            StoredRecord record = readRecord(target);
+            StoredRecord record = readRecord(target.get());
+            requirePlacement(record, address, target.get());
             if (!operationKey.equals(record.intent().operationKey())) {
-                return Optional.empty();
+                throw new NlpRetentionException(
+                        NlpRetentionException.Code.STORAGE_FAILURE,
+                        "retained NLP envelope record does not hold the operation key its name encodes");
             }
             return Optional.of(record.envelope());
         });
@@ -109,6 +150,12 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
             NodeAddress address, long documentRevision, String parseArtifactId) {
         List<RetainedNlpEnvelope> matches =
                 listByAddressAndRevision(address, documentRevision, parseArtifactId);
+        if (matches.size() > 1) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.AMBIGUOUS_ENVELOPE,
+                    matches.size() + " operations retained envelopes for this document revision and"
+                            + " parse artifact; name the operation key to choose one");
+        }
         return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
     }
 
@@ -117,17 +164,14 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
             NodeAddress address, long documentRevision, String parseArtifactId) {
         Objects.requireNonNull(address, "address");
         Objects.requireNonNull(parseArtifactId, "parseArtifactId");
-        String targetKey = envelopeStorageKey(address, documentRevision, parseArtifactId);
+        Path envelopeDir = addressDir(address)
+                .resolve(envelopeStorageKey(address, documentRevision, parseArtifactId));
         return DurableFileSupport.withExclusiveLock(lockFile, () -> {
             List<RetainedNlpEnvelope> matches = new ArrayList<>();
-            for (StoredRecord record : scanRecords()) {
-                NlpInputBinding binding = record.envelope().getInputBinding();
-                if (targetKey.equals(record.intent().envelopeKey())
-                        && binding.getDocumentAddress().equals(address)
-                        && binding.getDocumentRevision() == documentRevision
-                        && binding.getParseArtifactId().equals(parseArtifactId)) {
-                    matches.add(record.envelope());
-                }
+            for (Path file : recordFiles(envelopeDir)) {
+                StoredRecord record = readRecord(file);
+                requirePlacement(record, address, file);
+                matches.add(record.envelope());
             }
             matches.sort(Comparator.comparing(e -> e.getReceipt().getOperationKey()));
             return List.copyOf(matches);
@@ -137,10 +181,13 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
     @Override
     public List<RetainedNlpEnvelope> listByAddress(NodeAddress address) {
         Objects.requireNonNull(address, "address");
+        Path addressDir = addressDir(address);
         return DurableFileSupport.withExclusiveLock(lockFile, () -> {
             List<RetainedNlpEnvelope> matches = new ArrayList<>();
-            for (StoredRecord record : scanRecords()) {
-                if (record.envelope().getInputBinding().getDocumentAddress().equals(address)) {
+            for (Path envelopeDir : subdirectories(addressDir)) {
+                for (Path file : recordFiles(envelopeDir)) {
+                    StoredRecord record = readRecord(file);
+                    requirePlacement(record, address, file);
                     matches.add(record.envelope());
                 }
             }
@@ -162,26 +209,86 @@ public final class FileNlpEnvelopeStore implements NlpEnvelopeStore {
         return HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256(key.toByteArray()));
     }
 
-    private Path recordFile(String operationKey) {
-        String hash = HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8(operationKey));
-        return recordsDir.resolve(hash + RECORD_EXT);
+    /**
+     * Same result: equal once {@code attempt_id} and {@code recorded_at}, which a retry of
+     * the same operation legitimately changes, are cleared from the receipt.
+     */
+    private static boolean sameResult(RetainedNlpEnvelope stored, RetainedNlpEnvelope retry) {
+        return withoutAttempt(stored).equals(withoutAttempt(retry));
     }
 
-    private List<StoredRecord> scanRecords() {
-        List<StoredRecord> records = new ArrayList<>();
-        try (Stream<Path> files = Files.list(recordsDir)) {
-            for (Path file : files.toList()) {
-                if (file.getFileName().toString().endsWith(RECORD_EXT)) {
-                    records.add(readRecord(file));
+    private static RetainedNlpEnvelope withoutAttempt(RetainedNlpEnvelope envelope) {
+        return envelope.toBuilder()
+                .setReceipt(envelope.getReceipt().toBuilder().clearAttemptId().clearRecordedAt())
+                .build();
+    }
+
+    private Path addressDir(NodeAddress address) {
+        return recordsDir.resolve(
+                HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256(address.toByteArray())));
+    }
+
+    private static String operationFileName(String operationKey) {
+        return HexAndDigestSupport.toLowerHex(HexAndDigestSupport.sha256Utf8(operationKey)) + RECORD_EXT;
+    }
+
+    /** The record of {@code operationKey} under {@code addressDir}, whichever revision it binds. */
+    private static Optional<Path> operationFile(Path addressDir, String operationKey) {
+        String name = operationFileName(operationKey);
+        Path found = null;
+        for (Path envelopeDir : subdirectories(addressDir)) {
+            Path candidate = envelopeDir.resolve(name);
+            if (Files.isRegularFile(candidate)) {
+                if (found != null) {
+                    throw new NlpRetentionException(
+                            NlpRetentionException.Code.STORAGE_FAILURE,
+                            "one operation key has records under two revisions of the same address");
                 }
+                found = candidate;
             }
+        }
+        return Optional.ofNullable(found);
+    }
+
+    private static void requirePlacement(StoredRecord record, NodeAddress address, Path file) {
+        NlpInputBinding binding = record.envelope().getInputBinding();
+        String expectedDir = envelopeStorageKey(
+                binding.getDocumentAddress(), binding.getDocumentRevision(), binding.getParseArtifactId());
+        if (!binding.getDocumentAddress().equals(address)
+                || !expectedDir.equals(record.intent().envelopeKey())
+                || !expectedDir.equals(file.getParent().getFileName().toString())) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.STORAGE_FAILURE,
+                    "retained NLP envelope record is stored outside its address and revision");
+        }
+    }
+
+    private static List<Path> subdirectories(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(dir)) {
+            return entries.filter(Files::isDirectory).sorted().toList();
+        } catch (IOException e) {
+            throw new NlpRetentionException(
+                    NlpRetentionException.Code.STORAGE_FAILURE,
+                    "failed to list retained NLP envelope directories",
+                    e);
+        }
+    }
+
+    private static List<Path> recordFiles(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(dir)) {
+            return entries.filter(p -> p.getFileName().toString().endsWith(RECORD_EXT)).sorted().toList();
         } catch (IOException e) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.STORAGE_FAILURE,
                     "failed to list retained NLP envelopes",
                     e);
         }
-        return records;
     }
 
     private static byte[] encodeRecord(OperationIntent intent, RetainedNlpEnvelope envelope) {

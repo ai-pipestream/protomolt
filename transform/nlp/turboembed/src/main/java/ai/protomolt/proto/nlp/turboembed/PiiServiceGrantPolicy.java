@@ -16,15 +16,18 @@ import turbo.audit.v1.PiiAccessForm;
  */
 public final class PiiServiceGrantPolicy {
 
-    /** Identifies a PII kind: either a positive built-in kind id or a non-empty custom kind name. */
+    /**
+     * Identifies a PII kind: either a non-zero built-in kind id (a uint32, so values of
+     * 2^31 and above are negative ints) or a non-empty custom kind name.
+     */
     public record PiiKindKey(int builtinKind, String customKind) {
         public PiiKindKey {
             Objects.requireNonNull(customKind, "customKind");
-            boolean hasBuiltin = builtinKind > 0;
+            boolean hasBuiltin = builtinKind != 0;
             boolean hasCustom = !customKind.isEmpty();
             if (hasBuiltin == hasCustom) {
                 throw new IllegalArgumentException(
-                        "PiiKindKey must specify exactly one of builtinKind > 0 or non-empty customKind");
+                        "PiiKindKey must specify exactly one of builtinKind != 0 or non-empty customKind");
             }
         }
 

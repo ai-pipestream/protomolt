@@ -24,19 +24,22 @@ public final class FilePiiAuditStore implements PiiAuditStore {
 
     private final Path rootDir;
     private final Path lockFile;
+    private final DurableFileSupport.Faults faults;
 
     /** Opens or initializes a durable PII audit store rooted at {@code rootDir}. */
     public FilePiiAuditStore(Path rootDir) {
+        this(rootDir, DurableFileSupport.Faults.NONE);
+    }
+
+    /** As {@link #FilePiiAuditStore(Path)}, failing commits where {@code faults} says (tests). */
+    FilePiiAuditStore(Path rootDir, DurableFileSupport.Faults faults) {
         this.rootDir = Objects.requireNonNull(rootDir, "rootDir");
+        this.faults = Objects.requireNonNull(faults, "faults");
         this.lockFile = rootDir.resolve(LOCK_FILE);
-        try {
-            Files.createDirectories(rootDir);
-        } catch (IOException e) {
-            throw new NlpRetentionException(
-                    NlpRetentionException.Code.STORAGE_FAILURE,
-                    "failed to initialize PII audit store directory",
-                    e);
-        }
+        DurableFileSupport.ensureDirectory(rootDir, faults);
+        // A crash before the rename leaves a temporary copy of an audit event behind.
+        DurableFileSupport.withExclusiveLock(lockFile, () ->
+                DurableFileSupport.removeStaleTempFiles(rootDir, TEMP_PREFIX, 1));
     }
 
     @Override
@@ -57,10 +60,10 @@ public final class FilePiiAuditStore implements PiiAuditStore {
                             NlpRetentionException.Code.OPERATION_KEY_CONFLICT,
                             "conflicting PII audit event payload for existing event_id");
                 }
-                DurableFileSupport.syncDirectory(rootDir);
+                DurableFileSupport.syncDirectory(rootDir, faults);
                 return RecordOutcome.IDEMPOTENT_REPLAY;
             }
-            DurableFileSupport.writeAtomicDurable(target, TEMP_PREFIX, event.toByteArray());
+            DurableFileSupport.writeAtomicDurable(target, TEMP_PREFIX, event.toByteArray(), faults);
             return RecordOutcome.RECORDED_NEW;
         });
     }

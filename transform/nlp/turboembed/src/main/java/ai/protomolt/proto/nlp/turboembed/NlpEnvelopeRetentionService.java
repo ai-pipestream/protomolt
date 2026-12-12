@@ -36,9 +36,12 @@ public final class NlpEnvelopeRetentionService {
     /**
      * Validates, verifies authoritative repository provenance, and idempotently retains {@code envelope}.
      *
-     * <p>Reusing the same {@code operation_key} with the exact document revision,
-     * input binding and processing configuration returns the retained envelope.
-     * Changing the input or configuration raises {@link NlpRetentionException.Code#OPERATION_KEY_CONFLICT}.
+     * <p>Reusing the same {@code operation_key} (scoped by document address) with the
+     * exact document revision, input binding, processing configuration and result returns
+     * the retained envelope; only {@code attempt_id} and {@code recorded_at} may differ.
+     * A retained non-terminal checkpoint is replaced once by the terminal result of the
+     * same operation. Changing the input, configuration or a settled result raises
+     * {@link NlpRetentionException.Code#OPERATION_KEY_CONFLICT}.
      */
     public RetainedNlpEnvelope retain(RetainedNlpEnvelope envelope) {
         NlpEnvelopeValidator.validate(envelope);
@@ -67,6 +70,11 @@ public final class NlpEnvelopeRetentionService {
     /**
      * Returns {@code true} only when the envelope received its terminal stream receipt
      * and completed all layers with {@link NlpProcessingStatus#NLP_PROCESSING_STATUS_COMPLETE}.
+     *
+     * <p>{@code false} means incomplete: not COMPLETE, or a COMPLETE claim that validation
+     * refuses as {@link NlpRetentionException.Code#INCOMPLETE_RECEIPT}. Any other
+     * validation failure (for example {@code DIGEST_MISMATCH}) means invalid, not
+     * incomplete, and is thrown with its own code and cause.
      */
     public static boolean canPublishAsComplete(RetainedNlpEnvelope envelope) {
         Objects.requireNonNull(envelope, "envelope");
@@ -76,20 +84,29 @@ public final class NlpEnvelopeRetentionService {
         try {
             NlpEnvelopeValidator.validate(envelope);
             return true;
-        } catch (NlpRetentionException invalidEnvelope) {
-            return false;
+        } catch (NlpRetentionException refused) {
+            if (refused.code() == NlpRetentionException.Code.INCOMPLETE_RECEIPT) {
+                return false;
+            }
+            throw refused;
         }
     }
 
     /**
      * Enforces that {@code envelope} is eligible to be published as a complete result.
+     * A status other than COMPLETE fails with {@link NlpRetentionException.Code#INCOMPLETE_RECEIPT};
+     * a COMPLETE claim fails with whatever validation reports, its code and cause kept
+     * (INCOMPLETE_RECEIPT for missing coverage, DIGEST_MISMATCH for a substituted source,
+     * and so on).
      */
     public static void requirePublishableComplete(RetainedNlpEnvelope envelope) {
-        if (!canPublishAsComplete(envelope)) {
+        Objects.requireNonNull(envelope, "envelope");
+        if (envelope.getReceipt().getStatus() != NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE) {
             throw new NlpRetentionException(
                     NlpRetentionException.Code.INCOMPLETE_RECEIPT,
                     "partial or non-terminal NLP envelope cannot be published as complete");
         }
+        NlpEnvelopeValidator.validate(envelope);
     }
 
     /**

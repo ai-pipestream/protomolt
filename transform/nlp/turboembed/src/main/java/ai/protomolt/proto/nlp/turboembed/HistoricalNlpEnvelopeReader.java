@@ -81,6 +81,10 @@ public final class HistoricalNlpEnvelopeReader {
     /**
      * Reads the retained envelope for an exact historical revision and projects its
      * findings-only annotations into {@code targetViewId} and {@code targetUnit}.
+     *
+     * <p>Without an operation key the revision and parse artifact must hold exactly one
+     * retained envelope: when several operations retained one there, this throws
+     * {@link NlpRetentionException.Code#AMBIGUOUS_ENVELOPE} rather than pick one.
      */
     public HistoricalReadResult readHistorical(
             NodeAddress address,
@@ -115,9 +119,8 @@ public final class HistoricalNlpEnvelopeReader {
         }
         Optional<RetainedNlpEnvelope> found = operationKey == null
                 ? store.findByAddressAndRevision(address, documentRevision, parseArtifactId)
-                : store.findByOperationKey(operationKey).filter(e ->
-                        e.getInputBinding().getDocumentAddress().equals(address)
-                                && e.getInputBinding().getDocumentRevision() == documentRevision
+                : store.findByOperationKey(address, operationKey).filter(e ->
+                        e.getInputBinding().getDocumentRevision() == documentRevision
                                 && e.getInputBinding().getParseArtifactId().equals(parseArtifactId));
         RetainedNlpEnvelope envelope = found.orElseThrow(() -> new NlpRetentionException(
                 NlpRetentionException.Code.HISTORICAL_ARTIFACT_UNAVAILABLE,

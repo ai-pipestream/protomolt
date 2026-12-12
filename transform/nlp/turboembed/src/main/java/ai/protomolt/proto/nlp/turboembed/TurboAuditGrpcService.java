@@ -259,13 +259,15 @@ public final class TurboAuditGrpcService extends TurboAuditServiceGrpc.TurboAudi
     }
 
     private static boolean isValidKind(int builtinKind, String customKind) {
-        boolean hasBuiltin = builtinKind > 0;
+        // builtin_kind is a uint32 carried in a Java int: a kind of 2^31 or more is
+        // negative here and still set, so presence is != 0, never > 0.
+        boolean hasBuiltin = builtinKind != 0;
         boolean hasCustom = !customKind.isEmpty();
         return hasBuiltin != hasCustom;
     }
 
     private static PiiServiceGrantPolicy.PiiKindKey toKindKey(int builtinKind, String customKind) {
-        return builtinKind > 0
+        return builtinKind != 0
                 ? PiiServiceGrantPolicy.PiiKindKey.builtin(builtinKind)
                 : PiiServiceGrantPolicy.PiiKindKey.custom(customKind);
     }

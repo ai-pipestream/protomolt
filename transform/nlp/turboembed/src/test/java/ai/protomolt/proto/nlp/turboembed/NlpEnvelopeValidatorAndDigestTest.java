@@ -3,14 +3,18 @@ package ai.protomolt.proto.nlp.turboembed;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.nlp.v1.NlpAnnotationRecord;
 import ai.protomolt.proto.nlp.v1.NlpArtifactKind;
 import ai.protomolt.proto.nlp.v1.NlpDisclosureMode;
 import ai.protomolt.proto.nlp.v1.NlpEditChain;
 import ai.protomolt.proto.nlp.v1.NlpInputBinding;
 import ai.protomolt.proto.nlp.v1.NlpLayerReceipt;
+import ai.protomolt.proto.nlp.v1.NlpModelProvenance;
 import ai.protomolt.proto.nlp.v1.NlpProcessingReceipt;
 import ai.protomolt.proto.nlp.v1.NlpProcessingStatus;
 import ai.protomolt.proto.nlp.v1.NlpResultIdentity;
+import ai.protomolt.proto.nlp.v1.NlpSpanFragment;
+import ai.protomolt.proto.nlp.v1.NlpSpanOutcome;
 import ai.protomolt.proto.nlp.v1.NlpTruncationReason;
 import ai.protomolt.proto.nlp.v1.NlpViewChain;
 import ai.protomolt.proto.nlp.v1.PiiAuditAckRecord;
@@ -198,6 +202,44 @@ class NlpEnvelopeValidatorAndDigestTest {
                 .isInstanceOf(NlpRetentionException.class)
                 .extracting(e -> ((NlpRetentionException) e).code())
                 .isEqualTo(NlpRetentionException.Code.DIGEST_MISMATCH);
+    }
+
+    @Test
+    void enforcesTheSchemaRulesTheHandWrittenChecksDoNotCover() {
+        RetainedNlpEnvelope valid = sampleEnvelope(NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE, true, 0);
+        NlpEnvelopeValidator.validate(valid);
+        NlpSpanFragment span = NlpSpanFragment.newBuilder()
+                .setStart(0).setEnd(5)
+                .setUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                .setOutcome(NlpSpanOutcome.NLP_SPAN_OUTCOME_EXACT)
+                .build();
+        List<java.util.Map.Entry<String, RetainedNlpEnvelope>> broken = List.of(
+                java.util.Map.entry("operation_key", valid.toBuilder()
+                        .setReceipt(valid.getReceipt().toBuilder().setOperationKey("k".repeat(257)))
+                        .build()),
+                java.util.Map.entry("annotator", valid.toBuilder()
+                        .addModels(NlpModelProvenance.newBuilder()
+                                .setModelRef("m0").setAnnotator("").setVersion("1.0.0"))
+                        .build()),
+                java.util.Map.entry("layer", valid.toBuilder()
+                        .addAnnotations(NlpAnnotationRecord.newBuilder()
+                                .setLayer("").setCategory("PERSON").addSpans(span))
+                        .build()),
+                java.util.Map.entry("outcome", valid.toBuilder()
+                        .addAnnotations(NlpAnnotationRecord.newBuilder()
+                                .setLayer("turbo:pii").setCategory("PERSON")
+                                .addSpans(span.toBuilder().setOutcomeValue(99)))
+                        .build()));
+        for (var entry : broken) {
+            assertThatThrownBy(() -> NlpEnvelopeValidator.validate(entry.getValue()))
+                    .as(entry.getKey())
+                    .isInstanceOf(NlpRetentionException.class)
+                    .satisfies(e -> {
+                        NlpRetentionException nre = (NlpRetentionException) e;
+                        assertThat(nre.code()).isEqualTo(NlpRetentionException.Code.SCHEMA_VIOLATION);
+                        assertThat(nre.getMessage()).contains(entry.getKey());
+                    });
+        }
     }
 
     static RetainedNlpEnvelope sampleEnvelope(
