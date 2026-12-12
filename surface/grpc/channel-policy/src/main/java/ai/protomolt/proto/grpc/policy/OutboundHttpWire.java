@@ -202,7 +202,7 @@ final class OutboundHttpWire {
             return false;
         }
         for (String value : values) {
-            for (String token : OutboundChannelPolicy.splitKeepEmpty(value, ',')) {
+            for (String token : OutboundTargetSyntax.splitKeepEmpty(value, ',')) {
                 if (token.trim().equalsIgnoreCase("chunked")) {
                     return true;
                 }
@@ -218,7 +218,7 @@ final class OutboundHttpWire {
         }
         Long parsed = null;
         for (String raw : values) {
-            for (String item : OutboundChannelPolicy.splitKeepEmpty(raw, ',')) {
+            for (String item : OutboundTargetSyntax.splitKeepEmpty(raw, ',')) {
                 String trimmed = item.trim();
                 if (trimmed.isEmpty()) {
                     continue;

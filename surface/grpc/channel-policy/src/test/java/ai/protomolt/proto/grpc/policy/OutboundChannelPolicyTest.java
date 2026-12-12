@@ -67,6 +67,29 @@ class OutboundChannelPolicyTest {
     }
 
     @Test
+    void portsAcceptOnlyAsciiDecimalDigitsInRange() {
+        for (String target : List.of("example.com:+443", "example.com:４４３", "example.com:٤٤٣")) {
+            assertThatThrownBy(() -> EVERY_ADDRESS.validateTarget(target, true))
+                    .as("invalid port in %s", target)
+                    .isInstanceOf(OutboundChannelPolicyException.class)
+                    .hasMessageContaining("port");
+        }
+        assertThat(EVERY_ADDRESS.validateTarget("example.com:1", true).port()).isEqualTo(1);
+        assertThat(EVERY_ADDRESS.validateTarget("example.com:65535", true).port()).isEqualTo(65535);
+    }
+
+    @Test
+    void ipLiteralSyntaxRejectsNonAsciiDigitsAndHexLetters() {
+        for (String target : List.of("ipv4:１.２.３.４:443", "[１２::1]:443", "[Ａ::1]:443")) {
+            assertThatThrownBy(() -> EVERY_ADDRESS.validateTarget(target, true))
+                    .as("invalid IP literal in %s", target)
+                    .isInstanceOf(OutboundChannelPolicyException.class)
+                    .hasMessageContaining("target host is invalid");
+        }
+        assertThat(EVERY_ADDRESS.validateTarget("[A::f]:443", true).scheme()).isEqualTo("ipv6");
+    }
+
+    @Test
     void classifiesPlainIpLiteralsForSchemeAllowlists() {
         OutboundChannelPolicy ipv4Only = OutboundChannelPolicy.builder()
                 .allowedSchemes(Set.of("ipv4")).allowCidr("127.0.0.0/8").build();
@@ -207,13 +230,12 @@ class OutboundChannelPolicyTest {
         // Valid IPv4 boundaries and looksLikeIpv4Literal classification.
         assertThat(policy.validateTarget("0.0.0.0:443", true).scheme()).isEqualTo("ipv4");
         assertThat(policy.validateTarget("255.255.255.255:443", true).scheme()).isEqualTo("ipv4");
-        for (String sample : new String[] {
-                "127.0.0.1", "0.0.0.0", "999.999.999.999", "1.2.3", "1.2.3.4.5",
-                "1.2.3.", ".1.2.3", "1..2.3", "1.2.3.a", "\u0661.\u0662.\u0663.\u0664", ""
-        }) {
-            assertThat(OutboundChannelPolicy.looksLikeIpv4Literal(sample))
-                    .as("looksLikeIpv4Literal(%s)", sample)
-                    .isEqualTo(sample.matches("\\d+(?:\\.\\d+){3}"));
+        for (String sample : List.of("127.0.0.1", "0.0.0.0", "999.999.999.999")) {
+            assertThat(OutboundTargetSyntax.looksLikeIpv4Literal(sample)).as(sample).isTrue();
+        }
+        for (String sample : List.of("1.2.3", "1.2.3.4.5", "1.2.3.", ".1.2.3", "1..2.3",
+                "1.2.3.a", "١.٢.٣.٤", "")) {
+            assertThat(OutboundTargetSyntax.looksLikeIpv4Literal(sample)).as(sample).isFalse();
         }
         for (String invalidIpv4 : new String[] {
                 "ipv4:1.2.3:443",
