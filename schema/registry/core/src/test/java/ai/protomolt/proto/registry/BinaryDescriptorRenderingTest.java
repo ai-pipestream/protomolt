@@ -68,7 +68,7 @@ class BinaryDescriptorRenderingTest {
     }
 
     @Test
-    void renderedOptionTextRecompilesWithTheSameOptions() {
+    void renderedOptionTextRecompilesWithTheSameOptions() throws Exception {
         BinaryDescriptorValidator.ValidatedDescriptorSet validated =
                 BinaryDescriptorValidator.validate("acme-m", optionsSetWithoutRatio(), "acme/m.proto");
 
@@ -91,7 +91,7 @@ class BinaryDescriptorRenderingTest {
     }
 
     @Test
-    void aFieldOfAnOuterTypeKeepsItsTypeWhenANestedTypeShadowsTheName() {
+    void aFieldOfAnOuterTypeKeepsItsTypeWhenANestedTypeShadowsTheName() throws Exception {
         DescriptorProto outer = DescriptorProto.newBuilder()
                 .setName("Outer")
                 .addNestedType(DescriptorProto.newBuilder()
