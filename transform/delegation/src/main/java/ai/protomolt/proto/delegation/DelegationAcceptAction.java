@@ -42,7 +42,16 @@ final class DelegationAcceptAction extends DelegationAction {
         AcceptTaskRequest request = CatalogContract.as(
                 input, AcceptTaskRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                AcceptTaskResponse.parser(), () -> {
+                committed -> {
+                    committedFrame(committed, entry -> entry.getWorkerFrame().hasAccept(),
+                            "accept");
+                    return AcceptTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setAttempt(request.getAttempt())
+                            .build();
+                },
+                () -> {
                     try {
                         bridge.accept(request.getWorkerId(), request.getTaskId(),
                                 request.getAttempt(), request.getProfileId());

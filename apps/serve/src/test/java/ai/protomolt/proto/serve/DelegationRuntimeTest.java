@@ -264,15 +264,21 @@ class DelegationRuntimeTest {
             // Inject a lost acknowledgement right after the transcript commit lands in storage.
             documents.dropNextSaveAckForDoc(options.objectKey());
             ObjectNode offerArgs = offerArgs("deliver atomic idempotent task", "offer-lost-ack-1");
+            // The call itself reloads the authoritative transcript, finds its committed offer
+            // under its key, and answers with it instead of failing or offering again.
             ObjectNode first = callTool(session, 3, "delegation-offer", offerArgs);
-            assertThat(first.path("result").path("isError").asBoolean()).isTrue();
+            assertThat(first.path("result").path("isError").asBoolean()).as(first.toString())
+                    .isFalse();
+            String taskId = first.path("result").path("structuredContent").path("taskId").asText();
+            assertThat(taskId).isNotBlank();
+            assertThat(runtime.bridge().coordinator().isPublicationFenced()).isFalse();
 
-            // Retrying the exact keyed offer must reconcile and return the committed task.
+            // Retrying the exact keyed offer replays the same committed task.
             ObjectNode retry = callTool(session, 4, "delegation-offer", offerArgs);
             assertThat(retry.has("result")).as(retry.toString()).isTrue();
             assertThat(retry.path("result").path("isError").asBoolean()).isFalse();
-            String taskId = retry.path("result").path("structuredContent").path("taskId").asText();
-            assertThat(taskId).isNotBlank();
+            assertThat(retry.path("result").path("structuredContent").path("taskId").asText())
+                    .isEqualTo(taskId);
             assertThat(runtime.bridge().coordinator().state().tasks()).hasSize(1);
             assertThat(runtime.bridge().coordinator().state().tasks()).containsKey(taskId);
 
@@ -303,7 +309,8 @@ class DelegationRuntimeTest {
             assertThat(runtime.bridge().coordinator().state().tasks()).hasSize(1);
         }
 
-        // Clean restart over the same repository service restores durable idempotency ledger.
+        // A clean restart over the same repository service replays the keyed offer from the
+        // transcript entry that committed it.
         try (DelegationRuntime restarted = DelegationRuntime.open(options, KEYS)) {
             McpServer.Session session = openMcpSession(restarted.bridge());
             ObjectNode replay = callTool(session, 2, "delegation-offer", offerArgs);

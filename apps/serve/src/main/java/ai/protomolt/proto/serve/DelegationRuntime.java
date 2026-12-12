@@ -3,7 +3,6 @@ package ai.protomolt.proto.serve;
 import ai.protomolt.proto.delegation.AdmissionPolicy;
 import ai.protomolt.proto.delegation.CandidateReviewer;
 import ai.protomolt.proto.delegation.DelegationBridge;
-import ai.protomolt.proto.delegation.DelegationIdempotencyStore;
 import ai.protomolt.proto.delegation.repository.EnvRepositoryStateKeyResolver;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
@@ -95,22 +94,13 @@ final class DelegationRuntime implements AutoCloseable {
         Objects.requireNonNull(channels, "channels");
         ManagedChannel channel = channels.apply(options);
         try {
-            DocumentServiceGrpc.DocumentServiceBlockingStub stub =
-                    DocumentServiceGrpc.newBlockingStub(channel);
             TranscriptRepository transcripts = new RepositoryServiceTranscriptRepository(
-                    stub, options.drive(),
+                    DocumentServiceGrpc.newBlockingStub(channel), options.drive(),
                     options.objectKey(), options.keyReference(), keys, rpcTimeout);
-            DelegationIdempotencyStore idempotencyStore =
-                    new RepositoryServiceDelegationIdempotencyStore(
-                            stub, options.drive(),
-                            RepositoryServiceDelegationIdempotencyStore.idempotencyObjectKey(
-                                    options.objectKey()),
-                            options.keyReference(), keys, rpcTimeout);
             InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                     AdmissionPolicy.allowAll(), reviewer, Clock.systemUTC(),
                     transcripts);
-            return new DelegationRuntime(
-                    new DelegationBridge(coordinator, idempotencyStore), channel, transcripts);
+            return new DelegationRuntime(new DelegationBridge(coordinator), channel, transcripts);
         } catch (RuntimeException | Error e) {
             channel.shutdownNow();
             throw e;

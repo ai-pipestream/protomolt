@@ -44,7 +44,18 @@ final class DelegationReviewAction extends DelegationAction {
         ReviewCandidateRequest request = CatalogContract.as(
                 input, ReviewCandidateRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                ReviewCandidateResponse.parser(), () -> executeReview(request));
+                committed -> {
+                    committedFrame(committed,
+                            entry -> entry.getCoordinatorFrame().hasAccepted()
+                                    || entry.getCoordinatorFrame().hasRevisionRequested(),
+                            "review verdict");
+                    return ReviewCandidateResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setDecision(request.getDecision())
+                            .build();
+                },
+                () -> executeReview(request));
     }
 
     private ReviewCandidateResponse executeReview(ReviewCandidateRequest request)

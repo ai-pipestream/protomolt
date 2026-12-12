@@ -4,19 +4,25 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
 /**
  * Automatic re-offer of expired task attempts from their latest valid worker checkpoint.
  *
- * <p>When a leased attempt expires (live or upon recovery after a coordinator restart) and has at
- * least one recorded checkpoint, the task is automatically re-offered as the next attempt carrying
- * {@code resume_from} pointing to that checkpoint as soon as an eligible admitted worker stream is
- * connected. Expired attempts without any recorded checkpoint stay in {@code EXPIRED}.</p>
+ * <p>Only a task whose spec opts in with {@link AutoReofferPolicy} is re-offered. When such an
+ * attempt expires (live or upon recovery after a coordinator restart) with a checkpoint
+ * recorded for it, the task is re-offered as the next attempt carrying {@code resume_from}
+ * pointing to that checkpoint as soon as an eligible admitted worker stream is connected, as
+ * long as the next attempt stays within the policy's {@code max_attempt} and the clock is
+ * still inside its {@code resume_window} after the lease deadline. The re-offer goes to the
+ * expired attempt's own worker unless the policy allows other workers. Every other expired
+ * attempt stays {@code EXPIRED} until someone offers it explicitly.</p>
  */
 final class CoordinatorCheckpointReoffer {
 
@@ -81,11 +87,22 @@ final class CoordinatorCheckpointReoffer {
     }
 
     private boolean isEligibleForAutoReoffer(TaskRuntime task) {
-        return task != null
-                && task.phase == DelegationReducer.Phase.EXPIRED
-                && task.offer != null
-                && task.latestCheckpoint != null
-                && task.latestCheckpoint.getAttempt() == task.attempt;
+        if (task == null
+                || task.phase != DelegationReducer.Phase.EXPIRED
+                || task.offer == null
+                || !task.offer.getSpec().hasAutoReoffer()
+                || task.latestCheckpoint == null
+                || task.latestCheckpoint.getAttempt() != task.attempt
+                || task.expiry == null) {
+            return false;
+        }
+        AutoReofferPolicy policy = task.offer.getSpec().getAutoReoffer();
+        if (task.attempt + 1 > policy.getMaxAttempt()) {
+            return false;
+        }
+        Instant lastResume = task.expiry.plus(Duration.ofSeconds(
+                policy.getResumeWindow().getSeconds(), policy.getResumeWindow().getNanos()));
+        return !publication.clock().instant().isAfter(lastResume);
     }
 
     private Session selectEligibleWorker(TaskRuntime task, Duration leaseDuration,
@@ -95,6 +112,10 @@ final class CoordinatorCheckpointReoffer {
         Session original = state.sessions.get(task.workerId);
         if (isSessionEligible(original, task, leaseDuration, nextAttempt, taskPolicy)) {
             return original;
+        }
+        if (!task.offer.getSpec().getAutoReoffer().getAllowOtherWorkers()) {
+            // The checkpoint's resume token names the original worker's workspace.
+            return null;
         }
         for (Session candidate : state.sessions.values()) {
             if (candidate != original

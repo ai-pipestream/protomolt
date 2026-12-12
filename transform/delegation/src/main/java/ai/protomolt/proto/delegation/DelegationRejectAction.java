@@ -28,7 +28,14 @@ final class DelegationRejectAction extends DelegationAction {
         RejectTaskRequest request = CatalogContract.as(
                 input, RejectTaskRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                RejectTaskResponse.parser(), () -> {
+                committed -> {
+                    committedFrame(committed, entry -> entry.getWorkerFrame().hasReject(),
+                            "reject");
+                    return RejectTaskResponse.newBuilder().setOk(true)
+                            .setTaskId(request.getTaskId()).setAttempt(request.getAttempt())
+                            .build();
+                },
+                () -> {
                     try {
                         bridge.reject(request.getWorkerId(), request.getTaskId(),
                                 request.getAttempt(), request.getReason(), request.getRetryable());

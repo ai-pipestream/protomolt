@@ -259,6 +259,45 @@ response bodies are never copied into error messages, and response `model` and
 [deploy/krick-1/](../../deploy/krick-1/README.md) runs a Muse Glimmer sidecar
 and one worker per provider on the krick-1 workstation.
 
+## Local worker sidecar (`--provider sidecar`)
+
+`--provider sidecar` runs each turn on a local coding worker behind
+`WorkerSidecarServer`, a loopback-only mutual-TLS gRPC service
+(`worker_sidecar.proto`). The host keeps the coordinator session, the cursor
+and every transcript write; the sidecar only executes bounded workspace turns.
+The `PROTOMOLT_SIDECAR_*` variables in
+[environment variables](../operations/environment-variables.md) configure TLS,
+peer identity and path bounds.
+
+A sidecar turn always runs for exactly one task attempt:
+
+- A batch holding events of several tasks becomes one turn per task.
+- The attempt, the allowed paths and the resume point come from that task's
+  latest offer to this worker: the one in the batch, or else the one the
+  coordinator's transcript recorded at or before the batch
+  (`delegation-transcript`). A task with no recorded offer, or a frame after the
+  offer that names another attempt, fails the batch rather than guess.
+- Progress and checkpoints the sidecar streams are published as
+  `delegation-progress` and `delegation-checkpoint`, with idempotency keys
+  `sidecar:<task>:<attempt>:<kind>:<seq>`. For an attempt this worker already
+  accepted they are published while the turn runs. For an attempt the turn is
+  still deciding on, they are written into the pending-command log right after
+  the turn's own accept, so they are published durably and in order; if the
+  turn does not accept, they are reported and dropped.
+- While the turn runs, a second MCP session long-polls the feed past the batch.
+  A cancellation or expiry of the attempt is delivered to the sidecar at once;
+  the turn stops, its events count as handled without commands, and the
+  closing frame reaches the model on the next batch. An attempt already
+  closed in the batch, or before the turn starts, gets no turn at all.
+
+On the sidecar, a hard deadline, a cancellation or a client disconnect
+interrupts the executor and forcibly kills every child process it handed over
+with `TaskEventEmitter.ownProcess`, descendants included. Cleanup runs once,
+after the executor has returned and those processes have exited, and before
+the result is sent; until then the attempt stays reserved. An executor that
+writes to the workspace from its own thread and ignores interruption cannot be
+stopped, so real executors do their workspace work in an owned child process.
+
 ## Cursor worker
 
 `--provider cursor` runs a dedicated `CursorAgentProvider` over `agent acp`,

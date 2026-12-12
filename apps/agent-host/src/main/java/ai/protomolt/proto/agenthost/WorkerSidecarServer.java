@@ -37,15 +37,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -55,6 +52,15 @@ import java.util.function.Consumer;
  * plus peer X.509 workload identity allowlisting on every RPC, validates every request against
  * {@code worker_sidecar.proto}, enforces workspace root confinement, and enforces server-side
  * hard wall-clock deadlines and client-disconnect cancellation.</p>
+ *
+ * <p>Termination: a hard timeout, a cancellation or a client disconnect sets the attempt's
+ * cancelled flag, interrupts the executor thread and forcibly destroys every child process the
+ * executor handed over through {@link TaskEventEmitter#ownProcess(Process)}, with its
+ * descendants. An executor that works in-process and ignores interruption cannot be stopped
+ * from here, so it must do its workspace writes in an owned child process. The cleanup
+ * callback runs exactly once, from the executor's own thread after the executor has returned
+ * and every owned process has exited, so no write of the attempt can land after cleanup. The
+ * attempt stays reserved (a second execute of it is refused) until then.</p>
  */
 public final class WorkerSidecarServer implements AutoCloseable {
 
@@ -73,13 +79,34 @@ public final class WorkerSidecarServer implements AutoCloseable {
                                     AtomicBoolean cancelled) throws Exception;
     }
 
-    /** Stream emitter for non-terminal progress and checkpoint frames during task execution. */
+    /**
+     * The executor's handle on its running attempt: emits non-terminal progress and checkpoint
+     * frames, and hands the server the child process that does the attempt's work.
+     */
     public interface TaskEventEmitter {
         /** Emits one monotonic progress update. */
         void progress(int progressSeq, String message);
 
         /** Emits one resumable checkpoint frame. */
         void checkpoint(WorkspaceTaskCheckpoint checkpoint);
+
+        /**
+         * Hands the server a child process doing this attempt's work. The server destroys it
+         * forcibly, with its descendants, on hard timeout, cancellation or client disconnect,
+         * and waits for it to exit before cleanup. A process handed over after the attempt
+         * was already stopped is destroyed at once.
+         */
+        void ownProcess(Process child);
+    }
+
+    /** Arms the hard wall-clock deadline of one attempt. */
+    @FunctionalInterface
+    public interface DeadlineTimer {
+        /**
+         * Runs {@code onExpiry} once {@code timeout} has elapsed, unless the returned handle
+         * is run first to disarm it.
+         */
+        Runnable arm(Duration timeout, Runnable onExpiry);
     }
 
     private final String workerIdentity;
@@ -87,12 +114,12 @@ public final class WorkerSidecarServer implements AutoCloseable {
     private final Server server;
     private final ScheduledExecutorService deadlineScheduler;
     private final ExecutorService taskWorkers;
-    private final ConcurrentHashMap<String, ActiveExecution> activeTasks;
+    private final SidecarAttemptRegistry activeTasks;
 
     private WorkerSidecarServer(String workerIdentity, Path workspaceRoot, Server server,
                                 ScheduledExecutorService deadlineScheduler,
                                 ExecutorService taskWorkers,
-                                ConcurrentHashMap<String, ActiveExecution> activeTasks) {
+                                SidecarAttemptRegistry activeTasks) {
         this.workerIdentity = workerIdentity;
         this.workspaceRoot = workspaceRoot;
         this.server = server;
@@ -118,7 +145,8 @@ public final class WorkerSidecarServer implements AutoCloseable {
 
     /**
      * Starts a local mTLS {@link WorkerSidecarServer} with an explicit per-task workspace cleanup
-     * callback invoked once on completion, cancellation, client disconnect, or hard timeout.
+     * callback, run once per attempt after its executor has returned and its owned processes
+     * have exited, whether it completed, was cancelled, was disconnected or timed out.
      */
     public static WorkerSidecarServer startLoopback(int port,
                                                     String workerIdentity,
@@ -127,6 +155,24 @@ public final class WorkerSidecarServer implements AutoCloseable {
                                                     SidecarWorkloadIdentity.Policy allowedClients,
                                                     WorkspaceTaskExecutor executor,
                                                     Consumer<ExecuteWorkspaceTaskRequest> onCleanup)
+            throws IOException {
+        return startLoopback(port, workerIdentity, workspaceRoot, tls, allowedClients, executor,
+                onCleanup, null);
+    }
+
+    /**
+     * Starts a local mTLS {@link WorkerSidecarServer} whose hard deadlines are armed by
+     * {@code deadlineTimer} instead of the server's own scheduler; {@code null} uses the
+     * scheduler.
+     */
+    public static WorkerSidecarServer startLoopback(int port,
+                                                    String workerIdentity,
+                                                    Path workspaceRoot,
+                                                    SidecarWorkloadIdentity.TlsMaterial tls,
+                                                    SidecarWorkloadIdentity.Policy allowedClients,
+                                                    WorkspaceTaskExecutor executor,
+                                                    Consumer<ExecuteWorkspaceTaskRequest> onCleanup,
+                                                    DeadlineTimer deadlineTimer)
             throws IOException {
         Objects.requireNonNull(workerIdentity, "workerIdentity");
         Objects.requireNonNull(workspaceRoot, "workspaceRoot");
@@ -141,15 +187,20 @@ public final class WorkerSidecarServer implements AutoCloseable {
         if (!Files.isDirectory(normalizedRoot)) {
             throw new IllegalArgumentException("workspaceRoot must be an existing directory");
         }
-        ConcurrentHashMap<String, ActiveExecution> active = new ConcurrentHashMap<>();
+        SidecarAttemptRegistry active = new SidecarAttemptRegistry();
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "worker-sidecar-deadline");
             t.setDaemon(true);
             return t;
         });
+        DeadlineTimer timer = deadlineTimer != null ? deadlineTimer : (timeout, onExpiry) -> {
+            ScheduledFuture<?> armed = scheduler.schedule(
+                    onExpiry, timeout.toNanos(), TimeUnit.NANOSECONDS);
+            return () -> armed.cancel(false);
+        };
         ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
         ServiceImpl service = new ServiceImpl(
-                workerIdentity, normalizedRoot, executor, onCleanup, active, scheduler, workers);
+                workerIdentity, normalizedRoot, executor, onCleanup, active, timer, workers);
         Server server = NettyServerBuilder.forAddress(
                         new InetSocketAddress("127.0.0.1", port),
                         tls.toServerCredentials())
@@ -181,9 +232,17 @@ public final class WorkerSidecarServer implements AutoCloseable {
         return workspaceRoot;
     }
 
+    /**
+     * Waits until no attempt is reserved: every executor has returned, its owned processes
+     * have exited and its cleanup has run. Returns false if that did not happen in time.
+     */
+    public boolean awaitIdle(Duration timeout) throws InterruptedException {
+        return activeTasks.awaitEmpty(timeout);
+    }
+
     @Override
     public void close() {
-        activeTasks.values().forEach(ActiveExecution::cancelNow);
+        activeTasks.forEach(SidecarAttempt::cancelNow);
         server.shutdown();
         deadlineScheduler.shutdownNow();
         taskWorkers.shutdownNow();
@@ -194,43 +253,6 @@ public final class WorkerSidecarServer implements AutoCloseable {
         } catch (InterruptedException e) {
             server.shutdownNow();
             Thread.currentThread().interrupt();
-        }
-    }
-
-    private static final class ActiveExecution {
-        private final AtomicBoolean cancelled = new AtomicBoolean(false);
-        private final AtomicBoolean timedOut = new AtomicBoolean(false);
-        private final AtomicBoolean finished = new AtomicBoolean(false);
-        private boolean cleanedUp;
-        private final AtomicReference<Thread> workerThread = new AtomicReference<>();
-        private final ReentrantLock observerLock = new ReentrantLock();
-        private final Runnable cleanup;
-
-        ActiveExecution(Runnable cleanup) {
-            this.cleanup = cleanup;
-        }
-
-        boolean cancelNow() {
-            boolean first = cancelled.compareAndSet(false, true);
-            Thread thread = workerThread.get();
-            if (thread != null) {
-                thread.interrupt();
-            }
-            return first;
-        }
-
-        void disconnected() {
-            if (finished.compareAndSet(false, true)) {
-                cancelNow();
-                Thread.startVirtualThread(this::runCleanupOnce);
-            }
-        }
-
-        synchronized void runCleanupOnce() {
-            if (!cleanedUp) {
-                cleanedUp = true;
-                cleanup.run();
-            }
         }
     }
 
@@ -265,21 +287,21 @@ public final class WorkerSidecarServer implements AutoCloseable {
         private final Path workspaceRoot;
         private final WorkspaceTaskExecutor executor;
         private final Consumer<ExecuteWorkspaceTaskRequest> onCleanup;
-        private final ConcurrentHashMap<String, ActiveExecution> activeTasks;
-        private final ScheduledExecutorService deadlineScheduler;
+        private final SidecarAttemptRegistry activeTasks;
+        private final DeadlineTimer deadlineTimer;
         private final ExecutorService taskWorkers;
 
         ServiceImpl(String workerIdentity, Path workspaceRoot, WorkspaceTaskExecutor executor,
                     Consumer<ExecuteWorkspaceTaskRequest> onCleanup,
-                    ConcurrentHashMap<String, ActiveExecution> activeTasks,
-                    ScheduledExecutorService deadlineScheduler,
+                    SidecarAttemptRegistry activeTasks,
+                    DeadlineTimer deadlineTimer,
                     ExecutorService taskWorkers) {
             this.workerIdentity = workerIdentity;
             this.workspaceRoot = workspaceRoot;
             this.executor = executor;
             this.onCleanup = onCleanup;
             this.activeTasks = activeTasks;
-            this.deadlineScheduler = deadlineScheduler;
+            this.deadlineTimer = deadlineTimer;
             this.taskWorkers = taskWorkers;
         }
 
@@ -305,7 +327,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 return;
             }
             String key = taskKey(request.getTaskId(), request.getAttempt());
-            ActiveExecution active = activeTasks.get(key);
+            SidecarAttempt active = activeTasks.get(key);
             boolean cancelled = active != null && active.cancelNow();
             observer.onNext(CancelWorkspaceTaskResponse.newBuilder()
                     .setCancelled(cancelled)
@@ -331,8 +353,8 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 return;
             }
             String key = taskKey(request.getTaskId(), request.getAttempt());
-            ActiveExecution execution = new ActiveExecution(() -> onCleanup.accept(request));
-            if (activeTasks.putIfAbsent(key, execution) != null) {
+            SidecarAttempt execution = new SidecarAttempt();
+            if (!activeTasks.reserve(key, execution)) {
                 observer.onError(Status.ALREADY_EXISTS.withDescription(
                         "workspace task attempt is already active").asRuntimeException());
                 return;
@@ -341,27 +363,28 @@ public final class WorkerSidecarServer implements AutoCloseable {
             Duration hardTimeout = Duration.ofSeconds(
                     request.getLimits().getTimeout().getSeconds(),
                     request.getLimits().getTimeout().getNanos());
-            ScheduledFuture<?> deadline = scheduleHardDeadline(observer, execution, hardTimeout);
+            Runnable disarmDeadline = armHardDeadline(observer, execution, hardTimeout);
             TaskEventEmitter emitter = createEmitter(request, observer, execution);
-            taskWorkers.execute(() -> runTask(request, observer, execution, deadline, emitter));
+            taskWorkers.execute(() -> runTask(request, observer, execution, disarmDeadline, emitter));
         }
 
         private void attachDisconnectHandler(StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                                             ActiveExecution execution) {
+                                             SidecarAttempt execution) {
             if (observer instanceof ServerCallStreamObserver<?> serverObserver) {
                 serverObserver.setOnCancelHandler(execution::disconnected);
             }
             Context.current().addListener(ctx -> execution.disconnected(), Runnable::run);
         }
 
-        private ScheduledFuture<?> scheduleHardDeadline(
+        private Runnable armHardDeadline(
                 StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                ActiveExecution execution, Duration hardTimeout) {
-            return deadlineScheduler.schedule(() -> {
+                SidecarAttempt execution, Duration hardTimeout) {
+            return deadlineTimer.arm(hardTimeout, () -> {
                 execution.timedOut.set(true);
                 execution.cancelNow();
+                // The caller hears about the timeout now. Cleanup waits for the executor to
+                // return and its owned processes to exit (see runTask).
                 if (execution.finished.compareAndSet(false, true)) {
-                    Thread.startVirtualThread(execution::runCleanupOnce);
                     execution.observerLock.lock();
                     try {
                         observer.onError(Status.DEADLINE_EXCEEDED.withDescription(
@@ -371,13 +394,13 @@ public final class WorkerSidecarServer implements AutoCloseable {
                         execution.observerLock.unlock();
                     }
                 }
-            }, hardTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            });
         }
 
         private TaskEventEmitter createEmitter(
                 ExecuteWorkspaceTaskRequest request,
                 StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                ActiveExecution execution) {
+                SidecarAttempt execution) {
             return new TaskEventEmitter() {
                 @Override
                 public void progress(int progressSeq, String message) {
@@ -400,39 +423,53 @@ public final class WorkerSidecarServer implements AutoCloseable {
                             .setCheckpoint(checkpoint)
                             .build());
                 }
+
+                @Override
+                public void ownProcess(Process child) {
+                    execution.own(child);
+                }
             };
         }
 
         private void runTask(ExecuteWorkspaceTaskRequest request,
                              StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                             ActiveExecution execution, ScheduledFuture<?> deadline,
+                             SidecarAttempt execution, Runnable disarmDeadline,
                              TaskEventEmitter emitter) {
             execution.workerThread.set(Thread.currentThread());
+            WorkspaceTaskResult result = null;
+            String failure = null;
             try {
-                if (execution.cancelled.get()) {
-                    finishWithResult(request, observer, execution, null);
-                    return;
+                if (!execution.cancelled.get()) {
+                    result = executor.execute(request, emitter, execution.cancelled);
                 }
-                WorkspaceTaskResult result = executor.execute(request, emitter, execution.cancelled);
-                finishWithResult(request, observer, execution, result);
             } catch (Exception e) {
-                finishWithException(request, observer, execution);
+                failure = "execution-failed";
             } finally {
                 execution.workerThread.set(null);
-                deadline.cancel(false);
-                // Cancellation can complete the RPC while an executor still owns the workspace.
-                // Keep the attempt reserved until the executor actually returns.
-                try {
-                    execution.runCleanupOnce();
-                } finally {
-                    activeTasks.remove(taskKey(request.getTaskId(), request.getAttempt()), execution);
-                }
+                disarmDeadline.run();
+            }
+            // Cancellation can complete the RPC while an executor still owns the workspace.
+            // The attempt stays reserved, and cleanup waits, until the executor has returned
+            // here and every process it handed over has exited. Both happen before the result
+            // is sent, so a caller that gets it can start the attempt again at once.
+            try {
+                execution.reapOwnedProcesses();
+                onCleanup.accept(request);
+            } catch (RuntimeException e) {
+                failure = "cleanup-failed";
+            } finally {
+                activeTasks.release(taskKey(request.getTaskId(), request.getAttempt()), execution);
+            }
+            if (failure != null) {
+                finishWithException(request, observer, execution, failure);
+            } else {
+                finishWithResult(request, observer, execution, result);
             }
         }
 
         private void finishWithResult(ExecuteWorkspaceTaskRequest request,
                                       StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                                      ActiveExecution execution, WorkspaceTaskResult result) {
+                                      SidecarAttempt execution, WorkspaceTaskResult result) {
             if (!execution.finished.compareAndSet(false, true)) {
                 return;
             }
@@ -474,7 +511,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
 
         private void finishWithException(ExecuteWorkspaceTaskRequest request,
                                          StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                                         ActiveExecution execution) {
+                                         SidecarAttempt execution, String code) {
             if (!execution.finished.compareAndSet(false, true)) {
                 return;
             }
@@ -489,8 +526,11 @@ public final class WorkerSidecarServer implements AutoCloseable {
                 if (execution.cancelled.get()) {
                     emitFailure(observer, request, "cancelled",
                             "workspace task execution was cancelled", true);
+                } else if (code.equals("cleanup-failed")) {
+                    emitFailure(observer, request, code,
+                            "workspace cleanup failed after the task ran", false);
                 } else {
-                    emitFailure(observer, request, "execution-failed",
+                    emitFailure(observer, request, code,
                             "workspace task execution failed", true);
                 }
                 observer.onCompleted();
@@ -500,7 +540,7 @@ public final class WorkerSidecarServer implements AutoCloseable {
         }
 
         private static void emitNonTerminal(StreamObserver<ExecuteWorkspaceTaskResponse> observer,
-                                            ActiveExecution execution,
+                                            SidecarAttempt execution,
                                             ExecuteWorkspaceTaskResponse frame) {
             execution.observerLock.lock();
             try {

@@ -4,6 +4,7 @@ import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 
+import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
@@ -156,7 +157,12 @@ class DelegationCoordinationRecoveryTest {
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
              DelegationBridge bridge = new DelegationBridge(coordinator)) {
             register(bridge);
-            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            // The poster opted into automatic checkpoint re-offers for this task.
+            bridge.offer(WORKER, TASK, spec("tests").toBuilder()
+                    .setAutoReoffer(AutoReofferPolicy.newBuilder()
+                            .setMaxAttempt(3)
+                            .setResumeWindow(com.google.protobuf.Duration.newBuilder().setSeconds(600)))
+                    .build(), Duration.ofSeconds(30), null);
             bridge.accept(WORKER, TASK, 1);
             assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1",
                     "saved after the first check", null)).isEqualTo(1);

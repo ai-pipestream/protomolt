@@ -4,11 +4,13 @@ import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptTaskRequest;
 import ai.protomolt.proto.delegation.v1.AcceptTaskResponse;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.CancelTaskRequest;
 import ai.protomolt.proto.delegation.v1.CancelTaskResponse;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.OfferTaskRequest;
 import ai.protomolt.proto.delegation.v1.OfferTaskResponse;
 import ai.protomolt.proto.delegation.v1.RecordCheckpointRequest;
@@ -21,50 +23,36 @@ import ai.protomolt.proto.delegation.v1.SendTaskMessageRequest;
 import ai.protomolt.proto.delegation.v1.SendTaskMessageResponse;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
+import ai.protomolt.proto.delegation.v1.Transcript;
+import ai.protomolt.proto.delegation.v1.WorkerHello;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Verifies caller-supplied idempotency replay, conflict denial, and restart durability. */
+/**
+ * Verifies caller-supplied idempotency: replay from the transcript entry that committed a keyed
+ * request, conflict denial, restart durability, lost acknowledgements, and registration replay
+ * limited to a live session.
+ */
 class DelegationIdempotencyTest {
 
     private static final String WORKER = "idempotent-worker";
 
     @Test
-    void failedFileCommitLeavesNoReplayAndCanBeRetried(@TempDir Path directory) throws Exception {
-        Path parent = directory.resolve("state");
-        Path ledger = parent.resolve("ledger");
-        var store = DelegationIdempotencyStore.fileBacked(ledger);
-        var key = new DelegationIdempotencyStore.Key("delegation-message", "task", "retry-1");
-        var entry = new DelegationIdempotencyStore.Entry(key, "a".repeat(64),
-                SendTaskMessageResponse.getDescriptor().getFullName(),
-                SendTaskMessageResponse.newBuilder().setOk(true).build().toByteArray());
-
-        java.nio.file.Files.createFile(parent);
-        assertThatThrownBy(() -> store.record(entry)).isInstanceOf(IllegalStateException.class);
-        assertThat(store.find(key)).isEmpty();
-        java.nio.file.Files.delete(parent);
-
-        store.record(entry);
-        var reopened = DelegationIdempotencyStore.fileBacked(ledger);
-        assertThat(reopened.find(key).orElseThrow().responseBytes()).isEqualTo(entry.responseBytes());
-    }
-
-    @Test
-    void exactReplayReturnsRecordedResponseWithoutDuplicatingTranscriptEvents(@TempDir Path dir)
-            throws Exception {
-        Path ledger = dir.resolve("idempotency.ledger");
+    void exactReplayReturnsCommittedResponseWithoutDuplicatingTranscriptEvents() throws Exception {
         InMemoryTranscriptRepository transcripts = new InMemoryTranscriptRepository();
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
-             DelegationBridge bridge = new DelegationBridge(
-                     coordinator, DelegationIdempotencyStore.fileBacked(ledger))) {
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
             ActionContext ctx = ActionContext.create();
             ActionCatalog catalog = DelegationActions.register(
                     ActionCatalog.defaults(ctx), bridge);
@@ -157,8 +145,7 @@ class DelegationIdempotencyTest {
     }
 
     @Test
-    void conflictingPayloadFailsClosedAndLedgerSurvivesRestart(@TempDir Path dir) throws Exception {
-        Path ledger = dir.resolve("durable-idempotency.ledger");
+    void conflictingPayloadFailsClosedAndReplaySurvivesRestart() throws Exception {
         InMemoryTranscriptRepository transcripts = new InMemoryTranscriptRepository();
         OfferTaskRequest originalOffer = OfferTaskRequest.newBuilder()
                 .setWorkerId(WORKER)
@@ -172,8 +159,7 @@ class DelegationIdempotencyTest {
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
-             DelegationBridge bridge = new DelegationBridge(
-                     coordinator, DelegationIdempotencyStore.fileBacked(ledger))) {
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
             ActionCatalog catalog = DelegationActions.register(
                     ActionCatalog.defaults(ActionContext.create()), bridge);
             catalog.execute("delegation-worker-register",
@@ -190,12 +176,12 @@ class DelegationIdempotencyTest {
             assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(entriesAfterFirstRun);
         }
 
-        // Restart coordinator and bridge over the same transcript and ledger file.
+        // Restart coordinator and bridge over the same transcript: the keyed offer's binding
+        // is on the entry that committed it.
         try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
-             DelegationBridge restartedBridge = new DelegationBridge(
-                     restarted, DelegationIdempotencyStore.fileBacked(ledger))) {
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
             ActionCatalog catalog = DelegationActions.register(
                     ActionCatalog.defaults(ActionContext.create()), restartedBridge);
             OfferTaskResponse replayed = (OfferTaskResponse) catalog.execute(
@@ -209,6 +195,170 @@ class DelegationIdempotencyTest {
                     .isInstanceOf(ActionException.class)
                     .extracting(e -> ((ActionException) e).code())
                     .isEqualTo("idempotency-conflict");
+        }
+    }
+
+    @Test
+    void aLostAcknowledgementOnAKeyedMessageReplaysTheCommittedMessageInsteadOfAppendingASecond()
+            throws Exception {
+        LosingAckTranscripts transcripts = new LosingAckTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            String taskId = UUID.randomUUID().toString();
+            bridge.offer(WORKER, taskId, spec("lost ack message"), Duration.ofSeconds(60), null);
+            bridge.accept(WORKER, taskId, 1);
+
+            SendTaskMessageRequest message = SendTaskMessageRequest.newBuilder()
+                    .setTaskId(taskId).setSender("coordinator").setRecipient(WORKER)
+                    .setKind(TaskMessageKind.TASK_MESSAGE_KIND_GUIDANCE)
+                    .setText("exactly once").setIdempotencyKey("msg-lost-ack").build();
+            transcripts.loseNextAcknowledgement();
+            SendTaskMessageResponse first = (SendTaskMessageResponse) catalog
+                    .execute("delegation-message", message);
+            assertThat(transcripts.acknowledgementsLost()).isOne();
+            SendTaskMessageResponse retried = (SendTaskMessageResponse) catalog
+                    .execute("delegation-message", message);
+
+            assertThat(retried).isEqualTo(first);
+            assertThat(messagesWithText(coordinator.transcript(), "exactly once")).isOne();
+            assertThat(coordinator.isPublicationFenced()).isFalse();
+            assertThat(coordinator.workers()).anySatisfy(worker -> {
+                assertThat(worker.workerId()).isEqualTo(WORKER);
+                assertThat(worker.connected()).isTrue();
+            });
+        }
+    }
+
+    @Test
+    void aKeyedReofferWithResumeFromReplaysAfterALostAcknowledgement() throws Exception {
+        LosingAckTranscripts transcripts = new LosingAckTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            String taskId = UUID.randomUUID().toString();
+            bridge.offer(WORKER, taskId, spec("resumable"), Duration.ofSeconds(60), null);
+            bridge.accept(WORKER, taskId, 1);
+            bridge.checkpoint(WORKER, taskId, 1, "resume-here", "saved", null);
+            bridge.cancel(taskId, "operator restarts it");
+
+            OfferTaskRequest reoffer = OfferTaskRequest.newBuilder()
+                    .setWorkerId(WORKER).setTaskId(taskId).setSpec(spec("resumable"))
+                    .setLeaseSeconds(60)
+                    .setResumeFrom(CheckpointReference.newBuilder()
+                            .setAttempt(1).setCheckpointSeq(1).setResumeToken("resume-here"))
+                    .setIdempotencyKey("reoffer-2").build();
+            transcripts.loseNextAcknowledgement();
+            OfferTaskResponse first = (OfferTaskResponse) catalog.execute("delegation-offer", reoffer);
+            OfferTaskResponse retried = (OfferTaskResponse) catalog.execute("delegation-offer", reoffer);
+
+            assertThat(transcripts.acknowledgementsLost()).isOne();
+            assertThat(first.getOffer().getAttempt()).isEqualTo(2);
+            assertThat(retried).isEqualTo(first);
+            assertThat(offersOf(coordinator.transcript(), taskId)).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void aKeyedRegistrationReplaysOnlyWhileItsSessionIsLive() throws Exception {
+        InMemoryTranscriptRepository transcripts = new InMemoryTranscriptRepository();
+        RegisterWorkerRequest register = RegisterWorkerRequest.newBuilder()
+                .setWorkerId(WORKER).setProvider("codex").setIdempotencyKey("reg-live").build();
+        String firstSession;
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            RegisterWorkerResponse first = (RegisterWorkerResponse) catalog
+                    .execute("delegation-worker-register", register);
+            firstSession = first.getSessionId();
+            assertThat(catalog.execute("delegation-worker-register", register)).isEqualTo(first);
+            assertThatThrownBy(() -> catalog.execute("delegation-worker-register",
+                    register.toBuilder().setProvider("claude").build()))
+                    .isInstanceOf(ActionException.class)
+                    .extracting(e -> ((ActionException) e).code())
+                    .isEqualTo("idempotency-conflict");
+        }
+
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(restarted)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            RegisterWorkerResponse again = (RegisterWorkerResponse) catalog
+                    .execute("delegation-worker-register", register);
+
+            assertThat(again.getAdmitted()).isTrue();
+            assertThat(again.getSessionId()).isNotEqualTo(firstSession);
+            OfferTaskResponse offered = (OfferTaskResponse) catalog.execute("delegation-offer",
+                    OfferTaskRequest.newBuilder().setWorkerId(WORKER)
+                            .setSpec(spec("after restart")).setLeaseSeconds(60).build());
+            assertThat(offered.getOffer().getAttempt()).isEqualTo(1);
+        }
+    }
+
+    private static WorkerHello hello() {
+        return WorkerHello.newBuilder()
+                .setWorkerId(WORKER)
+                .setProtocolVersion(1)
+                .setProvider("codex")
+                .build();
+    }
+
+    private static long messagesWithText(Transcript transcript, String text) {
+        return transcript.getEntriesList().stream()
+                .filter(entry -> entry.getCoordinatorFrame().getTaskMessage().getText().equals(text)
+                        || entry.getWorkerFrame().getTaskMessage().getText().equals(text))
+                .count();
+    }
+
+    private static long offersOf(Transcript transcript, String taskId) {
+        return transcript.getEntriesList().stream()
+                .filter(entry -> entry.getCoordinatorFrame().hasOffer()
+                        && entry.getCoordinatorFrame().getTaskId().equals(taskId))
+                .count();
+    }
+
+    /**
+     * A transcript store whose next save commits and then reports a failure, the way a
+     * repository write does when its acknowledgement is lost after the commit landed.
+     */
+    private static final class LosingAckTranscripts implements TranscriptRepository {
+        private final InMemoryTranscriptRepository committed = new InMemoryTranscriptRepository();
+        private final AtomicBoolean loseNext = new AtomicBoolean();
+        private final AtomicInteger lost = new AtomicInteger();
+
+        void loseNextAcknowledgement() {
+            loseNext.set(true);
+        }
+
+        int acknowledgementsLost() {
+            return lost.get();
+        }
+
+        @Override
+        public Optional<Transcript> load() {
+            return committed.load();
+        }
+
+        @Override
+        public void save(Transcript transcript) {
+            committed.save(transcript);
+            if (loseNext.compareAndSet(true, false)) {
+                lost.incrementAndGet();
+                throw new IllegalStateException("transcript save acknowledgement was lost");
+            }
         }
     }
 

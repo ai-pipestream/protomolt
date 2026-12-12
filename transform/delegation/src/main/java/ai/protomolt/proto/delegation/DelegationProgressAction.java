@@ -42,7 +42,13 @@ final class DelegationProgressAction extends DelegationAction {
         ReportProgressRequest request = CatalogContract.as(
                 input, ReportProgressRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                ReportProgressResponse.parser(), () -> {
+                committed -> ReportProgressResponse.newBuilder()
+                        .setOk(true)
+                        .setProgressSeq(committedFrame(committed,
+                                entry -> entry.getWorkerFrame().hasProgress(), "progress")
+                                .getWorkerFrame().getProgress().getProgressSeq())
+                        .build(),
+                () -> {
                     int progressSeq;
                     try {
                         progressSeq = bridge.progress(request.getWorkerId(), request.getTaskId(),

@@ -5,7 +5,7 @@ import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
-import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.OfferTaskRequest;
 import ai.protomolt.proto.delegation.v1.OfferTaskResponse;
@@ -59,7 +59,16 @@ final class DelegationOfferAction extends DelegationAction {
                 input, OfferTaskRequest.getDefaultInstance(), name());
         String scope = request.getTaskId().isEmpty() ? request.getWorkerId() : request.getTaskId();
         return executeIdempotent(scope, request.getIdempotencyKey(), request,
-                OfferTaskResponse.parser(), () -> executeOffer(request, scope));
+                committed -> {
+                    TranscriptEntry offer = committedFrame(committed,
+                            entry -> entry.getCoordinatorFrame().hasOffer(), "offer");
+                    return OfferTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(offer.getCoordinatorFrame().getTaskId())
+                            .setOffer(offer.getCoordinatorFrame().getOffer())
+                            .build();
+                },
+                () -> executeOffer(request, scope));
     }
 
     private OfferTaskResponse executeOffer(OfferTaskRequest request, String scope)
@@ -81,15 +90,13 @@ final class DelegationOfferAction extends DelegationAction {
         CheckpointReference resumeFrom = request.hasResumeFrom() ? request.getResumeFrom() : null;
         String startBinding = idempotencyKey.isEmpty()
                 ? ""
-                : DelegationIdempotencyStore.fingerprint(request);
+                : DelegationIdempotency.fingerprint(request);
         TaskOffer offer;
         try {
             offer = bridge.offerIdempotent(request.getWorkerId(), taskId, request.getSpec(),
                     Duration.ofSeconds(leaseSeconds), resumeFrom, startBinding);
         } catch (TaskStartConflictException conflict) {
             throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
-        } catch (TranscriptConflictException conflict) {
-            throw conflict;
         } catch (RuntimeException e) {
             throw failure(request.getWorkerId(), e);
         }
@@ -105,7 +112,7 @@ final class DelegationOfferAction extends DelegationAction {
             return request.getTaskId();
         }
         if (!idempotencyKey.isEmpty()) {
-            return DelegationIdempotencyStore.deterministicTaskId(name(), scope, idempotencyKey);
+            return DelegationIdempotency.deterministicTaskId(name(), scope, idempotencyKey);
         }
         return UUID.randomUUID().toString();
     }

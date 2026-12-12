@@ -14,6 +14,7 @@ import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewRequest;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewResponse;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
@@ -578,13 +580,49 @@ public final class InProcessDelegationCoordinator
     public void reloadFromTranscript() {
         lock.lock();
         try {
-            publication.recoverFromTranscript(() -> {
-                projection.sessions.values().stream()
-                        .filter(s -> s.admitted)
-                        .forEach(s -> routing.recordWorkerProfiles(s.hello));
-                routing.syncPersistedProfiles();
-                reviewRuntime.recordInterruptedReviews();
-            });
+            publication.recoverFromTranscript(this::afterReload);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Re-derives what a reload replaced: routing profiles of admitted workers, interrupted
+     * reviews, and the lease timers of the live worker streams carried across the reload.
+     * Callers hold the coordinator monitor.
+     */
+    private void afterReload(List<Session> carried) {
+        projection.sessions.values().stream()
+                .filter(s -> s.admitted)
+                .forEach(s -> routing.recordWorkerProfiles(s.hello));
+        routing.syncPersistedProfiles();
+        reviewRuntime.recordInterruptedReviews();
+        carried.forEach(leaseSchedule::resumeRestoredLeases);
+    }
+
+    /**
+     * Runs one keyed catalog request with {@code binding} recorded on every transcript entry
+     * its commit appends on the calling thread.
+     */
+    <T> T executeBound(RequestBinding binding, Callable<T> work) throws Exception {
+        return publication.bound(binding, work);
+    }
+
+    /**
+     * The entries a keyed catalog request with the same operation, scope and key committed,
+     * with the binding it committed them under, or empty when no such request committed.
+     */
+    Optional<DelegationCoordinatorState.BoundCommit> committedRequest(RequestBinding binding) {
+        Objects.requireNonNull(binding, "binding");
+        lock.lock();
+        try {
+            projection.requireOpen();
+            DelegationCoordinatorState.BoundCommit commit = projection.boundCommits.get(
+                    DelegationCoordinatorState.bindingKey(binding));
+            return commit == null
+                    ? Optional.empty()
+                    : Optional.of(new DelegationCoordinatorState.BoundCommit(
+                            commit.binding(), List.copyOf(commit.entries())));
         } finally {
             lock.unlock();
         }
@@ -598,13 +636,7 @@ public final class InProcessDelegationCoordinator
         Objects.requireNonNull(taskId, "taskId");
         lock.lock();
         try {
-            publication.recoverFromTranscript(() -> {
-                projection.sessions.values().stream()
-                        .filter(s -> s.admitted)
-                        .forEach(s -> routing.recordWorkerProfiles(s.hello));
-                routing.syncPersistedProfiles();
-                reviewRuntime.recordInterruptedReviews();
-            });
+            publication.recoverFromTranscript(this::afterReload);
             DelegationReducer.Result reduced = reducer.reduce(
                     projection.transcriptBuilder().build());
             return Optional.ofNullable(reduced.tasks().get(taskId));

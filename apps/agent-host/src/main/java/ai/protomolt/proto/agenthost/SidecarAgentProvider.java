@@ -19,7 +19,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
@@ -46,6 +48,8 @@ public final class SidecarAgentProvider implements AgentProvider {
     private final Consumer<WorkspaceTaskProgress> progressListener;
     private final Consumer<WorkspaceTaskCheckpoint> checkpointListener;
     private final List<WorkspaceTaskCheckpoint> observedCheckpoints = new CopyOnWriteArrayList<>();
+    /** Attempts a cancellation was asked for, so one that has not started yet never starts. */
+    private final Set<String> cancelRequested = ConcurrentHashMap.newKeySet();
 
     private String sessionId;
     private String outputSchemaJson = "";
@@ -118,6 +122,12 @@ public final class SidecarAgentProvider implements AgentProvider {
         this.activeProfileId = profile == null ? "" : profile.getProfileId();
     }
 
+    /** Every sidecar turn executes exactly one delegated task attempt. */
+    @Override
+    public boolean taskScopedTurns() {
+        return true;
+    }
+
     @Override
     public void prepareTurn(TurnContext context) {
         this.activeTurn = Objects.requireNonNull(context, "context");
@@ -131,6 +141,7 @@ public final class SidecarAgentProvider implements AgentProvider {
         }
         String effectiveReason = reason == null || reason.isBlank()
                 ? "cancelled by agent host" : reason;
+        cancelRequested.add(attemptKey(taskId, attempt));
         return client.cancelTask(CancelWorkspaceTaskRequest.newBuilder()
                 .setTaskId(taskId)
                 .setAttempt(attempt)
@@ -153,6 +164,11 @@ public final class SidecarAgentProvider implements AgentProvider {
         return List.copyOf(observedCheckpoints);
     }
 
+    /**
+     * Executes one turn on the sidecar. A worker turn runs for the task attempt its
+     * {@link TurnContext} names; a turn without one (a coordinator's bootstrap or review
+     * turn) belongs to no delegated task and runs under a fresh task id at attempt 1.
+     */
     @Override
     public String prompt(String prompt) {
         Objects.requireNonNull(prompt, "prompt");
@@ -161,6 +177,19 @@ public final class SidecarAgentProvider implements AgentProvider {
         String taskId = (turn != null && !turn.taskId().isEmpty())
                 ? turn.taskId() : UUID.randomUUID().toString();
         int attempt = turn != null ? turn.attempt() : 1;
+        String key = attemptKey(taskId, attempt);
+        try {
+            if (cancelRequested.contains(key)) {
+                throw new TurnCancelledException("task " + taskId + " attempt " + attempt
+                        + " was cancelled before its sidecar turn started");
+            }
+            return execute(turn, taskId, attempt, prompt);
+        } finally {
+            cancelRequested.remove(key);
+        }
+    }
+
+    private String execute(TurnContext turn, String taskId, int attempt, String prompt) {
         List<String> allowedPaths = resolveAllowedPaths(turn);
         var deniedPaths = new LinkedHashSet<>(defaultDeniedPaths);
         if (turn != null) {
@@ -205,8 +234,12 @@ public final class SidecarAgentProvider implements AgentProvider {
             }
         });
         if (terminal.hasFailed()) {
-            throw new AgentHostException("local worker sidecar failed ("
-                    + terminal.getFailed().getCode() + "): " + terminal.getFailed().getMessage());
+            String message = "local worker sidecar failed (" + terminal.getFailed().getCode()
+                    + "): " + terminal.getFailed().getMessage();
+            if ("cancelled".equals(terminal.getFailed().getCode())) {
+                throw new TurnCancelledException(message);
+            }
+            throw new AgentHostException(message);
         }
         WorkspaceTaskResult result = terminal.getCompleted();
         if (!result.getSessionId().isEmpty()) {
@@ -222,6 +255,10 @@ public final class SidecarAgentProvider implements AgentProvider {
                     : this.cumulativeUsage.plus(turnUsage.promptTokens(), turnUsage.outputTokens());
         }
         return result.getResponseText();
+    }
+
+    private static String attemptKey(String taskId, int attempt) {
+        return taskId + "#" + attempt;
     }
 
     private List<String> resolveAllowedPaths(TurnContext turn) {

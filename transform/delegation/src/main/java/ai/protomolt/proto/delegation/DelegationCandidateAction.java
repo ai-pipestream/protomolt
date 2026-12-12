@@ -62,7 +62,17 @@ final class DelegationCandidateAction extends DelegationAction {
         SubmitCandidateRequest request = CatalogContract.as(
                 input, SubmitCandidateRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                SubmitCandidateResponse.parser(), () -> executeSubmit(request));
+                committed -> {
+                    committedFrame(committed, entry -> entry.getWorkerFrame().hasCompletion(),
+                            "completion");
+                    return SubmitCandidateResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setAttempt(request.getCandidate().getAttempt())
+                            .setRevision(request.getCandidate().getRevision())
+                            .build();
+                },
+                () -> executeSubmit(request));
     }
 
     private SubmitCandidateResponse executeSubmit(SubmitCandidateRequest request)

@@ -5,6 +5,7 @@ import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
+import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
 import ai.protomolt.proto.delegation.v1.LatencyClass;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
 import ai.protomolt.proto.delegation.v1.RoutingAction;
@@ -56,13 +57,15 @@ class CoordinatorCheckpointReofferAndConflictTest {
              DelegationBridge bridge = new DelegationBridge(coordinator)) {
             bridge.registerWorker(hello(WORKER_A));
 
-            TaskOffer original = bridge.offer(WORKER_A, withCheckpoint, spec("task with checkpoint"),
+            TaskOffer original = bridge.offer(WORKER_A, withCheckpoint,
+                    reofferingSpec("task with checkpoint", false),
                     Duration.ofNanos(leaseNanos), null);
             bridge.accept(WORKER_A, withCheckpoint, 1);
             bridge.checkpoint(WORKER_A, withCheckpoint, 1, "cp-token-1", "first", null);
             bridge.checkpoint(WORKER_A, withCheckpoint, 1, "cp-token-2", "latest", null);
 
-            bridge.offer(WORKER_A, withoutCheckpoint, spec("task without checkpoint"),
+            bridge.offer(WORKER_A, withoutCheckpoint,
+                    reofferingSpec("task without checkpoint", false),
                     Duration.ofSeconds(30), null);
             bridge.accept(WORKER_A, withoutCheckpoint, 1);
 
@@ -100,7 +103,8 @@ class CoordinatorCheckpointReofferAndConflictTest {
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
              DelegationBridge bridge = new DelegationBridge(first)) {
             bridge.registerWorker(hello(WORKER_A));
-            bridge.offer(WORKER_A, taskId, spec("restart task"), Duration.ofSeconds(30), null);
+            bridge.offer(WORKER_A, taskId, reofferingSpec("restart task", false),
+                    Duration.ofSeconds(30), null);
             bridge.accept(WORKER_A, taskId, 1);
             bridge.checkpoint(WORKER_A, taskId, 1, "before-crash-token", "saved", null);
         }
@@ -204,6 +208,166 @@ class CoordinatorCheckpointReofferAndConflictTest {
             coordinator.reloadFromTranscript();
             assertThat(coordinator.isPublicationFenced()).isFalse();
             assertThat(coordinator.transcript()).isEqualTo(valid);
+            // The failed replay never replaced the live projection, and the successful one
+            // carried the connected worker's stream across.
+            assertThat(coordinator.workers()).singleElement().satisfies(worker -> {
+                assertThat(worker.workerId()).isEqualTo(WORKER_A);
+                assertThat(worker.connected()).isTrue();
+            });
+            assertThat(coordinator.offer(WORKER_A, UUID.randomUUID().toString(),
+                    spec("after recovery"), Duration.ofSeconds(30)).getAttempt()).isOne();
+        }
+    }
+
+    @Test
+    void aConflictTriggeredReloadKeepsTheConnectedWorkersStreamLive() {
+        MutableClock clock = new MutableClock(START);
+        CasBackingStore backing = new CasBackingStore();
+        String working = UUID.randomUUID().toString();
+        String other = UUID.randomUUID().toString();
+        String spare = UUID.randomUUID().toString();
+        try (InProcessDelegationCoordinator coordA = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     clock, backing.newView(), false);
+             DelegationBridge bridgeA = new DelegationBridge(coordA)) {
+            bridgeA.registerWorker(hello(WORKER_A));
+            bridgeA.offer(WORKER_A, working, spec("in progress"), Duration.ofSeconds(60), null);
+            bridgeA.accept(WORKER_A, working, 1);
+            bridgeA.offer(WORKER_A, other, spec("cancelled elsewhere"), Duration.ofSeconds(60),
+                    null);
+            bridgeA.offer(WORKER_A, spare, spec("loses the race"), Duration.ofSeconds(60), null);
+
+            try (InProcessDelegationCoordinator coordB = new InProcessDelegationCoordinator(
+                         AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                         clock, backing.newView(), false)) {
+                coordB.cancel(other, "coordinator B took it back");
+            }
+            // Coordinator A's own action loses the compare-and-set; the worker's stream is
+            // not involved and stays open.
+            assertThatThrownBy(() -> coordA.cancel(spare, "lost to the race"))
+                    .isInstanceOf(TranscriptConflictException.class);
+            assertThat(coordA.isPublicationFenced()).isTrue();
+
+            coordA.reloadFromTranscript();
+
+            assertThat(coordA.workers()).singleElement().satisfies(worker ->
+                    assertThat(worker.connected()).isTrue());
+            assertThat(bridgeA.progress(WORKER_A, working, 1, "still working")).isPositive();
+            assertThat(coordA.state().tasks().get(other).phase())
+                    .isEqualTo(DelegationReducer.Phase.CANCELLED);
+            assertThat(coordA.state().tasks().get(spare).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(coordA.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void anExpiredCheckpointedAttemptWithoutOptInWaitsForAnExplicitOfferAfterRestart() {
+        MutableClock clock = new MutableClock(START);
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        String taskId = UUID.randomUUID().toString();
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, taskId, spec("historical task"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, taskId, 1);
+            bridge.checkpoint(WORKER_A, taskId, 1, "old-token", "saved", null);
+        }
+        clock.advance(Duration.ofSeconds(60));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(restarted)) {
+            bridge.registerWorker(hello(WORKER_A));
+
+            DelegationReducer.TaskState state = restarted.state().tasks().get(taskId);
+            assertThat(state.attempt()).isEqualTo(1);
+            assertThat(state.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+        }
+    }
+
+    @Test
+    void automaticReofferStopsAtTheAttemptCeilingAndAfterTheResumeWindow() {
+        MutableClock clock = new MutableClock(START);
+        String capped = UUID.randomUUID().toString();
+        String stale = UUID.randomUUID().toString();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock,
+                     new InMemoryTranscriptRepository(), false);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(hello(WORKER_A));
+            TaskSpec twoAttempts = reofferingSpec("capped", false).toBuilder()
+                    .setAutoReoffer(reofferingSpec("capped", false).getAutoReoffer().toBuilder()
+                            .setMaxAttempt(2))
+                    .build();
+            bridge.offer(WORKER_A, capped, twoAttempts, Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, capped, 1);
+            bridge.checkpoint(WORKER_A, capped, 1, "capped-1", "saved", null);
+            clock.advance(Duration.ofSeconds(31));
+            coordinator.expireLeases(clock.instant());
+            assertThat(coordinator.state().tasks().get(capped).attempt()).isEqualTo(2);
+
+            bridge.accept(WORKER_A, capped, 2);
+            bridge.checkpoint(WORKER_A, capped, 2, "capped-2", "saved", null);
+            clock.advance(Duration.ofSeconds(31));
+            coordinator.expireLeases(clock.instant());
+            DelegationReducer.TaskState atCeiling = coordinator.state().tasks().get(capped);
+            assertThat(atCeiling.attempt()).isEqualTo(2);
+            assertThat(atCeiling.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+        }
+
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, stale, reofferingSpec("stale", false), Duration.ofSeconds(30),
+                    null);
+            bridge.accept(WORKER_A, stale, 1);
+            bridge.checkpoint(WORKER_A, stale, 1, "stale-1", "saved", null);
+        }
+        // The resume window is one hour after the lease deadline.
+        clock.advance(Duration.ofHours(2));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(restarted)) {
+            bridge.registerWorker(hello(WORKER_A));
+            DelegationReducer.TaskState state = restarted.state().tasks().get(stale);
+            assertThat(state.attempt()).isEqualTo(1);
+            assertThat(state.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+        }
+    }
+
+    @Test
+    void anExplicitlyTargetedTaskIsReofferedOnlyToItsOwnWorkerUnlessOthersAreAllowed() {
+        MutableClock clock = new MutableClock(START);
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        String pinned = UUID.randomUUID().toString();
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, pinned, reofferingSpec("pinned", false),
+                    Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, pinned, 1);
+            bridge.checkpoint(WORKER_A, pinned, 1, "workspace-of-a", "saved", null);
+        }
+        clock.advance(Duration.ofSeconds(60));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridgeB = new DelegationBridge(restarted);
+             DelegationBridge bridgeA = new DelegationBridge(restarted)) {
+            bridgeB.registerWorker(hello(WORKER_B));
+            assertThat(restarted.expireLeases(clock.instant())).isOne();
+            assertThat(restarted.state().tasks().get(pinned).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+
+            bridgeA.registerWorker(hello(WORKER_A));
+            DelegationReducer.TaskState reoffered = restarted.state().tasks().get(pinned);
+            assertThat(reoffered.attempt()).isEqualTo(2);
+            assertThat(reoffered.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(latestOfferEntry(restarted.transcript(), pinned).getWorkerId())
+                    .isEqualTo(WORKER_A);
         }
     }
 
@@ -226,7 +390,7 @@ class CoordinatorCheckpointReofferAndConflictTest {
             bridgeB.registerWorker(helloWithProfile(WORKER_B, prompted));
 
             // Coordinator has no global poster policy; only the per-offer override requires ENFORCED.
-            var routed = bridgeA.routeOffer(taskId, spec("strictly enforced task"),
+            var routed = bridgeA.routeOffer(taskId, reofferingSpec("strictly enforced task", true),
                     Duration.ofSeconds(30), null, enforcedOnly);
             assertThat(routed.workerId()).isEqualTo(WORKER_A);
             assertThat(routed.offer().getRoutingPolicy()).isEqualTo(enforcedOnly);
@@ -274,7 +438,7 @@ class CoordinatorCheckpointReofferAndConflictTest {
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
              DelegationBridge bridge = new DelegationBridge(first)) {
             bridge.registerWorker(helloWithProfile(WORKER_A, enforced));
-            bridge.routeOffer(taskId, spec("restart enforced task"),
+            bridge.routeOffer(taskId, reofferingSpec("restart enforced task", false),
                     Duration.ofSeconds(30), null, enforcedOnly);
             bridge.accept(WORKER_A, taskId, 1, enforced.getProfileId());
             bridge.checkpoint(WORKER_A, taskId, 1, "cp-restart-enforced", "saved", null);
@@ -364,6 +528,29 @@ class CoordinatorCheckpointReofferAndConflictTest {
                 .setProtocolVersion(1)
                 .setProvider("codex")
                 .build();
+    }
+
+    /** A spec that opts in to automatic re-offer up to attempt 3 within one hour. */
+    private static TaskSpec reofferingSpec(String objective, boolean allowOtherWorkers) {
+        return spec(objective).toBuilder()
+                .setAutoReoffer(AutoReofferPolicy.newBuilder()
+                        .setMaxAttempt(3)
+                        .setResumeWindow(com.google.protobuf.Duration.newBuilder()
+                                .setSeconds(3_600))
+                        .setAllowOtherWorkers(allowOtherWorkers))
+                .build();
+    }
+
+    private static TranscriptEntry latestOfferEntry(Transcript transcript, String taskId) {
+        TranscriptEntry latest = null;
+        for (TranscriptEntry entry : transcript.getEntriesList()) {
+            if (entry.getCoordinatorFrame().hasOffer()
+                    && entry.getCoordinatorFrame().getTaskId().equals(taskId)) {
+                latest = entry;
+            }
+        }
+        assertThat(latest).as("an offer for task %s", taskId).isNotNull();
+        return latest;
     }
 
     private static TaskSpec spec(String objective) {

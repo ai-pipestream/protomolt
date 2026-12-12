@@ -336,9 +336,11 @@ message SubmitCandidateRequest {
   string model_used = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
-      string: {
-        max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      string: {max_len: 256}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
       }
     }
   ];
@@ -857,7 +859,11 @@ message RegisterWorkerRequest {
   repeated ModelProfile profiles = 7 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
   ];
-  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  // Optional caller-supplied idempotency key. A retry with the same key and
+  // request returns the same registration only while that session is still
+  // open and admitted; a different request under the key is a conflict. Once
+  // the session has ended the key does not revive it, and the call registers
+  // again.
   string idempotency_key = 8 [
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true

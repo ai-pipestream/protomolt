@@ -6,7 +6,6 @@ import ai.protomolt.proto.delegation.AdmissionPolicy;
 import ai.protomolt.proto.delegation.CandidateReviewer;
 import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
-import ai.protomolt.proto.delegation.DelegationIdempotencyStore;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
@@ -18,9 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Path;
 import java.time.Clock;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,9 +29,7 @@ class DelegationMcpIdempotencyTest {
     private static final String WORKER = "mcp-idem-worker";
 
     @Test
-    void mcpToolCallReplaysIdempotentlyRejectsConflictsAndSurvivesRestart(@TempDir Path dir)
-            throws Exception {
-        Path ledger = dir.resolve("mcp-idempotency.ledger");
+    void mcpToolCallReplaysIdempotentlyRejectsConflictsAndSurvivesRestart() throws Exception {
         InMemoryTranscriptRepository transcripts = new InMemoryTranscriptRepository();
 
         ObjectNode offerArgs = offerArgs("build mcp feature", "mcp-offer-key-1");
@@ -44,8 +39,7 @@ class DelegationMcpIdempotencyTest {
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
-             DelegationBridge bridge = new DelegationBridge(
-                     coordinator, DelegationIdempotencyStore.fileBacked(ledger))) {
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
             McpServer server = newServer(bridge);
             McpServer.Session session = initialize(server);
 
@@ -81,12 +75,12 @@ class DelegationMcpIdempotencyTest {
                     .isEqualTo("idempotency-conflict");
         }
 
-        // Restart MCP server + coordinator + bridge over the same durable ledger.
+        // Restart MCP server + coordinator + bridge over the same transcript, which holds the
+        // keyed offer's binding.
         try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
-             DelegationBridge restartedBridge = new DelegationBridge(
-                     restarted, DelegationIdempotencyStore.fileBacked(ledger))) {
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
             McpServer server = newServer(restartedBridge);
             McpServer.Session session = initialize(server);
 

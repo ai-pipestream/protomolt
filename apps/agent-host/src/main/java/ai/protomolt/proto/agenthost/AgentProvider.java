@@ -94,6 +94,16 @@ public interface AgentProvider extends AutoCloseable {
         }
     }
 
+    /**
+     * Whether every turn must run for exactly one delegated task attempt. For such a provider
+     * the host runs one turn per task in a batch, takes the attempt from the task's latest
+     * offer, publishes the progress and checkpoints the turn streams, and delivers a
+     * coordinator cancellation while the turn runs.
+     */
+    default boolean taskScopedTurns() {
+        return false;
+    }
+
     /** Supplies the real delegated task metadata, path bounds, and resume point before a turn. */
     default void prepareTurn(TurnContext context) {
         Objects.requireNonNull(context, "context");

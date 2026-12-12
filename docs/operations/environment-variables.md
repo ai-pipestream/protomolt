@@ -467,7 +467,7 @@ required set.
 | `PROTOMOLT_SIDECAR_PEER_SUBJECT` | expected RFC 2253 X.509 subject DN of the local worker gRPC sidecar |
 | `PROTOMOLT_SIDECAR_ALLOWED_PATHS` | comma-separated relative workspace path prefixes allowed by `--provider sidecar` (defaults to `.`) |
 | `PROTOMOLT_SIDECAR_DENIED_PATHS` | comma-separated relative workspace path prefixes denied by `--provider sidecar` |
-| `PROTOMOLT_SIDECAR_READ_ONLY` | set to `true` to enforce read-only workspace execution in `--provider sidecar` |
+| `PROTOMOLT_SIDECAR_READ_ONLY` | `true` or `false` (unset means `false`; any other value is refused): asks `--provider sidecar` for read-only workspace execution. The sidecar forwards it to the local executor as `WorkspacePathPolicy.read_only`, and the executor must enforce it |
 
 ## gRPC tools over MCP (`apps/grpc-mcp`)
 

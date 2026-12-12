@@ -170,6 +170,38 @@ invalid transcript findings.
 This envelope supports at-least-once delivery without allowing duplicate or
 reordered frames to advance task state.
 
+### Caller idempotency keys
+
+The MCP mutation verbs take an optional `idempotency_key`. The coordinator
+binds the key to the operation, its scope (the task, or the whole coordinator
+for an offer), and a SHA-256 of the request's deterministic encoding. It writes
+that `RequestBinding` onto every `TranscriptEntry` the call appends, in the
+same compare-and-set save as the entries themselves. There is no separate
+ledger, so a binding exists exactly when its effect was committed:
+
+- a retry with the same key and request returns a response rebuilt from the
+  committed entries and appends nothing;
+- the same key with a different request fails with `idempotency-conflict`;
+- a retry after a lost acknowledgement, a fenced publication or a restart
+  reloads the authoritative transcript first, so it finds the committed write
+  instead of repeating it; a reload that cannot reach the transcript fails the
+  call rather than guessing.
+
+`delegation-worker-register` is the exception, because a registration is a live
+session and not a transcript fact. A keyed retry returns the same registration
+only while that session is still open and admitted. Once the session has ended,
+the key does not revive it: the call registers again.
+
+### Automatic re-offer
+
+A task whose attempt expired after recording a checkpoint is offered again
+automatically only when its `TaskSpec.auto_reoffer` policy says so. The policy
+caps the attempt number (`max_attempt`), limits how long after the expiry a
+re-offer may start (`resume_window`), and says whether a worker other than the
+original one may take it (`allow_other_workers`). A task without the policy,
+including every task recorded before the field existed, waits for an explicit
+offer with `resume_from`.
+
 ## Transcript validation
 
 `DelegationReducer` replays a `Transcript` without external calls or state

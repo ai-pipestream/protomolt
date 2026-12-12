@@ -204,7 +204,10 @@ public final class BuiltInProviderFactories {
         public static final String ENV_ALLOWED_PATHS = "PROTOMOLT_SIDECAR_ALLOWED_PATHS";
         /** Comma-separated relative denied workspace path prefixes for sidecar execution. */
         public static final String ENV_DENIED_PATHS = "PROTOMOLT_SIDECAR_DENIED_PATHS";
-        /** Set to {@code true} to run the sidecar workspace in read-only mode. */
+        /**
+         * {@code true} or {@code false}: asks the local executor for read-only workspace
+         * execution, which the executor enforces. Any other value is refused.
+         */
         public static final String ENV_READ_ONLY = "PROTOMOLT_SIDECAR_READ_ONLY";
 
         @Override
@@ -223,6 +226,7 @@ public final class BuiltInProviderFactories {
                 throw new IllegalArgumentException(
                         "--provider-token-env is not used with --provider sidecar; use mTLS");
             }
+            parseReadOnly(System.getenv(ENV_READ_ONLY));
         }
 
         @Override
@@ -246,7 +250,7 @@ public final class BuiltInProviderFactories {
                         endpoint, tls, policy, config.settings().turnTimeout());
                 List<String> allowedPaths = parseCsv(System.getenv(ENV_ALLOWED_PATHS));
                 List<String> deniedPaths = parseCsv(System.getenv(ENV_DENIED_PATHS));
-                boolean readOnly = Boolean.parseBoolean(System.getenv(ENV_READ_ONLY));
+                boolean readOnly = parseReadOnly(System.getenv(ENV_READ_ONLY));
                 return new SidecarAgentProvider(client, config.session().workspace(),
                         config.session().savedSessionId(), config.settings().turnTimeout(),
                         allowedPaths.isEmpty() ? List.of(".") : allowedPaths,
@@ -275,6 +279,25 @@ public final class BuiltInProviderFactories {
                 start = comma + 1;
             }
             return List.copyOf(items);
+        }
+
+        /**
+         * Reads {@code PROTOMOLT_SIDECAR_READ_ONLY}: unset means read-write, and only
+         * {@code true} or {@code false} are accepted, so a value such as {@code 1} or
+         * {@code yes} is refused instead of silently meaning read-write.
+         */
+        static boolean parseReadOnly(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return false;
+            }
+            String value = raw.trim();
+            if (value.equals("true")) {
+                return true;
+            }
+            if (value.equals("false")) {
+                return false;
+            }
+            throw new IllegalArgumentException(ENV_READ_ONLY + " must be 'true' or 'false'");
         }
 
         private static String requireEnv(String name) {

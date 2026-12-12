@@ -3,11 +3,10 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Scopes;
-import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.v1.ObservedEvent;
-import com.google.protobuf.InvalidProtocolBufferException;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import com.google.protobuf.Message;
-import com.google.protobuf.Parser;
 
 import java.util.List;
 import java.util.Objects;
@@ -22,6 +21,16 @@ abstract class DelegationAction implements ProtoAction {
         T run() throws ActionException;
     }
 
+    /**
+     * Rebuilds a keyed request's response from the transcript entries its first execution
+     * committed. The request is the one being retried, which has the same digest as the
+     * first, so response fields that echo the request may be taken from it.
+     */
+    @FunctionalInterface
+    interface CommittedResponse<T extends Message> {
+        T from(List<TranscriptEntry> committed) throws ActionException;
+    }
+
     final DelegationBridge bridge;
 
     DelegationAction(DelegationBridge bridge) {
@@ -29,84 +38,121 @@ abstract class DelegationAction implements ProtoAction {
     }
 
     /**
-     * Executes one mutating action with optional caller-supplied idempotency tracking.
+     * Executes one mutating action with optional caller-supplied idempotency.
      *
      * <p>When {@code idempotencyKey} is empty, {@code execution} runs directly. Otherwise the
-     * canonical SHA-256 fingerprint of {@code request} is checked against the bridge's
-     * {@link DelegationIdempotencyStore}: exact replays return the stored response without
-     * re-executing or duplicating transcript events, and conflicting payloads fail closed.</p>
+     * request's {@link RequestBinding} (action, scope, key and the request's SHA-256) is
+     * written onto every transcript entry the execution commits, in the same transcript commit
+     * as the entries themselves. A retry first looks for that binding in the coordinator's
+     * transcript: a commit under the same key and digest is answered from its entries without
+     * executing again, and a commit under the same key with another digest is refused. There
+     * is no second ledger that could disagree with the transcript.</p>
+     *
+     * <p>When an execution fails with publication fenced (a compare-and-set conflict or a save
+     * whose acknowledgement was lost), the coordinator reloads the authoritative transcript.
+     * If the write landed, the retry is answered from it; if it did not, the execution runs
+     * once more against the reloaded state.</p>
      */
     final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
-                                                  Message request, Parser<T> responseParser,
+                                                  Message request,
+                                                  CommittedResponse<T> committedResponse,
                                                   ActionExecution<T> execution)
             throws ActionException {
         if (idempotencyKey == null || idempotencyKey.isEmpty()) {
             return execution.run();
         }
-        String normalizedScope = scope == null ? "" : scope;
-        DelegationIdempotencyStore.Key key = new DelegationIdempotencyStore.Key(
-                name(), normalizedScope, idempotencyKey);
-        String fingerprint = DelegationIdempotencyStore.fingerprint(request);
+        RequestBinding binding = DelegationIdempotency.binding(name(), scope, idempotencyKey,
+                request);
+        InProcessDelegationCoordinator coordinator = bridge.coordinator();
         ReentrantLock lock = bridge.mutationLock();
         lock.lock();
         try {
-            Optional<DelegationIdempotencyStore.Entry> existing =
-                    bridge.idempotencyStore().find(key);
-            if (existing.isPresent()) {
-                return replayStored(existing.get(), fingerprint, idempotencyKey, responseParser);
+            reloadIfFenced(coordinator);
+            Optional<T> replayed = replayCommitted(coordinator, binding, committedResponse);
+            if (replayed.isPresent()) {
+                return replayed.get();
             }
-            if (bridge.coordinator().isPublicationFenced()) {
-                bridge.coordinator().reloadFromTranscript();
+            try {
+                return runBound(coordinator, binding, execution);
+            } catch (ActionException | RuntimeException failure) {
+                if (!coordinator.isPublicationFenced()) {
+                    throw failure;
+                }
+                reload(coordinator, failure);
+                Optional<T> landed = replayCommitted(coordinator, binding, committedResponse);
+                if (landed.isPresent()) {
+                    return landed.get();
+                }
+                return runBound(coordinator, binding, execution);
             }
-            T response = runWithConflictRecovery(key, fingerprint, idempotencyKey,
-                    responseParser, execution);
-            bridge.idempotencyStore().record(new DelegationIdempotencyStore.Entry(
-                    key, fingerprint, response.getDescriptorForType().getFullName(),
-                    response.toByteArray()));
-            return response;
         } finally {
             lock.unlock();
         }
     }
 
-    private <T extends Message> T runWithConflictRecovery(
-            DelegationIdempotencyStore.Key key, String fingerprint, String idempotencyKey,
-            Parser<T> responseParser, ActionExecution<T> execution) throws ActionException {
-        try {
-            return execution.run();
-        } catch (TranscriptConflictException conflict) {
-            bridge.coordinator().reloadFromTranscript();
-            Optional<DelegationIdempotencyStore.Entry> afterReload =
-                    bridge.idempotencyStore().find(key);
-            if (afterReload.isPresent()) {
-                return replayStored(afterReload.get(), fingerprint, idempotencyKey, responseParser);
-            }
-            try {
-                return execution.run();
-            } catch (TranscriptConflictException secondConflict) {
-                throw failure(secondConflict);
-            }
-        }
-    }
-
-    private <T extends Message> T replayStored(DelegationIdempotencyStore.Entry stored,
-                                               String fingerprint, String idempotencyKey,
-                                               Parser<T> responseParser) throws ActionException {
-        if (!stored.requestSha256().equals(fingerprint)) {
-            throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
-        }
-        return parseStoredResponse(stored, responseParser);
-    }
-
-    private <T extends Message> T parseStoredResponse(DelegationIdempotencyStore.Entry stored,
-                                                      Parser<T> responseParser)
+    private static <T extends Message> T runBound(InProcessDelegationCoordinator coordinator,
+                                                  RequestBinding binding,
+                                                  ActionExecution<T> execution)
             throws ActionException {
         try {
-            return responseParser.parseFrom(stored.responseBytes());
-        } catch (InvalidProtocolBufferException e) {
-            throw DelegationFailures.rejected(
-                    "stored idempotency response is corrupt for " + name());
+            return coordinator.executeBound(binding, execution::run);
+        } catch (ActionException | RuntimeException failure) {
+            throw failure;
+        } catch (Exception unexpected) {
+            throw new IllegalStateException("keyed delegation request failed", unexpected);
         }
+    }
+
+    private <T extends Message> Optional<T> replayCommitted(
+            InProcessDelegationCoordinator coordinator, RequestBinding binding,
+            CommittedResponse<T> committedResponse) throws ActionException {
+        Optional<DelegationCoordinatorState.BoundCommit> committed =
+                coordinator.committedRequest(binding);
+        if (committed.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!committed.get().binding().getRequestSha256().equals(binding.getRequestSha256())) {
+            throw DelegationFailures.idempotencyConflict(name(), binding.getIdempotencyKey());
+        }
+        return Optional.of(committedResponse.from(committed.get().entries()));
+    }
+
+    private void reloadIfFenced(InProcessDelegationCoordinator coordinator)
+            throws ActionException {
+        if (coordinator.isPublicationFenced()) {
+            reload(coordinator, null);
+        }
+    }
+
+    private void reload(InProcessDelegationCoordinator coordinator, Exception cause)
+            throws ActionException {
+        try {
+            coordinator.reloadFromTranscript();
+        } catch (RuntimeException unavailable) {
+            if (cause != null) {
+                unavailable.addSuppressed(cause);
+            }
+            throw DelegationFailures.rejected(name()
+                    + " cannot reach the authoritative transcript to settle a keyed retry: "
+                    + (unavailable.getMessage() == null
+                            ? unavailable.getClass().getSimpleName() : unavailable.getMessage()));
+        }
+    }
+
+    /**
+     * The one committed frame of the given kind among a keyed request's entries, or a
+     * failure naming the action when the commit holds none.
+     */
+    final TranscriptEntry committedFrame(List<TranscriptEntry> committed,
+                                         java.util.function.Predicate<TranscriptEntry> kind,
+                                         String frameName) throws ActionException {
+        for (TranscriptEntry entry : committed) {
+            if (kind.test(entry)) {
+                return entry;
+            }
+        }
+        throw DelegationFailures.rejected(name() + " idempotency key was bound to a commit"
+                + " that holds no " + frameName + " frame");
     }
 
     @Override

@@ -44,7 +44,14 @@ final class DelegationCheckpointAction extends DelegationAction {
         RecordCheckpointRequest request = CatalogContract.as(
                 input, RecordCheckpointRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                RecordCheckpointResponse.parser(), () -> {
+                committed -> RecordCheckpointResponse.newBuilder()
+                        .setOk(true)
+                        .setCheckpointSeq(committedFrame(committed,
+                                entry -> entry.getWorkerFrame().hasCheckpoint(), "checkpoint")
+                                .getWorkerFrame().getCheckpoint().getCheckpointSeq())
+                        .setResumeToken(request.getResumeToken())
+                        .build(),
+                () -> {
                     ArtifactReference state = request.hasState() ? request.getState() : null;
                     int checkpointSeq;
                     try {

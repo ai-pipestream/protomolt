@@ -5,6 +5,7 @@ import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.SendTaskMessageRequest;
 import ai.protomolt.proto.delegation.v1.SendTaskMessageResponse;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
@@ -48,7 +49,19 @@ final class DelegationMessageAction extends DelegationAction {
         SendTaskMessageRequest request = CatalogContract.as(
                 input, SendTaskMessageRequest.getDefaultInstance(), name());
         return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
-                SendTaskMessageResponse.parser(), () -> executeSend(request));
+                committed -> {
+                    TranscriptEntry sent = committedFrame(committed,
+                            entry -> entry.getWorkerFrame().hasTaskMessage()
+                                    || entry.getCoordinatorFrame().hasTaskMessage(),
+                            "task message");
+                    return SendTaskMessageResponse.newBuilder()
+                            .setOk(true)
+                            .setMessage(sent.hasWorkerFrame()
+                                    ? sent.getWorkerFrame().getTaskMessage()
+                                    : sent.getCoordinatorFrame().getTaskMessage())
+                            .build();
+                },
+                () -> executeSend(request));
     }
 
     private SendTaskMessageResponse executeSend(SendTaskMessageRequest request)
