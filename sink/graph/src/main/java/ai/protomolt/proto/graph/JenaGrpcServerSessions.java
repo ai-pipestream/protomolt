@@ -41,6 +41,7 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,10 +50,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.apache.jena.query.TxnType;
 import org.apache.jena.sparql.core.Transactional.Promote;
 
@@ -61,13 +61,25 @@ import org.apache.jena.sparql.core.Transactional.Promote;
  * {@link JenaGrpcDatasetService}.
  */
 final class JenaGrpcServerSessions implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(JenaGrpcServerSessions.class.getName());
+
     private final JenaGraphProvider provider;
     private final SparqlVisibilityResolver visibilityResolver;
+    private final Duration transactionIdleLease;
     private final Map<String, RemoteTxnWorker> activeTransactions = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService leaseTimer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "protomolt-jena-grpc-txn-lease");
+        t.setDaemon(true);
+        return t;
+    });
 
-    JenaGrpcServerSessions(JenaGraphProvider provider, SparqlVisibilityResolver visibilityResolver) {
+    JenaGrpcServerSessions(
+            JenaGraphProvider provider,
+            SparqlVisibilityResolver visibilityResolver,
+            Duration transactionIdleLease) {
         this.provider = provider;
         this.visibilityResolver = visibilityResolver;
+        this.transactionIdleLease = transactionIdleLease;
     }
 
     <T> T runInOptionalTxn(String txnId, Callable<T> action) throws Exception {
@@ -87,15 +99,19 @@ final class JenaGrpcServerSessions implements AutoCloseable {
         return new StreamObserver<>() {
             private String boundTxnId;
             private RemoteTxnWorker worker;
+            private boolean finished;
 
             {
                 if (responseObserver instanceof ServerCallStreamObserver<TransactionResponse> scso) {
-                    scso.setOnCancelHandler(this::abortBound);
+                    scso.setOnCancelHandler(this::abortOnDisconnect);
                 }
             }
 
             @Override
             public synchronized void onNext(TransactionRequest request) {
+                if (finished) {
+                    return;
+                }
                 try {
                     GraphCapabilityGuards.requireCapability(
                             provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS);
@@ -111,6 +127,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                             activeTransactions.put(id, created);
                             boundTxnId = id;
                             worker = created;
+                            scheduleLeaseCheck(created, transactionIdleLease.toNanos());
                             responseObserver.onNext(TransactionResponse.newBuilder()
                                     .setCommand(TransactionCommand.TRANSACTION_COMMAND_BEGIN)
                                     .setTxnId(id)
@@ -133,22 +150,25 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                             String committedId = boundTxnId;
                             RemoteTxnWorker active = requireActive();
                             detachBound();
+                            // Aborts and ends on the transaction thread itself when the commit fails.
                             active.commitAndClose();
                             responseObserver.onNext(TransactionResponse.newBuilder()
                                     .setCommand(TransactionCommand.TRANSACTION_COMMAND_COMMIT)
                                     .setTxnId(committedId)
                                     .build());
-                            responseObserver.onCompleted();
+                            finish();
                         }
                         case TRANSACTION_COMMAND_ABORT -> {
                             String abortedId = boundTxnId;
                             requireActive();
+                            // Acknowledged only once abort and end succeeded: the client takes the
+                            // reply as proof that the writer was released.
                             abortBound();
                             responseObserver.onNext(TransactionResponse.newBuilder()
                                     .setCommand(TransactionCommand.TRANSACTION_COMMAND_ABORT)
                                     .setTxnId(abortedId)
                                     .build());
-                            responseObserver.onCompleted();
+                            finish();
                         }
                         case TRANSACTION_COMMAND_END -> {
                             String endedId = boundTxnId == null ? "" : boundTxnId;
@@ -157,26 +177,38 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                                     .setCommand(TransactionCommand.TRANSACTION_COMMAND_END)
                                     .setTxnId(endedId)
                                     .build());
-                            responseObserver.onCompleted();
+                            finish();
                         }
                         default -> throw GraphProviderException.invalidArgument(
                                 "Unsupported transaction command: " + request.getCommand(), null);
                     }
                 } catch (Throwable ex) {
-                    abortBound();
-                    responseObserver.onError(toGrpcError(ex));
+                    try {
+                        abortBound();
+                    } catch (Exception cleanup) {
+                        ex.addSuppressed(cleanup);
+                    }
+                    fail(toGrpcError(ex));
                 }
             }
 
             @Override
             public synchronized void onError(Throwable t) {
-                abortBound();
+                finished = true;
+                abortOnDisconnect();
             }
 
             @Override
             public synchronized void onCompleted() {
-                abortBound();
-                responseObserver.onCompleted();
+                if (finished) {
+                    return;
+                }
+                try {
+                    abortBound();
+                    finish();
+                } catch (Exception ex) {
+                    fail(toGrpcError(ex));
+                }
             }
 
             private RemoteTxnWorker requireActive() {
@@ -194,11 +226,67 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                 worker = null;
             }
 
-            private synchronized void abortBound() {
+            private synchronized void abortBound() throws Exception {
                 RemoteTxnWorker w = worker;
                 detachBound();
                 if (w != null) {
                     w.abortAndClose();
+                }
+            }
+
+            /** No caller is left to report to, so a failed release is logged rather than dropped. */
+            private synchronized void abortOnDisconnect() {
+                String id = boundTxnId;
+                try {
+                    abortBound();
+                } catch (Exception ex) {
+                    LOG.log(System.Logger.Level.WARNING,
+                            "Remote transaction " + id + " could not be aborted after its stream ended", ex);
+                }
+            }
+
+            private void scheduleLeaseCheck(RemoteTxnWorker leased, long delayNanos) {
+                leaseTimer.schedule(() -> expireIfIdle(leased), delayNanos, TimeUnit.NANOSECONDS);
+            }
+
+            /**
+             * Aborts a transaction no command or bound call has used for the idle lease, so a
+             * stream that stops sending cannot hold the dataset's single writer.
+             */
+            private synchronized void expireIfIdle(RemoteTxnWorker leased) {
+                if (worker != leased || finished) {
+                    return;
+                }
+                long idle = leased.idleNanos();
+                long lease = transactionIdleLease.toNanos();
+                if (idle < lease) {
+                    scheduleLeaseCheck(leased, lease - idle);
+                    return;
+                }
+                String id = boundTxnId;
+                StatusRuntimeException expired = Status.ABORTED
+                        .withDescription("Remote transaction " + id + " was idle for longer than its "
+                                + transactionIdleLease + " lease and was aborted")
+                        .asRuntimeException();
+                try {
+                    abortBound();
+                } catch (Exception ex) {
+                    expired.addSuppressed(ex);
+                    LOG.log(System.Logger.Level.WARNING,
+                            "Remote transaction " + id + " could not be aborted after its lease expired", ex);
+                }
+                fail(expired);
+            }
+
+            private void finish() {
+                finished = true;
+                responseObserver.onCompleted();
+            }
+
+            private void fail(StatusRuntimeException error) {
+                if (!finished) {
+                    finished = true;
+                    responseObserver.onError(error);
                 }
             }
         };
@@ -309,17 +397,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
     }
 
     SparqlQueryCall decodeQueryCall(ExecuteQueryRequest request, Context callContext) {
-        Set<String> rawPermitted = visibilityResolver.visibleNamedGraphs(callContext);
-        if (rawPermitted == null) {
-            throw GraphProviderException.permissionDenied(
-                    "No server-side SPARQL visibility policy for caller");
-        }
-        var permitted = new LinkedHashSet<String>();
-        for (String uri : rawPermitted) {
-            if (uri != null && !uri.isEmpty() && !SparqlDatasetAuthorizer.isInternalControlGraph(uri)) {
-                permitted.add(uri);
-            }
-        }
+        Set<String> permitted = permittedGraphs(callContext);
 
         var defaultGraphs = new LinkedHashSet<String>();
         boolean sawSentinel = false;
@@ -348,6 +426,58 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                 request.getQuery(),
                 request.getBaseUri().isEmpty() ? null : request.getBaseUri(),
                 SparqlDatasetRestriction.scoped(defaultGraphs, namedGraphs));
+    }
+
+    /**
+     * Restricts a {@code StreamRdf} selection of a caller that is not the trusted projector to
+     * the graphs {@link SparqlVisibilityResolver} permits it: a named graph it may see, or a quad
+     * pattern that binds such a graph. The whole dataset, the default graph and any pattern that
+     * leaves the graph open are refused, as is the internal control graph.
+     */
+    GraphReadSelection scopeReadSelection(GraphReadSelection selection, Context callContext) {
+        Set<String> permitted = permittedGraphs(callContext);
+        return switch (selection) {
+            case GraphReadSelection.TargetGraph target -> {
+                if (target.target().isDefaultGraph()) {
+                    throw GraphProviderException.permissionDenied(
+                            "StreamRdf of the default graph is reserved for the trusted projector");
+                }
+                requireServerPermitted(graphIri(target.target().graphName()), permitted, "StreamRdf graph");
+                yield target;
+            }
+            case GraphReadSelection.QuadPattern pattern -> {
+                if (pattern.graph() == null) {
+                    throw GraphProviderException.permissionDenied(
+                            "A StreamRdf quad pattern must bind a graph the caller may read");
+                }
+                requireServerPermitted(graphIri(pattern.graph()), permitted, "StreamRdf quad pattern graph");
+                yield pattern;
+            }
+            case GraphReadSelection.EntireDataset ignored -> throw GraphProviderException.permissionDenied(
+                    "StreamRdf of the entire dataset is reserved for the trusted projector");
+        };
+    }
+
+    private Set<String> permittedGraphs(Context callContext) {
+        Set<String> rawPermitted = visibilityResolver.visibleNamedGraphs(callContext);
+        if (rawPermitted == null) {
+            throw GraphProviderException.permissionDenied(
+                    "No server-side SPARQL visibility policy for caller");
+        }
+        var permitted = new LinkedHashSet<String>();
+        for (String uri : rawPermitted) {
+            if (uri != null && !uri.isEmpty() && !SparqlDatasetAuthorizer.isInternalControlGraph(uri)) {
+                permitted.add(uri);
+            }
+        }
+        return permitted;
+    }
+
+    private static String graphIri(RdfTerm graph) {
+        if (graph instanceof RdfTerm.Iri iri) {
+            return iri.iri();
+        }
+        throw GraphProviderException.permissionDenied("A caller-scoped read must name its graph by IRI");
     }
 
     private static void requireServerPermitted(String uri, Set<String> permitted, String field) {
@@ -422,11 +552,25 @@ final class JenaGrpcServerSessions implements AutoCloseable {
 
     @Override
     public void close() {
+        leaseTimer.shutdownNow();
+        IllegalStateException failures = null;
         for (String id : new ArrayList<>(activeTransactions.keySet())) {
             RemoteTxnWorker worker = activeTransactions.remove(id);
-            if (worker != null) {
-                worker.abortAndClose();
+            if (worker == null) {
+                continue;
             }
+            try {
+                worker.abortAndClose();
+            } catch (Exception ex) {
+                if (failures == null) {
+                    failures = new IllegalStateException(
+                            "Remote transactions could not be aborted while closing the service");
+                }
+                failures.addSuppressed(ex);
+            }
+        }
+        if (failures != null) {
+            throw failures;
         }
     }
 
@@ -454,83 +598,5 @@ final class JenaGrpcServerSessions implements AutoCloseable {
             case TRANSACTION_TYPE_READ_COMMITTED_PROMOTE -> TxnType.READ_COMMITTED_PROMOTE;
             default -> TxnType.WRITE;
         };
-    }
-
-    private static final class RemoteTxnWorker {
-        private final JenaGraphProvider provider;
-        private final ExecutorService executor;
-        private final AtomicBoolean closed = new AtomicBoolean();
-
-        private RemoteTxnWorker(JenaGraphProvider provider, TxnType txnType) throws Exception {
-            this.provider = provider;
-            this.executor = Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "protomolt-jena-grpc-txn");
-                t.setDaemon(true);
-                return t;
-            });
-            try {
-                call(() -> {
-                    provider.dataset().begin(txnType);
-                    return null;
-                });
-            } catch (Exception ex) {
-                executor.shutdownNow();
-                throw ex;
-            }
-        }
-
-        private <T> T call(Callable<T> task) throws Exception {
-            try {
-                return executor.submit(task).get();
-            } catch (ExecutionException ee) {
-                Throwable cause = ee.getCause();
-                if (cause instanceof Exception e) {
-                    throw e;
-                }
-                if (cause instanceof Error err) {
-                    throw err;
-                }
-                throw new RuntimeException(cause);
-            }
-        }
-
-        private void commitAndClose() throws Exception {
-            if (!closed.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                call(() -> {
-                    provider.dataset().commit();
-                    provider.dataset().end();
-                    return null;
-                });
-            } finally {
-                executor.shutdownNow();
-            }
-        }
-
-        private void abortAndClose() {
-            if (!closed.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                executor.submit(() -> {
-                    try {
-                        if (provider.dataset().isInTransaction()) {
-                            provider.dataset().abort();
-                        }
-                    } finally {
-                        if (provider.dataset().isInTransaction()) {
-                            provider.dataset().end();
-                        }
-                    }
-                    return null;
-                }).get();
-            } catch (Exception ignored) {
-                // Best-effort abort during disconnect or shutdown.
-            } finally {
-                executor.shutdownNow();
-            }
-        }
     }
 }

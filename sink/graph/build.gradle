@@ -7,7 +7,6 @@ dependencies {
     api project(':protomolt-skos')
     api libs.jena.arq
     api libs.jena.tdb2
-    api libs.jena.rdfpatch
     implementation project(':protomolt-descriptors')
     implementation project(':protomolt-formats')
     implementation project(':protomolt-protobuf-validation')

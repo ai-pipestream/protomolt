@@ -10,7 +10,6 @@ import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteCommand;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteDisposition;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteSummary;
-import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfTriple;
 import ai.protomolt.proto.graph.spi.RdfTerm;
@@ -142,7 +141,6 @@ final class JenaDatasetOperations {
     static GraphWriteSummary writeInActiveTxn(
             DatasetGraph dsg,
             GraphWriteCommand command,
-            List<RdfPatchOperation> patchSink,
             Cancellation cancellation) {
         if (command.entireDataset()) {
             if (command.disposition() != GraphWriteDisposition.APPEND) {
@@ -152,9 +150,6 @@ final class JenaDatasetOperations {
             for (RdfQuad quad : command.quads()) {
                 cancellation.check();
                 dsg.add(PbRdfCodec.toJenaQuad(quad));
-                if (patchSink != null) {
-                    patchSink.add(new RdfPatchOperation.AddQuad(quad));
-                }
                 written++;
             }
             return new GraphWriteSummary(written, 0L);
@@ -180,10 +175,6 @@ final class JenaDatasetOperations {
         for (RdfTriple triple : command.triples()) {
             cancellation.check();
             targetGraph.add(PbRdfCodec.toJenaTriple(triple));
-            if (patchSink != null) {
-                patchSink.add(new RdfPatchOperation.AddQuad(
-                        new RdfQuad(target.graphName(), triple.subject(), triple.predicate(), triple.object())));
-            }
             written++;
         }
         if (graphNode != null) {
@@ -285,33 +276,6 @@ final class JenaDatasetOperations {
             return UsingList.modifyUpdateForUsingList(parsed, using);
         } catch (UpdateException | QueryException ex) {
             throw GraphProviderException.invalidArgument("Malformed SPARQL Update: " + ex.getMessage(), ex);
-        }
-    }
-
-    static void applySinglePatchOp(
-            DatasetGraph dsg, GraphProviderCapabilities capabilities, RdfPatchOperation op) {
-        switch (op) {
-            case RdfPatchOperation.AddQuad add -> {
-                GraphCapabilityGuards.requireStatementsSupported(
-                        capabilities, List.of(), List.of(add.quad()));
-                dsg.add(PbRdfCodec.toJenaQuad(add.quad()));
-            }
-            case RdfPatchOperation.DeleteQuad del -> dsg.delete(PbRdfCodec.toJenaQuad(del.quad()));
-            case RdfPatchOperation.AddPrefix ap -> {
-                Graph g = ap.graph() == null
-                        ? dsg.getDefaultGraph()
-                        : dsg.getGraph(PbRdfCodec.toJenaNode(ap.graph()));
-                g.getPrefixMapping().setNsPrefix(ap.prefix(), ap.iri());
-            }
-            case RdfPatchOperation.DeletePrefix dp -> {
-                Graph g = dp.graph() == null
-                        ? dsg.getDefaultGraph()
-                        : dsg.getGraph(PbRdfCodec.toJenaNode(dp.graph()));
-                g.getPrefixMapping().removeNsPrefix(dp.prefix());
-            }
-            case RdfPatchOperation.Header ignored -> {
-                // Header metadata does not mutate dataset quads.
-            }
         }
     }
 }

@@ -6,11 +6,8 @@ import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProviderException;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadResult;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadSelection;
-import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteCommand;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteSummary;
-import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
-import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.RepositoryPublicationContracts.EventCheckpoint;
 import ai.protomolt.proto.graph.spi.RepositoryPublicationContracts.PublicationIntent;
 import ai.protomolt.proto.graph.spi.RepositoryPublicationContracts.PurgeFenceIntent;
@@ -23,12 +20,8 @@ import ai.protomolt.proto.graph.v1.GraphPublicationReceipt;
 import ai.protomolt.proto.graph.v1.RdfVersion;
 import ai.protomolt.proto.graph.v1.SparqlVersion;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.jena.query.Dataset;
@@ -53,10 +46,6 @@ public final class JenaGraphProvider implements GraphProvider {
     private final Dataset dataset;
     private final GraphProviderCapabilities capabilities;
     private final boolean expelTdb2OnClose;
-    private final CopyOnWriteArrayList<PatchSubscriber> subscribers = new CopyOnWriteArrayList<>();
-
-    private record PatchSubscriber(
-            GraphTargetSpec filter, Consumer<List<RdfPatchOperation>> listener) {}
 
     /** Wraps an abortable transactional Jena {@link Dataset} with explicit provider capabilities. */
     public JenaGraphProvider(
@@ -66,10 +55,19 @@ public final class JenaGraphProvider implements GraphProvider {
             throw new IllegalArgumentException("JenaGraphProvider requires an abortable transactional Dataset");
         }
         this.capabilities = GraphCapabilityGuards.validateCapabilities(capabilities);
+        if (this.capabilities.getCapabilitiesList().contains(GraphCapability.GRAPH_CAPABILITY_PATCH_FEED)) {
+            throw new IllegalArgumentException("JenaGraphProvider does not offer GRAPH_CAPABILITY_PATCH_FEED:"
+                    + " it has no change feed that delivers only committed, complete changes in commit order,"
+                    + " so ApplyPatch and SubscribePatches answer UNIMPLEMENTED");
+        }
         this.expelTdb2OnClose = expelTdb2OnClose;
     }
 
-    /** Builds standard full RDF 1.2 + repository-publication capabilities for a local Jena provider. */
+    /**
+     * Builds standard full RDF 1.2 + repository-publication capabilities for a local Jena provider.
+     * {@code GRAPH_CAPABILITY_PATCH_FEED} is not offered, so {@code ApplyPatch} and
+     * {@code SubscribePatches} answer {@code UNIMPLEMENTED}.
+     */
     public static GraphProviderCapabilities defaultCapabilities(String providerName) {
         return GraphProviderCapabilities.newBuilder()
                 .setProviderName(providerName)
@@ -79,7 +77,6 @@ public final class JenaGraphProvider implements GraphProvider {
                 .addCapabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_QUERY)
                 .addCapabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE)
                 .addCapabilities(GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS)
-                .addCapabilities(GraphCapability.GRAPH_CAPABILITY_PATCH_FEED)
                 .addCapabilities(GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION)
                 .setRdfVersion(RdfVersion.RDF_VERSION_1_2)
                 .setSparqlVersion(SparqlVersion.SPARQL_VERSION_1_2)
@@ -129,13 +126,9 @@ public final class JenaGraphProvider implements GraphProvider {
         Objects.requireNonNull(command, "command");
         Objects.requireNonNull(cancellation, "cancellation").check();
         JenaDatasetOperations.validateWriteBudget(capabilities, command);
-        var patchBuffer = new ArrayList<RdfPatchOperation>();
-        GraphWriteSummary summary = executeTxn(
+        return executeTxn(
                 ReadWrite.WRITE,
-                () -> JenaDatasetOperations.writeInActiveTxn(
-                        dataset.asDatasetGraph(), command, patchBuffer, cancellation));
-        broadcastPatches(patchBuffer);
-        return summary;
+                () -> JenaDatasetOperations.writeInActiveTxn(dataset.asDatasetGraph(), command, cancellation));
     }
 
     @Override
@@ -172,7 +165,7 @@ public final class JenaGraphProvider implements GraphProvider {
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS);
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(cancellation, "cancellation").check();
-        return executeTxn(ReadWrite.READ, () -> work.apply(new LocalSession(false, null)));
+        return executeTxn(ReadWrite.READ, () -> work.apply(new LocalSession(false)));
     }
 
     @Override
@@ -180,41 +173,7 @@ public final class JenaGraphProvider implements GraphProvider {
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS);
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(cancellation, "cancellation").check();
-        var patchBuffer = new ArrayList<RdfPatchOperation>();
-        T result = executeTxn(ReadWrite.WRITE, () -> work.apply(new LocalSession(true, patchBuffer)));
-        broadcastPatches(patchBuffer);
-        return result;
-    }
-
-    @Override
-    public long applyPatch(List<RdfPatchOperation> operations, Cancellation cancellation) {
-        GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
-        Objects.requireNonNull(operations, "operations");
-        Objects.requireNonNull(cancellation, "cancellation").check();
-        var committed = new ArrayList<RdfPatchOperation>(operations.size());
-        long applied = executeTxn(ReadWrite.WRITE, () -> {
-            DatasetGraph dsg = dataset.asDatasetGraph();
-            long count = 0L;
-            for (RdfPatchOperation op : operations) {
-                cancellation.check();
-                JenaDatasetOperations.applySinglePatchOp(dsg, capabilities, op);
-                committed.add(op);
-                count++;
-            }
-            return count;
-        });
-        broadcastPatches(committed);
-        return applied;
-    }
-
-    @Override
-    public AutoCloseable subscribePatches(
-            GraphTargetSpec graphFilter, Consumer<List<RdfPatchOperation>> subscriber) {
-        GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
-        Objects.requireNonNull(subscriber, "subscriber");
-        PatchSubscriber entry = new PatchSubscriber(graphFilter, subscriber);
-        subscribers.add(entry);
-        return () -> subscribers.remove(entry);
+        return executeTxn(ReadWrite.WRITE, () -> work.apply(new LocalSession(true)));
     }
 
     @Override
@@ -254,7 +213,6 @@ public final class JenaGraphProvider implements GraphProvider {
 
     @Override
     public void close() {
-        subscribers.clear();
         DatasetGraph dsg = dataset.asDatasetGraph();
         dataset.close();
         if (expelTdb2OnClose && TDBInternal.isTDB2(dsg)) {
@@ -264,11 +222,9 @@ public final class JenaGraphProvider implements GraphProvider {
 
     private final class LocalSession implements TransactionSession {
         private final boolean writable;
-        private final List<RdfPatchOperation> patchSink;
 
-        private LocalSession(boolean writable, List<RdfPatchOperation> patchSink) {
+        private LocalSession(boolean writable) {
             this.writable = writable;
-            this.patchSink = patchSink;
         }
 
         @Override
@@ -288,8 +244,7 @@ public final class JenaGraphProvider implements GraphProvider {
                     capabilities, GraphCapability.GRAPH_CAPABILITY_GRAPH_STORE_WRITE);
             cancellation.check();
             JenaDatasetOperations.validateWriteBudget(capabilities, command);
-            return JenaDatasetOperations.writeInActiveTxn(
-                    dataset.asDatasetGraph(), command, patchSink, cancellation);
+            return JenaDatasetOperations.writeInActiveTxn(dataset.asDatasetGraph(), command, cancellation);
         }
 
         @Override
@@ -312,32 +267,6 @@ public final class JenaGraphProvider implements GraphProvider {
             UpdateExec.dataset(dataset.asDatasetGraph()).update(req).execute();
             return 1L;
         }
-    }
-
-    private void broadcastPatches(List<RdfPatchOperation> committed) {
-        if (committed == null || committed.isEmpty() || subscribers.isEmpty()) {
-            return;
-        }
-        List<RdfPatchOperation> snapshot = List.copyOf(committed);
-        for (PatchSubscriber sub : subscribers) {
-            List<RdfPatchOperation> filtered = sub.filter() == null
-                    ? snapshot
-                    : snapshot.stream().filter(op -> matchesTarget(sub.filter(), op)).toList();
-            if (!filtered.isEmpty()) {
-                sub.listener().accept(filtered);
-            }
-        }
-    }
-
-    private static boolean matchesTarget(GraphTargetSpec filter, RdfPatchOperation op) {
-        RdfTerm graph = switch (op) {
-            case RdfPatchOperation.AddQuad a -> a.quad().graph();
-            case RdfPatchOperation.DeleteQuad d -> d.quad().graph();
-            case RdfPatchOperation.AddPrefix p -> p.graph();
-            case RdfPatchOperation.DeletePrefix p -> p.graph();
-            case RdfPatchOperation.Header ignored -> null;
-        };
-        return filter.isDefaultGraph() ? graph == null : Objects.equals(filter.graphName(), graph);
     }
 
     private <T> T executeTxn(ReadWrite mode, Supplier<T> body) {

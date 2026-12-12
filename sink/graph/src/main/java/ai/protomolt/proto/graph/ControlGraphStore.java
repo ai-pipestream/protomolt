@@ -4,6 +4,7 @@ import ai.protomolt.proto.graph.spi.GraphCapabilityGuards;
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProvider.TransactionSession;
+import ai.protomolt.proto.graph.spi.GraphProviderException;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadResult;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadSelection;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
@@ -39,6 +40,10 @@ final class ControlGraphStore {
     static final RdfTerm EVENT_PROCESSED_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "eventProcessed");
     static final RdfTerm PURGED_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "purged");
     static final RdfTerm NEXT_OFFSET_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "nextOffset");
+    static final RdfTerm OP_GUARD_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "operationGuard");
+    static final RdfTerm OP_KIND_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "operationKind");
+    static final RdfTerm OP_REVISION_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "operationRevision");
+    static final RdfTerm OP_MAPPING_TERM = new RdfTerm.Iri(SnapshotProjector.NS + "operationMappingVersion");
     static final RdfTerm TRUE_TERM =
             PbRdfCodec.fromJenaNode(ResourceFactory.createTypedLiteral(true).asNode());
 
@@ -204,6 +209,66 @@ final class ControlGraphStore {
         GraphCapabilityGuards.requireCapability(
                 provider.capabilities(), GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
         session.update(SparqlUpdateCall.of(buildDeltaUpdate(toDelete, toAdd)), cancellation);
+    }
+
+    /**
+     * What one operation id wrote: the document guard, the revision, whether it was a live
+     * snapshot, a tombstone or a purge fence, and the mapping version. Persisted in the control
+     * graph in the same write transaction as the publication it describes.
+     */
+    record OperationBinding(String guardIri, String kind, long revision, String mappingVersion) {
+        static final String LIVE = "live";
+        static final String TOMBSTONE = "tombstone";
+        static final String PURGE = "purge";
+
+        String describe() {
+            return kind + " revision " + revision + " of " + guardIri + " under mapping " + mappingVersion;
+        }
+    }
+
+    /** The binding of {@code operationId}, or null when the id has not written anything yet. */
+    static OperationBinding readOperationBinding(
+            TransactionSession session, String operationId, Cancellation cancellation) {
+        GraphReadResult read = session.readGraph(
+                new GraphReadSelection.QuadPattern(
+                        CONTROL_GRAPH_TERM, new RdfTerm.Iri(operationIri(operationId)), null, null),
+                cancellation);
+        if (read.quads().isEmpty()) {
+            return null;
+        }
+        String guard = null;
+        String kind = null;
+        String mapping = null;
+        Long revision = null;
+        for (RdfQuad quad : read.quads()) {
+            if (OP_GUARD_TERM.equals(quad.predicate()) && quad.object() instanceof RdfTerm.Iri iri) {
+                guard = iri.iri();
+            } else if (OP_KIND_TERM.equals(quad.predicate()) && quad.object() instanceof RdfTerm.Literal lit) {
+                kind = lit.lexicalForm();
+            } else if (OP_MAPPING_TERM.equals(quad.predicate()) && quad.object() instanceof RdfTerm.Literal lit) {
+                mapping = lit.lexicalForm();
+            } else if (OP_REVISION_TERM.equals(quad.predicate()) && quad.object() instanceof RdfTerm.Literal lit) {
+                revision = Long.parseLong(lit.lexicalForm());
+            }
+        }
+        if (guard == null || kind == null || mapping == null || revision == null || read.quads().size() != 4) {
+            throw GraphProviderException.failedPrecondition(
+                    "Operation binding for '" + operationId + "' in the control graph is incomplete");
+        }
+        return new OperationBinding(guard, kind, revision, mapping);
+    }
+
+    /** Adds the triples that bind {@code operationId} to {@code binding}. */
+    static void planOperationBinding(String operationId, OperationBinding binding, List<RdfTriple> toAdd) {
+        var subject = new RdfTerm.Iri(operationIri(operationId));
+        toAdd.add(new RdfTriple(subject, OP_GUARD_TERM, new RdfTerm.Iri(binding.guardIri())));
+        toAdd.add(new RdfTriple(subject, OP_KIND_TERM, RdfTerm.Literal.string(binding.kind())));
+        toAdd.add(new RdfTriple(subject, OP_REVISION_TERM, longTerm(binding.revision())));
+        toAdd.add(new RdfTriple(subject, OP_MAPPING_TERM, RdfTerm.Literal.string(binding.mappingVersion())));
+    }
+
+    static String operationIri(String operationId) {
+        return SnapshotProjector.NS + "operation:" + encodeToken(operationId);
     }
 
     static String eventIri(String eventId) {

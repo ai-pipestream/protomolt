@@ -12,6 +12,7 @@ import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.authz.AuthenticatedCaller;
 import ai.protomolt.proto.authz.CredentialBinding;
 import ai.protomolt.proto.authz.grpc.CallerContexts;
+import ai.protomolt.proto.graph.GraphControlPlaneAuthorizer;
 import ai.protomolt.proto.graph.GrpcGraphProvider;
 import ai.protomolt.proto.graph.JenaGraphProvider;
 import ai.protomolt.proto.graph.JenaGrpcDatasetService;
@@ -90,6 +91,7 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.MetadataUtils;
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -115,6 +117,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.RecordsToDelete;
+import org.apache.kafka.common.TopicPartition;
 import org.testcontainers.redpanda.RedpandaContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -126,6 +132,25 @@ import org.testcontainers.utility.DockerImageName;
  */
 @Testcontainers
 class KafkaGraphProjectionWorkerIT {
+    private static final Context.Key<String> PROJECTOR_PRINCIPAL = Context.key("test-projector-principal");
+    private static final Metadata.Key<String> PROJECTOR_HEADER =
+            Metadata.Key.of("x-test-projector", Metadata.ASCII_STRING_MARSHALLER);
+    private static final String PROJECTOR = "graph-projector";
+
+    private static ServerInterceptor projectorAuthentication() {
+        return new ServerInterceptor() {
+            @Override
+            public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                    ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
+                String principal = headers.get(PROJECTOR_HEADER);
+                Context ctx = principal == null
+                        ? Context.current()
+                        : Context.current().withValue(PROJECTOR_PRINCIPAL, principal);
+                return Contexts.interceptCall(ctx, call, headers, next);
+            }
+        };
+    }
+
 
     @Container
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
@@ -315,9 +340,8 @@ class KafkaGraphProjectionWorkerIT {
             KafkaConfig liveCfg = KafkaConfig.registryFree(
                     REDPANDA.getBootstrapServers(), topic, "quiet-live-" + UUID.randomUUID());
             try (KafkaGraphProjectionLoop loop = new KafkaGraphProjectionLoop(worker, liveCfg)) {
-                // Live loop resumes from persisted offset 2 and does not replay offsets 0 and 1.
-                assertThat(loop.pollOnce(Duration.ofSeconds(2), Cancellation.NONE)).isZero();
-
+                // Live loop resumes from persisted offset 2 and does not replay offsets 0 and 1:
+                // the only record it ever projects is the new one at offset 2.
                 NodeAddress third = address(account, "quiet-doc-3");
                 documentService.saveDocument(saveCreate("op-q3", third, docWithPayload(
                         account, "quiet-doc-3", "Quiet 3", null, List.of())));
@@ -330,8 +354,67 @@ class KafkaGraphProjectionWorkerIT {
                 }
                 assertThat(received).isOne();
                 assertThat(target.partitionCheckpoint(topic, 0)).isEqualTo(OptionalLong.of(3L));
+                assertThat(target.readGraph(processedEvents, Cancellation.NONE).quads()).hasSize(1);
             }
         }
+    }
+
+    @Test
+    void aGraphCheckpointBelowTheRetainedLogFailsWithDataLossInsteadOfSkippingAhead() throws Exception {
+        for (int i = 1; i <= 3; i++) {
+            NodeAddress doc = address(account, "retained-doc-" + i);
+            documentService.saveDocument(saveCreate("op-r" + i, doc, docWithPayload(
+                    account, "retained-doc-" + i, "Retained " + i, null, List.of())));
+        }
+        assertThat(relayAllPendingToKafka()).isEqualTo(3);
+        TopicPartition partition = new TopicPartition(topic, 0);
+        try (Admin admin = Admin.create(Map.<String, Object>of(
+                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, REDPANDA.getBootstrapServers()))) {
+            // Retention removed offsets 0 and 1 while the projector was down.
+            admin.deleteRecords(Map.of(partition, RecordsToDelete.beforeOffset(2L))).all().get(30, TimeUnit.SECONDS);
+        }
+
+        Path dir = Files.createDirectories(tempDir.resolve("retention-tdb2"));
+        try (JenaGraphProvider target = JenaGraphProvider.openTdb2(
+                dir, JenaGraphProvider.defaultCapabilities("apache-jena-tdb2"))) {
+            // The graph last checkpointed offset 1, behind the new log start 2.
+            target.advancePartitionCheckpoint(topic, 0, 1L, Cancellation.NONE);
+            var worker = new GraphProjectionWorker(buildRetainedReader(), target);
+            KafkaConfig cfg = KafkaConfig.registryFree(
+                    REDPANDA.getBootstrapServers(), topic, "retention-" + UUID.randomUUID());
+
+            try (KafkaGraphProjectionLoop loop = new KafkaGraphProjectionLoop(worker, cfg)) {
+                RuntimeException failure = null;
+                long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+                while (failure == null && System.nanoTime() < deadline) {
+                    try {
+                        assertThat(loop.pollOnce(Duration.ofMillis(400), Cancellation.NONE)).isZero();
+                    } catch (RuntimeException e) {
+                        failure = e;
+                    }
+                }
+                assertThat(graphCause(failure).code()).isEqualTo(Status.Code.DATA_LOSS);
+            }
+            assertThatThrownBy(() -> new GraphBackfillCoordinator(worker)
+                            .backfillFromKafka(cfg, true, null, Cancellation.NONE))
+                    .satisfies(error -> assertThat(graphCause(error).code()).isEqualTo(Status.Code.DATA_LOSS));
+
+            // Nothing was projected past the gap and the checkpoint did not move.
+            assertThat(target.partitionCheckpoint(topic, 0)).isEqualTo(OptionalLong.of(1L));
+            assertThat(target.readGraph(new GraphReadSelection.QuadPattern(
+                            new RdfTerm.Iri(SnapshotProjector.CONTROL_GRAPH), null,
+                            new RdfTerm.Iri(SnapshotProjector.NS + "eventProcessed"), null),
+                    Cancellation.NONE).quads()).isEmpty();
+        }
+    }
+
+    private static GraphProviderException graphCause(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof GraphProviderException gpe) {
+                return gpe;
+            }
+        }
+        throw new AssertionError("No GraphProviderException in the cause chain", failure);
     }
 
     @Test
@@ -378,14 +461,21 @@ class KafkaGraphProjectionWorkerIT {
                         localTdb2Dir, JenaGraphProvider.defaultCapabilities("apache-jena-tdb2"));
                 JenaGraphProvider serverBacking = JenaGraphProvider.openTdb2(remoteTdb2Dir, remoteCaps);
                 JenaGrpcDatasetService grpcDatasetSvc = new JenaGrpcDatasetService(
-                        serverBacking, callCtx -> authorizedGraphs.get())) {
+                        serverBacking,
+                        callCtx -> authorizedGraphs.get(),
+                        GraphControlPlaneAuthorizer.fromContextKey(PROJECTOR_PRINCIPAL, PROJECTOR::equals))) {
 
+            // Stand-in for the mTLS check that identifies the projector in a deployment: only its
+            // calls reach the control plane that publication needs; queries stay caller-scoped.
             Server nettyServer = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
-                    .addService(grpcDatasetSvc)
+                    .addService(ServerInterceptors.intercept(grpcDatasetSvc, projectorAuthentication()))
                     .build()
                     .start();
+            Metadata projectorHeaders = new Metadata();
+            projectorHeaders.put(PROJECTOR_HEADER, PROJECTOR);
             ManagedChannel nettyChannel = NettyChannelBuilder.forAddress("127.0.0.1", nettyServer.getPort())
                     .usePlaintext()
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(projectorHeaders))
                     .build();
 
             try (GrpcGraphProvider remoteGrpc = new GrpcGraphProvider(
@@ -610,6 +700,7 @@ class KafkaGraphProjectionWorkerIT {
                 total += loop.pollOnce(Duration.ofMillis(400), Cancellation.NONE);
             }
         }
-        assertThat(total).as("Kafka records projected for group " + groupId).isGreaterThanOrEqualTo(expectedCount);
+        // Exact: a redelivered or unexpected record would push the total past the expected count.
+        assertThat(total).as("Kafka records projected for group " + groupId).isEqualTo(expectedCount);
     }
 }

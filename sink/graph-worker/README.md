@@ -14,3 +14,10 @@ with `KafkaOutboxPublisher` framing and exact-revision `DocumentService` retaine
 - `GraphBackfillCoordinator` captures feed watermarks around paginated `ListDocuments`
   scans and replays concurrent feed events up to the post-scan high-water mark so rebuilt
   datasets converge deterministically with the live stream.
+- The Kafka consumer runs with `auto.offset.reset=none` and starts each assigned partition at
+  its saved graph checkpoint. A checkpoint below the partition's retained log start fails
+  with `DATA_LOSS` (`UNAVAILABLE` when the log start is unknown) instead of skipping ahead:
+  rebuild the graph into a fresh dataset and backfill it. A topic with no partitions fails
+  with `NOT_FOUND`; the worker never assumes partition 0.
+- A stale revision is recognized by `GraphProviderException.isStaleRevision()`, not by the
+  message text.

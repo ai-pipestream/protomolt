@@ -1,5 +1,6 @@
 package ai.protomolt.proto.graph;
 
+import ai.protomolt.proto.graph.ControlGraphStore.OperationBinding;
 import ai.protomolt.proto.graph.spi.GraphCapabilityGuards;
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
@@ -46,8 +47,18 @@ final class JenaPublicationEngine {
     private static final Property RELATION_PAIRING = prop("relationPairing");
     private static final Property PURGED = prop("purged");
     private static final Property PURGE_ID = prop("purgeId");
+    /** Operation id that first wrote the guard's current revision; replays report it. */
+    private static final Property OPERATION = prop("operation");
+
+    private static final String PURGE_FENCE_MAPPING = "purge-fence-v1";
 
     private JenaPublicationEngine() {}
+
+    /** Records an operation binding as part of the guard's control delta. */
+    @FunctionalInterface
+    private interface Binder {
+        void bind();
+    }
 
     static GraphPublicationReceipt publishRevision(
             GraphProvider provider, PublicationIntent intent, Cancellation cancellation) {
@@ -68,6 +79,14 @@ final class JenaPublicationEngine {
                 List<RdfTriple> beforeState = ControlGraphStore.extractTriples(control);
                 Resource state = control.createResource(intent.documentGuardIri());
                 verifyNoLegacySingleGraphLayout(session, state, intent.documentGuardIri(), cancellation);
+                RevisionSpec requestedSpec = intent.revisionSpec();
+                OperationBinding requested = new OperationBinding(
+                        intent.documentGuardIri(),
+                        requestedSpec.tombstone() ? OperationBinding.TOMBSTONE : OperationBinding.LIVE,
+                        requestedSpec.revision(),
+                        requestedSpec.mappingVersion());
+                boolean unbound = requireConsistentBinding(
+                        session, requestedSpec.operationId(), requested, cancellation);
 
                 // Permanent revision-zero purge fence takes precedence over any delayed historical revision.
                 if (isMarkedPurged(state)) {
@@ -88,11 +107,16 @@ final class JenaPublicationEngine {
                             0L);
                 }
 
-                RevisionSpec spec = intent.revisionSpec();
-                if (spec.tombstone()) {
-                    return applyTombstone(provider, session, caps, control, beforeState, state, intent, cancellation);
+                // Bound in the same transaction as the write, so a rollback drops the binding too.
+                Binder binder = unbound
+                        ? () -> addBinding(control, requestedSpec.operationId(), requested)
+                        : () -> { };
+                if (requestedSpec.tombstone()) {
+                    return applyTombstone(
+                            provider, session, caps, control, beforeState, state, intent, binder, cancellation);
                 }
-                return applyLiveViews(provider, session, caps, control, beforeState, state, intent, cancellation);
+                return applyLiveViews(
+                        provider, session, caps, control, beforeState, state, intent, binder, cancellation);
             } finally {
                 control.close();
             }
@@ -113,23 +137,35 @@ final class JenaPublicationEngine {
             Model control = ControlGraphStore.loadSubjectModel(session, intent.documentGuardIri(), cancellation);
             try {
                 List<RdfTriple> beforeState = ControlGraphStore.extractTriples(control);
-                for (String viewIri : intent.allViewGraphIris()) {
-                    session.writeGraph(
-                            GraphWriteCommand.clearGraph(GraphTargetSpec.namedGraph(viewIri)),
-                            cancellation);
-                }
+                OperationBinding requested = new OperationBinding(
+                        intent.documentGuardIri(), OperationBinding.PURGE, 0L, PURGE_FENCE_MAPPING);
+                boolean unbound = requireConsistentBinding(session, intent.purgeId(), requested, cancellation);
                 Resource state = control.createResource(intent.documentGuardIri());
-                state.removeProperties()
-                        .addLiteral(DELETED, true)
-                        .addLiteral(PURGED, true)
-                        .addLiteral(PURGE_ID, intent.purgeId());
+                String fencedBy = intent.purgeId();
+                if (isMarkedPurged(state)) {
+                    // Already fenced: keep the original fence and report the purge id that set it.
+                    fencedBy = state.getRequiredProperty(PURGE_ID).getString();
+                } else {
+                    for (String viewIri : intent.allViewGraphIris()) {
+                        session.writeGraph(
+                                GraphWriteCommand.clearGraph(GraphTargetSpec.namedGraph(viewIri)),
+                                cancellation);
+                    }
+                    state.removeProperties()
+                            .addLiteral(DELETED, true)
+                            .addLiteral(PURGED, true)
+                            .addLiteral(PURGE_ID, intent.purgeId());
+                    if (unbound) {
+                        addBinding(control, intent.purgeId(), requested);
+                    }
+                }
                 ControlGraphStore.commitSubjectAndCheckpoint(
                         provider, session, beforeState, control, intent.checkpoint(), cancellation);
                 return buildReceipt(
                         caps,
                         intent.document(),
-                        intent.purgeId(),
-                        "purge-fence-v1",
+                        fencedBy,
+                        PURGE_FENCE_MAPPING,
                         0L,
                         GraphPublicationOutcome.GRAPH_PUBLICATION_OUTCOME_PURGE_FENCED,
                         List.of(),
@@ -220,13 +256,14 @@ final class JenaPublicationEngine {
             List<RdfTriple> beforeState,
             Resource state,
             PublicationIntent intent,
+            Binder binder,
             Cancellation cancellation) {
         RevisionSpec spec = intent.revisionSpec();
         Statement prevStmt = state.getProperty(REVISION);
         if (prevStmt != null) {
             long prevRev = prevStmt.getLong();
             if (spec.revision() < prevRev) {
-                throw GraphProviderException.failedPrecondition(
+                throw GraphProviderException.staleRevision(
                         "Stale tombstone revision " + spec.revision() + " < " + prevRev);
             }
             if (spec.revision() == prevRev) {
@@ -244,7 +281,7 @@ final class JenaPublicationEngine {
                 return buildReceipt(
                         caps,
                         intent.document(),
-                        spec.operationId(),
+                        boundOperation(state, intent.documentGuardIri()),
                         spec.mappingVersion(),
                         spec.revision(),
                         GraphPublicationOutcome.GRAPH_PUBLICATION_OUTCOME_REPLAYED,
@@ -258,7 +295,9 @@ final class JenaPublicationEngine {
         state.removeProperties()
                 .addLiteral(REVISION, spec.revision())
                 .addLiteral(DELETED, true)
-                .addLiteral(VERSION, spec.mappingVersion());
+                .addLiteral(VERSION, spec.mappingVersion())
+                .addLiteral(OPERATION, spec.operationId());
+        binder.bind();
         ControlGraphStore.commitSubjectAndCheckpoint(
                 provider, session, beforeState, control, intent.checkpoint(), cancellation);
         return buildReceipt(
@@ -280,6 +319,7 @@ final class JenaPublicationEngine {
             List<RdfTriple> beforeState,
             Resource state,
             PublicationIntent intent,
+            Binder binder,
             Cancellation cancellation) {
         RevisionSpec spec = intent.revisionSpec();
         Set<String> candidatePairings = unifyRelationPairings(intent.views());
@@ -288,12 +328,12 @@ final class JenaPublicationEngine {
         if (prevStmt != null) {
             long prevRev = prevStmt.getLong();
             if (spec.revision() < prevRev) {
-                throw GraphProviderException.failedPrecondition(
+                throw GraphProviderException.staleRevision(
                         "Stale snapshot revision " + spec.revision() + " < " + prevRev);
             }
             if (spec.revision() == prevRev) {
-                return applySameRevisionViews(
-                        provider, session, caps, control, beforeState, state, intent, candidatePairings, cancellation);
+                return applySameRevisionViews(provider, session, caps, control, beforeState, state, intent,
+                        candidatePairings, binder, cancellation);
             }
         }
 
@@ -318,10 +358,12 @@ final class JenaPublicationEngine {
         state.removeProperties()
                 .addLiteral(REVISION, spec.revision())
                 .addLiteral(DELETED, false)
-                .addLiteral(VERSION, spec.mappingVersion());
+                .addLiteral(VERSION, spec.mappingVersion())
+                .addLiteral(OPERATION, spec.operationId());
         for (ViewSnapshot view : intent.views()) {
             state.addProperty(PRESENT_VIEW, view.kind());
         }
+        binder.bind();
         for (String pairing : candidatePairings) {
             state.addLiteral(RELATION_PAIRING, pairing);
         }
@@ -348,6 +390,7 @@ final class JenaPublicationEngine {
             Resource state,
             PublicationIntent intent,
             Set<String> candidatePairings,
+            Binder binder,
             Cancellation cancellation) {
         RevisionSpec spec = intent.revisionSpec();
         if (state.getRequiredProperty(DELETED).getBoolean()
@@ -391,12 +434,19 @@ final class JenaPublicationEngine {
                 anyReplaced = true;
             }
         }
+        // A replay that wrote nothing reports the operation that did; one that added a view
+        // wrote under its own id, which is bound to this revision from now on.
+        String reportedOperation = boundOperation(state, intent.documentGuardIri());
+        if (anyReplaced) {
+            binder.bind();
+            reportedOperation = spec.operationId();
+        }
         ControlGraphStore.commitSubjectAndCheckpoint(
                 provider, session, beforeState, control, intent.checkpoint(), cancellation);
         return buildReceipt(
                 caps,
                 intent.document(),
-                spec.operationId(),
+                reportedOperation,
                 spec.mappingVersion(),
                 spec.revision(),
                 anyReplaced
@@ -482,6 +532,40 @@ final class JenaPublicationEngine {
         }
         iris.sort(String::compareTo);
         return iris;
+    }
+
+    /**
+     * Refuses an operation id already bound to a different write: another guard, revision,
+     * kind or mapping version. Returns whether the id is still unbound.
+     */
+    private static boolean requireConsistentBinding(
+            TransactionSession session, String operationId, OperationBinding requested, Cancellation cancellation) {
+        OperationBinding bound = ControlGraphStore.readOperationBinding(session, operationId, cancellation);
+        if (bound == null) {
+            return true;
+        }
+        if (!bound.equals(requested)) {
+            throw GraphProviderException.failedPrecondition("Operation id '" + operationId + "' is bound to "
+                    + bound.describe() + "; refusing to reuse it for " + requested.describe());
+        }
+        return false;
+    }
+
+    private static void addBinding(Model control, String operationId, OperationBinding binding) {
+        var triples = new ArrayList<RdfTriple>();
+        ControlGraphStore.planOperationBinding(operationId, binding, triples);
+        for (RdfTriple triple : triples) {
+            control.getGraph().add(PbRdfCodec.toJenaTriple(triple));
+        }
+    }
+
+    private static String boundOperation(Resource state, String guardIri) {
+        Statement stmt = state.getProperty(OPERATION);
+        if (stmt == null) {
+            throw GraphProviderException.failedPrecondition("Control guard " + guardIri
+                    + " predates operation binding. Rebuild into a fresh dataset.");
+        }
+        return stmt.getString();
     }
 
     private static boolean isMarkedPurged(Resource state) {

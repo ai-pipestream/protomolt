@@ -1,10 +1,18 @@
 # Graph standards contracts and provider SPI
 
-Status: Slices 1 through 6 are implemented across `sink/graph-spi` (`:protomolt-graph-spi`),
-`sink/graph` (`:protomolt-graph`), and `sink/graph-worker` (`:protomolt-graph-worker`).
-Slices 7 and 8 (Jelly fixture evaluation and Oxigraph candidate comparison) remain
-optional future evaluations; no comparative performance or size claim is made before
-measured benchmark runs exist.
+Status: Slices 1 through 6 are in code across `sink/graph-spi` (`:protomolt-graph-spi`),
+`sink/graph` (`:protomolt-graph`), and `sink/graph-worker` (`:protomolt-graph-worker`),
+with these open gaps:
+
+- The Jena provider does not offer `patch-feed`. Its change rows were not a committed,
+  complete, commit-ordered stream, so the capability is refused and both patch RPCs answer
+  `UNIMPLEMENTED` until #1308 delivers a correct feed.
+- The PB_RDF versus Jelly evaluation against Java and Rust fixtures (part of #816) is slice 7
+  and has not run. Slice 8 (Oxigraph candidate comparison) has not run either. No
+  comparative performance or size claim is made before measured benchmark runs exist.
+- Mutation, transaction and whole-dataset read RPCs are reserved for a trusted control-plane
+  principal. A deployment has to supply that principal (`GraphControlPlaneAuthorizer`); the
+  default refuses every such call.
 
 ## Layers
 
@@ -100,7 +108,7 @@ Points to settle with the Jena side before ProtoMolt depends on it:
   Promotion modes are Jena semantics. They stay optional and Jena-specific,
   not a requirement every provider must meet.
 - `SubscribePatches` and `ApplyPatch` are a change feed, not a query or
-  publication API.
+  publication API. The ProtoMolt Jena provider does not offer them yet (#1308).
 
 ## Capabilities
 
@@ -118,7 +126,7 @@ never by dropping data.
 | `sparql-query` | SELECT, ASK, CONSTRUCT, DESCRIBE with a declared SPARQL version | `ExecuteQuery` |
 | `sparql-update` | SPARQL Update | `ExecuteUpdate` |
 | `transactions` (optional) | Multi-request isolation | `Transaction` |
-| `patch-feed` (optional) | Committed change stream | `SubscribePatches`, `ApplyPatch` |
+| `patch-feed` (optional) | Committed change stream | `SubscribePatches`, `ApplyPatch`; not offered by the ProtoMolt Jena provider until #1308 |
 | `repository-publication` | See [Repository-aware publication](#repository-aware-publication) | Not provided; needs an adapter |
 
 Each declaration also carries the RDF version, SPARQL version, maximum
@@ -198,9 +206,20 @@ refusal, and deletion fencing under retry and restart.
 
 The control graph is derived internal state. It is not repository authority
 and not an authorization mechanism. Publication receipts and external object
-identity follow the external-binding work in #814. Operation identity and the
-acceptance versus publication distinction follow #777. A changed source or
-mapping under the same operation identity is refused. Projection can be
+identity follow the external-binding work in #814. The acceptance versus
+publication distinction follows #777.
+
+Operation identity is persisted. The first write under an operation id records,
+in the control graph and in the same transaction as the write, what that id
+wrote: the guard, the kind (live revision, tombstone or purge), the source
+revision and the mapping version. Reusing the id for anything else fails with
+`FAILED_PRECONDITION` naming both bindings, and leaves the graph and the
+checkpoint unchanged. A replay of an applied write under a different id
+reports the operation that wrote it, so a receipt never names an operation
+that did not write the graph. A dataset written before operation binding
+existed has no binding for its guards; a replay there fails and the dataset is
+rebuilt into a fresh one. `RepositoryPublicationIdentityContract` checks this
+across a restart on TDB2 and over Netty. Projection can be
 inspected and replayed, and publication retried, without rerunning NLP,
 because its inputs are the retained artifacts, not a new model run.
 
@@ -225,6 +244,18 @@ default graph can carry information out of graphs the caller cannot see.
   caller.
 - Revocation applies from the next request. A running query keeps the dataset
   it started with; the shared tests state this explicitly.
+- Direct graph reads get the same scope. On the Jena service, `StreamRdf`
+  serves only a named target graph or a quad pattern with a bound graph from
+  the caller's visible set; a whole-dataset read, the default graph and the
+  control graph are refused with `PERMISSION_DENIED`.
+- Mutations (`WriteRdf`, `ExecuteUpdate`), `Transaction`, the patch RPCs and
+  any call inside a remote transaction belong to the trusted projector only. A
+  deployment names that caller with `GraphControlPlaneAuthorizer`, normally from
+  a principal its authenticating interceptor placed in the gRPC `Context`;
+  without one, every such call is refused.
+- A remote transaction holds the single writer, so it carries an idle lease.
+  A transaction left idle past the lease is aborted and its stream ends with
+  `ABORTED`.
 
 ## Mapping profiles
 
@@ -276,15 +307,18 @@ Each slice links to #776 rather than opening a competing graph worker.
    `testFixtures(:protomolt-graph-spi)`), qualified under `:integrationTest` against
    both persistent Jena TDB2 (`Tdb2GraphProviderConformanceIT`) and a live Netty gRPC
    `RdfDatasetService` endpoint (`NettyGrpcGraphProviderConformanceIT`).
-5. Implemented: Repository-aware publication, revision-zero purge fencing, and atomic
-   event/partition checkpoints over local TDB2 and remote `Transaction` streams,
-   driven by `GraphProjectionWorker`, `KafkaGraphProjectionLoop`, and
-   `GraphBackfillCoordinator` (`sink/graph-worker`).
-6. Implemented: Dataset-restricted query authorization (`SparqlDatasetAuthorizer`)
+5. In code: Repository-aware publication with persisted operation identity,
+   revision-zero purge fencing, and atomic event/partition checkpoints over local
+   TDB2 and remote `Transaction` streams, driven by `GraphProjectionWorker`,
+   `KafkaGraphProjectionLoop`, and `GraphBackfillCoordinator` (`sink/graph-worker`).
+   Open: the patch feed (#1308).
+6. In code: Dataset-restricted query authorization (`SparqlDatasetAuthorizer`)
    enforced on the parsed Jena AST and algebra before joins, aggregates, or
-   `skos:broader*` property paths execute.
-7. Optional future evaluation: Jelly fixture evaluation against the PB_RDF baseline.
-8. Optional future evaluation: Oxigraph / Tonic candidate provider qualification
+   `skos:broader*` property paths execute, the same scope on `StreamRdf`, and
+   mutation and transaction RPCs reserved for the trusted projector.
+7. Not started: Jelly fixture evaluation against the PB_RDF baseline with Java and Rust
+   fixtures (part of #816).
+8. Not started: Oxigraph / Tonic candidate provider qualification
    using `GraphProviderConformanceContract`.
 
 ## Questions for review

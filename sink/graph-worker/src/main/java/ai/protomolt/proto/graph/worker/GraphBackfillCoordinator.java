@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -173,9 +174,7 @@ public final class GraphBackfillCoordinator {
                             provider.publishRevision(ready.intent(), cancellation);
                             projected++;
                         } catch (GraphProviderException gpe) {
-                            if (gpe.code() != Status.Code.FAILED_PRECONDITION
-                                    || gpe.getMessage() == null
-                                    || !gpe.getMessage().startsWith("Stale ")) {
+                            if (!gpe.isStaleRevision()) {
                                 throw gpe;
                             }
                             // Target already holds a newer revision; never regress it.
@@ -200,17 +199,23 @@ public final class GraphBackfillCoordinator {
             Cancellation cancellation) {
         var active = new ArrayList<TopicPartition>();
         for (TopicPartition tp : partitions) {
-            long start = worker.provider()
-                    .partitionCheckpoint(tp.topic(), tp.partition())
-                    .orElse(replayStart.getOrDefault(tp, 0L));
+            OptionalLong saved = worker.provider().partitionCheckpoint(tp.topic(), tp.partition());
+            if (saved.isPresent()) {
+                KafkaGraphProjectionLoop.requireRetained(consumer, tp, saved.getAsLong());
+            }
+            long start = saved.orElse(replayStart.getOrDefault(tp, 0L));
             long end = highWater.getOrDefault(tp, 0L);
             if (start < end) {
                 consumer.seek(tp, start);
                 active.add(tp);
-            } else if (end > 0L) {
-                // A completed scan covers offsets before end without consuming any event in this window.
-                worker.provider().advancePartitionCheckpoint(tp.topic(), tp.partition(), end, cancellation);
+            } else {
+                if (end > 0L) {
+                    // A completed scan covers offsets before end without consuming any event in this window.
+                    worker.provider().advancePartitionCheckpoint(tp.topic(), tp.partition(), end, cancellation);
+                }
+                // Positioned and paused, so a poll for the active partitions never needs a reset.
                 consumer.seek(tp, end);
+                consumer.pause(List.of(tp));
             }
         }
         if (active.isEmpty()) {
@@ -246,7 +251,9 @@ public final class GraphBackfillCoordinator {
             KafkaConsumer<String, Message> consumer, String topic) {
         List<PartitionInfo> infos = consumer.partitionsFor(topic, Duration.ofSeconds(15));
         if (infos == null || infos.isEmpty()) {
-            return List.of(new TopicPartition(topic, 0));
+            // A missing or unreadable topic has no partition to backfill; never assume partition 0.
+            throw new GraphProviderException(Status.Code.NOT_FOUND,
+                    "Topic '" + topic + "' has no partitions visible to the backfill consumer");
         }
         return infos.stream()
                 .map(info -> new TopicPartition(info.topic(), info.partition()))

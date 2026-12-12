@@ -1,15 +1,19 @@
 package ai.protomolt.proto.graph;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
+import ai.protomolt.proto.graph.spi.GraphProviderException;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.RdfTerm;
-import ai.protomolt.proto.graph.spi.conformance.GraphProviderConformanceContract;
+import ai.protomolt.proto.graph.spi.conformance.RepositoryPublicationIdentityContract;
+import ai.protomolt.proto.graph.v1.GraphCapability;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
+import io.grpc.Status;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,10 +24,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Runs the shared {@link GraphProviderConformanceContract} against a persistent disk-backed
+ * Runs the shared {@link RepositoryPublicationIdentityContract} against a persistent disk-backed
  * Apache Jena TDB2 {@link JenaGraphProvider}.
  */
-class Tdb2GraphProviderConformanceIT extends GraphProviderConformanceContract {
+class Tdb2GraphProviderConformanceIT extends RepositoryPublicationIdentityContract {
 
     @TempDir
     Path tempDir;
@@ -79,31 +83,30 @@ class Tdb2GraphProviderConformanceIT extends GraphProviderConformanceContract {
     }
 
     @Test
-    void patchSubscriptionReceivesCommittedQuadsFilteredByTargetGraph() throws Exception {
-        String watchedGraph = "https://example.org/tdb2/watched";
-        String ignoredGraph = "https://example.org/tdb2/ignored";
-        var delivered = new ArrayList<RdfPatchOperation>();
+    void theJenaProviderDoesNotOfferAPatchFeedItCannotDeliverInCommitOrder() throws Exception {
+        assertThat(currentProvider.capabilities().getCapabilitiesList())
+                .doesNotContain(GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
+        RdfQuad quad = new RdfQuad(
+                new RdfTerm.Iri("https://example.org/tdb2/watched"),
+                new RdfTerm.Iri("https://example.org/s1"),
+                new RdfTerm.Iri("https://example.org/p1"),
+                RdfTerm.Literal.string("watched-value"));
+        assertThatThrownBy(() -> currentProvider.subscribePatches(
+                        GraphTargetSpec.namedGraph("https://example.org/tdb2/watched"), ops -> {}))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        e -> assertThat(e.code()).isEqualTo(Status.Code.UNIMPLEMENTED));
+        assertThatThrownBy(() -> currentProvider.applyPatch(
+                        List.of(new RdfPatchOperation.AddQuad(quad)), Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        e -> assertThat(e.code()).isEqualTo(Status.Code.UNIMPLEMENTED));
 
-        try (AutoCloseable ignored = currentProvider.subscribePatches(
-                GraphTargetSpec.namedGraph(watchedGraph), delivered::addAll)) {
-            RdfQuad watchedQuad = new RdfQuad(
-                    new RdfTerm.Iri(watchedGraph),
-                    new RdfTerm.Iri("https://example.org/s1"),
-                    new RdfTerm.Iri("https://example.org/p1"),
-                    RdfTerm.Literal.string("watched-value"));
-            RdfQuad otherQuad = new RdfQuad(
-                    new RdfTerm.Iri(ignoredGraph),
-                    new RdfTerm.Iri("https://example.org/s2"),
-                    new RdfTerm.Iri("https://example.org/p2"),
-                    RdfTerm.Literal.string("ignored-value"));
-
-            long count = currentProvider.applyPatch(
-                    List.of(
-                            new RdfPatchOperation.AddQuad(watchedQuad),
-                            new RdfPatchOperation.AddQuad(otherQuad)),
-                    Cancellation.NONE);
-            assertThat(count).isEqualTo(2L);
-            assertThat(delivered).containsExactly(new RdfPatchOperation.AddQuad(watchedQuad));
-        }
+        GraphProviderCapabilities withFeed = JenaGraphProvider.defaultCapabilities("apache-jena-tdb2")
+                .toBuilder()
+                .addCapabilities(GraphCapability.GRAPH_CAPABILITY_PATCH_FEED)
+                .build();
+        Path isolated = Files.createDirectories(tempDir.resolve("patch-feed-refused"));
+        assertThatThrownBy(() -> JenaGraphProvider.openTdb2(isolated, withFeed))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("GRAPH_CAPABILITY_PATCH_FEED");
     }
 }

@@ -205,11 +205,31 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   distinguishes empty named graphs from absent named graphs across disk restarts.
 - `JenaGrpcDatasetService` and `GrpcGraphProvider`: wire-compatible server and client over
   `org.apache.jena.grpc.v1.RdfDatasetService` and `PB_RDF` messages (`StreamRdf`, `WriteRdf`,
-  `ExecuteQuery`, `ExecuteUpdate`, `ApplyPatch`, `SubscribePatches`, `Transaction`).
+  `ExecuteQuery`, `ExecuteUpdate`, `Transaction`).
   `QUERY_RESULT_FORM_JSON` is rejected; `SELECT` streams `RDF_VarTuple` and `RDF_DataTuple`
   batches, including the variable header on zero-row results. Remote `repository-publication`
   runs guard checks, view replacements, revision-zero purge fences, and feed checkpoints
   inside one `Transaction` stream.
+- Caller scope on the gRPC service: `ExecuteQuery` and `StreamRdf` see only the graphs the
+  `SparqlVisibilityResolver` permits for the call. `StreamRdf` needs a named target graph or a
+  quad pattern with a bound, permitted graph; a whole-dataset read, the default graph and the
+  control graph are refused with `PERMISSION_DENIED`, before and after a revocation.
+  `WriteRdf`, `ExecuteUpdate`, `Transaction`, `ApplyPatch`, `SubscribePatches` and any call
+  inside a remote transaction are reserved for the trusted projector that
+  `GraphControlPlaneAuthorizer` recognizes, usually from a principal an authenticating
+  interceptor put in the gRPC `Context`. The constructors without an authorizer refuse every
+  such call.
+- A remote transaction holds the dataset's single writer, so it has an idle lease (30 seconds
+  by default, set per service). A transaction with no call running for longer than the lease
+  is aborted and its stream ends with `ABORTED`. A failed commit is aborted and ended on the
+  transaction thread, and a failed abort is reported as an error, never acknowledged.
+- Patch feed: the provider does not declare `GRAPH_CAPABILITY_PATCH_FEED`, refuses a
+  capability declaration that includes it, and answers `SubscribePatches` and `ApplyPatch`
+  with `UNIMPLEMENTED`. The earlier feed published uncommitted rows, missed deletes and could
+  interleave writers; #1308 tracks a commit-ordered replacement.
+- Operation identity: each publication, tombstone and purge records what its operation id
+  wrote in the control graph, in the same transaction. Reusing an id for a different write
+  fails with `FAILED_PRECONDITION`; a replay under another id reports the id that wrote it.
 - `SparqlDatasetAuthorizer`: parses queries with Apache Jena's `QueryFactory` and `Algebra`
   compiler (zero regex), overrides query `FROM` and `FROM NAMED` with protocol dataset
   restrictions, rejects unauthorized named graphs and unapproved `SERVICE` federation with

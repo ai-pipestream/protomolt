@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -67,6 +68,8 @@ final class GrpcRemoteTransactionRunner {
         Objects.requireNonNull(cancellation, "cancellation").check();
 
         BlockingQueue<Object> responses = new LinkedBlockingQueue<>();
+        // Set once the server has failed the stream: it has then already aborted the transaction.
+        AtomicBoolean serverFailed = new AtomicBoolean();
         StreamObserver<TransactionRequest> control = asyncWithDeadline().transaction(
                 new StreamObserver<>() {
                     @Override
@@ -76,6 +79,7 @@ final class GrpcRemoteTransactionRunner {
 
                     @Override
                     public void onError(Throwable t) {
+                        serverFailed.set(true);
                         responses.add(t);
                     }
 
@@ -109,7 +113,7 @@ final class GrpcRemoteTransactionRunner {
             control.onCompleted();
             return result;
         } catch (RuntimeException | Error failure) {
-            if (!committed && txnId != null && !txnId.isEmpty()) {
+            if (!committed && txnId != null && !txnId.isEmpty() && !serverFailed.get()) {
                 try {
                     control.onNext(TransactionRequest.newBuilder()
                             .setCommand(TransactionCommand.TRANSACTION_COMMAND_ABORT)

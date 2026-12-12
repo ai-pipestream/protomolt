@@ -15,12 +15,13 @@ import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfTriple;
 import ai.protomolt.proto.graph.spi.RdfTerm;
-import ai.protomolt.proto.graph.spi.conformance.GraphProviderConformanceContract;
+import ai.protomolt.proto.graph.spi.conformance.RepositoryPublicationIdentityContract;
 import ai.protomolt.proto.graph.spi.jena.v1.ExecuteQueryRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.ExecuteQueryResponse;
 import ai.protomolt.proto.graph.spi.jena.v1.QueryResultForm;
 import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc;
 import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_DataTuple;
+import ai.protomolt.proto.graph.v1.GraphCapability;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
 import ai.protomolt.proto.grpc.profile.v1.DescriptorArtifact;
 import ai.protomolt.proto.grpc.profile.v1.SchemaSource;
@@ -51,7 +52,6 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -60,11 +60,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Runs the shared {@link GraphProviderConformanceContract} over a live Netty HTTP/2 gRPC
+ * Runs the shared {@link RepositoryPublicationIdentityContract} over a live Netty HTTP/2 gRPC
  * {@link JenaGrpcDatasetService} endpoint backed by persistent TDB2 storage and discovered
  * through {@link GraphServiceProfileDiscovery}.
  */
-class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContract {
+class NettyGrpcGraphProviderConformanceIT extends RepositoryPublicationIdentityContract {
 
     @TempDir
     Path tempDir;
@@ -157,26 +157,18 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
                         Cancellation.NONE)
                 .exists()).isFalse();
 
-        // Live SubscribePatches stream over Netty receives committed RDF Patch rows.
-        String patchGraph = "https://example.org/netty/live-patch";
-        var latch = new CountDownLatch(1);
-        var observed = new ArrayList<RdfPatchOperation>();
-        try (AutoCloseable ignored = primaryStack.clientProvider.subscribePatches(
-                GraphTargetSpec.namedGraph(patchGraph),
-                ops -> {
-                    observed.addAll(ops);
-                    latch.countDown();
-                })) {
-            RdfQuad quad = new RdfQuad(
-                    new RdfTerm.Iri(patchGraph),
-                    new RdfTerm.Iri("https://example.org/netty/s"),
-                    new RdfTerm.Iri("https://example.org/netty/p"),
-                    RdfTerm.Literal.dirLang("اهلا", "ar", RdfTerm.BaseDirection.RTL));
-            primaryStack.clientProvider.applyPatch(
-                    List.of(new RdfPatchOperation.AddQuad(quad)), Cancellation.NONE);
-            assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(observed).containsExactly(new RdfPatchOperation.AddQuad(quad));
-        }
+        // The Jena provider offers no patch feed, so the client refuses it before any call.
+        assertThat(primaryStack.clientProvider.capabilities().getCapabilitiesList())
+                .doesNotContain(GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
+        assertThatThrownBy(() -> primaryStack.clientProvider.applyPatch(
+                        List.of(new RdfPatchOperation.AddQuad(new RdfQuad(
+                                new RdfTerm.Iri("https://example.org/netty/live-patch"),
+                                new RdfTerm.Iri("https://example.org/netty/s"),
+                                new RdfTerm.Iri("https://example.org/netty/p"),
+                                RdfTerm.Literal.string("v")))),
+                        Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        e -> assertThat(e.code()).isEqualTo(Status.Code.UNIMPLEMENTED));
     }
 
     @Test
@@ -219,6 +211,13 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
                         .isInstanceOfSatisfying(StatusRuntimeException.class,
                                 err -> assertThat(err.getStatus().getCode())
                                         .isEqualTo(Status.Code.PERMISSION_DENIED));
+
+                // The default service opens no control plane: every direct RPC is refused.
+                RawControlPlaneCalls.assertEveryControlPlaneCallDenied(channel, privateGraph);
+                assertThat(backing.readGraph(
+                                new GraphReadSelection.TargetGraph(GraphTargetSpec.namedGraph(privateGraph), true),
+                                Cancellation.NONE)
+                        .triples()).hasSize(1);
             } finally {
                 channel.shutdownNow();
                 server.shutdownNow();
@@ -297,6 +296,12 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
                 String countQuery = "SELECT (COUNT(*) AS ?cnt) WHERE { ?s ?p ?o }";
                 String pathQuery = "SELECT ?anc WHERE { <" + ex + "c0> <" + skosBroader + ">* ?anc }";
 
+                // StreamRdf follows the same resolver as ExecuteQuery.
+                assertThat(RawControlPlaneCalls.streamGraphRows(authStub, graphTenantA)).isEqualTo(2);
+                RawControlPlaneCalls.assertStreamDenied(authStub, graphTenantB);
+                RawControlPlaneCalls.assertWholeDatasetAndOpenPatternsDenied(authStub);
+                RawControlPlaneCalls.assertEveryControlPlaneCallDenied(channel, graphTenantA, authHeaders);
+
                 assertThat(rawSelectSingleCol(authStub, joinQuery)).containsExactly("tA");
                 assertThat(rawSelectSingleCol(authStub, countQuery)).containsExactly("4");
                 assertThat(rawSelectSingleCol(authStub, pathQuery))
@@ -306,6 +311,8 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
                 // Live server-side revocation takes effect immediately on the very next raw gRPC call.
                 liveVisibility.set(Set.of(graphPublic));
                 assertThat(rawSelectSingleCol(authStub, joinQuery)).isEmpty();
+                RawControlPlaneCalls.assertStreamDenied(authStub, graphTenantA);
+                assertThat(RawControlPlaneCalls.streamGraphRows(authStub, graphPublic)).isEqualTo(2);
                 assertThat(rawSelectSingleCol(authStub, countQuery)).containsExactly("2");
                 assertThat(rawSelectSingleCol(authStub, pathQuery))
                         .containsExactlyInAnyOrder(ex + "c0", ex + "c1")
@@ -373,9 +380,10 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
             }
             return names;
         });
-        JenaGrpcDatasetService service = new JenaGrpcDatasetService(backing, harnessVisibility);
+        JenaGrpcDatasetService service = new JenaGrpcDatasetService(
+                backing, harnessVisibility, TrustedProjectorHarness.authorizer());
         Server server = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
-                .addService(service)
+                .addService(ServerInterceptors.intercept(service, TrustedProjectorHarness.authenticating()))
                 .build()
                 .start();
 
@@ -402,6 +410,7 @@ class NettyGrpcGraphProviderConformanceIT extends GraphProviderConformanceContra
                         verified.selectedEndpoint().getHost(),
                         verified.selectedEndpoint().getPort())
                 .usePlaintext()
+                .intercept(TrustedProjectorHarness.asProjector())
                 .build();
         GrpcGraphProvider client =
                 new GrpcGraphProvider(verified, channel, true, Duration.ofSeconds(15));

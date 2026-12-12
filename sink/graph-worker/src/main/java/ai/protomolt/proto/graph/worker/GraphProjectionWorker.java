@@ -14,7 +14,6 @@ import ai.protomolt.proto.repo.v2.DocumentEvent;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
-import io.grpc.Status;
 import java.util.List;
 import java.util.Objects;
 
@@ -157,9 +156,7 @@ public final class GraphProjectionWorker {
             GraphPublicationReceipt receipt = provider.publishRevision(ready.intent(), cancellation);
             return mapOutcome(receipt.getOutcome());
         } catch (GraphProviderException gpe) {
-            if (gpe.code() == Status.Code.FAILED_PRECONDITION
-                    && gpe.getMessage() != null
-                    && gpe.getMessage().startsWith("Stale ")) {
+            if (gpe.isStaleRevision()) {
                 provider.recordCheckpoint(checkpoint, cancellation);
                 return StepOutcome.SKIPPED_STALE;
             }

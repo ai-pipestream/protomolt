@@ -16,6 +16,7 @@ import ai.protomolt.proto.graph.v1.GraphPublicationOutcome;
 import ai.protomolt.proto.graph.v1.GraphPublicationReceipt;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
+import io.grpc.ServerInterceptors;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import java.net.InetSocketAddress;
@@ -145,13 +146,15 @@ class NettyGrpcPublicationBoundedIT {
 
         static Endpoint open(Path tdb2Dir, GraphProviderCapabilities caps) throws Exception {
             JenaGraphProvider backing = JenaGraphProvider.openTdb2(tdb2Dir, caps);
-            JenaGrpcDatasetService service = new JenaGrpcDatasetService(backing);
+            JenaGrpcDatasetService service = new JenaGrpcDatasetService(
+                    backing, SparqlVisibilityResolver.failClosed(), TrustedProjectorHarness.authorizer());
             Server server = NettyServerBuilder.forAddress(new InetSocketAddress("127.0.0.1", 0))
-                    .addService(service)
+                    .addService(ServerInterceptors.intercept(service, TrustedProjectorHarness.authenticating()))
                     .build()
                     .start();
             ManagedChannel channel = NettyChannelBuilder.forAddress("127.0.0.1", server.getPort())
                     .usePlaintext()
+                    .intercept(TrustedProjectorHarness.asProjector())
                     .build();
             GrpcGraphProvider client = new GrpcGraphProvider(caps, channel, true, Duration.ofSeconds(15));
             return new Endpoint(backing, service, server, channel, client);

@@ -12,6 +12,7 @@ import java.util.Objects;
  */
 public final class GraphProviderException extends RuntimeException {
     private final Status.Code code;
+    private final boolean staleRevision;
 
     /**
      * Constructs a provider exception with an explicit status code and message.
@@ -31,16 +32,35 @@ public final class GraphProviderException extends RuntimeException {
      * @param cause optional root cause
      */
     public GraphProviderException(Status.Code code, String message, Throwable cause) {
+        this(code, message, cause, false);
+    }
+
+    private GraphProviderException(Status.Code code, String message, Throwable cause, boolean staleRevision) {
         super(Objects.requireNonNull(message, "message"), cause);
         this.code = Objects.requireNonNull(code, "code");
         if (code == Status.Code.OK) {
             throw new IllegalArgumentException("GraphProviderException code must not be OK");
         }
+        this.staleRevision = staleRevision;
     }
 
     /** Returns the canonical gRPC status code for this failure. */
     public Status.Code code() {
         return code;
+    }
+
+    /**
+     * Whether the target already holds a newer revision than the one offered: a
+     * {@code FAILED_PRECONDITION} a projector skips rather than retries. Set only by
+     * {@link #staleRevision(String)}, never inferred from the message.
+     */
+    public boolean isStaleRevision() {
+        return staleRevision;
+    }
+
+    /** Refuses a publication older than the revision the target already holds. */
+    public static GraphProviderException staleRevision(String message) {
+        return new GraphProviderException(Status.Code.FAILED_PRECONDITION, message, null, true);
     }
 
     /** Converts this exception into a gRPC {@link StatusRuntimeException}. */

@@ -47,6 +47,7 @@ import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,6 +59,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Wire-compatible {@code org.apache.jena.grpc.v1.RdfDatasetService} gRPC server backed by
  * a local or TDB2 {@link JenaGraphProvider}. Implements W3C SPARQL Protocol and Graph Store
  * Protocol parity over {@code PB_RDF} wire messages with connection-bound transactions.
+ * <p>
+ * Two kinds of caller share one binding. Query callers get {@code ExecuteQuery} and
+ * {@code StreamRdf} restricted to the graphs {@link SparqlVisibilityResolver} permits them.
+ * The control plane ({@code WriteRdf}, {@code ExecuteUpdate}, {@code ApplyPatch},
+ * {@code Transaction}, {@code SubscribePatches}, unrestricted {@code StreamRdf}, and any read
+ * inside a remote transaction) is reserved for calls {@link GraphControlPlaneAuthorizer}
+ * trusts; every other call gets {@code PERMISSION_DENIED}. Both default to fail closed.
+ * A remote transaction that no command or bound call uses for the idle lease is aborted.
  */
 public final class JenaGrpcDatasetService implements BindableService, AutoCloseable {
 
@@ -65,30 +74,63 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
     public static final Metadata.Key<String> META_TXN_ID =
             Metadata.Key.of("x-jena-txn-id", Metadata.ASCII_STRING_MARSHALLER);
 
+    /** Idle lease of a remote transaction when none is given. */
+    public static final Duration DEFAULT_TRANSACTION_IDLE_LEASE = Duration.ofSeconds(30);
+
     private static final Context.Key<String> CTX_TXN_ID = Context.key("jena-txn-id");
 
     private final JenaGraphProvider provider;
     private final JenaGrpcServerSessions sessions;
+    private final GraphControlPlaneAuthorizer controlPlane;
     private final ServiceImpl serviceImpl = new ServiceImpl();
 
     /**
-     * Wraps {@code provider} in an {@code RdfDatasetService} gRPC endpoint with a fail-closed
-     * SPARQL visibility policy (no graphs visible until an authenticated
-     * {@link SparqlVisibilityResolver} is configured).
+     * Wraps {@code provider} fail closed: no graphs visible to queries and no control plane,
+     * until {@link SparqlVisibilityResolver} and {@link GraphControlPlaneAuthorizer} are given.
      */
     public JenaGrpcDatasetService(JenaGraphProvider provider) {
-        this(provider, SparqlVisibilityResolver.failClosed());
+        this(provider, SparqlVisibilityResolver.failClosed(), GraphControlPlaneAuthorizer.denyAll());
     }
 
     /**
-     * Wraps {@code provider} in an {@code RdfDatasetService} gRPC endpoint enforcing
-     * server-side SPARQL graph visibility via {@code visibilityResolver}.
+     * Wraps {@code provider} for query callers only: server-side SPARQL and {@code StreamRdf}
+     * graph visibility via {@code visibilityResolver}, and no control plane.
      */
     public JenaGrpcDatasetService(
             JenaGraphProvider provider, SparqlVisibilityResolver visibilityResolver) {
+        this(provider, visibilityResolver, GraphControlPlaneAuthorizer.denyAll());
+    }
+
+    /**
+     * Wraps {@code provider} with query visibility via {@code visibilityResolver} and the
+     * control plane open to calls {@code controlPlane} trusts, with the default idle lease.
+     */
+    public JenaGrpcDatasetService(
+            JenaGraphProvider provider,
+            SparqlVisibilityResolver visibilityResolver,
+            GraphControlPlaneAuthorizer controlPlane) {
+        this(provider, visibilityResolver, controlPlane, DEFAULT_TRANSACTION_IDLE_LEASE);
+    }
+
+    /**
+     * Wraps {@code provider} as above, aborting a remote transaction idle for longer than
+     * {@code transactionIdleLease}.
+     */
+    public JenaGrpcDatasetService(
+            JenaGraphProvider provider,
+            SparqlVisibilityResolver visibilityResolver,
+            GraphControlPlaneAuthorizer controlPlane,
+            Duration transactionIdleLease) {
         this.provider = Objects.requireNonNull(provider, "provider");
+        this.controlPlane = Objects.requireNonNull(controlPlane, "controlPlane");
+        Objects.requireNonNull(transactionIdleLease, "transactionIdleLease");
+        if (transactionIdleLease.isZero() || transactionIdleLease.isNegative()) {
+            throw new IllegalArgumentException("transactionIdleLease must be positive");
+        }
         this.sessions = new JenaGrpcServerSessions(
-                provider, Objects.requireNonNull(visibilityResolver, "visibilityResolver"));
+                provider,
+                Objects.requireNonNull(visibilityResolver, "visibilityResolver"),
+                transactionIdleLease);
     }
 
     @Override
@@ -122,10 +164,18 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                 StreamRdfRequest request, StreamObserver<StreamRdfResponse> responseObserver) {
             Cancellation cancellation = observerCancellation(responseObserver);
             try {
-                GraphReadSelection selection = JenaGrpcServerSessions.decodeReadSelection(request);
+                Context callContext = Context.current();
+                GraphReadSelection decoded = JenaGrpcServerSessions.decodeReadSelection(request);
+                String txnId = resolveTxnId(request.getTxnId());
+                boolean trusted = controlPlane.isTrusted(callContext);
+                if (!trusted) {
+                    requireNoTransaction(txnId, "StreamRdf");
+                }
+                GraphReadSelection selection = trusted
+                        ? decoded
+                        : sessions.scopeReadSelection(decoded, callContext);
                 GraphReadResult result = sessions.runInOptionalTxn(
-                        resolveTxnId(request.getTxnId()),
-                        () -> provider.readGraph(selection, cancellation));
+                        txnId, () -> provider.readGraph(selection, cancellation));
                 sessions.emitStreamResult(result, responseObserver, cancellation);
                 responseObserver.onCompleted();
             } catch (Throwable ex) {
@@ -136,6 +186,9 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         @Override
         public StreamObserver<WriteRdfRequest> writeRdf(
                 StreamObserver<WriteRdfResponse> responseObserver) {
+            if (!controlPlaneAllowed("WriteRdf", responseObserver)) {
+                return discarding();
+            }
             String metadataTxnId = CTX_TXN_ID.get();
             GraphProviderCapabilities caps = provider.capabilities();
             return new StreamObserver<>() {
@@ -241,6 +294,9 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                 }
                 String txnId = resolveTxnId(request.getTxnId());
                 Context callContext = Context.current();
+                if (!controlPlane.isTrusted(callContext)) {
+                    requireNoTransaction(txnId, "ExecuteQuery");
+                }
                 SparqlQueryResult result = sessions.runInOptionalTxn(
                         txnId,
                         () -> provider.query(sessions.decodeQueryCall(request, callContext), cancellation));
@@ -254,6 +310,9 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         @Override
         public StreamObserver<ExecuteUpdateRequest> executeUpdate(
                 StreamObserver<ExecuteUpdateResponse> responseObserver) {
+            if (!controlPlaneAllowed("ExecuteUpdate", responseObserver)) {
+                return discarding();
+            }
             String metadataTxnId = CTX_TXN_ID.get();
             return new StreamObserver<>() {
                 private final AtomicBoolean closed = new AtomicBoolean();
@@ -323,6 +382,9 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         @Override
         public StreamObserver<ApplyPatchRequest> applyPatch(
                 StreamObserver<ApplyPatchResponse> responseObserver) {
+            if (!controlPlaneAllowed("ApplyPatch", responseObserver)) {
+                return discarding();
+            }
             String metadataTxnId = CTX_TXN_ID.get();
             return new StreamObserver<>() {
                 private final AtomicBoolean closed = new AtomicBoolean();
@@ -387,6 +449,9 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         public void subscribePatches(
                 SubscribePatchesRequest request,
                 StreamObserver<SubscribePatchesResponse> responseObserver) {
+            if (!controlPlaneAllowed("SubscribePatches", responseObserver)) {
+                return;
+            }
             try {
                 GraphTargetSpec filter = request.hasGraphFilter()
                         ? PbRdfCodec.fromPbGraphTarget(request.getGraphFilter())
@@ -424,7 +489,48 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         @Override
         public StreamObserver<TransactionRequest> transaction(
                 StreamObserver<TransactionResponse> responseObserver) {
+            if (!controlPlaneAllowed("Transaction", responseObserver)) {
+                return discarding();
+            }
             return sessions.openTransactionStream(responseObserver);
+        }
+
+        /** Fails the call with {@code PERMISSION_DENIED} unless the caller is the trusted projector. */
+        private boolean controlPlaneAllowed(String method, StreamObserver<?> responseObserver) {
+            if (controlPlane.isTrusted(Context.current())) {
+                return true;
+            }
+            responseObserver.onError(JenaGrpcServerSessions.toGrpcError(GraphProviderException.permissionDenied(
+                    "RdfDatasetService." + method + " is reserved for the trusted projector")));
+            return false;
+        }
+    }
+
+    /** Request observer of a call already failed: frames the client still sends are dropped. */
+    private static <T> StreamObserver<T> discarding() {
+        return new StreamObserver<>() {
+            @Override
+            public void onNext(T value) {
+                // The call has already been closed with PERMISSION_DENIED.
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // The call has already been closed with PERMISSION_DENIED.
+            }
+
+            @Override
+            public void onCompleted() {
+                // The call has already been closed with PERMISSION_DENIED.
+            }
+        };
+    }
+
+    /** A remote transaction belongs to the control plane, so a query caller may not read inside one. */
+    private static void requireNoTransaction(String txnId, String method) {
+        if (txnId != null && !txnId.isEmpty()) {
+            throw GraphProviderException.permissionDenied(
+                    "RdfDatasetService." + method + " inside a remote transaction is reserved for the trusted projector");
         }
     }
 

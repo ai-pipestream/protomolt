@@ -1,6 +1,7 @@
 package ai.protomolt.proto.graph.worker;
 
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
+import ai.protomolt.proto.graph.spi.GraphProviderException;
 import ai.protomolt.proto.graph.worker.GraphProjectionWorker.EventEnvelope;
 import ai.protomolt.proto.kafka.serde.ProtoMoltProtobufDeserializer;
 import ai.protomolt.proto.kafka.serde.ProtoMoltSerdeConfig;
@@ -9,6 +10,7 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Message;
+import io.grpc.Status;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Base64;
@@ -136,7 +138,9 @@ public final class KafkaGraphProjectionLoop implements AutoCloseable {
         props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, config.bootstrapServers());
         props.put(ConsumerConfig.GROUP_ID_CONFIG, config.groupId());
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
-        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        // Positions come only from graph checkpoints or explicit seeks. A position Kafka no longer
+        // holds fails the poll instead of silently jumping to the earliest retained record.
+        props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
         props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, "128");
         return new KafkaConsumer<>(props, new StringDeserializer(), deserializer);
     }
@@ -166,16 +170,54 @@ public final class KafkaGraphProjectionLoop implements AutoCloseable {
             // Graph checkpoints are already committed per record inside the provider transaction.
         }
 
+        /**
+         * Seeks each partition to its graph checkpoint. A partition whose checkpoint cannot be
+         * read, or lies below the retained log, is paused so no later poll resumes it from Kafka
+         * group offsets, and the failure is rethrown from {@code poll}.
+         */
         @Override
         public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+            RuntimeException failure = null;
             for (TopicPartition tp : partitions) {
-                OptionalLong saved = worker.provider().partitionCheckpoint(tp.topic(), tp.partition());
-                if (saved.isPresent()) {
-                    consumer.seek(tp, saved.getAsLong());
-                } else {
-                    consumer.seekToBeginning(List.of(tp));
+                try {
+                    OptionalLong saved = worker.provider().partitionCheckpoint(tp.topic(), tp.partition());
+                    if (saved.isPresent()) {
+                        requireRetained(consumer, tp, saved.getAsLong());
+                        consumer.seek(tp, saved.getAsLong());
+                    } else {
+                        consumer.seekToBeginning(List.of(tp));
+                    }
+                } catch (RuntimeException seekFailure) {
+                    consumer.pause(List.of(tp));
+                    if (failure == null) {
+                        failure = seekFailure;
+                    } else {
+                        failure.addSuppressed(seekFailure);
+                    }
                 }
             }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
+    /**
+     * Refuses a graph checkpoint below the partition's log start offset: the events between them
+     * were deleted by retention (or the graph was restored from an older backup) and were never
+     * projected, so a purge among them would be lost.
+     */
+    static void requireRetained(KafkaConsumer<?, ?> consumer, TopicPartition tp, long checkpoint) {
+        Long logStart = consumer.beginningOffsets(List.of(tp)).get(tp);
+        if (logStart == null) {
+            throw new GraphProviderException(Status.Code.UNAVAILABLE,
+                    "No log start offset is known for " + tp + "; cannot verify graph checkpoint " + checkpoint);
+        }
+        if (checkpoint < logStart) {
+            throw new GraphProviderException(Status.Code.DATA_LOSS,
+                    "Graph checkpoint " + checkpoint + " for " + tp + " is below the log start offset "
+                            + logStart + ": the events between them are gone and were never projected."
+                            + " Rebuild the graph into a fresh dataset and backfill it.");
         }
     }
 }
