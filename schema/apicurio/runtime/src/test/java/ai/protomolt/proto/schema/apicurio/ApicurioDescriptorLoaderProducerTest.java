@@ -101,11 +101,6 @@ class ApicurioDescriptorLoaderProducerTest {
             }
 
             @Override
-            public Optional<String> allowedCidrs() {
-                return Optional.empty();
-            }
-
-            @Override
             public boolean autoLoadOnStartup() {
                 return false;
             }

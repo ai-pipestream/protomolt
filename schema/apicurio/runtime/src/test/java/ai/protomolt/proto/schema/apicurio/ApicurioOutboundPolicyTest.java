@@ -328,24 +328,24 @@ class ApicurioOutboundPolicyTest {
         String url = "http://127.0.0.1:" + server.getAddress().getPort();
         ApicurioDescriptorLoaderProducer producer = new ApicurioDescriptorLoaderProducer();
 
-        ProtoToolsApicurioConfig defaultConfig = stubConfig(url, Optional.empty());
-        try (ApicurioRegistryClientHolder holder = producer.registryClientHolder(defaultConfig)) {
-            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), defaultConfig);
+        ProtoToolsApicurioConfig config = stubConfig(url);
+        try (ApicurioRegistryClientHolder holder =
+                     producer.registryClientHolder(config, Optional.empty())) {
+            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), config);
             assertThatThrownBy(loader::loadDescriptors)
                     .isInstanceOf(DescriptorLoadException.class)
                     .hasCauseInstanceOf(OutboundChannelPolicyException.class);
         }
         assertThat(hitCount.get()).isZero();
 
-        ProtoToolsApicurioConfig allowedConfig = stubConfig(url, Optional.of("127.0.0.1/32"));
-        try (ApicurioRegistryClientHolder holder = producer.registryClientHolder(allowedConfig)) {
-            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), allowedConfig);
+        try (ApicurioRegistryClientHolder holder =
+                     producer.registryClientHolder(config, Optional.of("127.0.0.1/32"))) {
+            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), config);
             assertThat(loader.loadDescriptors()).isEmpty();
         }
         assertThat(hitCount.get()).isEqualTo(1);
 
-        ProtoToolsApicurioConfig malformedCidrs = stubConfig(url, Optional.of("invalid-cidr"));
-        assertThatThrownBy(() -> producer.registryClientHolder(malformedCidrs))
+        assertThatThrownBy(() -> producer.registryClientHolder(config, Optional.of("invalid-cidr")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("protomolt.apicurio.allowed-cidrs");
 
@@ -370,13 +370,12 @@ class ApicurioOutboundPolicyTest {
                 });
     }
 
-    private static ProtoToolsApicurioConfig stubConfig(String url, Optional<String> allowedCidrs) {
+    private static ProtoToolsApicurioConfig stubConfig(String url) {
         return new ProtoToolsApicurioConfig() {
             @Override public boolean enabled() { return true; }
             @Override public Optional<String> registryUrl() { return Optional.of(url); }
             @Override public String groupId() { return "default"; }
             @Override public boolean autoLoadOnStartup() { return false; }
-            @Override public Optional<String> allowedCidrs() { return allowedCidrs; }
         };
     }
 
