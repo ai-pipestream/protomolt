@@ -13,10 +13,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Objects;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -39,9 +38,10 @@ public final class MavenDescriptorPublisher {
     private static final String CONTENT_TYPE_TEXT = "text/plain; charset=utf-8";
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String HEADER_CONTENT_TYPE = "Content-Type";
-    private static final String DETERMINISTIC_LAST_UPDATED = "20200101000000";
     private static final String PUBLISH_LOCK_FILE = ".publish.lock";
     private static final ConcurrentMap<Path, ReentrantLock> DIRECTORY_LOCKS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentMap<String, ReentrantLock> REMOTE_LOCKS =
             new ConcurrentHashMap<>();
 
     /**
@@ -143,6 +143,13 @@ public final class MavenDescriptorPublisher {
         }
     }
 
+    /**
+     * Reads the metadata first, so an unreadable file fails before anything is written, then
+     * writes or checks each file in turn: the POM (shared by every classifier of the version),
+     * the JAR, then the metadata entry. A file already present must hold the same bytes, and its
+     * missing or stale checksum sidecars are rewritten, so a retry after a publish that failed
+     * part-way completes it instead of reporting a partial write as a replay.
+     */
     private PublicationResult publishToDirectoryLocked(
             MavenCoordinate coord,
             Path jarPath,
@@ -150,55 +157,67 @@ public final class MavenDescriptorPublisher {
             Path metadataPath,
             MavenDescriptorArtifact artifact,
             String targetLabel) throws IOException {
-        if (Files.exists(jarPath)) {
-            String existingJarSha = MavenDescriptorArtifact.sha256(Files.readAllBytes(jarPath));
-            if (!existingJarSha.equals(artifact.jarSha256())) {
-                throw new MavenPublicationConflictException(
-                        coord, existingJarSha, artifact.jarSha256(), "local directory repository");
-            }
-            if (coord.classifier().isEmpty() && Files.exists(pomPath)) {
-                String existingPomSha =
-                        MavenDescriptorArtifact.sha256(Files.readAllBytes(pomPath));
-                if (!existingPomSha.equals(artifact.pomSha256())) {
-                    throw new MavenPublicationConflictException(
-                            coord,
-                            existingPomSha,
-                            artifact.pomSha256(),
-                            "local directory POM mismatch");
-                }
-            }
-            return toResult(artifact, targetLabel, true);
-        }
-
-        if (coord.classifier().isEmpty() || !Files.exists(pomPath)) {
-            byte[] pomBytes = artifact.pomXml().getBytes(StandardCharsets.UTF_8);
-            writeFileWithChecksums(
-                    pomPath,
-                    pomBytes,
-                    artifact.pomSha256(),
-                    artifact.pomSha1(),
-                    artifact.pomMd5());
-        }
-        writeFileWithChecksums(
-                jarPath,
-                artifact.jarBytes().toByteArray(),
-                artifact.jarSha256(),
-                artifact.jarSha1(),
-                artifact.jarMd5());
-
         String existingMetadata = Files.exists(metadataPath)
                 ? Files.readString(metadataPath, StandardCharsets.UTF_8)
                 : "";
-        byte[] mergedMetadata = buildMavenMetadataXml(coord, existingMetadata)
-                .getBytes(StandardCharsets.UTF_8);
-        writeFileWithChecksums(
-                metadataPath,
-                mergedMetadata,
-                MavenDescriptorArtifact.sha256(mergedMetadata),
-                MavenDescriptorArtifact.digest("SHA-1", mergedMetadata),
-                MavenDescriptorArtifact.digest("MD5", mergedMetadata));
+        boolean listed = MavenMetadataXml.listsVersion(coord, existingMetadata);
+        ensureLocalFile(coord, pomPath, artifact.pomXml().getBytes(StandardCharsets.UTF_8),
+                artifact.pomSha256(), artifact.pomSha1(), artifact.pomMd5(),
+                "local directory POM mismatch");
+        boolean replayed = ensureLocalFile(coord, jarPath, artifact.jarBytes().toByteArray(),
+                artifact.jarSha256(), artifact.jarSha1(), artifact.jarMd5(),
+                "local directory repository");
 
-        return toResult(artifact, targetLabel, false);
+        byte[] metadata = listed
+                ? existingMetadata.getBytes(StandardCharsets.UTF_8)
+                : MavenMetadataXml.merge(coord, existingMetadata).getBytes(StandardCharsets.UTF_8);
+        if (!existingMetadata.equals(new String(metadata, StandardCharsets.UTF_8))) {
+            atomicWrite(metadataPath, metadata);
+        }
+        writeStaleSidecars(metadataPath,
+                MavenDescriptorArtifact.sha256(metadata),
+                MavenDescriptorArtifact.digest("SHA-1", metadata),
+                MavenDescriptorArtifact.digest("MD5", metadata));
+        return toResult(artifact, targetLabel, replayed);
+    }
+
+    /**
+     * Writes {@code content} with its sidecars, or, when {@code target} exists, requires the same
+     * bytes and rewrites only missing or stale sidecars.
+     *
+     * @return whether {@code target} already held {@code content}
+     */
+    private static boolean ensureLocalFile(
+            MavenCoordinate coord,
+            Path target,
+            byte[] content,
+            String sha256,
+            String sha1,
+            String md5,
+            String conflictLabel) throws IOException {
+        if (!Files.exists(target)) {
+            writeFileWithChecksums(target, content, sha256, sha1, md5);
+            return false;
+        }
+        String existingSha = MavenDescriptorArtifact.sha256(Files.readAllBytes(target));
+        if (!existingSha.equals(sha256)) {
+            throw new MavenPublicationConflictException(coord, existingSha, sha256, conflictLabel);
+        }
+        writeStaleSidecars(target, sha256, sha1, md5);
+        return true;
+    }
+
+    private static void writeStaleSidecars(Path target, String sha256, String sha1, String md5)
+            throws IOException {
+        Files.createDirectories(Objects.requireNonNull(target.getParent(), "parent"));
+        String[][] sidecars = {{".sha256", sha256}, {".sha1", sha1}, {".md5", md5}};
+        for (String[] sidecar : sidecars) {
+            Path path = target.resolveSibling(target.getFileName() + sidecar[0]);
+            byte[] expected = sidecar[1].getBytes(StandardCharsets.UTF_8);
+            if (!Files.exists(path) || !Arrays.equals(Files.readAllBytes(path), expected)) {
+                atomicWrite(path, expected);
+            }
+        }
     }
 
     /**
@@ -221,36 +240,26 @@ public final class MavenDescriptorPublisher {
         httpClient.validateHttpUri(baseUri);
         String safeRepo = OutboundHttpClient.sanitizeUriText(baseUri.toString());
         MavenCoordinate coord = artifact.coordinate();
-
-        URI jarUri = resolveRelativeUri(baseUri, coord.jarRelativePath());
-        OutboundHttpClient.Response existingJar = executeGet(jarUri, safeRepo);
-        if (existingJar.statusCode() == 200) {
-            String remoteSha = MavenDescriptorArtifact.sha256(existingJar.body());
-            if (remoteSha.equals(artifact.jarSha256())) {
-                return toResult(artifact, safeRepo, true);
-            }
-            throw new MavenPublicationConflictException(
-                    coord, remoteSha, artifact.jarSha256(), safeRepo);
+        // One publish per repository and group:artifact at a time in this JVM, as for
+        // directories: the metadata is read, merged and written back, and the JAR is checked
+        // before its PUT. Across processes write-once rests on the repository refusing redeploys.
+        ReentrantLock lock = REMOTE_LOCKS.computeIfAbsent(
+                safeRepo + "\n" + coord.groupId() + "\n" + coord.artifactId(),
+                ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            return publishToRemoteLocked(baseUri, safeRepo, artifact);
+        } finally {
+            lock.unlock();
         }
-        if (existingJar.statusCode() != 404) {
-            throw new RegistryStoreException("Remote Maven repository " + safeRepo
-                    + " returned HTTP " + existingJar.statusCode()
-                    + " while checking coordinate '" + coord.toCanonicalString() + "'");
-        }
+    }
 
-        URI pomUri = resolveRelativeUri(baseUri, coord.pomRelativePath());
-        boolean publishPom = coord.classifier().isEmpty();
-        if (!publishPom) {
-            OutboundHttpClient.Response existingPom = executeGet(pomUri, safeRepo);
-            if (existingPom.statusCode() == 404) {
-                publishPom = true;
-            } else if (existingPom.statusCode() == 200) {
-                publishPom = false;
-            } else {
-                throw remoteReadFailure(safeRepo, existingPom.statusCode(), coord, "POM");
-            }
-        }
-
+    /** The remote counterpart of {@code publishToDirectoryLocked}, file by file. */
+    private PublicationResult publishToRemoteLocked(
+            URI baseUri,
+            String safeRepo,
+            MavenDescriptorArtifact artifact) {
+        MavenCoordinate coord = artifact.coordinate();
         URI metadataUri = resolveRelativeUri(baseUri, coord.metadataRelativePath());
         OutboundHttpClient.Response existingMeta = executeGet(metadataUri, safeRepo);
         final String priorXml;
@@ -259,48 +268,86 @@ public final class MavenDescriptorPublisher {
         } else if (existingMeta.statusCode() == 404) {
             priorXml = "";
         } else {
-            throw remoteReadFailure(safeRepo, existingMeta.statusCode(), coord, "maven-metadata.xml");
+            throw remoteReadFailure(
+                    safeRepo, existingMeta.statusCode(), coord, "maven-metadata.xml");
         }
-
-        if (publishPom) {
-            byte[] pomBytes = artifact.pomXml().getBytes(StandardCharsets.UTF_8);
-            putWithChecksums(
-                    new RemoteFile(
-                            pomUri,
-                            CONTENT_TYPE_XML,
-                            pomBytes,
-                            artifact.pomSha256(),
-                            artifact.pomSha1(),
-                            artifact.pomMd5()),
-                    coord,
-                    safeRepo);
-        }
-
-        putWithChecksums(
+        boolean listed = MavenMetadataXml.listsVersion(coord, priorXml);
+        ensureRemoteFile(
                 new RemoteFile(
-                        jarUri,
+                        resolveRelativeUri(baseUri, coord.pomRelativePath()),
+                        CONTENT_TYPE_XML,
+                        artifact.pomXml().getBytes(StandardCharsets.UTF_8),
+                        artifact.pomSha256(),
+                        artifact.pomSha1(),
+                        artifact.pomMd5()),
+                coord, safeRepo, "POM");
+        boolean replayed = ensureRemoteFile(
+                new RemoteFile(
+                        resolveRelativeUri(baseUri, coord.jarRelativePath()),
                         CONTENT_TYPE_JAR,
                         artifact.jarBytes().toByteArray(),
                         artifact.jarSha256(),
                         artifact.jarSha1(),
                         artifact.jarMd5()),
-                coord,
-                safeRepo);
+                coord, safeRepo, "JAR");
 
-        byte[] metadataBytes = buildMavenMetadataXml(coord, priorXml)
+        byte[] metadataBytes = (listed ? priorXml : MavenMetadataXml.merge(coord, priorXml))
                 .getBytes(StandardCharsets.UTF_8);
-        putWithChecksums(
-                new RemoteFile(
-                        metadataUri,
-                        CONTENT_TYPE_XML,
-                        metadataBytes,
-                        MavenDescriptorArtifact.sha256(metadataBytes),
-                        MavenDescriptorArtifact.digest("SHA-1", metadataBytes),
-                        MavenDescriptorArtifact.digest("MD5", metadataBytes)),
-                coord,
-                safeRepo);
+        RemoteFile metadata = new RemoteFile(
+                metadataUri,
+                CONTENT_TYPE_XML,
+                metadataBytes,
+                MavenDescriptorArtifact.sha256(metadataBytes),
+                MavenDescriptorArtifact.digest("SHA-1", metadataBytes),
+                MavenDescriptorArtifact.digest("MD5", metadataBytes));
+        if (listed) {
+            putStaleSidecars(metadata, coord, safeRepo);
+        } else {
+            putWithChecksums(metadata, coord, safeRepo);
+        }
+        return toResult(artifact, safeRepo, replayed);
+    }
 
-        return toResult(artifact, safeRepo, false);
+    /**
+     * PUTs {@code file} with its sidecars, or, when the repository already has it, requires the
+     * same bytes and PUTs only missing or stale sidecars. The GET runs right before the PUT.
+     *
+     * @return whether the repository already held the file
+     */
+    private boolean ensureRemoteFile(
+            RemoteFile file, MavenCoordinate coord, String safeRepo, String what) {
+        OutboundHttpClient.Response existing = executeGet(file.uri(), safeRepo);
+        if (existing.statusCode() == 404) {
+            putWithChecksums(file, coord, safeRepo);
+            return false;
+        }
+        if (existing.statusCode() != 200) {
+            throw remoteReadFailure(safeRepo, existing.statusCode(), coord, what);
+        }
+        String remoteSha = MavenDescriptorArtifact.sha256(existing.body());
+        if (!remoteSha.equals(file.sha256())) {
+            throw new MavenPublicationConflictException(
+                    coord, remoteSha, file.sha256(), safeRepo + " (" + what + ")");
+        }
+        putStaleSidecars(file, coord, safeRepo);
+        return true;
+    }
+
+    private void putStaleSidecars(RemoteFile file, MavenCoordinate coord, String safeRepo) {
+        for (String[] sidecar : new String[][] {
+                {".sha256", file.sha256()}, {".sha1", file.sha1()}, {".md5", file.md5()}}) {
+            URI uri = URI.create(file.uri().toString() + sidecar[0]);
+            OutboundHttpClient.Response existing = executeGet(uri, safeRepo);
+            if (existing.statusCode() == 200
+                    && existing.bodyUtf8().trim().equalsIgnoreCase(sidecar[1])) {
+                continue;
+            }
+            if (existing.statusCode() != 200 && existing.statusCode() != 404) {
+                throw remoteReadFailure(safeRepo, existing.statusCode(), coord, "checksum " + uri);
+            }
+            executePut(uri, CONTENT_TYPE_TEXT, sidecar[1].getBytes(StandardCharsets.UTF_8),
+                    coord, safeRepo);
+        }
     }
 
     @Override
@@ -461,82 +508,7 @@ public final class MavenDescriptorPublisher {
     }
 
     static String buildMavenMetadataXml(MavenCoordinate coordinate, String existingXml) {
-        Set<String> versions = new TreeSet<>();
-        extractExistingVersions(existingXml, versions);
-        versions.add(coordinate.version());
-        // Like the Maven deploy plugin, latest/release track the version just published
-        // rather than the lexicographic maximum (so publishing 1.10 after 1.9 records
-        // 1.10 even though "1.9" sorts after "1.10" as plain text).
-        String latest = coordinate.version();
-        StringBuilder xml = new StringBuilder();
-        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        xml.append("<metadata>\n");
-        xml.append("  <groupId>").append(MavenDescriptorArtifact.escapeXml(coordinate.groupId()))
-                .append("</groupId>\n");
-        xml.append("  <artifactId>")
-                .append(MavenDescriptorArtifact.escapeXml(coordinate.artifactId()))
-                .append("</artifactId>\n");
-        xml.append("  <versioning>\n");
-        xml.append("    <latest>").append(MavenDescriptorArtifact.escapeXml(latest))
-                .append("</latest>\n");
-        xml.append("    <release>").append(MavenDescriptorArtifact.escapeXml(latest))
-                .append("</release>\n");
-        xml.append("    <versions>\n");
-        for (String v : versions) {
-            xml.append("      <version>").append(MavenDescriptorArtifact.escapeXml(v))
-                    .append("</version>\n");
-        }
-        xml.append("    </versions>\n");
-        xml.append("    <lastUpdated>").append(DETERMINISTIC_LAST_UPDATED)
-                .append("</lastUpdated>\n");
-        xml.append("  </versioning>\n");
-        xml.append("</metadata>\n");
-        return xml.toString();
-    }
-
-    private static void extractExistingVersions(String xml, Set<String> out) {
-        if (xml == null || xml.isEmpty()) {
-            return;
-        }
-        String openTag = "<version>";
-        String closeTag = "</version>";
-        int cursor = 0;
-        while (true) {
-            int open = xml.indexOf(openTag, cursor);
-            if (open < 0) {
-                return;
-            }
-            int contentStart = open + openTag.length();
-            int close = xml.indexOf(closeTag, contentStart);
-            if (close < 0) {
-                return;
-            }
-            String candidate = xml.substring(contentStart, close).trim();
-            if (isSafeVersionToken(candidate)) {
-                out.add(candidate);
-            }
-            cursor = close + closeTag.length();
-        }
-    }
-
-    private static boolean isSafeVersionToken(String candidate) {
-        if (candidate.isEmpty() || candidate.contains("..")) {
-            return false;
-        }
-        for (int i = 0; i < candidate.length(); i++) {
-            char c = candidate.charAt(i);
-            boolean ok = (c >= 'A' && c <= 'Z')
-                    || (c >= 'a' && c <= 'z')
-                    || (c >= '0' && c <= '9')
-                    || c == '.'
-                    || c == '_'
-                    || c == '-'
-                    || c == '+';
-            if (!ok) {
-                return false;
-            }
-        }
-        return true;
+        return MavenMetadataXml.merge(coordinate, existingXml);
     }
 
     private static PublicationResult toResult(

@@ -52,6 +52,8 @@ final class RegistryScopes {
 
     private final GitSchemaRegistryStore owner;
     private final ConcurrentMap<String, ScopedGitRegistryStore> views = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ScopedGitRegistryStore> existingViews =
+            new ConcurrentHashMap<>();
 
     RegistryScopes(GitSchemaRegistryStore owner) {
         this.owner = Objects.requireNonNull(owner, "owner");
@@ -154,6 +156,10 @@ final class RegistryScopes {
             if (view != null) {
                 view.invalidateCache();
             }
+            ScopedGitRegistryStore existingView = existingViews.get(scope);
+            if (existingView != null) {
+                existingView.invalidateCache();
+            }
             if (tip == null) {
                 return false;
             }
@@ -168,11 +174,28 @@ final class RegistryScopes {
 
     ScopedGitRegistryStore forScope(String scope) {
         ScopedSchemaRegistryStore.requireScopeName(scope);
-        return views.computeIfAbsent(scope, name -> new ScopedGitRegistryStore(owner, name));
+        return views.computeIfAbsent(
+                scope, name -> new ScopedGitRegistryStore(owner, name, false));
+    }
+
+    ScopedGitRegistryStore forExistingScope(String scope) {
+        ScopedSchemaRegistryStore.requireScopeName(scope);
+        return existingViews.computeIfAbsent(
+                scope, name -> new ScopedGitRegistryStore(owner, name, true));
+    }
+
+    boolean scopeExists(String scope) {
+        ScopedSchemaRegistryStore.requireScopeName(scope);
+        try {
+            return RegistryGitObjects.refCommit(owner.repository(), scopeRefName(scope)) != null;
+        } catch (IOException e) {
+            throw new RegistryStoreException("Failed reading registry scope '" + scope + "'", e);
+        }
     }
 
     void invalidateAllScopeCaches() {
         views.values().forEach(ScopedGitRegistryStore::invalidateCache);
+        existingViews.values().forEach(ScopedGitRegistryStore::invalidateCache);
     }
 
     ScopePromotionResult promoteScope(ScopePromotionRequest request) {

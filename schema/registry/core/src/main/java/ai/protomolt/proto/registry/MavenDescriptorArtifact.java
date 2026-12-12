@@ -35,7 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.zip.Deflater;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -65,16 +65,28 @@ public final class MavenDescriptorArtifact {
      * Provenance record for one registry subject version included in a published Maven artifact.
      *
      * @param subject     registry subject name
-     * @param version     1-based registry subject version
-     * @param contentHash subject version content hash recorded in the registry
+     * @param version     1-based registry subject version, or {@link #UNREGISTERED} for a
+     *                    descriptor set packaged without being registered
+     * @param contentHash subject version content hash recorded in the registry, or the
+     *                    descriptor set's SHA-256 when unregistered
      */
     public record SubjectProvenance(String subject, int version, String contentHash) {
+
+        /** Version of a descriptor set packaged directly, never registered under the subject. */
+        public static final int UNREGISTERED = 0;
+
         public SubjectProvenance {
             RegistrationSupport.requireSubject(subject);
-            if (version < 1) {
-                throw new IllegalArgumentException("version must be positive");
+            if (version < UNREGISTERED) {
+                throw new IllegalArgumentException(
+                        "version must be positive, or 0 when unregistered");
             }
             Objects.requireNonNull(contentHash, "contentHash");
+        }
+
+        /** Whether this subject version exists in a registry. */
+        public boolean registered() {
+            return version != UNREGISTERED;
         }
     }
 
@@ -120,8 +132,7 @@ public final class MavenDescriptorArtifact {
         this.jarSha1 = digest("SHA-1", builtJar);
         this.jarMd5 = digest("MD5", builtJar);
 
-        this.pomXml = buildDeterministicPom(
-                coordinate, this.descriptorSha256, this.canonicalFingerprint);
+        this.pomXml = buildDeterministicPom(coordinate);
         byte[] pomBytes = this.pomXml.getBytes(StandardCharsets.UTF_8);
         this.pomSha256 = sha256(pomBytes);
         this.pomSha1 = digest("SHA-1", pomBytes);
@@ -277,8 +288,9 @@ public final class MavenDescriptorArtifact {
             protos.put(path, sourceSet.get(path).orElseThrow().content());
         }
         FileDescriptorSet canonicalSet = topologicallyOrdered(validated.parsedSet());
-        List<SubjectProvenance> provenance = List.of(
-                new SubjectProvenance(subject, 1, validated.artifact().descriptorSha256()));
+        // Not registered: record no registry version rather than invent "v1".
+        List<SubjectProvenance> provenance = List.of(new SubjectProvenance(
+                subject, SubjectProvenance.UNREGISTERED, validated.artifact().descriptorSha256()));
         return new MavenDescriptorArtifact(
                 coordinate,
                 canonicalSet.toByteString(),
@@ -387,7 +399,6 @@ public final class MavenDescriptorArtifact {
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
-            zip.setLevel(Deflater.DEFAULT_COMPRESSION);
             writeDeterministicEntry(zip, MANIFEST_ENTRY, manifestBytes);
             for (Map.Entry<String, byte[]> entry : sortedEntries.entrySet()) {
                 writeDeterministicEntry(zip, entry.getKey(), entry.getValue());
@@ -398,11 +409,22 @@ public final class MavenDescriptorArtifact {
         return baos.toByteArray();
     }
 
+    /**
+     * Writes {@code content} uncompressed ({@link ZipEntry#STORED}) with its size and CRC-32 set
+     * up front. Deflated bytes depend on the zlib the JVM links (bundled, system, zlib-ng), so
+     * only stored entries make the JAR's bytes, and the write-once hash, a function of this code.
+     */
     private static void writeDeterministicEntry(ZipOutputStream zip, String name, byte[] content)
             throws IOException {
         ZipEntry entry = new ZipEntry(name);
         entry.setTimeLocal(FIXED_ZIP_TIME);
         entry.setExtra(null);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(content.length);
+        entry.setCompressedSize(content.length);
+        CRC32 crc = new CRC32();
+        crc.update(content);
+        entry.setCrc(crc.getValue());
         zip.putNextEntry(entry);
         zip.write(content);
         zip.closeEntry();
@@ -416,7 +438,8 @@ public final class MavenDescriptorArtifact {
         attrs.put("Protomolt-Descriptor-Sha256", inputs.descriptorSha256());
         attrs.put("Protomolt-Canonical-Fingerprint", inputs.canonicalFingerprint());
         List<String> subjectLabels = inputs.subjects().stream()
-                .map(s -> s.subject() + "@v" + s.version())
+                .map(s -> encodeManifestLabel(s.subject())
+                        + (s.registered() ? "@v" + s.version() : "@unregistered"))
                 .toList();
         attrs.put("Protomolt-Subjects", String.join(",", subjectLabels));
 
@@ -427,6 +450,28 @@ public final class MavenDescriptorArtifact {
         sb.append("\r\n");
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
+
+    /**
+     * Percent-encodes control characters and the label separators ({@code ,} {@code @}
+     * {@code %}) in a subject name, so a subject cannot inject manifest headers or blur where
+     * one label ends.
+     */
+    static String encodeManifestLabel(String subject) {
+        StringBuilder out = new StringBuilder(subject.length());
+        byte[] utf8 = subject.getBytes(StandardCharsets.UTF_8);
+        for (byte raw : utf8) {
+            int b = raw & 0xFF;
+            if (b < 0x20 || b == 0x7F || b == ',' || b == '@' || b == '%') {
+                out.append('%').append(HEX[b >> 4]).append(HEX[b & 0xF]);
+            } else {
+                out.append((char) b);
+            }
+        }
+        return new String(out.toString().getBytes(StandardCharsets.ISO_8859_1),
+                StandardCharsets.UTF_8);
+    }
+
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private static void appendManifestLine(StringBuilder sb, String line) {
         byte[] utf8 = line.getBytes(StandardCharsets.UTF_8);
@@ -468,6 +513,7 @@ public final class MavenDescriptorArtifact {
         for (SubjectProvenance s : inputs.subjects()) {
             subjectArray.addObject()
                     .put("subject", s.subject())
+                    .put("registered", s.registered())
                     .put("version", s.version())
                     .put("contentHash", s.contentHash());
         }
@@ -489,10 +535,12 @@ public final class MavenDescriptorArtifact {
         }
     }
 
-    private static String buildDeterministicPom(
-            MavenCoordinate coordinate,
-            String descriptorSha256,
-            String canonicalFingerprint) {
+    /**
+     * The POM depends on the group, artifact and version only: one {@code .pom} serves every
+     * classifier of a version, so per-artifact facts (descriptor hash, fingerprint) live in each
+     * JAR's manifest and metadata instead.
+     */
+    private static String buildDeterministicPom(MavenCoordinate coordinate) {
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 + "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n"
                 + "         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n"
@@ -503,12 +551,6 @@ public final class MavenDescriptorArtifact {
                 + "  <artifactId>" + escapeXml(coordinate.artifactId()) + "</artifactId>\n"
                 + "  <version>" + escapeXml(coordinate.version()) + "</version>\n"
                 + "  <packaging>jar</packaging>\n"
-                + "  <properties>\n"
-                + "    <protomolt.descriptor.sha256>" + descriptorSha256
-                + "</protomolt.descriptor.sha256>\n"
-                + "    <protomolt.descriptor.canonicalFingerprint>" + canonicalFingerprint
-                + "</protomolt.descriptor.canonicalFingerprint>\n"
-                + "  </properties>\n"
                 + "</project>\n";
     }
 

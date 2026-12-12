@@ -33,7 +33,9 @@ import java.util.TreeMap;
  * <p>Reads observe the committed tree of {@code refs/heads/scopes/<scope>} (or {@code HEAD} until
  * the scope branch is created). Writes fork from {@code HEAD} on first mutation when the scope ref
  * does not yet exist and advance only {@code refs/heads/scopes/<scope>} by compare-and-swap, never
- * touching {@code HEAD}, {@code .git/index}, the working tree, or sibling scopes.</p>
+ * touching {@code HEAD}, {@code .git/index}, the working tree, or sibling scopes. A view built
+ * with {@code requireExisting} refuses a write when the scope ref is missing instead of forking
+ * it, so a write racing a scope delete fails rather than resurrecting the scope.</p>
  */
 final class ScopedGitRegistryStore implements ConfigDocumentStore, WorkflowDocumentStore {
 
@@ -44,10 +46,12 @@ final class ScopedGitRegistryStore implements ConfigDocumentStore, WorkflowDocum
     private final String scope;
     private final String refName;
     private final RegistryDocuments documents;
+    private final boolean requireExisting;
     private volatile PinnedIndex cached;
 
-    ScopedGitRegistryStore(GitSchemaRegistryStore owner, String scope) {
+    ScopedGitRegistryStore(GitSchemaRegistryStore owner, String scope, boolean requireExisting) {
         this.owner = Objects.requireNonNull(owner, "owner");
+        this.requireExisting = requireExisting;
         ScopedSchemaRegistryStore.requireScopeName(scope);
         this.scope = scope;
         this.refName = RegistryScopes.scopeRefName(scope);
@@ -371,6 +375,13 @@ final class ScopedGitRegistryStore implements ConfigDocumentStore, WorkflowDocum
             ObjectId baseCommit,
             String message,
             Map<String, Optional<byte[]>> changes) {
+        if (requireExisting && expectedScopeTip == null) {
+            cached = null;
+            throw new ConcurrentRegistrationConflictException(
+                    "Registry scope '" + scope + "' no longer exists; the write is refused"
+                            + " rather than forking the scope again from HEAD",
+                    new IllegalStateException("scope ref " + refName + " is missing"));
+        }
         try {
             RegistryGitObjects.CommitSpec spec = new RegistryGitObjects.CommitSpec(
                     refName,

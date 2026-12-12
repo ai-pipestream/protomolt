@@ -292,12 +292,12 @@ final class ScopedRegistryHandler {
         if (scoped == null) {
             return null;
         }
-        if (scoped.scopeInfo(requestedScope).isEmpty()) {
+        if (!scoped.scopeExists(requestedScope)) {
             http.writeError(exchange, 404, 40401,
                     "Registry scope '" + requestedScope + "' not found");
             return null;
         }
-        return scoped.forScope(requestedScope);
+        return scoped.forExistingScope(requestedScope);
     }
 
     private MavenDescriptorArtifact buildArtifactFromRequest(
@@ -406,12 +406,12 @@ final class ScopedRegistryHandler {
         if (scoped == null) {
             return null;
         }
-        if (scoped.scopeInfo(scope).isEmpty()) {
+        if (!scoped.scopeExists(scope)) {
             http.writeError(exchange, 404, 40401,
                     "Registry scope '" + scope + "' not found");
             return null;
         }
-        return scoped.forScope(scope);
+        return scoped.forExistingScope(scope);
     }
 
     private ScopedSchemaRegistryStore requireValidScopeAndStore(

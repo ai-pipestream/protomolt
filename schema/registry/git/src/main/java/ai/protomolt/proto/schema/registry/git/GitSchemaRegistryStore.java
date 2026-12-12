@@ -279,6 +279,16 @@ public final class GitSchemaRegistryStore
     }
 
     @Override
+    public boolean scopeExists(String scope) throws RegistryStoreException {
+        return scopes.scopeExists(scope);
+    }
+
+    @Override
+    public SchemaRegistryStore forExistingScope(String scope) {
+        return scopes.forExistingScope(scope);
+    }
+
+    @Override
     public ScopePromotionResult promoteScope(ScopePromotionRequest request)
             throws RegistryStoreException {
         return scopes.promoteScope(request);

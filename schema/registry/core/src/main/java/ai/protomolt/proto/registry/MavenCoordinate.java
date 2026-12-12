@@ -138,11 +138,46 @@ public record MavenCoordinate(
 
     private static void validateVersion(String version) {
         validateToken(version, "version", true);
-        if (version.toLowerCase(Locale.ROOT).endsWith("-snapshot")) {
+        if (isSnapshot(version)) {
             throw new IllegalArgumentException(
                     "Maven descriptor publication requires an immutable release version, not SNAPSHOT: '"
                             + version + "'");
         }
+    }
+
+    /**
+     * Maven Resolver's snapshot rule: a version ending in {@code SNAPSHOT} in any case
+     * ({@code 1.0-SNAPSHOT}, {@code 1.0.SNAPSHOT}, {@code 1.0SNAPSHOT}), or the timestamped form
+     * {@code <base>-yyyyMMdd.HHmmss-<build>}, whose base version is {@code <base>-SNAPSHOT}.
+     */
+    static boolean isSnapshot(String version) {
+        if (version.toLowerCase(Locale.ROOT).endsWith("snapshot")) {
+            return true;
+        }
+        int buildDash = version.lastIndexOf('-');
+        if (buildDash <= 0 || !allDigits(version, buildDash + 1, version.length())) {
+            return false;
+        }
+        int stampDash = version.lastIndexOf('-', buildDash - 1);
+        // yyyyMMdd.HHmmss is 15 characters, and the base before it must not be empty.
+        return stampDash > 0
+                && buildDash - stampDash - 1 == 15
+                && allDigits(version, stampDash + 1, stampDash + 9)
+                && version.charAt(stampDash + 9) == '.'
+                && allDigits(version, stampDash + 10, buildDash);
+    }
+
+    private static boolean allDigits(String text, int from, int to) {
+        if (from >= to) {
+            return false;
+        }
+        for (int i = from; i < to; i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void validateToken(String value, String field, boolean allowPlus) {

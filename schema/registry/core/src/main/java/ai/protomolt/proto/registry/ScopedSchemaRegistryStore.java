@@ -1,12 +1,14 @@
 package ai.protomolt.proto.registry;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Optional storage capability for isolated branch-per-scope registry workflows and atomic scope
@@ -80,12 +82,14 @@ public interface ScopedSchemaRegistryStore extends SchemaRegistryStore {
             if (raw == null || raw.isEmpty()) {
                 return Set.of();
             }
-            LinkedHashSet<String> copy = new LinkedHashSet<>();
+            // Sorted, not Set.copyOf: an immutable Set iterates in a per-JVM random order, which
+            // would change the promotion order and globalId assignment between runs.
+            TreeSet<String> copy = new TreeSet<>();
             for (String subject : raw) {
                 RegistrationSupport.requireSubject(subject);
                 copy.add(subject);
             }
-            return Set.copyOf(copy);
+            return Collections.unmodifiableSortedSet(copy);
         }
 
         private static String normalizeOptionalCommit(String raw) {
@@ -145,10 +149,12 @@ public interface ScopedSchemaRegistryStore extends SchemaRegistryStore {
     /**
      * Validates a single-segment registry scope identifier without regular expressions.
      *
-     * <p>Admits {@code [A-Za-z0-9][A-Za-z0-9._-]*} up to {@link #MAX_SCOPE_NAME_LENGTH} characters
+     * <p>Admits {@code [a-z0-9][a-z0-9._-]*} up to {@link #MAX_SCOPE_NAME_LENGTH} characters
      * while rejecting slashes, backslashes, control characters, {@code ..} sequences, trailing
      * dots, {@code .lock} suffixes, and reserved Git ref identifiers ({@code HEAD}, {@code main},
-     * {@code master}).</p>
+     * {@code master}). Scope names are lowercase: on a case-insensitive filesystem the loose refs
+     * {@code scopes/Team} and {@code scopes/team} are one file, so two names differing only in
+     * case would share a branch while the authorizer treats them as two scopes.</p>
      *
      * @param scope candidate scope name
      * @throws IllegalArgumentException if {@code scope} is null, blank, or invalid
@@ -181,9 +187,14 @@ public interface ScopedSchemaRegistryStore extends SchemaRegistryStore {
         }
         for (int i = 0; i < scope.length(); i++) {
             char c = scope.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                throw new IllegalArgumentException(
+                        "scope names are lowercase, so they cannot alias on a case-insensitive"
+                                + " filesystem: '" + scope + "'");
+            }
             if (!isAsciiAlphaNumeric(c) && c != '.' && c != '_' && c != '-') {
                 throw new IllegalArgumentException(
-                        "scope name uses [A-Za-z0-9._-] without slashes or whitespace: '"
+                        "scope name uses [a-z0-9._-] without slashes or whitespace: '"
                                 + scope + "'");
             }
             if (c == '.' && i + 1 < scope.length() && scope.charAt(i + 1) == '.') {
@@ -224,6 +235,19 @@ public interface ScopedSchemaRegistryStore extends SchemaRegistryStore {
      * {@code scope}'s branch ref atomically.</p>
      */
     SchemaRegistryStore forScope(String scope);
+
+    /**
+     * Whether {@code scope}'s branch exists, without loading its index.
+     */
+    boolean scopeExists(String scope) throws RegistryStoreException;
+
+    /**
+     * Returns a view like {@link #forScope(String)} whose writes refuse, with
+     * {@link ConcurrentRegistrationConflictException}, when {@code scope}'s branch does not exist
+     * at commit time, instead of forking it again from {@code HEAD}. A server serving an
+     * existing scope uses it, so a write racing a delete cannot resurrect the scope.
+     */
+    SchemaRegistryStore forExistingScope(String scope);
 
     /**
      * Atomically promotes selected or all changed subjects from {@code request.scope()} onto

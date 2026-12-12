@@ -113,10 +113,35 @@ class BranchPerScopeWorkflowTest {
                 "master",
                 "bad space",
                 "bad:colon",
+                "Team",
+                "team-A",
                 "a".repeat(129))) {
             assertThatThrownBy(() -> ScopedSchemaRegistryStore.requireScopeName(bad))
                     .as("scope '%s' should be rejected", bad)
                     .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void aWriteThroughAnExistingScopeViewIsRefusedOnceTheScopeIsDeleted() throws Exception {
+        try (GitSchemaRegistryStore store = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("scope-delete-race"))
+                .writeGate(new CompatibilityWriteGate())
+                .build()) {
+            store.register("scoped/common/v1/id.proto", BASE_ID_PROTO, List.of());
+            store.createScope("team-a");
+            assertThat(store.scopeExists("team-a")).isTrue();
+            SchemaRegistryStore served = store.forExistingScope("team-a");
+
+            assertThat(store.deleteScope("team-a")).isTrue();
+            assertThat(store.scopeExists("team-a")).isFalse();
+
+            assertThatThrownBy(() -> served.register(
+                    "scoped/drafts/v1/scratch.proto", BASE_ID_PROTO, List.of()))
+                    .isInstanceOf(ConcurrentRegistrationConflictException.class)
+                    .hasMessageContaining("no longer exists");
+            assertThat(store.scopeExists("team-a")).isFalse();
+            assertThat(store.subjects()).containsExactly("scoped/common/v1/id.proto");
         }
     }
 
