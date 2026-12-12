@@ -313,9 +313,9 @@ public final class ChunkEvidences {
      * {@code source.document()} (or carried inline as {@code DerivedText}),
      * verifies the SHA-256 digest, UTF-8 byte length, and exact sliced span text.
      * {@code source_field_path} (and the mapped {@code source_field}) are set only
-     * after that check passed against the field; when a parent message of the
-     * field path is absent from {@code source.document()}, the span cannot be
-     * checked and the evidence carries neither.
+     * after that check passed against the field; when the field or a parent
+     * message of its path is not set on {@code source.document()}, the span
+     * cannot be checked and the evidence carries neither.
      *
      * @param source document, segmentation, segment, mapping, and mapper context
      * @param provenance optional repository provenance
@@ -451,10 +451,11 @@ public final class ChunkEvidences {
             Object resolved = MappingValues.readWhole(
                     source.fieldMapper(), source.document(), fieldPath, true);
             if (resolved == null) {
-                // A parent message of the field is absent from the indexed
-                // document (for example a part this read did not select), so
-                // the span cannot be checked here. The evidence then claims no
-                // direct field binding: no source_field_path, no source_field.
+                // The field (an unset optional string) or one of its parent
+                // messages is not set on the indexed document, for example a
+                // part this read did not select, so the span cannot be checked
+                // here. The evidence then claims no direct field binding: no
+                // source_field_path, no source_field.
                 return;
             }
             if (!(resolved instanceof String presentText)) {

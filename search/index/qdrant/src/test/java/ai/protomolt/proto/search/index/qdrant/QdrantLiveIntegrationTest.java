@@ -55,6 +55,9 @@ class QdrantLiveIntegrationTest {
 
     private static final String MODEL = "sentence-transformers/all-MiniLM-L6-v2";
     private static final String VECTOR_NAME = QdrantPointMapper.vectorName(MODEL);
+    // The bound source text: the evidence only names search_metadata.body as its
+    // field once the indexer has checked the span against this text.
+    private static final String BODY = "apples and orchards oranges and groves";
     private static final String DIGEST =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -82,6 +85,7 @@ class QdrantLiveIntegrationTest {
                 .setDocId("it-doc-1")
                 .setSearchMetadata(SearchMetadata.newBuilder()
                         .setTitle("Vector Databases")
+                        .setBody(BODY)
                         .setSourceUri("s3://bucket/vector-databases.html")
                         .addSegmentations(Segmentation.newBuilder()
                                 .setSegmentationId("rs-1")
@@ -91,7 +95,8 @@ class QdrantLiveIntegrationTest {
                                 .setSource(TextSource.newBuilder()
                                         .setFieldPath("search_metadata.body")
                                         .setBinding(SourceTextBinding.newBuilder()
-                                                .setResolvedTextSha256(DIGEST)
+                                                .setResolvedTextSha256(ai.protomolt.proto.search.index.spi.ChunkEvidences
+                                                        .sha256Hex(BODY.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                                                 .setUtf8Length(38)))
                                 .addSegments(Segment.newBuilder()
                                         .setSegmentId("c-apples")

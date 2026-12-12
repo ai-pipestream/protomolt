@@ -263,14 +263,20 @@ class ChunkEvidencesTest {
     }
 
     @Test
-    void aFieldWhoseParentIsAbsentFromTheIndexedDocumentClaimsNoFieldBinding() throws Exception {
+    void aFieldThatIsNotSetOnTheIndexedDocumentClaimsNoFieldBinding() throws Exception {
         Document noMetadata = Document.newBuilder().setDocId("doc-bare").build();
+        Document noBody = Document.newBuilder()
+                .setDocId("doc-no-body")
+                .setSearchMetadata(SearchMetadata.newBuilder().setTitle("t"))
+                .build();
 
-        ChunkEvidence evidence = evidenceFor(
-                noMetadata, fieldSegmentation("search_metadata.body", "unchecked"));
+        for (Document doc : List.of(noMetadata, noBody)) {
+            ChunkEvidence evidence = evidenceFor(
+                    doc, fieldSegmentation("search_metadata.body", "unchecked"));
 
-        assertThat(evidence.hasSourceFieldPath()).isFalse();
-        assertThat(evidence.getSourceField()).isEmpty();
-        assertThat(evidence.getSourceTextBinding().getUtf8Length()).isEqualTo(9L);
+            assertThat(evidence.hasSourceFieldPath()).as(doc.getDocId()).isFalse();
+            assertThat(evidence.getSourceField()).as(doc.getDocId()).isEmpty();
+            assertThat(evidence.getSourceTextBinding().getUtf8Length()).isEqualTo(9L);
+        }
     }
 }

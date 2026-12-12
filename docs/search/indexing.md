@@ -405,5 +405,5 @@ absent when the revision has no CORE binding; another part's digest is never
 used in its place. For a retained segmentation, `source_field_path` is set only
 after the indexer has checked the binding and span against that field on the
 indexed document. A field path that resolves to a list or a non-string value is
-refused, and one whose parent message is absent from the indexed read produces
-evidence without `source_field_path` or `source_field`.
+refused, and one that is not set on the indexed read (the field itself or a
+parent message) produces evidence without `source_field_path` or `source_field`.
