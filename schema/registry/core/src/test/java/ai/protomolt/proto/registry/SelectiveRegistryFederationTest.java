@@ -4,6 +4,11 @@ import ai.protomolt.proto.registry.FederationPeer.FederatedReference;
 import ai.protomolt.proto.registry.FederationPeer.FederatedVersion;
 import ai.protomolt.proto.registry.FederationPeer.RegisteredVersion;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SyncReport;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -13,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for subject renaming ({@code subjectMapper}) and discovery-failure isolation in
@@ -179,6 +185,123 @@ class SelectiveRegistryFederationTest {
     }
 
     /** Minimal in-memory {@link FederationPeer} with injectable history failures. */
+    @Test
+    void aTextOnlyMirrorOfABinarySetCreatesOnlyTheEntryClosureSubjects() {
+        try (SchemaRegistryStore source = new InMemorySchemaRegistryStore()) {
+            source.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry-subject", closureWithStraySet(), "entry.proto", "op-closure"));
+            FakePeer destination = new FakePeer("destination");
+
+            SyncReport report = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"),
+                    destination,
+                    SelectiveRegistryFederation.Options.forSubjects(Set.of("entry-subject")));
+
+            assertThat(report.hasConflicts()).isFalse();
+            assertThat(destination.subjects())
+                    .containsExactlyInAnyOrder("dep.proto", "entry-subject");
+        }
+    }
+
+    @Test
+    void aSubjectMapperThatMergesTwoSubjectsIsRefusedBeforeAnyWrite() {
+        FakePeer source = new FakePeer("source");
+        source.addVersion("orders", ORDERS_V1);
+        source.addVersion("orders-copy", ORDERS_V1);
+        FakePeer destination = new FakePeer("destination");
+
+        assertThatThrownBy(() -> SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("orders", "orders-copy"))
+                        .withSubjectMapper(name -> "merged")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'merged'");
+        assertThat(destination.subjects()).isEmpty();
+    }
+
+    @Test
+    void aLongTargetSubjectGetsAHashedOperationIdInsteadOfAbortingTheMirror() {
+        String prefix = "p".repeat(
+                SelectiveRegistryFederation.Options.MAX_OPERATION_ID_PREFIX_LENGTH);
+        try (SchemaRegistryStore source = new InMemorySchemaRegistryStore();
+             SchemaRegistryStore destination = new InMemorySchemaRegistryStore()) {
+            source.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry-subject", closureWithStraySet(), "entry.proto", "op-long"));
+
+            SyncReport report = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"),
+                    StoreFederationPeer.of(destination, "destination"),
+                    SelectiveRegistryFederation.Options.forSubjects(Set.of("entry-subject"))
+                            .withSubjectMapper(name -> "t".repeat(80))
+                            .withOperationIdPrefix(prefix));
+
+            assertThat(report.hasConflicts()).isFalse();
+            assertThat(destination.versions("t".repeat(80))).hasSize(1);
+        }
+
+        assertThatThrownBy(() -> SelectiveRegistryFederation.Options
+                .forSubjects(Set.of("entry-subject"))
+                .withOperationIdPrefix(prefix + "p"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("operationIdPrefix");
+    }
+
+    @Test
+    void aBinaryVersionThatNoLongerValidatesFailsOnlyItsOwnSubject() {
+        FakePeer source = new FakePeer("source");
+        ByteString garbage = ByteString.copyFromUtf8("not a descriptor set");
+        source.addBinaryVersion("broken", new DescriptorRegistrationResult.Artifact(
+                "broken.proto",
+                DescriptorSetArtifacts.sha256(garbage),
+                DescriptorSetArtifacts.sha256(garbage),
+                garbage));
+        source.addVersion("orders", ORDERS_V1);
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("broken", "orders")));
+
+        assertThat(report.hasConflicts()).isTrue();
+        assertThat(report.subjects())
+                .anySatisfy(subject -> {
+                    assertThat(subject.sourceSubject()).isEqualTo("broken");
+                    assertThat(subject.conflicts())
+                            .anySatisfy(conflict -> assertThat(conflict).contains("decompose"));
+                });
+        assertThat(destination.subjects()).containsExactly("orders");
+    }
+
+    /** {@code entry.proto} imports {@code dep.proto}; {@code stray.proto} is never imported. */
+    private static ByteString closureWithStraySet() {
+        return FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("stray.proto")
+                        .setPackage("stray")
+                        .setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Stray")))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("dep.proto")
+                        .setPackage("dep")
+                        .setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Dep")))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("entry.proto")
+                        .setPackage("entry")
+                        .setSyntax("proto3")
+                        .addDependency("dep.proto")
+                        .addMessageType(DescriptorProto.newBuilder()
+                                .setName("Entry")
+                                .addField(FieldDescriptorProto.newBuilder()
+                                        .setName("dep")
+                                        .setNumber(1)
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                        .setTypeName(".dep.Dep"))))
+                .build()
+                .toByteString();
+    }
+
     private static final class FakePeer implements FederationPeer {
 
         private final String target;
@@ -192,6 +315,14 @@ class SelectiveRegistryFederationTest {
 
         private void addSubject(String subject) {
             histories.putIfAbsent(subject, new ArrayList<>());
+        }
+
+        private void addBinaryVersion(
+                String subject, DescriptorRegistrationResult.Artifact artifact) {
+            List<FederatedVersion> versions =
+                    histories.computeIfAbsent(subject, key -> new ArrayList<>());
+            versions.add(new FederatedVersion(
+                    subject, Integer.toString(versions.size() + 1), "", List.of(), artifact));
         }
 
         private void addVersion(String subject, String schemaText) {

@@ -29,6 +29,10 @@ import java.util.Objects;
  * {@link OutboundHttpUrlConnection} (including CIDR-gated HTTP {@code CONNECT} proxy tunneling
  * when a proxy is selected) and refuses non-HTTP transports unless {@code file} is explicitly
  * permitted by {@link OutboundChannelPolicy}.
+ *
+ * <p>Packs, loose objects and ref advertisements are transfers: they stream under
+ * {@link OutboundTransferLimits} (byte ceiling, idle timeout, overall deadline), not under the
+ * gRPC message cap and deadline, so a repository larger than one gRPC message clones.</p>
  */
 public final class OutboundJGitTransport {
 
@@ -36,10 +40,25 @@ public final class OutboundJGitTransport {
     private static final String LOCAL_TRANSPORT_CLASS = "TransportLocal";
 
     private final OutboundHttpClient httpClient;
+    private final OutboundTransferLimits transferLimits;
 
-    /** Creates a JGit transport guard backed by {@code httpClient}. */
+    /**
+     * Creates a JGit transport guard backed by {@code httpClient}, with the operator's transfer
+     * budget from {@link OutboundTransferLimits#fromEnvironment()}.
+     */
     public OutboundJGitTransport(OutboundHttpClient httpClient) {
+        this(httpClient, OutboundTransferLimits.fromEnvironment());
+    }
+
+    /** Creates a JGit transport guard backed by {@code httpClient} with {@code transferLimits}. */
+    public OutboundJGitTransport(OutboundHttpClient httpClient, OutboundTransferLimits transferLimits) {
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
+        this.transferLimits = Objects.requireNonNull(transferLimits, "transferLimits");
+    }
+
+    /** The transfer budget every pack and object download streams under. */
+    public OutboundTransferLimits transferLimits() {
+        return transferLimits;
     }
 
     /** Validates a Git remote URI against the client's outbound repository policy. */
@@ -47,14 +66,17 @@ public final class OutboundJGitTransport {
         httpClient.validateRepositoryUri(remoteUri, false);
     }
 
-    /** Attaches the policy-enforcing HTTP connection factory and timeout ceiling to {@code command}. */
+    /**
+     * Attaches the policy-enforcing HTTP connection factory to {@code command}, with JGit's
+     * timeout set to the transfer idle timeout (JGit applies it to connecting and to each read).
+     */
     public void configure(TransportCommand<?, ?> command) {
         Objects.requireNonNull(command, "command");
-        long deadlineMillis = httpClient.maxDeadlineMillis();
+        long idleMillis = transferLimits.idleTimeout().toMillis();
         int timeoutSeconds = (int) Math.max(
-                1L, Math.min(Integer.MAX_VALUE, (deadlineMillis + 999L) / 1000L));
+                1L, Math.min(Integer.MAX_VALUE, (idleMillis + 999L) / 1000L));
         command.setTimeout(timeoutSeconds);
-        HttpConnectionFactory factory = new Factory(httpClient);
+        HttpConnectionFactory factory = new Factory(httpClient, transferLimits);
         command.setTransportConfigCallback(transport -> {
             if (transport instanceof TransportHttp httpTransport) {
                 httpTransport.setHttpConnectionFactory(factory);
@@ -99,15 +121,16 @@ public final class OutboundJGitTransport {
                 && uri.getUser() == null;
     }
 
-    private record Factory(OutboundHttpClient client) implements HttpConnectionFactory {
+    private record Factory(OutboundHttpClient client, OutboundTransferLimits limits)
+            implements HttpConnectionFactory {
         @Override
         public HttpConnection create(URL url) {
-            return new JGitConnection(new OutboundHttpUrlConnection(client, url));
+            return new JGitConnection(new OutboundHttpUrlConnection(client, url, null, limits));
         }
 
         @Override
         public HttpConnection create(URL url, Proxy proxy) {
-            return new JGitConnection(new OutboundHttpUrlConnection(client, url, proxy));
+            return new JGitConnection(new OutboundHttpUrlConnection(client, url, proxy, limits));
         }
     }
 

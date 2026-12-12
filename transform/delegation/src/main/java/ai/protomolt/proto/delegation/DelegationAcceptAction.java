@@ -42,7 +42,8 @@ final class DelegationAcceptAction extends DelegationAction {
         AcceptTaskRequest request = CatalogContract.as(
                 input, AcceptTaskRequest.getDefaultInstance(), name());
         try {
-            bridge.accept(request.getWorkerId(), request.getTaskId(), request.getAttempt());
+            bridge.accept(request.getWorkerId(), request.getTaskId(),
+                    request.getAttempt(), request.getProfileId());
         } catch (RuntimeException e) {
             throw failure(request.getWorkerId(), e);
         }

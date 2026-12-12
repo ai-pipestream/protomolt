@@ -6,6 +6,14 @@ import ai.protomolt.proto.jobs.v1.WorkflowRunEvent;
 import ai.protomolt.proto.kafka.serde.ProtoMoltProtobufSerializer;
 import ai.protomolt.proto.kafka.serde.ProtoMoltSerdeConfig;
 import com.google.protobuf.Message;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -14,40 +22,39 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Duration;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Properties;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
-
 /**
- * The outbox relay: drains {@code workflow_run_events_outbox} to the
- * workflow-run-events Kafka topic. One virtual-thread loop (see {@link #start})
- * calls {@link #relayOnce} forever; a non-empty drain loops again
- * immediately, an empty one backs off the poll interval.
- * <p>
- * Per claimed record: publish keyed by the job_id (partition-ordered per
- * job), wait for the broker ack (blocking code on a virtual thread), then
- * mark the row PUBLISHED. Publish precedes the PUBLISHED transition, so a
- * relay crash between the two republishes on restart — at-least-once
- * delivery, with {@code WorkflowRunEvent.event_id} as the consumer dedupe key.
- * A failure increments attempts; at {@link WorkflowRunEventRecord#MAX_ATTEMPTS}
- * the row lands FAILED (the DLQ — operator territory, the relay never
- * re-enqueues it). One bad record never kills the batch.
- * <p>
- * The drain takes the {@link Producer} interface rather than the concrete
- * {@link KafkaProducer} so tests drive it with a mock producer; production
- * producers come from {@link #newProducer}.
+ * The outbox relay: drains {@code workflow_run_events_outbox} through a transport-neutral
+ * {@link Publisher} (native Apache Iggy binary TCP or Apache Kafka). One virtual-thread
+ * loop (see {@link #start()}) calls {@link #relayOnce()} forever; a non-empty drain loops
+ * again immediately, an empty one backs off the poll interval.
+ *
+ * <p>Per claimed record: publish keyed by the {@code job_id} (partition-ordered per job),
+ * wait for the broker acknowledgement, then mark the row {@code PUBLISHED}. Publish
+ * precedes the {@code PUBLISHED} transition, so a relay crash between the two republishes
+ * on restart (at-least-once delivery, with {@code WorkflowRunEvent.event_id} as the
+ * consumer dedupe key). A failure increments attempts; at
+ * {@link WorkflowRunEventRecord#MAX_ATTEMPTS} the row lands {@code FAILED} and is never
+ * re-enqueued. One bad record never kills the batch.</p>
  */
 public final class WorkflowRunEventRelay implements AutoCloseable {
+
+    /** Publishes one workflow-run lifecycle event keyed by {@code jobId} and returns once acknowledged. */
+    @FunctionalInterface
+    public interface Publisher {
+        void publish(String key, WorkflowRunEvent event) throws Exception;
+    }
+
+    /** Closeable {@link Publisher} whose underlying transport client can be owned by the relay or host. */
+    public interface CloseablePublisher extends Publisher, AutoCloseable {
+        @Override
+        void close();
+    }
 
     private static final Logger LOG = LoggerFactory.getLogger(WorkflowRunEventRelay.class);
 
     private final WorkflowRunStore store;
-    private final Producer<String, Message> producer;
-    private final String topic;
+    private final Publisher publisher;
+    private final AutoCloseable ownedResource;
     private final Duration pollInterval;
     private final int batchSize;
     private final ReentrantLock lifecycleLock = new ReentrantLock();
@@ -56,27 +63,77 @@ public final class WorkflowRunEventRelay implements AutoCloseable {
     private Thread thread;
 
     /**
+     * Creates a relay publishing through a transport-neutral {@link Publisher}. The
+     * caller retains lifecycle ownership of {@code publisher}.
+     *
+     * @param store the jobs store whose outbox this relay drains
+     * @param publisher the event publisher (Kafka or Apache Iggy)
+     * @param pollInterval idle backoff between empty drains
+     * @param batchSize the claim batch size per drain
+     */
+    public WorkflowRunEventRelay(
+            WorkflowRunStore store, Publisher publisher, Duration pollInterval, int batchSize) {
+        this(store, publisher, null, pollInterval, batchSize);
+    }
+
+    /**
+     * Creates a relay backed by an Apache Kafka {@link Producer}. Retained for binary and
+     * test compatibility; the producer's lifecycle stays with the caller.
+     *
      * @param store the jobs store whose outbox this relay drains
      * @param producer the Kafka producer (thread-safe, shared by the loop)
      * @param topic the workflow-run-events topic
      * @param pollInterval idle backoff between empty drains
      * @param batchSize the claim batch size per drain
      */
-    public WorkflowRunEventRelay(WorkflowRunStore store, Producer<String, Message> producer,
-            String topic, Duration pollInterval, int batchSize) {
-        this.store = store;
-        this.producer = producer;
-        this.topic = topic;
-        this.pollInterval = pollInterval;
+    public WorkflowRunEventRelay(
+            WorkflowRunStore store,
+            Producer<String, Message> producer,
+            String topic,
+            Duration pollInterval,
+            int batchSize) {
+        this(
+                store,
+                (key, event) -> producer.send(new ProducerRecord<>(topic, key, event)).get(),
+                null,
+                pollInterval,
+                batchSize);
+    }
+
+    private WorkflowRunEventRelay(
+            WorkflowRunStore store,
+            Publisher publisher,
+            AutoCloseable ownedResource,
+            Duration pollInterval,
+            int batchSize) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.publisher = Objects.requireNonNull(publisher, "publisher");
+        this.ownedResource = ownedResource;
+        this.pollInterval = Objects.requireNonNull(pollInterval, "pollInterval");
         this.batchSize = batchSize;
     }
 
     /**
-     * Start the drain loop on a virtual thread. A non-empty drain loops
-     * again immediately; an empty one backs off the poll interval. The loop
-     * catches and logs per iteration — one store hiccup never kills it —
-     * and stops in {@link #close()}. Calling {@code start()} when the relay
-     * is already running or closed is a no-op.
+     * Creates a relay that owns {@code publisher} and closes it when {@link #close()} completes.
+     *
+     * @param store the jobs store whose outbox this relay drains
+     * @param publisher the closeable event publisher owned by this relay
+     * @param pollInterval idle backoff between empty drains
+     * @param batchSize the claim batch size per drain
+     * @return the relay owning {@code publisher}
+     */
+    public static WorkflowRunEventRelay owning(
+            WorkflowRunStore store,
+            CloseablePublisher publisher,
+            Duration pollInterval,
+            int batchSize) {
+        Objects.requireNonNull(publisher, "publisher");
+        return new WorkflowRunEventRelay(store, publisher, publisher, pollInterval, batchSize);
+    }
+
+    /**
+     * Start the drain loop on a virtual thread. Calling {@code start()} when the relay is
+     * already running or closed is a no-op.
      */
     public void start() {
         lifecycleLock.lock();
@@ -103,10 +160,9 @@ public final class WorkflowRunEventRelay implements AutoCloseable {
     }
 
     /**
-     * Drain one batch: claim up to {@code batchSize} PENDING records and
-     * publish each.
+     * Drain one batch: claim up to {@code batchSize} {@code PENDING} records and publish each.
      *
-     * @return how many records this call transitioned to PUBLISHED
+     * @return how many records this call transitioned to {@code PUBLISHED}
      */
     public int relayOnce() {
         List<WorkflowRunEventRecord> batch = store.pollPendingEvents(batchSize);
@@ -114,7 +170,7 @@ public final class WorkflowRunEventRelay implements AutoCloseable {
         for (WorkflowRunEventRecord record : batch) {
             try {
                 WorkflowRunEvent event = WorkflowRunEvent.parseFrom(record.payload);
-                producer.send(new ProducerRecord<>(topic, record.kafkaKey, event)).get();
+                publisher.publish(record.kafkaKey, event);
                 if (store.markEventPublished(record.eventId)) {
                     published++;
                 }
@@ -131,12 +187,17 @@ public final class WorkflowRunEventRelay implements AutoCloseable {
         return published;
     }
 
-    /** Stop the drain loop. The producer's lifecycle stays with the caller. */
+    /**
+     * Stop the drain loop. Closes the publisher only when created via {@link #owning};
+     * otherwise the publisher or producer lifecycle stays with the caller.
+     */
     @Override
     public void close() {
         Thread running;
+        boolean shouldCloseOwned;
         lifecycleLock.lock();
         try {
+            shouldCloseOwned = !closed;
             closed = true;
             running = thread;
             thread = null;
@@ -151,28 +212,26 @@ public final class WorkflowRunEventRelay implements AutoCloseable {
                 Thread.currentThread().interrupt();
             }
         }
+        if (shouldCloseOwned && ownedResource != null) {
+            try {
+                ownedResource.close();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to close relay publisher", e);
+            }
+        }
     }
 
     /**
-     * The relay's producer, optionally backed by a Confluent-compatible
-     * schema registry: String keys (the job_id), values framed and validated
-     * by the protomolt serde against the packaged jobs.proto descriptor set,
-     * pinned to the WorkflowRunEvent type (one type, one subject).
-     * <p>
-     * Registry-free ({@code schemaRegistryUrl} null or blank), the serde
-     * stamps schema id 0 into every frame: protomolt consumers read the
-     * payload against the packaged contract, but standard Confluent tooling
-     * resolves frames by id and cannot read id 0. With a registry URL, the
-     * serde looks the subject's id up and stamps it, so relayed records are
-     * resolvable by any standard consumer.
+     * The relay's Kafka producer, optionally backed by a Confluent-compatible schema registry.
      *
      * @param bootstrapServers the Kafka bootstrap servers
-     * @param schemaRegistryUrl base URL of a Confluent-compatible schema
-     *        registry, or null/blank for registry-free framing
+     * @param schemaRegistryUrl base URL of a Confluent-compatible schema registry, or null/blank
      * @return the configured producer
      */
-    public static KafkaProducer<String, Message> newProducer(String bootstrapServers,
-            String schemaRegistryUrl) {
+    public static KafkaProducer<String, Message> newProducer(
+            String bootstrapServers, String schemaRegistryUrl) {
         Map<String, Object> serdeConfig = new HashMap<>(Map.of(
                 ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64,
                 WorkflowRunEventFactory.descriptorSetBase64(),

@@ -38,15 +38,18 @@ final class CoordinatorWorkerSessions {
     private final CoordinatorPublication publication;
     private final CoordinatorReviewRuntime reviewRuntime;
     private final CoordinatorLeaseSchedule leaseSchedule;
+    private final CoordinatorRoutingRuntime routing;
 
     CoordinatorWorkerSessions(AdmissionPolicy admissionPolicy,
             CoordinatorPublication publication,
             CoordinatorReviewRuntime reviewRuntime,
-            CoordinatorLeaseSchedule leaseSchedule) {
+            CoordinatorLeaseSchedule leaseSchedule,
+            CoordinatorRoutingRuntime routing) {
         this.admissionPolicy = Objects.requireNonNull(admissionPolicy, "admissionPolicy");
         this.publication = Objects.requireNonNull(publication, "publication");
         this.reviewRuntime = Objects.requireNonNull(reviewRuntime, "reviewRuntime");
         this.leaseSchedule = Objects.requireNonNull(leaseSchedule, "leaseSchedule");
+        this.routing = Objects.requireNonNull(routing, "routing");
     }
 
     /** Opens a worker request observer, optionally refusing replacement of a live session. */
@@ -117,6 +120,7 @@ final class CoordinatorWorkerSessions {
                 .setReason(decision.reason());
         if (decision.admitted()) {
             admission.setSessionId(UUID.randomUUID().toString());
+            routing.recordWorkerProfiles(hello);
         }
         DelegationReplay.restoreCoordinatorSequences(state, session);
         // The hello is recorded by the caller before task handling. Admission must
@@ -147,6 +151,14 @@ final class CoordinatorWorkerSessions {
                     || (frame.hasCompletion() && task.phase == DelegationReducer.Phase.LEASED
                         && frame.getCompletion().getAttempt() == task.attempt))) {
             throw new IllegalArgumentException("task lease has expired");
+        }
+        if (task != null && frame.hasAccept()
+                && task.phase == DelegationReducer.Phase.OFFERED
+                && frame.getAccept().getAttempt() == task.attempt) {
+            Session activeSession = state.sessions.get(workerId);
+            if (activeSession != null && activeSession.admitted) {
+                routing.verifyAcceptance(activeSession, task, frame.getAccept());
+            }
         }
         TranscriptEntry workerEntry = TranscriptEntry.newBuilder()
                 .setWorkerId(workerId)
@@ -204,8 +216,22 @@ final class CoordinatorWorkerSessions {
         if (!task.workerId.equals(session.workerId)) {
             throw new IllegalArgumentException("task is assigned to another worker");
         }
+        if (frame.hasSettlement()) {
+            if (!frame.getSettlement().getProfileId().isEmpty()
+                    && task.acceptedProfileId.isEmpty()) {
+                task.acceptedProfileId = frame.getSettlement().getProfileId();
+            }
+            if (!frame.getSettlement().getModelUsed().isEmpty()) {
+                task.latestModelUsed = frame.getSettlement().getModelUsed();
+            }
+        }
         switch (frame.getPayloadCase()) {
-            case ACCEPT -> task.phase = DelegationReducer.Phase.LEASED;
+            case ACCEPT -> {
+                task.phase = DelegationReducer.Phase.LEASED;
+                if (!frame.getAccept().getProfileId().isEmpty()) {
+                    task.acceptedProfileId = frame.getAccept().getProfileId();
+                }
+            }
             case REJECT -> {
                 task.phase = DelegationReducer.Phase.REJECTED;
                 task.leaseGeneration++;
@@ -226,9 +252,11 @@ final class CoordinatorWorkerSessions {
                 // Cancellation is already terminal when the coordinator emits it.
             }
             case TASK_MESSAGE -> {
-                // Non-transitioning: the transcript and event feed carry the
-                // message; the lifecycle does not move. Sender authenticity is
-                // a reducer finding, so a forged frame never lands here.
+                if (frame.getTaskMessage().hasSettlement()
+                        && !frame.getTaskMessage().getSettlement().getModelUsed().isEmpty()) {
+                    task.latestModelUsed =
+                            frame.getTaskMessage().getSettlement().getModelUsed();
+                }
             }
             case COMPLETION -> {
                 return new CoordinatorReviewRuntime.ReviewDispatch(task.taskId,

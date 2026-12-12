@@ -8,14 +8,11 @@ import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.helpers.TypeConverter;
 import ai.protomolt.proto.mapper.ProtoFieldMapper;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
-import com.google.protobuf.DescriptorProtos.FieldOptions;
-import com.google.protobuf.DescriptorProtos.MessageOptions;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.FieldMask;
-import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import com.google.protobuf.Value;
 
@@ -80,46 +77,6 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MessageProjection {
 
-    /**
-     * The extension registry used to re-read projection options off descriptors
-     * linked without one: those carry the annotation only as an unknown field,
-     * and a projection that cannot see its sources would silently build nothing.
-     */
-    private static final ExtensionRegistry EXTENSIONS = extensionRegistry();
-
-    private static ExtensionRegistry extensionRegistry() {
-        ExtensionRegistry registry = ExtensionRegistry.newInstance();
-        registerExtensions(registry);
-        return registry;
-    }
-
-    /** The message options of {@code target} with projection extensions resolved. */
-    private static MessageOptions messageOptions(Descriptor target) {
-        MessageOptions options = target.getOptions();
-        if (options.hasExtension(ProjectionProto.sources)) {
-            return options;
-        }
-        try {
-            return MessageOptions.parseFrom(options.toByteString(), EXTENSIONS);
-        } catch (InvalidProtocolBufferException e) {
-            return options;
-        }
-    }
-
-    /** The field options of {@code field} with projection extensions resolved. */
-    private static FieldOptions fieldOptions(FieldDescriptor field) {
-        FieldOptions options = field.getOptions();
-        if (options.hasExtension(ProjectionProto.from)
-                || options.hasExtension(ProjectionProto.defaultFrom)) {
-            return options;
-        }
-        try {
-            return FieldOptions.parseFrom(options.toByteString(), EXTENSIONS);
-        } catch (InvalidProtocolBufferException e) {
-            return options;
-        }
-    }
-
     private final Descriptor targetType;
     private final List<String> declaredSources;
     private final List<FieldRule> rules;
@@ -139,6 +96,8 @@ public final class MessageProjection {
      */
     static final int MAX_NESTING_DEPTH = 64;
     private final Map<Descriptor, CelEvaluator> evaluators = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<Descriptor, Map<String, ai.protomolt.proto.meta.MetadataPropagation.ResolvedFieldPolicy>>
+            verifiedPolicies = new ConcurrentHashMap<>();
 
     private MessageProjection(
             Descriptor targetType,
@@ -210,7 +169,7 @@ public final class MessageProjection {
         if (existing != null) {
             return existing;
         }
-        var messageOptions = messageOptions(target);
+        var messageOptions = ProjectionPropagationChecks.messageOptions(target);
         if (!messageOptions.hasExtension(ProjectionProto.sources)) {
             return null;
         }
@@ -222,7 +181,7 @@ public final class MessageProjection {
 
         List<FieldRule> rules = new ArrayList<>();
         for (FieldDescriptor field : target.getFields()) {
-            var fieldOptions = fieldOptions(field);
+            var fieldOptions = ProjectionPropagationChecks.fieldOptions(field);
             boolean hasFrom = fieldOptions.hasExtension(ProjectionProto.from);
             boolean hasDefault = fieldOptions.hasExtension(ProjectionProto.defaultFrom);
             if (!hasFrom && !hasDefault) {
@@ -303,6 +262,42 @@ public final class MessageProjection {
             validateCelRule(fieldRule.from(), resolvable);
             validateCelRule(fieldRule.defaultFrom(), resolvable);
         }
+        for (Descriptor sourceType : resolvable) {
+            fieldPolicies(sourceType);
+        }
+    }
+
+    /**
+     * Resolves and verifies metadata propagation policies ({@code TRANSFERABLE},
+     * {@code CONTEXTUAL}, {@code DERIVED}, {@code PROHIBITED}) for every populated target field
+     * when projecting from {@code sourceType}.
+     *
+     * @param sourceType a declared source message descriptor
+     * @return immutable map from target field name to its resolved propagation policy
+     * @throws ProjectionException when {@code sourceType} is not declared or violates policy
+     */
+    public Map<String, ai.protomolt.proto.meta.MetadataPropagation.ResolvedFieldPolicy> fieldPolicies(
+            Descriptor sourceType) {
+        Objects.requireNonNull(sourceType, "sourceType");
+        if (!supports(sourceType)) {
+            throw new ProjectionException("Type " + sourceType.getFullName()
+                    + " is not a declared source of projection " + targetType.getFullName());
+        }
+        var cached = verifiedPolicies.get(sourceType);
+        if (cached != null) {
+            return cached;
+        }
+        var verified = ProjectionPropagationChecks.verifySource(
+                targetType, sourceType, toRuleSpecs(), this::evaluatorFor);
+        verifiedPolicies.put(sourceType, verified);
+        return verified;
+    }
+
+    private List<ProjectionPropagationChecks.RuleSpec> toRuleSpecs() {
+        return rules.stream()
+                .map(r -> (ProjectionPropagationChecks.RuleSpec) new RuleAdapter(
+                        r, children.containsKey(r.field())))
+                .toList();
     }
 
     private void validateCelRule(Rule rule, List<Descriptor> resolvable) {
@@ -452,6 +447,7 @@ public final class MessageProjection {
                     + " is not a declared source of projection " + targetType.getFullName()
                     + " (declared: " + String.join(", ", declaredSources) + ")");
         }
+        fieldPolicies(sourceType);
         if (open.size() >= MAX_NESTING_DEPTH) {
             throw new ProjectionException("Projection " + targetType.getFullName()
                     + " would open more than " + MAX_NESTING_DEPTH
@@ -654,6 +650,17 @@ public final class MessageProjection {
     }
 
     private record LiteralRule(FieldDescriptor field, Value literal) implements Rule {
+    }
+
+    private record RuleAdapter(FieldRule rule, boolean hasChildProjection)
+            implements ProjectionPropagationChecks.RuleSpec {
+        @Override public FieldDescriptor field() { return rule.field(); }
+        @Override public List<String> primaryPaths() { return rule.from() instanceof PathRule p ? p.paths() : List.of(); }
+        @Override public String primaryCel() { return rule.from() instanceof CelRule c ? c.expression() : null; }
+        @Override public boolean primaryLiteral() { return rule.from() instanceof LiteralRule; }
+        @Override public List<String> fallbackPaths() { return rule.defaultFrom() instanceof PathRule p ? p.paths() : List.of(); }
+        @Override public String fallbackCel() { return rule.defaultFrom() instanceof CelRule c ? c.expression() : null; }
+        @Override public boolean fallbackLiteral() { return rule.defaultFrom() instanceof LiteralRule; }
     }
 
     /**

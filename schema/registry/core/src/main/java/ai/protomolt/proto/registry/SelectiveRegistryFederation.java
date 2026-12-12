@@ -30,7 +30,8 @@ public final class SelectiveRegistryFederation {
      * @param subjectFilter             optional predicate applied to {@code source.subjects()} when non-null
      * @param subjectMapper             maps source subject names to destination subject names
      * @param fallbackCompatibilityMode Confluent-vocabulary mode enforced when destination has none configured
-     * @param operationIdPrefix         optional prefix for deterministic binary registration operation IDs
+     * @param operationIdPrefix         optional prefix for deterministic binary registration operation
+     *                                  IDs, at most {@link #MAX_OPERATION_ID_PREFIX_LENGTH} characters
      */
     public record Options(
             Set<String> selectedSubjects,
@@ -55,7 +56,21 @@ public final class SelectiveRegistryFederation {
                     ? CompatibilityModes.DEFAULT_GLOBAL
                     : CompatibilityModes.requireValid(fallbackCompatibilityMode);
             operationIdPrefix = operationIdPrefix == null ? "" : operationIdPrefix.trim();
+            if (operationIdPrefix.length() > MAX_OPERATION_ID_PREFIX_LENGTH) {
+                throw new IllegalArgumentException(
+                        "operationIdPrefix is " + operationIdPrefix.length()
+                                + " characters, over the limit of "
+                                + MAX_OPERATION_ID_PREFIX_LENGTH);
+            }
         }
+
+        /**
+         * Longest operation-id prefix: it leaves room for the hashed form
+         * {@code <prefix>:sha256:<64 hex>} within
+         * {@link DescriptorRegistrationRequest#MAX_OPERATION_ID_LENGTH}.
+         */
+        public static final int MAX_OPERATION_ID_PREFIX_LENGTH =
+                DescriptorRegistrationRequest.MAX_OPERATION_ID_LENGTH - ":sha256:".length() - 64;
 
         /** Mirrors the exact named subjects 1:1 with {@code BACKWARD} fallback compatibility. */
         public static Options forSubjects(Collection<String> subjects) {

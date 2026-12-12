@@ -4,8 +4,13 @@ import ai.protomolt.proto.authz.AuthenticatedCaller;
 import ai.protomolt.proto.authz.grpc.CallerContexts;
 import ai.protomolt.proto.repo.accession.external.ExternalBindingStore;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinator;
+import ai.protomolt.proto.repo.external.v1.DeleteExternalPublicationRequest;
+import ai.protomolt.proto.repo.external.v1.DeleteExternalPublicationResponse;
 import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.ExternalPurgePreparation;
+import ai.protomolt.proto.repo.external.v1.ExternalPurgeSettlement;
 import ai.protomolt.proto.repo.external.v1.ExternalSystemBinding;
+import ai.protomolt.proto.repo.external.v1.ExternalTombstoneDeletion;
 import ai.protomolt.proto.repo.external.v1.GetExternalBindingRequest;
 import ai.protomolt.proto.repo.external.v1.GetExternalBindingResponse;
 import ai.protomolt.proto.repo.external.v1.GetExternalPublicationLedgerRequest;
@@ -16,6 +21,10 @@ import ai.protomolt.proto.repo.external.v1.ListActiveExternalLinksRequest;
 import ai.protomolt.proto.repo.external.v1.ListActiveExternalLinksResponse;
 import ai.protomolt.proto.repo.external.v1.ListExternalBindingsRequest;
 import ai.protomolt.proto.repo.external.v1.ListExternalBindingsResponse;
+import ai.protomolt.proto.repo.external.v1.PublishExternalDocumentRequest;
+import ai.protomolt.proto.repo.external.v1.PublishExternalDocumentResponse;
+import ai.protomolt.proto.repo.external.v1.ReconcileExternalPublicationRequest;
+import ai.protomolt.proto.repo.external.v1.ReconcileExternalPublicationResponse;
 import ai.protomolt.proto.repo.external.v1.RetireExternalBindingRequest;
 import ai.protomolt.proto.repo.external.v1.RetireExternalBindingResponse;
 import ai.protomolt.proto.repo.external.v1.SaveExternalBindingRequest;
@@ -31,16 +40,15 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * Administration and read surface for external-system bindings and their publication
- * ledgers, backed by {@link ExternalBindingStore} and the read side of
+ * Administration, execution, and read surface for external-system bindings and their
+ * publication ledgers, backed by {@link ExternalBindingStore} and
  * {@link ExternalPublicationCoordinator}. Registered only when the host configures
- * external publication ({@code PROTOMOLT_EXTERNAL_*}); publication execution itself is
- * not exposed here while no production provider gateway exists.
+ * external publication ({@code PROTOMOLT_EXTERNAL_*}).
  *
  * <p>Every call is authorized against the caller's bound accounts, binding mutations
  * require an identity in {@code PROTOMOLT_EXTERNAL_BINDING_WRITERS} before any profile
  * probe or repository write, and both stores forward the caller over the repository's
- * caller-preserving channel so per-document READ and WRITE ACLs remain enforced.
+ * caller-preserving channel so per-document READ, WRITE, and purge ACLs remain enforced.
  */
 public final class ExternalPublicationGrpcService
         extends ExternalPublicationServiceGrpc.ExternalPublicationServiceImplBase {
@@ -56,7 +64,7 @@ public final class ExternalPublicationGrpcService
 
     /**
      * @param bindings the versioned binding store
-     * @param coordinator the publication coordinator (ledger and operation reads)
+     * @param coordinator the publication coordinator
      * @param callers the composition's caller binding
      * @param bindingWriters the identities authorized to save or retire external bindings
      */
@@ -212,6 +220,121 @@ public final class ExternalPublicationGrpcService
             }
             return response.build();
         }));
+    }
+
+    @Override
+    public void publishExternalDocument(
+            PublishExternalDocumentRequest request,
+            StreamObserver<PublishExternalDocumentResponse> observer) {
+        GrpcErrors.run(observer, () -> runForAccount(
+                request.getSource().getAccountId(), false, () -> {
+                    ExternalPublicationCoordinator.OperationResult result = coordinator.publish(
+                            new ExternalPublicationCoordinator.PublishRequest(
+                                    request.hasOperationId() ? request.getOperationId() : null,
+                                    request.getSource(),
+                                    request.getSourceRevision(),
+                                    request.getBindingId(),
+                                    request.getBindingRevision(),
+                                    request.getExternalObjectId(),
+                                    request.hasProcessing() ? request.getProcessing() : null,
+                                    request.hasDisplayUrl() ? request.getDisplayUrl() : null));
+                    PublishExternalDocumentResponse.Builder response =
+                            PublishExternalDocumentResponse.newBuilder()
+                                    .setOperation(result.operation())
+                                    .setReplayed(result.replayed());
+                    result.currentLink().ifPresent(response::setCurrentLink);
+                    return response.build();
+                }));
+    }
+
+    @Override
+    public void deleteExternalPublication(
+            DeleteExternalPublicationRequest request,
+            StreamObserver<DeleteExternalPublicationResponse> observer) {
+        GrpcErrors.run(observer, () -> runForAccount(
+                request.getSource().getAccountId(), false, () -> executeDelete(request)));
+    }
+
+    @Override
+    public void reconcileExternalPublication(
+            ReconcileExternalPublicationRequest request,
+            StreamObserver<ReconcileExternalPublicationResponse> observer) {
+        GrpcErrors.run(observer, () -> runForAccount(
+                request.getSource().getAccountId(), false, () -> {
+                    ExternalPublicationCoordinator.OperationResult result =
+                            coordinator.reconcileOperation(
+                                    request.getSource(),
+                                    request.getBindingId(),
+                                    request.getOperationId(),
+                                    request.getIncludeServingObservation());
+                    ReconcileExternalPublicationResponse.Builder response =
+                            ReconcileExternalPublicationResponse.newBuilder()
+                                    .setOperation(result.operation())
+                                    .setReplayed(result.replayed())
+                                    .setLedgerPurged(result.ledgerPurged());
+                    result.currentLink().ifPresent(response::setCurrentLink);
+                    return response.build();
+                }));
+    }
+
+    private DeleteExternalPublicationResponse executeDelete(
+            DeleteExternalPublicationRequest request) {
+        return switch (request.getTargetCase()) {
+            case TOMBSTONE -> {
+                ExternalTombstoneDeletion tombstone = request.getTombstone();
+                ExternalPublicationCoordinator.OperationResult result =
+                        coordinator.deleteForTombstone(
+                                new ExternalPublicationCoordinator.DeleteRequest(
+                                        tombstone.hasOperationId()
+                                                ? tombstone.getOperationId()
+                                                : null,
+                                        request.getSource(),
+                                        tombstone.getTombstoneRevision(),
+                                        request.getBindingId(),
+                                        tombstone.getBindingRevision(),
+                                        tombstone.hasExternalObjectId()
+                                                ? tombstone.getExternalObjectId()
+                                                : null));
+                yield toDeleteResponse(result);
+            }
+            case PREPARE_PURGE -> {
+                ExternalPurgePreparation preparation = coordinator.preparePurge(
+                        new ExternalPublicationCoordinator.PreparePurgeRequest(
+                                request.getSource(),
+                                request.getPreparePurge().getPurgeId(),
+                                request.getBindingId()));
+                yield DeleteExternalPublicationResponse.newBuilder()
+                        .setPurgePreparation(preparation)
+                        .build();
+            }
+            case SETTLE_PURGE -> {
+                ExternalPurgeSettlement settle = request.getSettlePurge();
+                ExternalPublicationCoordinator.OperationResult result =
+                        coordinator.handlePurge(
+                                new ExternalPublicationCoordinator.PurgeRequest(
+                                        settle.hasOperationId() ? settle.getOperationId() : null,
+                                        request.getSource(),
+                                        settle.getPurgeId(),
+                                        request.getBindingId(),
+                                        settle.hasExternalObjectId()
+                                                ? settle.getExternalObjectId()
+                                                : null));
+                yield toDeleteResponse(result);
+            }
+            case TARGET_NOT_SET -> throw GrpcErrors.invalidArgument(
+                    "DeleteExternalPublicationRequest requires tombstone, prepare_purge, or settle_purge");
+        };
+    }
+
+    private static DeleteExternalPublicationResponse toDeleteResponse(
+            ExternalPublicationCoordinator.OperationResult result) {
+        DeleteExternalPublicationResponse.Builder response =
+                DeleteExternalPublicationResponse.newBuilder()
+                        .setOperation(result.operation())
+                        .setReplayed(result.replayed())
+                        .setLedgerPurged(result.ledgerPurged());
+        result.currentLink().ifPresent(response::setCurrentLink);
+        return response.build();
     }
 
     private <T> T runForAccount(

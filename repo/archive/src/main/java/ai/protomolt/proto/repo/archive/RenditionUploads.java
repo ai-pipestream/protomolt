@@ -137,18 +137,18 @@ public final class RenditionUploads {
     }
 
     FlowControlledUpload uploadFlowControlled(
-            DocumentArchive.SinkUploadCustomization sink,
+            DocumentArchiveUploads.SinkUploadCustomization sink,
             StreamObserver<UploadRenditionResponse> responses) {
         return new Call(responses, sink);
     }
 
     private final class Call implements FlowControlledUpload {
         private final StreamObserver<UploadRenditionResponse> responses;
-        private final DocumentArchive.SinkUploadCustomization sink;
+        private final DocumentArchiveUploads.SinkUploadCustomization sink;
         private final ServerCallStreamObserver<UploadRenditionResponse> server;
         private final ReentrantLock lock = new ReentrantLock();
         private final Condition readyChanged = lock.newCondition();
-        private DocumentArchive.Pending pending;
+        private DocumentArchiveUploads.Pending pending;
         private UploadRenditionResponse verifying;
         private ClientCallStreamObserver<UploadDocumentRequest> upload;
         private final MessageDigest sent = RenditionReads.sha256();
@@ -168,7 +168,7 @@ public final class RenditionUploads {
 
         Call(
                 StreamObserver<UploadRenditionResponse> responses,
-                DocumentArchive.SinkUploadCustomization sink) {
+                DocumentArchiveUploads.SinkUploadCustomization sink) {
             this.responses = responses;
             this.sink = sink;
             this.server = responses instanceof ServerCallStreamObserver<UploadRenditionResponse> call ? call : null;
@@ -271,20 +271,20 @@ public final class RenditionUploads {
         }
 
         private void start(UploadRenditionRequest frame) {
-            DocumentArchive.UploadStart start = archive.startUpload(frame.getHeader(), sink);
-            if (start instanceof DocumentArchive.Replay replay) {
+            DocumentArchiveUploads.UploadStart start = archive.uploads().startUpload(frame.getHeader(), sink);
+            if (start instanceof DocumentArchiveUploads.Replay replay) {
                 finished = true;
                 responses.onNext(replay.response());
                 responses.onCompleted();
                 settle();
                 return;
             }
-            if (start instanceof DocumentArchive.Verify verify) {
+            if (start instanceof DocumentArchiveUploads.Verify verify) {
                 verifying = verify.response();
                 requestNext();
                 return;
             }
-            pending = (DocumentArchive.Pending) start;
+            pending = (DocumentArchiveUploads.Pending) start;
             declaredSize = frame.getHeader().getSizeBytes();
             if (declaredSize <= INLINE_BODY_MAX_BYTES) {
                 inline = ByteString.newOutput((int) Math.max(0L, declaredSize));
@@ -442,7 +442,7 @@ public final class RenditionUploads {
                 }
                 if (verifying != null) {
                     try {
-                        DocumentArchive.requireRecordedBytes(verifying, sentSha256(), sentBytes);
+                        DocumentArchiveUploads.requireRecordedBytes(verifying, sentSha256(), sentBytes);
                     } catch (StatusRuntimeException failure) {
                         fail(failure);
                         return;
@@ -503,7 +503,7 @@ public final class RenditionUploads {
                         // The header alone fixed an intent v2 had already committed, and no
                         // byte went to v2. When the archive header named no expected_sha256 the
                         // client's bytes are still checked against the recorded rendition.
-                        UploadRenditionResponse recorded = archive.finishUpload(pending, result, "", 0L);
+                        UploadRenditionResponse recorded = archive.uploads().finishUpload(pending, result, "", 0L);
                         if (pending.checkBytes() && !clientCompleted) {
                             verifying = recorded;
                             bufferedChunks.clear();
@@ -511,7 +511,7 @@ public final class RenditionUploads {
                             return;
                         }
                         if (pending.checkBytes()) {
-                            DocumentArchive.requireRecordedBytes(recorded, sentSha256(), sentBytes);
+                            DocumentArchiveUploads.requireRecordedBytes(recorded, sentSha256(), sentBytes);
                         }
                         response = recorded;
                     } else {
@@ -519,7 +519,7 @@ public final class RenditionUploads {
                             throw Status.INTERNAL.withDescription("UploadDocument completed before all upload bytes")
                                     .asRuntimeException();
                         }
-                        response = archive.finishUpload(pending, result, sentSha256(), sentBytes);
+                        response = archive.uploads().finishUpload(pending, result, sentSha256(), sentBytes);
                     }
                 } finally {
                     lock.unlock();
@@ -559,15 +559,12 @@ public final class RenditionUploads {
                 } finally {
                     lock.unlock();
                 }
-                DocumentArchive.Recorded winner = archive.afterLostRace(
-                        pending.address(),
-                        pending.operationId(),
-                        pending.contentSha256(),
-                        pending.derivedLastWriteWins(),
-                        status);
-                replayed = archive.uploadResponse(winner.revision(), pending.rendition(), pending.operationId(), true);
+                DocumentArchiveSupport.Recorded winner =
+                        archive.support().afterLostRace(pending.operation(), status);
+                replayed = archive.uploads().uploadResponse(
+                        winner.revision(), pending.rendition(), pending.operation().operationId(), true);
                 if (sha256 != null) {
-                    DocumentArchive.requireRecordedBytes(replayed, sha256, bytes);
+                    DocumentArchiveUploads.requireRecordedBytes(replayed, sha256, bytes);
                 }
             } catch (StatusRuntimeException translated) {
                 fail(translated);

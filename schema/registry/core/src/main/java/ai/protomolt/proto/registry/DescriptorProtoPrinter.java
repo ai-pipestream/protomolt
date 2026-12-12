@@ -18,6 +18,7 @@ import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -35,6 +36,16 @@ import java.util.Set;
  * fields, reserved ranges and names, extensions, enums, and gRPC services. Proto2 {@code group}
  * fields are rejected upstream by {@code BinaryDescriptorValidator} (the text toolchain cannot
  * parse {@code group} syntax back), so the renderer never receives them via supported flows.</p>
+ *
+ * <p>Every message, enum, {@code extend} and rpc type, and every custom option name, is written
+ * fully qualified with a leading dot. Protobuf resolves a partly qualified name from the
+ * innermost scope outwards, so a shorter form could bind to a nested type of the same name.</p>
+ *
+ * <p>Options are decoded against the options message the set's extensions actually extend, found
+ * by full name. When the set carries its own {@code google/protobuf/descriptor.proto}, its custom
+ * options extend that copy rather than the bundled one, and decoding against the bundled one would
+ * drop them. Options that do not decode are refused with {@link IllegalArgumentException} rather
+ * than left out of the text.</p>
  */
 public final class DescriptorProtoPrinter {
 
@@ -50,11 +61,20 @@ public final class DescriptorProtoPrinter {
      * @param file     linked file descriptor to render
      * @param universe linked file descriptors supplying custom option extensions
      * @return compilable {@code .proto} source text
+     * @throws IllegalArgumentException if an options message of {@code file} does not decode
      */
     public static String print(FileDescriptor file, Collection<FileDescriptor> universe) {
-        Objects.requireNonNull(file, "file");
         Objects.requireNonNull(universe, "universe");
-        ExtensionRegistry registry = buildExtensionRegistry(universe);
+        return print(file, buildExtensionRegistry(universe));
+    }
+
+    /**
+     * Renders {@code file} with a registry built once by {@link #extensionsOf(Collection)}, for
+     * callers that render every file of one universe.
+     */
+    static String print(FileDescriptor file, ExtensionRegistry registry) {
+        Objects.requireNonNull(file, "file");
+        Objects.requireNonNull(registry, "registry");
         StringBuilder out = new StringBuilder(512);
         FileDescriptorProto proto = file.toProto();
         String syntax = effectiveSyntax(proto);
@@ -202,15 +222,15 @@ public final class DescriptorProtoPrinter {
             FieldDescriptor keyField = entry.findFieldByNumber(1);
             FieldDescriptor valueField = entry.findFieldByNumber(2);
             out.append("map<")
-                    .append(typeName(keyField, field.getFile()))
+                    .append(typeName(keyField))
                     .append(", ")
-                    .append(typeName(valueField, field.getFile()))
+                    .append(typeName(valueField))
                     .append("> ");
         } else {
             if (field.getRealContainingOneof() == null) {
                 appendFieldLabel(out, field, syntax);
             }
-            out.append(typeName(field, field.getFile())).append(' ');
+            out.append(typeName(field)).append(' ');
         }
         out.append(field.getName()).append(" = ").append(field.getNumber());
 
@@ -260,7 +280,7 @@ public final class DescriptorProtoPrinter {
             ExtensionRegistry registry) {
         for (FieldDescriptor ext : extensions) {
             out.append(indent)
-                    .append("extend ")
+                    .append("extend .")
                     .append(ext.getContainingType().getFullName())
                     .append(" {\n");
             appendField(out, indent + "  ", ext, syntax, registry);
@@ -303,12 +323,12 @@ public final class DescriptorProtoPrinter {
             if (method.isClientStreaming()) {
                 out.append("stream ");
             }
-            out.append(qualifiedType(method.getInputType().getFullName(), service.getFile()))
+            out.append(qualifiedType(method.getInputType().getFullName()))
                     .append(") returns (");
             if (method.isServerStreaming()) {
                 out.append("stream ");
             }
-            out.append(qualifiedType(method.getOutputType().getFullName(), service.getFile()))
+            out.append(qualifiedType(method.getOutputType().getFullName()))
                     .append(')');
             List<String> methodOpts = formatOptionAssignments(
                     method.toProto().getOptions(), registry, Set.of());
@@ -430,7 +450,10 @@ public final class DescriptorProtoPrinter {
         try {
             decoded = DynamicMessage.parseFrom(targetDescriptor, serialized, registry);
         } catch (InvalidProtocolBufferException e) {
-            return List.of();
+            throw new IllegalArgumentException(
+                    targetDescriptor.getFullName()
+                            + " does not decode against the set's extensions: " + e.getMessage(),
+                    e);
         }
         List<String> out = new ArrayList<>();
         for (Map.Entry<FieldDescriptor, Object> entry : decoded.getAllFields().entrySet()) {
@@ -439,7 +462,7 @@ public final class DescriptorProtoPrinter {
                 continue;
             }
             String optionName = field.isExtension()
-                    ? "(" + field.getFullName() + ")"
+                    ? "(." + field.getFullName() + ")"
                     : field.getName();
             if (field.isRepeated()) {
                 List<?> values = (List<?>) entry.getValue();
@@ -453,13 +476,21 @@ public final class DescriptorProtoPrinter {
         return out;
     }
 
+    /**
+     * Returns the options message the registered extensions extend, matched by full name. The
+     * options parsed into a {@code FileDescriptorProto} are always the bundled generated type, but
+     * a set that carries its own {@code descriptor.proto} has its extensions extend that copy, and
+     * the extension registry matches by descriptor identity. With no extension of the type in the
+     * set, the bundled type is exact.
+     */
     private static Descriptor resolveOptionsDescriptor(
-            Descriptor fallback,
+            Descriptor bundled,
             ExtensionRegistry registry) {
-        // {@code FieldDescriptor.getContainingType()} on an extension returns the extended type,
-        // never the lexical scope, so decoding against the options message itself is exact and a
-        // registry lookup cannot yield a different descriptor.
-        return fallback;
+        for (ExtensionRegistry.ExtensionInfo info
+                : registry.getAllImmutableExtensionsByExtendedType(bundled.getFullName())) {
+            return info.descriptor.getContainingType();
+        }
+        return bundled;
     }
 
     private static String formatOptionValue(FieldDescriptor field, Object value) {
@@ -470,8 +501,21 @@ public final class DescriptorProtoPrinter {
             case UINT32, FIXED32 -> Integer.toUnsignedString((Integer) value);
             case UINT64, FIXED64 -> Long.toUnsignedString((Long) value);
             case MESSAGE -> formatMessageLiteral((Message) value);
+            case DOUBLE -> formatFloating((Double) value);
+            case FLOAT -> formatFloating(((Float) value).doubleValue());
             default -> String.valueOf(value);
         };
+    }
+
+    /** Writes {@code inf}, {@code -inf} and {@code nan} as {@code .proto} spells them. */
+    private static String formatFloating(double value) {
+        if (Double.isNaN(value)) {
+            return "nan";
+        }
+        if (Double.isInfinite(value)) {
+            return value > 0 ? "inf" : "-inf";
+        }
+        return String.valueOf(value);
     }
 
     private static String formatMessageLiteral(Message message) {
@@ -498,7 +542,7 @@ public final class DescriptorProtoPrinter {
         };
     }
 
-    private static String typeName(FieldDescriptor field, FileDescriptor enclosingFile) {
+    private static String typeName(FieldDescriptor field) {
         return switch (field.getType()) {
             case DOUBLE -> "double";
             case FLOAT -> "float";
@@ -515,26 +559,13 @@ public final class DescriptorProtoPrinter {
             case SFIXED64 -> "sfixed64";
             case SINT32 -> "sint32";
             case SINT64 -> "sint64";
-            case ENUM -> qualifiedType(field.getEnumType().getFullName(), enclosingFile);
-            case MESSAGE, GROUP -> qualifiedType(field.getMessageType().getFullName(), enclosingFile);
+            case ENUM -> qualifiedType(field.getEnumType().getFullName());
+            case MESSAGE, GROUP -> qualifiedType(field.getMessageType().getFullName());
         };
     }
 
-    private static String qualifiedType(String fullName, FileDescriptor enclosingFile) {
-        String pkg = enclosingFile.getPackage();
-        if (!pkg.isEmpty() && fullName.startsWith(pkg + ".")) {
-            String local = fullName.substring(pkg.length() + 1);
-            if (local.indexOf('.') < 0) {
-                return local;
-            }
-        }
-        int dot = fullName.indexOf('.');
-        String firstSegment = dot < 0 ? fullName : fullName.substring(0, dot);
-        if (enclosingFile.findMessageTypeByName(firstSegment) != null
-                || enclosingFile.findEnumTypeByName(firstSegment) != null) {
-            return "." + fullName;
-        }
-        return fullName;
+    private static String qualifiedType(String fullName) {
+        return "." + fullName;
     }
 
     private static String defaultJsonName(String protoFieldName) {
@@ -554,36 +585,53 @@ public final class DescriptorProtoPrinter {
         return out.toString();
     }
 
+    /**
+     * The custom option extensions of {@code universe}, for
+     * {@link #print(FileDescriptor, ExtensionRegistry)}.
+     */
+    static ExtensionRegistry extensionsOf(Collection<FileDescriptor> universe) {
+        return buildExtensionRegistry(Objects.requireNonNull(universe, "universe"));
+    }
+
+    /** Collects the extensions of {@code universe} and everything it imports, iteratively. */
     private static ExtensionRegistry buildExtensionRegistry(Collection<FileDescriptor> universe) {
         ExtensionRegistry registry = ExtensionRegistry.newInstance();
         Set<String> seen = new HashSet<>();
-        for (FileDescriptor file : universe) {
-            collectExtensions(file, registry, seen);
+        ArrayDeque<FileDescriptor> pending = new ArrayDeque<>(universe);
+        while (!pending.isEmpty()) {
+            FileDescriptor file = pending.pop();
+            if (seen.add(file.getName())) {
+                collectExtensions(file, registry);
+                pending.addAll(file.getDependencies());
+            }
         }
         return registry;
     }
 
-    private static void collectExtensions(
-            FileDescriptor file,
-            ExtensionRegistry registry,
-            Set<String> seen) {
-        if (!seen.add(file.getName())) {
-            return;
-        }
-        for (FileDescriptor dep : file.getDependencies()) {
-            collectExtensions(dep, registry, seen);
-        }
+    private static void collectExtensions(FileDescriptor file, ExtensionRegistry registry) {
         for (FieldDescriptor ext : file.getExtensions()) {
-            registry.add(ext);
+            register(registry, ext);
         }
         for (Descriptor message : file.getMessageTypes()) {
             collectMessageExtensions(message, registry);
         }
     }
 
+    /**
+     * Adds {@code ext}; a message-typed extension (such as {@code buf.validate.field}) needs a
+     * default instance, without which {@link ExtensionRegistry#add(FieldDescriptor)} refuses it.
+     */
+    private static void register(ExtensionRegistry registry, FieldDescriptor ext) {
+        if (ext.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
+            registry.add(ext, DynamicMessage.getDefaultInstance(ext.getMessageType()));
+        } else {
+            registry.add(ext);
+        }
+    }
+
     private static void collectMessageExtensions(Descriptor message, ExtensionRegistry registry) {
         for (FieldDescriptor ext : message.getExtensions()) {
-            registry.add(ext);
+            register(registry, ext);
         }
         for (Descriptor nested : message.getNestedTypes()) {
             collectMessageExtensions(nested, registry);
@@ -600,7 +648,16 @@ public final class DescriptorProtoPrinter {
                 case '\n' -> out.append("\\n");
                 case '\r' -> out.append("\\r");
                 case '\t' -> out.append("\\t");
-                default -> out.append(c);
+                default -> {
+                    if (c < 0x20 || c == 0x7F) {
+                        out.append('\\')
+                                .append((char) ('0' + ((c >> 6) & 7)))
+                                .append((char) ('0' + ((c >> 3) & 7)))
+                                .append((char) ('0' + (c & 7)));
+                    } else {
+                        out.append(c);
+                    }
+                }
             }
         }
         return out.toString();

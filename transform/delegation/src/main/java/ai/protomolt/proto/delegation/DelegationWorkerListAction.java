@@ -58,7 +58,7 @@ final class DelegationWorkerListAction extends DelegationAction {
         return response.build();
     }
 
-    private static WorkerRegistrationSummary summary(
+    private WorkerRegistrationSummary summary(
             InProcessDelegationCoordinator.WorkerView worker) {
         WorkerHello hello = worker.hello();
         return WorkerRegistrationSummary.newBuilder()
@@ -69,6 +69,8 @@ final class DelegationWorkerListAction extends DelegationAction {
                 .setModel(hello.getModel())
                 .setModelVersion(hello.getModelVersion())
                 .addAllCapabilities(hello.getCapabilitiesList())
+                .addAllProfileIds(hello.getProfileIdsList())
+                .addAllProfiles(bridge.coordinator().workerProfiles(worker.workerId()))
                 .build();
     }
 }

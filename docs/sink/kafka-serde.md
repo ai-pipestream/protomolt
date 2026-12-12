@@ -44,7 +44,21 @@ Point it at a Confluent-compatible registry and it will use one:
 
 ```properties
 schema.registry.url=http://localhost:8081
+# The shared outbound policy refuses loopback and private addresses unless they are allowed:
+protomolt.outbound.allowed.cidrs=127.0.0.0/8,::1/128
 ```
+
+Registry lookups go through the shared outbound policy, which refuses loopback,
+private, link-local and other special-use addresses by default. A registry on
+`localhost`, or one inside a compose network that resolves to an RFC 1918
+address, needs its range in `protomolt.outbound.allowed.cidrs` (or, when that
+key is unset, in `PROTOMOLT_GRPC_ALLOWED_CIDRS`). A URL the policy can never
+admit, such as a literal loopback address without an allowance, fails
+`configure()` with a `ConfigException`. A host name that resolves to a refused
+address fails each record with a `SerializationException` carrying the
+policy's reason. A policy refusal is a configuration error, not an outage: it
+is not retried after the backoff, and the deserializer does not fall back to
+the packaged set for it.
 
 On write, the id registered for the subject (`<topic>-value` by default) is
 looked up once and stamped into the frame: paired with the message's index
@@ -160,6 +174,7 @@ regardless: Confluent's escape hatch, honored under Confluent's own name.
 | `protomolt.descriptor.set.base64` | | The same, inline |
 | `protomolt.message.type` | unset | Pin the serde to one fully qualified type; unset accepts any packaged type |
 | `schema.registry.url` | none | A Confluent-compatible registry, if there is one |
+| `protomolt.outbound.allowed.cidrs` | unset | Comma-separated CIDRs the outbound policy admits for a special-use registry address (loopback, private, link-local); unset falls back to `PROTOMOLT_GRPC_ALLOWED_CIDRS`, and with neither no special-use address is admitted |
 | `protomolt.subject` | per strategy | Explicit subject, overriding the strategy |
 | `subject.name.strategy` | `topic` | `topic`, `record`, or `topic-record` |
 | `use.schema.id` | `0` | Id stamped when no registry answers |

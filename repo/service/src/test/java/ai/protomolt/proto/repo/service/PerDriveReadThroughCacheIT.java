@@ -81,7 +81,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -105,11 +104,11 @@ class PerDriveReadThroughCacheIT {
 
     @Container
     static final LocalStackContainer S3_A =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     @Container
     static final LocalStackContainer S3_B =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     @Container
     static final GenericContainer<?> VALKEY =

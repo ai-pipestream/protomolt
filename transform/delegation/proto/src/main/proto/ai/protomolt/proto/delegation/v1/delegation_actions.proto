@@ -4,6 +4,7 @@ package ai.protomolt.proto.delegation.v1;
 
 import "ai/protomolt/proto/delegation/v1/delegation.proto";
 import "ai/protomolt/proto/delegation/v1/review.proto";
+import "ai/protomolt/proto/delegation/v1/routing.proto";
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
 
@@ -95,6 +96,50 @@ message OfferTaskResponse {
   TaskOffer offer = 3;
 }
 
+// Routes a bounded task attempt across connected, admitted workers by
+// evaluating the poster's RoutingPolicy over their registered ModelProfiles.
+message RouteTaskRequest {
+  // The task the offer belongs to. Omitted means a new task: the coordinator
+  // generates the uuid and returns it.
+  string task_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {uuid: true}
+    }
+  ];
+  // The bounded work itself: objective, allowed scope, constraints, required
+  // acceptance checks, context artifacts, and optional deliverable contract.
+  TaskSpec spec = 2 [
+    (ai.protomolt.proto.validate.v1.field).required = true
+  ];
+  // How long the lease runs without renewal. Omitted means 300 seconds.
+  int32 lease_seconds = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      int32: {gte: 1, lte: 86400}
+    }
+  ];
+  // Resume point into a prior attempt's recorded checkpoints, when continuing.
+  CheckpointReference resume_from = 4;
+  // Optional explicit poster RoutingPolicy for this call; omitted uses the
+  // coordinator's registered poster RoutingPolicy.
+  RoutingPolicy policy = 5;
+}
+
+// What one policy-routed offer emitted.
+message RouteTaskResponse {
+  // True when the coordinator selected an eligible worker and emitted the offer.
+  bool ok = 1;
+  // The task the offer belongs to.
+  string task_id = 2;
+  // The admitted worker selected by routing evaluation.
+  string worker_id = 3;
+  // The winning ModelProfile identifier selected on that worker.
+  string profile_id = 4;
+  // The emitted offer, carrying selected_profile_id and allowed_profile_ids.
+  TaskOffer offer = 5;
+}
+
 // The worker takes the open offer for a task's current attempt.
 message AcceptTaskRequest {
   // The registered worker taking the lease.
@@ -117,6 +162,13 @@ message AcceptTaskRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       int32: {gte: 1, lte: 1024}
+    }
+  ];
+  // Optional ModelProfile identifier the worker host selected for this attempt.
+  string profile_id = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {slug: true, max_len: 128}
     }
   ];
 }
@@ -219,6 +271,24 @@ message SubmitCandidateRequest {
   // entry per required check, and at least one commit or artifact.
   CompletionCandidate candidate = 3 [
     (ai.protomolt.proto.validate.v1.field).required = true
+  ];
+  // Concrete model identifier reported by the worker host after turn execution.
+  string model_used = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+    }
+  ];
+  // Host-measured input or prompt tokens consumed while producing this candidate.
+  int64 input_tokens = 5 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
+  ];
+  // Host-measured output or completion tokens consumed while producing this candidate.
+  int64 output_tokens = 6 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0
   ];
 }
 
@@ -354,6 +424,8 @@ message SendTaskMessageRequest {
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 7 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 32
   ];
+  // Optional structured token and model_used settlement note supplied by the host.
+  TaskSettlement settlement = 8;
 }
 
 // What one task message recorded.
@@ -617,6 +689,10 @@ message WorkerRegistrationSummary {
   string model_version = 6;
   // What the worker advertised it can do, most relevant first.
   repeated WorkerCapability capabilities = 7;
+  // Registered ModelProfile identifiers advertised by the worker host.
+  repeated string profile_ids = 8;
+  // Full ModelProfile declarations advertised by the worker host.
+  repeated ModelProfile profiles = 9;
 }
 
 // Registers a worker: opens its delegation stream and sends the handshake.
@@ -647,6 +723,20 @@ message RegisterWorkerRequest {
   repeated WorkerCapability capabilities = 5 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
   ];
+  // Registered ModelProfile identifiers this worker host can serve.
+  repeated string profile_ids = 6 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {slug: true, max_len: 128}
+      }
+    }
+  ];
+  // Full ModelProfile declarations this worker host can serve.
+  repeated ModelProfile profiles = 7 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
+  ];
 }
 
 // The coordinator's admission verdict on one registration.
@@ -673,6 +763,9 @@ message RegisterWorkerResponse {
 service DelegationService {
   // Offers a bounded task to an admitted worker.
   rpc OfferTask(OfferTaskRequest) returns (OfferTaskResponse);
+
+  // Routes and offers a bounded task across connected workers by policy.
+  rpc RouteTask(RouteTaskRequest) returns (RouteTaskResponse);
 
   // Takes the open offer's attempt lease.
   rpc AcceptTask(AcceptTaskRequest) returns (AcceptTaskResponse);

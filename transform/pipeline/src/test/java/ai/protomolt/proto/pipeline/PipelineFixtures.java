@@ -140,12 +140,19 @@ final class PipelineFixtures {
 
     /** A dependency in the workflow compiler's convention: alias and profile are the FQN. */
     static ServiceDependency dependency(String service) {
-        return ServiceDependency.newBuilder()
+        ServiceDependency.Builder builder = ServiceDependency.newBuilder()
                 .setAlias(service)
                 .setServiceProfile(service)
                 .setEndpoint("local")
-                .setDescriptorFingerprint(fingerprint())
-                .build();
+                .setDescriptorFingerprint(fingerprint());
+        var resolved = DescriptorSets.resolveService(files(), service);
+        if (resolved != null) {
+            builder.putServiceClosureFingerprints(
+                    resolved.getFullName(),
+                    ai.protomolt.proto.descriptors.DescriptorFingerprints
+                            .serviceClosureFingerprint(resolved));
+        }
+        return builder.build();
     }
 
     /** A pipeline skeleton with the contract invariants already satisfied. */

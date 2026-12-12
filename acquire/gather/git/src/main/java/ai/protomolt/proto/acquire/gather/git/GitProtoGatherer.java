@@ -5,6 +5,7 @@ import ai.protomolt.proto.acquire.gather.ProtoGatherer;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
+import ai.protomolt.proto.grpc.policy.OutboundTransferLimits;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 
 import org.eclipse.jgit.transport.CredentialsProvider;
@@ -74,7 +75,9 @@ public final class GitProtoGatherer implements ProtoGatherer {
                 : new OutboundHttpClient(builder.outboundPolicy != null
                         ? builder.outboundPolicy
                         : OutboundChannelPolicy.defaults());
-        this.transport = new OutboundJGitTransport(httpClient);
+        this.transport = new OutboundJGitTransport(httpClient, builder.transferLimits != null
+                ? builder.transferLimits
+                : OutboundTransferLimits.fromEnvironment());
     }
 
     public static Builder builder() {
@@ -238,6 +241,7 @@ public final class GitProtoGatherer implements ProtoGatherer {
         private boolean offline = false;
         private OutboundChannelPolicy outboundPolicy;
         private OutboundHttpClient outboundHttpClient;
+        private OutboundTransferLimits transferLimits;
 
         private Builder() {
         }
@@ -313,6 +317,15 @@ public final class GitProtoGatherer implements ProtoGatherer {
         /** Shared outbound policy enforced on every remote Git transport request. */
         public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
             this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        /**
+         * Budget for each pack, object and ref download (byte ceiling, idle timeout, overall
+         * deadline); default {@link OutboundTransferLimits#fromEnvironment()}.
+         */
+        public Builder transferLimits(OutboundTransferLimits transferLimits) {
+            this.transferLimits = Objects.requireNonNull(transferLimits, "transferLimits");
             return this;
         }
 

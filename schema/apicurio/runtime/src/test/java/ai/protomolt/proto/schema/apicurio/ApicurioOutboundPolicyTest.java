@@ -291,7 +291,9 @@ class ApicurioOutboundPolicyTest {
         server.removeContext("/apis/registry/v3/search/artifacts");
         server.createContext("/apis/registry/v3/search/artifacts", exchange -> {
             try {
-                slowLatch.await(2, TimeUnit.SECONDS);
+                // Holds the reply until the test ends; the 30 s bound only stops a broken
+                // deadline from hanging the build, and its empty 200 would fail differently.
+                slowLatch.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -299,9 +301,14 @@ class ApicurioOutboundPolicyTest {
             exchange.close();
         });
         try {
+            long started = System.nanoTime();
             assertThatThrownBy(() -> ApicurioDescriptorLoader.builder()
                     .registryUrl(url).outboundPolicy(tinyDeadline).build().loadDescriptors())
-                    .isInstanceOf(DescriptorLoadException.class);
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .satisfies(e -> assertThat(causeChain(e))
+                            .as("the 100 ms policy deadline fired, not a parse of a late reply")
+                            .anyMatch(java.net.SocketTimeoutException.class::isInstance));
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
         } finally {
             slowLatch.countDown();
         }
@@ -321,24 +328,24 @@ class ApicurioOutboundPolicyTest {
         String url = "http://127.0.0.1:" + server.getAddress().getPort();
         ApicurioDescriptorLoaderProducer producer = new ApicurioDescriptorLoaderProducer();
 
-        ProtoToolsApicurioConfig defaultConfig = stubConfig(url, Optional.empty());
-        try (ApicurioRegistryClientHolder holder = producer.registryClientHolder(defaultConfig)) {
-            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), defaultConfig);
+        ProtoToolsApicurioConfig config = stubConfig(url);
+        try (ApicurioRegistryClientHolder holder =
+                     producer.registryClientHolder(config, Optional.empty())) {
+            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), config);
             assertThatThrownBy(loader::loadDescriptors)
                     .isInstanceOf(DescriptorLoadException.class)
                     .hasCauseInstanceOf(OutboundChannelPolicyException.class);
         }
         assertThat(hitCount.get()).isZero();
 
-        ProtoToolsApicurioConfig allowedConfig = stubConfig(url, Optional.of("127.0.0.1/32"));
-        try (ApicurioRegistryClientHolder holder = producer.registryClientHolder(allowedConfig)) {
-            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), allowedConfig);
+        try (ApicurioRegistryClientHolder holder =
+                     producer.registryClientHolder(config, Optional.of("127.0.0.1/32"))) {
+            DescriptorLoader loader = producer.produceApicurioDescriptorLoader(holder.client(), config);
             assertThat(loader.loadDescriptors()).isEmpty();
         }
         assertThat(hitCount.get()).isEqualTo(1);
 
-        ProtoToolsApicurioConfig malformedCidrs = stubConfig(url, Optional.of("invalid-cidr"));
-        assertThatThrownBy(() -> producer.registryClientHolder(malformedCidrs))
+        assertThatThrownBy(() -> producer.registryClientHolder(config, Optional.of("invalid-cidr")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("protomolt.apicurio.allowed-cidrs");
 
@@ -363,13 +370,20 @@ class ApicurioOutboundPolicyTest {
                 });
     }
 
-    private static ProtoToolsApicurioConfig stubConfig(String url, Optional<String> allowedCidrs) {
+    private static ProtoToolsApicurioConfig stubConfig(String url) {
         return new ProtoToolsApicurioConfig() {
             @Override public boolean enabled() { return true; }
             @Override public Optional<String> registryUrl() { return Optional.of(url); }
             @Override public String groupId() { return "default"; }
             @Override public boolean autoLoadOnStartup() { return false; }
-            @Override public Optional<String> allowedCidrs() { return allowedCidrs; }
         };
+    }
+
+    private static java.util.List<Throwable> causeChain(Throwable error) {
+        java.util.List<Throwable> chain = new java.util.ArrayList<>();
+        for (Throwable cur = error; cur != null && !chain.contains(cur); cur = cur.getCause()) {
+            chain.add(cur);
+        }
+        return chain;
     }
 }

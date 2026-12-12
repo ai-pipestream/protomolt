@@ -2,7 +2,9 @@ package ai.protomolt.proto.agenthost;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
 import java.util.Map;
+import java.util.Optional;
 
 /** One resumable model session driven by event packets from the delegation coordinator. */
 public interface AgentProvider extends AutoCloseable {
@@ -48,6 +50,21 @@ public interface AgentProvider extends AutoCloseable {
 
     /** Supplies the exact offered contracts to providers that validate local fixture output. */
     default void deliverableContracts(Map<String, DeliverableContract> contracts) {
+    }
+
+    /**
+     * Concrete model identifier reported by the provider on the most recent turn, when
+     * known. Essential for provider-selected profiles such as Cursor's {@code auto} mode.
+     */
+    default Optional<String> modelUsed() {
+        return Optional.empty();
+    }
+
+    /**
+     * Selects the active {@link ModelProfile} before executing turns for a routed task on a
+     * multi-profile worker host.
+     */
+    default void selectProfile(ModelProfile profile) {
     }
 
     @Override

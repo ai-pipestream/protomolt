@@ -1,5 +1,6 @@
 package ai.protomolt.proto.jobs.service.worker;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
@@ -62,11 +63,12 @@ import javax.net.ssl.SSLSession;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Shared schema, PKI, gRPC service, and pipeline builders for {@link PipelineOutboundPolicyTest}.
+ * Shared schema, PKI, gRPC service, and pipeline builders for durable pipeline policy tests.
  */
 final class PipelinePolicyTestFixture {
 
     static final String PROFILE_NAME = "echo-service";
+    static final String ECHO_SERVICE_FQN = "jobs.pipeline.policy.EchoService";
     static final Context.Key<String> OP_ID_CTX = Context.key("op-id");
 
     private static final String SCHEMA = """
@@ -108,6 +110,11 @@ final class PipelinePolicyTestFixture {
                 .build();
         return new CompiledSchema(
                 echoFile, files, ServiceProfileValidation.sha256(set.toByteArray()));
+    }
+
+    static String echoServiceClosureFingerprint(CompiledSchema schema) {
+        return DescriptorFingerprints.serviceClosureFingerprint(
+                schema.echoFile().findServiceByName("EchoService"));
     }
 
     static IssuedPki issueCertificates(Path pkiDir) throws Exception {
@@ -152,7 +159,9 @@ final class PipelinePolicyTestFixture {
         ServiceDependency.Builder dep = ServiceDependency.newBuilder()
                 .setAlias(alias)
                 .setServiceProfile(PROFILE_NAME)
-                .setDescriptorFingerprint(schema.descriptorFingerprint());
+                .setDescriptorFingerprint(schema.descriptorFingerprint())
+                .putServiceClosureFingerprints(
+                        ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema));
         if (endpointName != null && !endpointName.isEmpty()) {
             dep.setEndpoint(endpointName);
         }
@@ -189,6 +198,17 @@ final class PipelinePolicyTestFixture {
                 null, "workflow-run-events", null, null);
     }
 
+    static SchemaSource echoSchemaSource(CompiledSchema schema) {
+        return SchemaSource.newBuilder()
+                .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
+                .setSourceRef("policy_echo.proto")
+                .setDescriptorFingerprint(schema.descriptorFingerprint())
+                .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
+                .putServiceClosureFingerprints(
+                        ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
+                .build();
+    }
+
     static void saveDefaultServiceProfile(FileSystemServiceProfileRepository repository,
                                           CompiledSchema schema,
                                           int plainPort,
@@ -196,12 +216,7 @@ final class PipelinePolicyTestFixture {
                                           int tlsPort) throws Exception {
         repository.save(ServiceProfile.newBuilder()
                 .setName(PROFILE_NAME)
-                .setSchemaSource(SchemaSource.newBuilder()
-                        .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
-                        .setSourceRef("policy_echo.proto")
-                        .setDescriptorFingerprint(schema.descriptorFingerprint())
-                        .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
-                        .build())
+                .setSchemaSource(echoSchemaSource(schema))
                 .addEndpoints(ServiceEndpoint.newBuilder()
                         .setName("plain")
                         .setHost("127.0.0.1")

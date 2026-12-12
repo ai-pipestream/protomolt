@@ -194,7 +194,14 @@ public final class ConfluentFederationPeer implements FederationPeer {
         int status = response.statusCode();
         if (status / 100 == 2) {
             JsonNode body = parseJson(response.bodyUtf8(), "parsing binary registration response");
-            int version = body.path("version").asInt(1);
+            JsonNode versionNode = body.path("version");
+            int version = versionNode.canConvertToInt() ? versionNode.asInt() : 0;
+            if (!versionNode.isIntegralNumber() || version < 1) {
+                throw new RegistryStoreException(
+                        target() + " accepted the binary descriptor set for '" + subject
+                                + "' but its response names no positive version: "
+                                + abbreviate(response.bodyUtf8()));
+            }
             boolean replayed = body.path("replayed").asBoolean(false);
             return new RegisteredVersion(Integer.toString(version), !replayed);
         }
@@ -258,8 +265,14 @@ public final class ConfluentFederationPeer implements FederationPeer {
         OutboundHttpClient.Response resp = send(
                 "GET", path, acceptHeaders(CONTENT_TYPE_PROTOBUF), new byte[0],
                 "fetching binary descriptor for " + subject + " v" + versionId);
-        if (resp.statusCode() / 100 != 2) {
+        if (resp.statusCode() == 404) {
             return null;
+        }
+        if (resp.statusCode() / 100 != 2) {
+            // Anything but "no binary for this version" must stop the mirror: reading a binary
+            // version as text-only would register the printed text, permanently, in its place.
+            throw httpFailure(resp.statusCode(), resp.bodyUtf8(),
+                    "fetching binary descriptor for " + subject + " v" + versionId);
         }
         String entryFile = resp.firstHeader("X-Entry-File");
         if (entryFile == null || entryFile.isBlank()) {
@@ -320,12 +333,16 @@ public final class ConfluentFederationPeer implements FederationPeer {
             throw httpFailure(resp.statusCode(), resp.bodyUtf8(), "reading config " + path);
         }
         JsonNode node = tryParseJson(resp.bodyUtf8());
-        if (node == null) {
-            return Optional.empty();
-        }
-        String mode = node.path("compatibilityLevel").asText(
+        String mode = node == null ? "" : node.path("compatibilityLevel").asText(
                 node.path("compatibility").asText(""));
-        return CompatibilityModes.isValid(mode) ? Optional.of(mode) : Optional.empty();
+        if (!CompatibilityModes.isValid(mode)) {
+            // Fail closed as for a non-2xx answer: falling back to the default mode could
+            // mirror into a subject under a weaker rule than the peer enforces.
+            throw new RegistryStoreException(
+                    target() + " answered " + path + " with no compatibility mode it names: "
+                            + abbreviate(resp.bodyUtf8()));
+        }
+        return Optional.of(mode);
     }
 
     private byte[] buildRegisterJson(
@@ -387,6 +404,14 @@ public final class ConfluentFederationPeer implements FederationPeer {
         return new RegistryStoreException(
                 "Confluent registry " + target() + " returned HTTP " + status
                         + " while " + description + detail);
+    }
+
+    /** The first 512 characters of {@code body}, for an error message. */
+    private static String abbreviate(String body) {
+        if (body == null || body.isBlank()) {
+            return "(empty body)";
+        }
+        return body.length() <= 512 ? body : body.substring(0, 512) + "...";
     }
 
     private JsonNode parseJson(String body, String description) {

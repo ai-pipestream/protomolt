@@ -1,0 +1,31 @@
+plugins {
+    alias(libs.plugins.protobuf)
+}
+
+description = 'Declarative IndexShape one-to-many document projection, map carving, and metadata-propagating search indexing'
+
+dependencies {
+    api libs.protobuf.java
+    api project(':protomolt-descriptors')
+    api project(':protomolt-cel')
+    api project(':protomolt-helpers')
+    api project(':protomolt-mapper')
+    api project(':protomolt-protobuf-metadata')
+    api project(':protomolt-protobuf-validation')
+    api project(':protomolt-protobuf-validation-protovalidate')
+    api project(':protomolt-search-index-spi')
+
+    implementation project(':protomolt-formats')
+
+    testImplementation project(':protomolt-sources')
+    testImplementation project(':protomolt-search-index-lucene')
+    testImplementation project(':protomolt-search-index-opensearch')
+    testImplementation project(':protomolt-search-index-solr')
+    testImplementation project(':protomolt-search-index-ndjson')
+}
+
+protobuf {
+    protoc {
+        artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}"
+    }
+}

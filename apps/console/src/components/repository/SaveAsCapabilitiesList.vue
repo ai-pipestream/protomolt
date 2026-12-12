@@ -10,7 +10,7 @@
   </v-alert>
 
   <template v-else>
-    <div v-if="view.compatible.length === 0" class="mb-3">
+    <div v-if="view.selectable.length === 0" class="mb-3">
       <v-alert
         type="warning"
         variant="tonal"
@@ -20,7 +20,7 @@
       </v-alert>
     </div>
 
-    <div v-if="view.compatible.length > 0" class="mb-4">
+    <div v-if="view.selectable.length > 0" class="mb-4">
       <div class="text-subtitle-2 mb-2">Compatible target formats</div>
       <div
         role="radiogroup"
@@ -29,7 +29,7 @@
         data-testid="save-as-compatible-list"
       >
         <v-sheet
-          v-for="cap in view.compatible"
+          v-for="cap in view.selectable"
           :key="cap.key"
           rounded
           border
@@ -49,7 +49,19 @@
             />
             <div class="flex-grow-1">
               <div class="d-flex align-center justify-space-between flex-wrap ga-2">
-                <FormatIcon :media-type="cap.mediaType" :filename="cap.extension" show-media-type />
+                <div class="d-flex align-center flex-wrap ga-2">
+                  <FormatIcon :media-type="cap.mediaType" :filename="cap.extension" show-media-type />
+                  <v-chip
+                    v-if="cap.remediableByColumns"
+                    size="x-small"
+                    color="info"
+                    variant="tonal"
+                    label
+                    data-testid="save-as-remediable-badge"
+                  >
+                    Requires column selection
+                  </v-chip>
+                </div>
                 <span class="text-caption">
                   <code>{{ cap.providerId }}</code> · v{{ cap.providerVersion }}
                 </span>
@@ -58,6 +70,13 @@
                 Profile: <code>{{ cap.sourceProfile }}</code>
                 <template v-if="cap.extension !== ''"> · Extension: <code>{{ cap.extension }}</code></template>
                 <template v-if="cap.maxOutputBytes > 0n"> · Max output: {{ byteSize(cap.maxOutputBytes) }}</template>
+              </div>
+              <div
+                v-if="cap.remediableByColumns"
+                class="text-caption mt-1"
+                data-testid="save-as-remediation-note"
+              >
+                Exclude unsupported columns (<code>{{ cap.incompatibleColumns.join(', ') }}</code>) in Parquet options below to export.
               </div>
               <div
                 v-if="cap.lossDescription !== ''"

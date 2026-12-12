@@ -12,6 +12,7 @@ import ai.protomolt.proto.jobs.service.store.WorkflowRunStoreConfig;
 import ai.protomolt.proto.jobs.service.store.JdbcWorkflowRunStore;
 import ai.protomolt.proto.jobs.service.worker.WorkflowRunWorker;
 import ai.protomolt.proto.parse.v1.ParseDocumentRequest;
+import ai.protomolt.proto.parse.v1.ParseDocumentResponse;
 import ai.protomolt.proto.repo.v1.Blob;
 import ai.protomolt.proto.repo.v1.BlobBag;
 import ai.protomolt.proto.repo.v1.Document;
@@ -20,6 +21,7 @@ import ai.protomolt.proto.repo.v1.OwnershipContext;
 import ai.protomolt.proto.parse.v1.RoutingRule;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat;
 import io.grpc.Server;
@@ -189,12 +191,20 @@ class DurableParseJobIT {
 
         WorkflowRunRecord job = store.get(jobId).orElseThrow();
         assertThat(job.status).isEqualTo(WorkflowRunRecord.STATUS_COMPLETED);
-        // The parse step's full response is checkpointed on the row.
-        assertThat(job.checkpoints).contains("\"parse\"").contains("parserResults");
+        JsonNode checkpoints = MAPPER.readTree(job.checkpoints);
+        assertThat(checkpoints.isArray()).isTrue();
+        assertThat(checkpoints.size()).isEqualTo(1);
+        JsonNode checkpoint = checkpoints.required(0);
+        assertThat(checkpoint.required("name").textValue()).isEqualTo("parse");
+        assertThat(checkpoint.required("skipped")).isEqualTo(BooleanNode.FALSE);
+        ParseDocumentResponse response = ParseDocumentResponse.parseFrom(
+                checkpoint.required("responseBase64").binaryValue());
+
         assertThat(job.result).contains("alpha");
-        // The parse's side effect landed exactly once.
         assertThat(repo.saves).hasSize(1);
-        assertThat(repo.saves.getFirst().getDocument().getParserResultsMap()).containsKey("alpha");
+        assertThat(response.getParserResultsMap())
+                .containsOnlyKeys("alpha")
+                .isEqualTo(repo.saves.getFirst().getDocument().getParserResultsMap());
     }
 
     @Test

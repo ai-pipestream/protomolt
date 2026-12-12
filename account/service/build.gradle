@@ -24,14 +24,18 @@ dependencies {
     // repo-wide JSON library; see libs.versions.toml).
     implementation libs.jackson.databind
     implementation libs.slf4j.api
-    // Kafka eventing: the outbox relay publishes through the protomolt serde
-    // (Confluent wire format over the packaged account_events.proto contract).
+    // Kafka and Apache Iggy eventing: the outbox relay publishes through a transport-neutral
+    // Publisher seam backed by either Kafka serde or native Apache Iggy binary TCP.
     implementation project(':protomolt-kafka-serde')
     implementation libs.kafka.clients
+    api project(':protomolt-iggy')
 
     runtimeOnly libs.slf4j.simple
 
+    testImplementation testFixtures(project(':protomolt-iggy'))
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.junit.jupiter
     testRuntimeOnly libs.slf4j.simple
 }
+
+optInSuite('**/*Iggy*IT*', ['PROTOMOLT_INTEGRATION_IGGY=true'])

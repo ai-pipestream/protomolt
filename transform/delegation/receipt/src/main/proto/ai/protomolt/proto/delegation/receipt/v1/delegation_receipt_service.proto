@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.delegation.receipt.v1;
+
+import "ai/protomolt/proto/validate/v1/validate.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "DelegationReceiptServiceProto";
+option java_package = "ai.protomolt.proto.delegation.receipt.v1";
+
+// Projects a terminal task's authoritative reduced delegation transcript into a
+// canonical signed work record and optionally publishes its digest to the
+// append-only transparency log.
+service DelegationReceiptService {
+  // Projects or discloses a terminal delegated task's reduced transcript into a
+  // signed work record.
+  rpc ExportDelegationWorkRecord(ExportDelegationWorkRecordRequest) returns (ExportDelegationWorkRecordResponse);
+}
+
+// Identifies the terminal delegated task to project and optional re-issue or
+// disclosure settings.
+message ExportDelegationWorkRecordRequest {
+  option (ai.protomolt.proto.validate.v1.message) = {
+    cel: {
+      id: "delegation_receipt.disclosure_paired"
+      message: "a disclosure names both mask_classes and disclose_of"
+      expression: "(size(this.mask_classes) == 0) == (size(this.disclose_of) == 0)"
+    }
+  };
+
+  // Delegated task UUID to project from the authoritative reduced transcript.
+  string task_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    }
+  ];
+
+  // Record identity; derived deterministically as "record-<task_id>" when empty.
+  string record_id = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        slug: true
+        max_len: 128
+      }
+    }
+  ];
+
+  // Manifest digest of the prior work record when re-issuing a revised record.
+  string prior_manifest_sha256 = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {sha256_hex: true}
+    }
+  ];
+
+  // Sensitivity classes removed from the task transcript before projection when
+  // producing a disclosure record.
+  repeated string mask_classes = 4 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      items: {
+        string: {
+          min_len: 1
+          max_len: 128
+        }
+      }
+    }
+  ];
+
+  // Source manifest SHA-256 digest that this disclosure projection derives from.
+  string disclose_of = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {sha256_hex: true}
+    }
+  ];
+}
+
+// The signed delegation work record, its canonical identity, and the task
+// transcript artifact bytes it attests.
+message ExportDelegationWorkRecordResponse {
+  // Serialized SignedWorkRecord container encoded as standard base64.
+  string record_base64 = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        base64: true
+      }
+    }
+  ];
+
+  // Deterministic protobuf bytes of the task transcript referenced by the
+  // manifest's transcript artifact, encoded as standard base64.
+  string transcript_base64 = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        base64: true
+      }
+    }
+  ];
+
+  // Lowercase hex SHA-256 of the signed canonical WorkRecord manifest bytes.
+  string manifest_digest = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {sha256_hex: true}
+    }
+  ];
+
+  // Record identity carried in the signed manifest.
+  string record_id = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        slug: true
+        max_len: 128
+      }
+    }
+  ];
+
+  // Transcript schema paths removed before projection when disclosing.
+  repeated string masked_paths = 5;
+
+  // True when a new entry was appended to the transparency log; false on an
+  // idempotent replay or when no transparency log sink is configured.
+  bool log_appended = 6;
+}

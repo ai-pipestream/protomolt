@@ -20,6 +20,7 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -74,6 +75,9 @@ public final class ParquetRendererProvider implements RendererProvider {
 
     /** Hard upper ceiling permitted for {@code maxOutputBytes} (64 MiB). */
     public static final int HARD_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+    static final String COLUMNS_OPTION_FIELD = "columns";
+    static final int MAX_SELECTED_COLUMNS = 512;
 
     private static final String SINGLE_DOCUMENT_LOSS_DESCRIPTION =
             "Derived non-authoritative columnar Parquet artifact (1 row per selected protobuf "
@@ -298,6 +302,79 @@ public final class ParquetRendererProvider implements RendererProvider {
             throw unchecked.failure();
         }
         cancellation.check();
+    }
+
+    @Override
+    public IncompatibilityAssessment assessIncompatibility(
+            Message input, Message evaluatedOptions, RenderFailure failure, Cancellation cancellation)
+            throws RenderFailure {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(evaluatedOptions, "evaluatedOptions");
+        Objects.requireNonNull(failure, "failure");
+        Objects.requireNonNull(cancellation, "cancellation").check();
+
+        if ((long) input.getSerializedSize() > capability.getMaxInputBytes()) {
+            return IncompatibilityAssessment.NONE;
+        }
+        Descriptor inputDescriptor = input.getDescriptorForType();
+        try {
+            mode.verifySource(capability.getProviderId(), inputDescriptor);
+        } catch (RenderFailure sourceMismatch) {
+            return IncompatibilityAssessment.NONE;
+        }
+        Descriptor rowDescriptor = mode.rowDescriptor(inputDescriptor);
+        if (rowDescriptor.getFields().isEmpty()) {
+            return IncompatibilityAssessment.NONE;
+        }
+        ParquetRendererOptions baseOptions;
+        try {
+            baseOptions = parseAndValidateOptions(evaluatedOptions);
+        } catch (RenderFailure invalidSuppliedOptions) {
+            String detail = invalidSuppliedOptions.getMessage();
+            if (detail == null || detail.isBlank()) {
+                detail = "invalid options";
+            }
+            return new IncompatibilityAssessment(
+                    false, "", List.of(), List.of(new FieldIncompatibility("", "", "options", detail)));
+        }
+
+        List<String> compatibleColumns = new ArrayList<>();
+        List<FieldIncompatibility> fieldIncompatibilities = new ArrayList<>();
+        for (FieldDescriptor topField : rowDescriptor.getFields()) {
+            cancellation.check();
+            var colFailure = ParquetInputChecks.inspectTopLevelColumn(rowDescriptor, topField);
+            if (colFailure.isPresent()) {
+                var detail = colFailure.get();
+                fieldIncompatibilities.add(new FieldIncompatibility(
+                        COLUMNS_OPTION_FIELD,
+                        detail.topLevelField(),
+                        detail.fieldPath(),
+                        detail.reason()));
+            } else {
+                compatibleColumns.add(topField.getName());
+            }
+        }
+        if (fieldIncompatibilities.isEmpty()) {
+            return IncompatibilityAssessment.NONE;
+        }
+        if (compatibleColumns.isEmpty() || compatibleColumns.size() > MAX_SELECTED_COLUMNS) {
+            return new IncompatibilityAssessment(false, "", List.of(), fieldIncompatibilities);
+        }
+
+        ParquetRendererOptions remediatedOptions = baseOptions.toBuilder()
+                .clearColumns()
+                .addAllColumns(compatibleColumns)
+                .build();
+        try {
+            check(input, remediatedOptions, cancellation);
+            return new IncompatibilityAssessment(
+                    true, COLUMNS_OPTION_FIELD, compatibleColumns, fieldIncompatibilities);
+        } catch (RenderFailure stillIncompatible) {
+            if (stillIncompatible.kind() == RenderFailure.Kind.CANCELLED) {
+                throw stillIncompatible;
+            }
+            return new IncompatibilityAssessment(false, "", List.of(), fieldIncompatibilities);
+        }
     }
 
     @Override

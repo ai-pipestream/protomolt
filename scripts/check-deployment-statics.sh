@@ -620,6 +620,23 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
+say "Apicurio registry image agrees across the catalog, Compose, and Java test fixtures"
+python3 - <<'PYEOF'
+from pathlib import Path
+import tomllib
+
+with open("gradle/libs.versions.toml", "rb") as catalog:
+    version = tomllib.load(catalog)["versions"]["apicurio"]
+image = f"apicurio/apicurio-registry:{version}"
+compose = Path("docker-compose.integration.yml")
+if not any(line.strip() == f"image: {image}" for line in compose.read_text().splitlines()):
+    raise SystemExit(f"{compose} must use {image}")
+for module in ("schema/apicurio/runtime", "schema/confluent"):
+    fixture, = Path(module, "src/test/java").rglob("ApicurioRegistryContainer.java")
+    if f'"{image}"' not in fixture.read_text():
+        raise SystemExit(f"{fixture} must default to {image}")
+PYEOF
+
 say "environment variables documented"
 scripts/check-env-vars-documented.sh
 

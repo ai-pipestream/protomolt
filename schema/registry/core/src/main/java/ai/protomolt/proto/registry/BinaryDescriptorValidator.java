@@ -18,10 +18,12 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.MethodDescriptorProto;
 import com.google.protobuf.DescriptorProtos.OneofDescriptorProto;
 import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
+import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Empty;
+import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.SourceContext;
@@ -30,10 +32,12 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.Type;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,7 +50,16 @@ import java.util.Set;
  * {@code *Options} extension containers, missing or unsafe file names, duplicate file names,
  * illegal protobuf identifiers, proto2 {@code group} fields, duplicate or cyclic imports,
  * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
- * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files.</p>
+ * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files. Files are
+ * linked iteratively in topological order, so neither a long import chain nor a cycle can exhaust
+ * the stack; a set over {@link #MAX_FILES} files or with an import chain deeper than
+ * {@link #MAX_IMPORT_DEPTH} files is refused.</p>
+ *
+ * <p>Every file in the set is validated and linked, and the exact bytes are kept. The schema
+ * itself is the entry file's transitive import closure:
+ * {@link ValidatedDescriptorSet#linkedFiles()} and {@link ValidatedDescriptorSet#parsedSet()} hold
+ * only the files the entry file reaches, so a file the entry never imports is not rendered,
+ * compared for compatibility or federated.</p>
  *
  * <p>Proto2 {@code group} fields are refused rather than rendered: the deterministic
  * {@code .proto} renderer cannot emit them without silent field loss (the text toolchain's
@@ -57,46 +70,49 @@ public final class BinaryDescriptorValidator {
 
     private static final String WELL_KNOWN_PREFIX = "google/protobuf/";
 
+    /** Most files one registered descriptor set may carry. */
+    public static final int MAX_FILES = 4096;
+
+    /** Longest import chain, counted in files from the entry file down, a set may carry. */
+    public static final int MAX_IMPORT_DEPTH = 256;
+
     /**
      * Validated binary descriptor-set payload with linked descriptors and resolved entry metadata.
      *
-     * @param parsedSet        parsed {@link FileDescriptorSet}
-     * @param linkedFiles      linked {@link FileDescriptor}s in dependency-first order
+     * @param parsedSet        parsed files of the entry file's transitive import closure, in
+     *                         payload order
+     * @param linkedFiles      linked {@link FileDescriptor}s of the entry file's transitive import
+     *                         closure, in dependency-first order
      * @param artifact         resolved entry file, fingerprints, and exact raw bytes
      * @param entrySchemaText  deterministic {@code .proto} source text of {@code entryFile}
+     * @param renderedFiles    deterministic {@code .proto} source text of every closure file that
+     *                         is not a bundled well-known file (the entry file always included),
+     *                         in dependency-first order
      */
     public record ValidatedDescriptorSet(
             FileDescriptorSet parsedSet,
             Map<String, FileDescriptor> linkedFiles,
             DescriptorRegistrationResult.Artifact artifact,
-            String entrySchemaText) {
+            String entrySchemaText,
+            Map<String, String> renderedFiles) {
 
         public ValidatedDescriptorSet {
             Objects.requireNonNull(parsedSet, "parsedSet");
-            linkedFiles = Map.copyOf(Objects.requireNonNull(linkedFiles, "linkedFiles"));
+            // Keep the dependency-first order: decomposition labels each file's imports from the
+            // files already visited, so an unordered copy would mislabel references.
+            linkedFiles = Collections.unmodifiableMap(
+                    new LinkedHashMap<>(Objects.requireNonNull(linkedFiles, "linkedFiles")));
             Objects.requireNonNull(artifact, "artifact");
             Objects.requireNonNull(entrySchemaText, "entrySchemaText");
+            renderedFiles = Collections.unmodifiableMap(
+                    new LinkedHashMap<>(Objects.requireNonNull(renderedFiles, "renderedFiles")));
         }
 
-        /** Builds a self-contained {@link ProtoSourceSet} for all non-WKT files in topological order. */
+        /** Builds a self-contained {@link ProtoSourceSet} of the rendered closure files. */
         public ProtoSourceSet toProtoSourceSet(String origin) {
             ProtoSourceSet.Builder builder = ProtoSourceSet.builder();
-            for (Map.Entry<String, FileDescriptor> entry : linkedFiles.entrySet()) {
-                String name = entry.getKey();
-                if (name.startsWith(WELL_KNOWN_PREFIX) && wellKnownDescriptor(name) != null) {
-                    continue;
-                }
-                builder.add(
-                        name,
-                        DescriptorProtoPrinter.print(entry.getValue(), linkedFiles.values()),
-                        origin);
-            }
-            if (!linkedFiles.isEmpty() && builder.build().isEmpty()) {
-                FileDescriptor root = linkedFiles.get(artifact.entryFile());
-                builder.add(
-                        artifact.entryFile(),
-                        DescriptorProtoPrinter.print(root, linkedFiles.values()),
-                        origin);
+            for (Map.Entry<String, String> entry : renderedFiles.entrySet()) {
+                builder.add(entry.getKey(), entry.getValue(), origin);
             }
             return builder.build();
         }
@@ -134,19 +150,90 @@ public final class BinaryDescriptorValidator {
             throw new InvalidSchemaException(
                     subject, "descriptor set must contain at least one file");
         }
+        if (parsed.getFileCount() > MAX_FILES) {
+            throw new InvalidSchemaException(
+                    subject,
+                    "descriptor set carries " + parsed.getFileCount() + " files, over the limit of "
+                            + MAX_FILES + "; register the entry file's import closure only");
+        }
 
         Map<String, FileDescriptorProto> filesByName = indexAndValidateFiles(subject, parsed);
         Map<String, FileDescriptor> linked = linkAllFiles(subject, filesByName);
         verifyNoFqnConflicts(subject, filesByName);
 
         String entryFile = resolveEntryFile(subject, entryHint, filesByName);
-        FileDescriptor entryDescriptor = linked.get(entryFile);
-        String entrySchemaText = DescriptorProtoPrinter.print(entryDescriptor, linked.values());
+        Map<String, FileDescriptor> closure = entryClosure(entryFile, linked);
+        FileDescriptorSet.Builder closureSet = FileDescriptorSet.newBuilder();
+        for (FileDescriptorProto file : parsed.getFileList()) {
+            if (closure.containsKey(file.getName())) {
+                closureSet.addFile(file);
+            }
+        }
+        Map<String, String> rendered = renderClosure(subject, entryFile, closure);
+        String entrySchemaText = rendered.get(entryFile);
         String sha256 = DescriptorSetArtifacts.sha256(rawBytes);
         String canonicalFingerprint = DescriptorFingerprints.fingerprint(parsed);
         DescriptorRegistrationResult.Artifact artifact = new DescriptorRegistrationResult.Artifact(
                 entryFile, sha256, canonicalFingerprint, rawBytes);
-        return new ValidatedDescriptorSet(parsed, linked, artifact, entrySchemaText);
+        return new ValidatedDescriptorSet(
+                closureSet.build(), closure, artifact, entrySchemaText, rendered);
+    }
+
+    /**
+     * Renders every closure file except bundled well-known files (the entry file always), so an
+     * option or construct the renderer cannot write fails the registration instead of a later
+     * federation or compile.
+     */
+    private static Map<String, String> renderClosure(
+            String subject,
+            String entryFile,
+            Map<String, FileDescriptor> closure) throws InvalidSchemaException {
+        Map<String, String> rendered = new LinkedHashMap<>();
+        ExtensionRegistry extensions = DescriptorProtoPrinter.extensionsOf(closure.values());
+        for (Map.Entry<String, FileDescriptor> entry : closure.entrySet()) {
+            String name = entry.getKey();
+            if (!name.equals(entryFile)
+                    && name.startsWith(WELL_KNOWN_PREFIX) && wellKnownDescriptor(name) != null) {
+                continue;
+            }
+            try {
+                rendered.put(name, DescriptorProtoPrinter.print(entry.getValue(), extensions));
+            } catch (IllegalArgumentException e) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "cannot render '" + name + "' as .proto text: " + e.getMessage(),
+                        e);
+            }
+        }
+        return rendered;
+    }
+
+    /**
+     * Returns the files {@code entryFile} reaches through its imports (itself included), keeping
+     * the dependency-first order of {@code linked}. Bundled well-known files that the set does not
+     * carry are not part of the closure.
+     */
+    private static Map<String, FileDescriptor> entryClosure(
+            String entryFile, Map<String, FileDescriptor> linked) {
+        Set<String> reached = new HashSet<>();
+        ArrayDeque<FileDescriptor> pending = new ArrayDeque<>();
+        pending.push(linked.get(entryFile));
+        reached.add(entryFile);
+        while (!pending.isEmpty()) {
+            FileDescriptor file = pending.pop();
+            for (FileDescriptor dep : file.getDependencies()) {
+                if (linked.get(dep.getName()) == dep && reached.add(dep.getName())) {
+                    pending.push(dep);
+                }
+            }
+        }
+        Map<String, FileDescriptor> closure = new LinkedHashMap<>();
+        for (Map.Entry<String, FileDescriptor> entry : linked.entrySet()) {
+            if (reached.contains(entry.getKey())) {
+                closure.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return closure;
     }
 
     private static FileDescriptorSet parseStrictEnvelope(String subject, ByteString rawBytes)
@@ -218,6 +305,17 @@ public final class BinaryDescriptorValidator {
             throw new InvalidSchemaException(
                     subject, "disallowed unknown fields on FileDescriptorProto '" + fileName + "'");
         }
+        if (!file.getSourceCodeInfo().getUnknownFields().isEmpty()) {
+            throw new InvalidSchemaException(
+                    subject, "disallowed unknown fields on source code info in '" + fileName + "'");
+        }
+        for (SourceCodeInfo.Location location : file.getSourceCodeInfo().getLocationList()) {
+            if (!location.getUnknownFields().isEmpty()) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "disallowed unknown fields on a source location in '" + fileName + "'");
+            }
+        }
         for (DescriptorProto message : file.getMessageTypeList()) {
             rejectMessageUnknownFields(subject, fileName, message);
         }
@@ -266,6 +364,20 @@ public final class BinaryDescriptorValidator {
                         subject, "disallowed unknown fields on oneof in '" + fileName + "'");
             }
         }
+        for (DescriptorProto.ExtensionRange range : message.getExtensionRangeList()) {
+            if (!range.getUnknownFields().isEmpty()) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "disallowed unknown fields on extension range in '" + fileName + "'");
+            }
+        }
+        for (DescriptorProto.ReservedRange range : message.getReservedRangeList()) {
+            if (!range.getUnknownFields().isEmpty()) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "disallowed unknown fields on reserved range in '" + fileName + "'");
+            }
+        }
         for (FieldDescriptorProto ext : message.getExtensionList()) {
             if (!ext.getUnknownFields().isEmpty()) {
                 throw new InvalidSchemaException(
@@ -292,6 +404,13 @@ public final class BinaryDescriptorValidator {
             if (!val.getUnknownFields().isEmpty()) {
                 throw new InvalidSchemaException(
                         subject, "disallowed unknown fields on enum value in '" + fileName + "'");
+            }
+        }
+        for (EnumDescriptorProto.EnumReservedRange range : enumProto.getReservedRangeList()) {
+            if (!range.getUnknownFields().isEmpty()) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "disallowed unknown fields on enum reserved range in '" + fileName + "'");
             }
         }
     }
@@ -375,64 +494,85 @@ public final class BinaryDescriptorValidator {
         }
     }
 
+    /**
+     * Links every file in topological order (Kahn's algorithm), so no recursion depth grows with
+     * the import chain. Imports outside the set must be bundled well-known files. Files left over
+     * once no file is ready form an import cycle; a chain longer than {@link #MAX_IMPORT_DEPTH}
+     * files is refused.
+     */
     private static Map<String, FileDescriptor> linkAllFiles(
             String subject,
             Map<String, FileDescriptorProto> filesByName) throws InvalidSchemaException {
-        Map<String, FileDescriptor> linked = new LinkedHashMap<>();
+        Map<String, Integer> unlinkedDeps = new LinkedHashMap<>();
+        Map<String, List<String>> dependents = new HashMap<>();
+        ArrayDeque<String> ready = new ArrayDeque<>();
         for (FileDescriptorProto file : filesByName.values()) {
-            linkFile(subject, file, filesByName, linked, new LinkedHashSet<>());
-        }
-        return linked;
-    }
-
-    private static FileDescriptor linkFile(
-            String subject,
-            FileDescriptorProto file,
-            Map<String, FileDescriptorProto> filesByName,
-            Map<String, FileDescriptor> linked,
-            Set<String> visiting) throws InvalidSchemaException {
-        FileDescriptor existing = linked.get(file.getName());
-        if (existing != null) {
-            return existing;
-        }
-        if (!visiting.add(file.getName())) {
-            throw new InvalidSchemaException(
-                    subject,
-                    "cyclic dependency in FileDescriptorSet: "
-                            + String.join(" -> ", visiting) + " -> " + file.getName());
-        }
-        FileDescriptor[] deps = new FileDescriptor[file.getDependencyCount()];
-        for (int i = 0; i < file.getDependencyCount(); i++) {
-            String depName = file.getDependency(i);
-            FileDescriptor resolved = linked.get(depName);
-            if (resolved == null) {
-                FileDescriptorProto depProto = filesByName.get(depName);
-                if (depProto != null) {
-                    resolved = linkFile(subject, depProto, filesByName, linked, visiting);
-                } else {
-                    resolved = wellKnownDescriptor(depName);
-                    if (resolved == null) {
-                        throw new InvalidSchemaException(
-                                subject,
-                                "missing transitive import '" + depName
-                                        + "' required by '" + file.getName() + "'");
-                    }
+            int inSet = 0;
+            for (String dep : file.getDependencyList()) {
+                if (filesByName.containsKey(dep)) {
+                    inSet++;
+                    dependents.computeIfAbsent(dep, key -> new ArrayList<>()).add(file.getName());
+                } else if (wellKnownDescriptor(dep) == null) {
+                    throw new InvalidSchemaException(
+                            subject,
+                            "missing transitive import '" + dep
+                                    + "' required by '" + file.getName() + "'");
                 }
             }
-            deps[i] = resolved;
+            unlinkedDeps.put(file.getName(), inSet);
+            if (inSet == 0) {
+                ready.add(file.getName());
+            }
         }
-        FileDescriptor built;
-        try {
-            built = FileDescriptor.buildFrom(file, deps, false);
-        } catch (DescriptorValidationException e) {
+
+        Map<String, FileDescriptor> linked = new LinkedHashMap<>();
+        Map<String, Integer> depth = new HashMap<>();
+        while (!ready.isEmpty()) {
+            String name = ready.poll();
+            FileDescriptorProto file = filesByName.get(name);
+            FileDescriptor[] deps = new FileDescriptor[file.getDependencyCount()];
+            int fileDepth = 1;
+            for (int i = 0; i < file.getDependencyCount(); i++) {
+                String depName = file.getDependency(i);
+                FileDescriptor resolved = linked.get(depName);
+                if (resolved == null) {
+                    resolved = wellKnownDescriptor(depName);
+                } else {
+                    fileDepth = Math.max(fileDepth, depth.get(depName) + 1);
+                }
+                deps[i] = resolved;
+            }
+            if (fileDepth > MAX_IMPORT_DEPTH) {
+                throw new InvalidSchemaException(
+                        subject,
+                        "import chain through '" + name + "' is deeper than "
+                                + MAX_IMPORT_DEPTH + " files");
+            }
+            try {
+                linked.put(name, FileDescriptor.buildFrom(file, deps, false));
+            } catch (DescriptorValidationException e) {
+                throw new InvalidSchemaException(
+                        subject, "failed to link '" + name + "': " + e.getMessage(), e);
+            }
+            depth.put(name, fileDepth);
+            for (String dependent : dependents.getOrDefault(name, List.of())) {
+                if (unlinkedDeps.merge(dependent, -1, Integer::sum) == 0) {
+                    ready.add(dependent);
+                }
+            }
+        }
+
+        if (linked.size() < filesByName.size()) {
+            List<String> cyclic = new ArrayList<>();
+            for (String name : filesByName.keySet()) {
+                if (!linked.containsKey(name)) {
+                    cyclic.add(name);
+                }
+            }
             throw new InvalidSchemaException(
-                    subject,
-                    "failed to link '" + file.getName() + "': " + e.getMessage(),
-                    e);
+                    subject, "cyclic dependency in FileDescriptorSet among " + cyclic);
         }
-        visiting.remove(file.getName());
-        linked.put(file.getName(), built);
-        return built;
+        return linked;
     }
 
     private static void verifyNoFqnConflicts(

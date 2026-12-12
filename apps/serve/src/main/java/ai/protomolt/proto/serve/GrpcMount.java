@@ -2,6 +2,7 @@ package ai.protomolt.proto.serve;
 
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.authz.CallerResolver;
+import ai.protomolt.proto.delegation.receipt.v1.DelegationReceiptServiceProto;
 import ai.protomolt.proto.grpc.service.ProtoMoltGrpcServer;
 import ai.protomolt.proto.mesh.cluster.v1.ClusterDirectoryServiceProto;
 import ai.protomolt.proto.workflow.authoring.v1.GetAcceptedWorkflowRequest;
@@ -38,6 +39,8 @@ final class GrpcMount {
         // Fully qualified: the generated holder and the registrar share a simple name.
         services.add(ai.protomolt.proto.delegation.v1.DelegationActions.getDescriptor()
                 .findServiceByName("DelegationService"));
+        services.add(DelegationReceiptServiceProto.getDescriptor()
+                .findServiceByName("DelegationReceiptService"));
         if (meshCluster) {
             services.add(ClusterDirectoryServiceProto.getDescriptor()
                     .findServiceByName("ClusterDirectoryService"));

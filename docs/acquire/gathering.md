@@ -87,8 +87,23 @@ with `cacheRoot`: `protomolt-serve` exposes the latter as `--gather-cache`
 / `PROTOMOLT_GATHER_CACHE`): the
 first gather clones, later gathers fetch and hard-reset to the resolved ref.
 `offline(true)` uses the cache only and fails when it is cold; in online
-mode, a fetch failure over a warm cache logs a warning and falls back to the
-cached checkout.
+mode, a fetch failure over a warm cache (an unreachable remote, a timeout)
+logs a warning and falls back to the cached checkout. A refusal by the
+outbound policy does not fall back: it fails the gather, so a warm cache
+never hides a remote that the policy no longer admits.
+
+## Outbound policy and transfer budget
+
+The Git and Maven gatherers reach remotes only through the shared outbound
+policy ([outbound policy](../operations/grpc-channel-policy.md)). It refuses
+`ssh://`, `git://`, SCP-style and `file:` remotes unless allowed, and refuses
+loopback, private and link-local addresses unless `PROTOMOLT_GRPC_ALLOWED_CIDRS`
+(or the builder's `outboundPolicy`) covers them. Packs, objects, POMs and jars
+stream to disk under their own transfer budget instead of the gRPC message cap:
+`PROTOMOLT_OUTBOUND_TRANSFER_MAX_BYTES` (default 2 GiB),
+`PROTOMOLT_OUTBOUND_TRANSFER_IDLE_TIMEOUT_MS` (60 s) and
+`PROTOMOLT_OUTBOUND_TRANSFER_DEADLINE_MS` (30 min), or
+`transferLimits(OutboundTransferLimits)` on either builder.
 
 ## Maven
 
@@ -103,7 +118,9 @@ var gatherer = MavenProtoGatherer.builder()
 Artifacts are resolved through Maven Resolver (using the standard local
 repository at `~/.m2/repository` unless overridden, with every remote HTTP/HTTPS
 exchange routed through `OutboundChannelPolicy`) and their jars are scanned with
-the same extraction rules as `JarProtoGatherer`. Descriptor artifacts published
+the same extraction rules as `JarProtoGatherer`. A local `file:` repository
+needs `allowLocalFileRepositories(true)`; that also admits `file:` repositories
+declared inside fetched POMs. Descriptor artifacts published
 by `MavenDescriptorPublisher` (see [The registry](../schema/registry.md#reproducible-maven-descriptor-publication))
 carry both root-relative `.proto` entries for `MavenProtoGatherer` and a
 canonical binary `FileDescriptorSet` at `META-INF/protomolt/descriptor-set.pb`.

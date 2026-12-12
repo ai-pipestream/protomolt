@@ -13,6 +13,7 @@ import ai.protomolt.proto.registry.SelectiveRegistryFederation.MirrorCounts;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.Options;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SubjectMirrorOutcome;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SyncReport;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 
 import java.util.ArrayDeque;
@@ -165,7 +166,18 @@ final class SelectiveMirrorSession {
                 }
                 continue;
             }
-            List<FederatedVersion> effectiveHistory = adaptSourceHistory(rawHistory, queue);
+            List<FederatedVersion> effectiveHistory;
+            try {
+                effectiveHistory = adaptSourceHistory(rawHistory, queue);
+            } catch (RegistryStoreException e) {
+                // One source version that no longer passes validation (a tightened rule, say)
+                // stops this subject, not the whole mirror.
+                preFailures.put(
+                        subject,
+                        List.of("cannot decompose a binary version of '" + subject
+                                + "' for the text-only destination: " + e.getMessage()));
+                continue;
+            }
             appendPlannedVersions(subject, effectiveHistory);
             for (FederatedVersion v : effectiveHistory) {
                 for (FederatedReference ref : v.references()) {
@@ -216,10 +228,21 @@ final class SelectiveMirrorSession {
 
     private List<SubjectState> buildSubjectStates() {
         List<SubjectState> states = new ArrayList<>(sourcePlan.size());
+        Map<String, String> sourceByTarget = new LinkedHashMap<>();
+        for (String srcSubject : sourcePlan.keySet()) {
+            String dstSubject = options.subjectMapper().apply(srcSubject);
+            RegistrationSupport.requireSubject(dstSubject);
+            String other = sourceByTarget.putIfAbsent(dstSubject, srcSubject);
+            if (other != null) {
+                // Two histories appended to one destination subject would interleave.
+                throw new IllegalArgumentException(
+                        "subjectMapper maps both '" + other + "' and '" + srcSubject
+                                + "' to destination subject '" + dstSubject + "'");
+            }
+        }
         for (Map.Entry<String, List<FederatedVersion>> entry : sourcePlan.entrySet()) {
             String srcSubject = entry.getKey();
             String dstSubject = options.subjectMapper().apply(srcSubject);
-            RegistrationSupport.requireSubject(dstSubject);
             boolean depOnly = !explicitlySelected.contains(srcSubject);
             states.add(new SubjectState(srcSubject, dstSubject, depOnly, entry.getValue()));
         }
@@ -422,10 +445,7 @@ final class SelectiveMirrorSession {
             RegisteredVersion registered;
             boolean wroteBinary = false;
             if (candidate.binaryArtifact() != null && destination.supportsBinaryDescriptorSets()) {
-                String opId = options.operationIdPrefix().isEmpty()
-                        ? ""
-                        : options.operationIdPrefix() + ":" + state.targetSubject
-                                + ":v" + candidate.versionLabel();
+                String opId = operationId(state.targetSubject, candidate.versionLabel());
                 registered = destination.registerBinaryVersion(
                         state.targetSubject, candidate.binaryArtifact(), opId);
                 wroteBinary = registered.created();
@@ -468,6 +488,24 @@ final class SelectiveMirrorSession {
                     + ": destination registration raced: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * The deterministic operation id for one binary write: {@code <prefix>:<subject>:v<label>},
+     * or {@code <prefix>:sha256:<hex of subject:v<label>>} when that would exceed
+     * {@link DescriptorRegistrationRequest#MAX_OPERATION_ID_LENGTH}. Empty without a prefix.
+     */
+    private String operationId(String targetSubject, String versionLabel) {
+        String prefix = options.operationIdPrefix();
+        if (prefix.isEmpty()) {
+            return "";
+        }
+        String natural = prefix + ":" + targetSubject + ":v" + versionLabel;
+        if (natural.length() <= DescriptorRegistrationRequest.MAX_OPERATION_ID_LENGTH) {
+            return natural;
+        }
+        return prefix + ":sha256:" + DescriptorSetArtifacts.sha256(
+                ByteString.copyFromUtf8(targetSubject + ":v" + versionLabel));
     }
 
     private Optional<FederatedVersion> lookupSourceVersion(String subject, String versionLabel) {

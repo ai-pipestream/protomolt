@@ -1,0 +1,128 @@
+/* Responsive table container, sticky headers, and narrow-container stacked card layout. */
+
+.admin-table-region {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 72vh);
+  container-type: inline-size;
+  border: 1px solid rgba(128, 138, 150, 0.24);
+  border-radius: 6px;
+}
+
+.admin-table-region:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+
+.admin-data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.85rem;
+}
+
+.admin-data-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: rgb(var(--v-theme-surface));
+}
+
+.admin-data-table thead th {
+  text-align: start;
+  font-weight: 600;
+  padding: 10px 12px;
+  white-space: nowrap;
+  border-block-end: 1px solid rgba(128, 138, 150, 0.28);
+  background: rgb(var(--v-theme-surface));
+}
+
+.admin-data-table tbody th,
+.admin-data-table tbody td {
+  padding: 10px 12px;
+  vertical-align: middle;
+  border-block-end: 1px solid rgba(128, 138, 150, 0.16);
+}
+
+.admin-data-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  text-align: start;
+  font-weight: 500;
+  white-space: nowrap;
+  background: rgb(var(--v-theme-surface));
+}
+
+.admin-data-table tbody tr:last-child th,
+.admin-data-table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.admin-cell-nowrap {
+  white-space: nowrap;
+}
+
+.admin-fieldset {
+  border: 1px solid rgba(128, 138, 150, 0.32);
+  border-radius: 6px;
+  padding: 8px 12px 10px;
+  margin: 0;
+}
+
+.admin-fieldset legend {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding-inline: 4px;
+}
+
+@container (width < 600px) {
+  .admin-data-table,
+  .admin-data-table thead,
+  .admin-data-table tbody,
+  .admin-data-table tr,
+  .admin-data-table th,
+  .admin-data-table td {
+    display: block;
+  }
+
+  .admin-data-table thead {
+    display: none;
+  }
+
+  .admin-data-table tbody tr {
+    margin-block-end: 0.75rem;
+    border-block-end: 2px solid rgba(128, 138, 150, 0.28);
+  }
+
+  .admin-data-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+  }
+
+  .admin-data-table td:nth-child(2)::before {
+    content: var(--label-2) ": ";
+    font-weight: 600;
+  }
+  .admin-data-table td:nth-child(3)::before {
+    content: var(--label-3) ": ";
+    font-weight: 600;
+  }
+  .admin-data-table td:nth-child(4)::before {
+    content: var(--label-4) ": ";
+    font-weight: 600;
+  }
+  .admin-data-table td:nth-child(5)::before {
+    content: var(--label-5) ": ";
+    font-weight: 600;
+  }
+  .admin-data-table td:nth-child(6)::before {
+    content: var(--label-6) ": ";
+    font-weight: 600;
+  }
+  .admin-data-table td:nth-child(7)::before {
+    content: var(--label-7) ": ";
+    font-weight: 600;
+  }
+}

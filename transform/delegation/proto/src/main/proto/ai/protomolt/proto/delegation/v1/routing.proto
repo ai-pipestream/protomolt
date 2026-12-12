@@ -1,0 +1,636 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.delegation.v1;
+
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.delegation.v1";
+
+// How a model profile enforces structured output schemas on turn replies.
+enum StructuredOutput {
+  // Invalid; every model profile declares its structured-output mode.
+  STRUCTURED_OUTPUT_UNSPECIFIED = 0;
+  // The provider accepts no output schema and is not prompted with JSON grammar.
+  STRUCTURED_OUTPUT_NONE = 1;
+  // The host states the schema in the prompt and validates the reply locally.
+  STRUCTURED_OUTPUT_PROMPTED = 2;
+  // The provider natively constrains generation to the supplied JSON schema.
+  STRUCTURED_OUTPUT_ENFORCED = 3;
+}
+
+// Coarse turn-latency tier of a model profile for routing rules.
+enum LatencyClass {
+  // Invalid; every model profile declares its latency class.
+  LATENCY_CLASS_UNSPECIFIED = 0;
+  // Sub-minute interactive or flash-tier model latency.
+  LATENCY_CLASS_FAST = 1;
+  // Standard coding-turn latency.
+  LATENCY_CLASS_STANDARD = 2;
+  // Extended multi-step reasoning latency.
+  LATENCY_CLASS_DEEP = 3;
+}
+
+// Decision an evaluated routing rule contributes when its predicate matches.
+enum RoutingAction {
+  // Invalid; every routing rule states its action.
+  ROUTING_ACTION_UNSPECIFIED = 0;
+  // Hard admission filter: the profile survives only when the predicate holds.
+  ROUTING_ACTION_REQUIRE = 1;
+  // Hard exclusion filter: the profile is dropped when the predicate holds.
+  ROUTING_ACTION_EXCLUDE = 2;
+  // Soft ranking weight: adds rule weight to surviving profiles when true.
+  ROUTING_ACTION_PREFER = 3;
+}
+
+// Empirical outcome and resource ledger for one work tag on one model profile,
+// aggregated from authoritative delegation transcript frames.
+message TagScorecard {
+  // Tasks carrying this tag whose completion candidate was accepted.
+  int64 accepted = 1 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Candidate revision requests issued against attempts carrying this tag.
+  int64 revised = 2 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Attempts carrying this tag cancelled by the coordinator.
+  int64 cancelled = 3 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Attempts carrying this tag ending in rejection, block, failure, or expiry.
+  int64 failed = 4 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Cumulative provider-reported input or prompt tokens spent on this tag.
+  int64 input_tokens = 5 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Cumulative provider-reported output or completion tokens spent on this tag.
+  int64 output_tokens = 6 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Cumulative wall time spent across settled attempts carrying this tag.
+  google.protobuf.Duration wall_time = 7 [
+    (ai.protomolt.proto.validate.v1.field).duration.gte = {seconds: 0},
+    (buf.validate.field).duration.gte = {seconds: 0}
+  ];
+}
+
+// Registry-stored description of one model configuration as a worker host can
+// serve it, paired with empirical per-tag scorecard evidence.
+message ModelProfile {
+  // Stable slug identifying this profile across registry, worker hello, and offers.
+  string profile_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        slug: true
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+  // Provider adapter name driving this model (for example "kimi", "openai", "cursor").
+  string provider = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        slug: true
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+  // Served model identifier (for example "kimi-k2.5", "auto", "meta-models/Muse-Glimmer-30B").
+  string model_id = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+    }
+  ];
+  // Optional provider-reported model version or weights digest.
+  string model_version = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 512}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {max_len: 512}
+    }
+  ];
+  // Work tiers from docs/design/work-tags.md that this profile is rated to execute.
+  repeated string tier_tags = 5 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      min_items: 1
+      max_items: 4
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: ["tier-0", "tier-1", "tier-2", "tier-3"]
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 4
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: ["tier-0", "tier-1", "tier-2", "tier-3"]
+        }
+      }
+    }
+  ];
+  // Skill tags from docs/design/work-tags.md held by this profile on its host.
+  repeated string skill_tags = 6 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: [
+            "java-gradle",
+            "rust-cargo",
+            "cpp-cmake",
+            "node-vite",
+            "proto-buf",
+            "grpc",
+            "git-forgejo",
+            "forgejo-ci",
+            "deploy-portainer",
+            "docs",
+            "review",
+            "gpu-cuda",
+            "gpu-intel",
+            "arm64",
+            "local-model"
+          ]
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: [
+            "java-gradle",
+            "rust-cargo",
+            "cpp-cmake",
+            "node-vite",
+            "proto-buf",
+            "grpc",
+            "git-forgejo",
+            "forgejo-ci",
+            "deploy-portainer",
+            "docs",
+            "review",
+            "gpu-cuda",
+            "gpu-intel",
+            "arm64",
+            "local-model"
+          ]
+        }
+      }
+    }
+  ];
+  // Structured output guarantee offered by the provider for this profile.
+  StructuredOutput structured_output = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    }
+  ];
+  // Whether this profile can execute workspace and MCP tools during a turn.
+  bool tool_use = 8;
+  // Maximum prompt plus completion context window in tokens.
+  int64 context_window = 9 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      int64: {gte: 1, lte: 100000000}
+    },
+    (buf.validate.field) = {
+      required: true
+      int64: {gte: 1, lte: 100000000}
+    }
+  ];
+  // Coarse latency class of turns executed under this profile.
+  LatencyClass latency_class = 10 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    }
+  ];
+  // Maximum wall duration of a single turn on this profile.
+  google.protobuf.Duration max_turn = 11 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      duration: {
+        gt: {seconds: 0}
+        lte: {seconds: 86400}
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      duration: {
+        gt: {seconds: 0}
+        lte: {seconds: 86400}
+      }
+    }
+  ];
+  // Hand-maintained price per one million input tokens in the declared currency.
+  double cost_input = 12 [
+    (ai.protomolt.proto.validate.v1.field).double = {gte: 0.0, finite: true},
+    (buf.validate.field).double = {gte: 0.0, finite: true}
+  ];
+  // Hand-maintained price per one million output tokens in the declared currency.
+  double cost_output = 13 [
+    (ai.protomolt.proto.validate.v1.field).double = {gte: 0.0, finite: true},
+    (buf.validate.field).double = {gte: 0.0, finite: true}
+  ];
+  // ISO 4217 three-letter currency code for cost_input and cost_output (for example "USD").
+  string currency = 14 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        len: 3
+        currency_code: true
+        pattern: "^[A-Z]{3}$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        len: 3
+        pattern: "^[A-Z]{3}$"
+      }
+    }
+  ];
+  // True when the provider selects the concrete underlying model dynamically
+  // (such as Cursor's "auto" mode) and reports actual model_used on settlement.
+  bool provider_selected = 15;
+  // Empirical scorecard indexed by work tag (tier or skill tag from work-tags.md).
+  map<string, TagScorecard> score = 16 [
+    (ai.protomolt.proto.validate.v1.field).map = {
+      max_pairs: 64
+      keys: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: [
+            "tier-0",
+            "tier-1",
+            "tier-2",
+            "tier-3",
+            "java-gradle",
+            "rust-cargo",
+            "cpp-cmake",
+            "node-vite",
+            "proto-buf",
+            "grpc",
+            "git-forgejo",
+            "forgejo-ci",
+            "deploy-portainer",
+            "docs",
+            "review",
+            "gpu-cuda",
+            "gpu-intel",
+            "arm64",
+            "local-model"
+          ]
+        }
+      }
+    },
+    (buf.validate.field).map = {
+      max_pairs: 64
+      keys: {
+        string: {
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          in: [
+            "tier-0",
+            "tier-1",
+            "tier-2",
+            "tier-3",
+            "java-gradle",
+            "rust-cargo",
+            "cpp-cmake",
+            "node-vite",
+            "proto-buf",
+            "grpc",
+            "git-forgejo",
+            "forgejo-ci",
+            "deploy-portainer",
+            "docs",
+            "review",
+            "gpu-cuda",
+            "gpu-intel",
+            "arm64",
+            "local-model"
+          ]
+        }
+      }
+    }
+  ];
+}
+
+// Collection of model profiles stored as one typed config document or worker catalog.
+message ModelProfileCatalog {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "distinct-profile-ids"
+    message: "every profile in a catalog must have a distinct profile_id"
+    expression: "this.profiles.all(a, this.profiles.filter(b, b.profile_id == a.profile_id).size() == 1)"
+  };
+  option (buf.validate.message).cel = {
+    id: "distinct-profile-ids"
+    message: "every profile in a catalog must have a distinct profile_id"
+    expression: "this.profiles.all(a, this.profiles.filter(b, b.profile_id == a.profile_id).size() == 1)"
+  };
+
+  // Registered model profiles.
+  repeated ModelProfile profiles = 1 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 256,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+}
+
+// Deliverable contract metadata exposed to CEL routing predicates on `offer.spec.contract`.
+message RoutingContractMetadata {
+  // Full protobuf message name declared by the task's deliverable contract.
+  string type_name = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        max_len: 512
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        max_len: 512
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)*$"
+      }
+    }
+  ];
+}
+
+// Task specification projection bound on `offer.spec` for CEL routing evaluation.
+message RoutingSpec {
+  // Authoritative prose objective of the task.
+  string objective = 1 [
+    (ai.protomolt.proto.validate.v1.field).string.max_len = 16384,
+    (buf.validate.field).string.max_len = 16384
+  ];
+  // Allowed repository, path, or module scopes declared on the task.
+  repeated string allowed_scope = 2 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 256,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // Hard constraint lines declared on the task.
+  repeated string constraints = 3 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 256,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // Required acceptance check names declared on the task.
+  repeated string required_checks = 4 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64
+  ];
+  // Optional nested task deadline.
+  google.protobuf.Duration deadline = 5;
+  // Present exactly when the task declares a typed deliverable contract.
+  RoutingContractMetadata contract = 6;
+}
+
+// Typed `offer` input bound during RoutingPolicy CEL compilation and evaluation.
+message RoutingOffer {
+  // Projected TaskSpec fields including deliverable contract presence (`has(offer.spec.contract)`).
+  RoutingSpec spec = 1;
+  // Lease duration offered for the attempt.
+  google.protobuf.Duration lease_duration = 2;
+  // True when the offered TaskSpec declares a typed deliverable contract.
+  bool has_contract = 3;
+  // Full protobuf message name of the deliverable contract, or empty when absent.
+  string contract_type_name = 4;
+  // Parsed work tier slug (`tier-0` .. `tier-3`) from the task constraints, or empty when unstated.
+  string tier = 5;
+  // Parsed required skill tags from the task constraints, in declaration order.
+  repeated string required_tags = 6;
+  // 1-based attempt number being offered or accepted.
+  int32 attempt = 7 [
+    (ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024},
+    (buf.validate.field).int32 = {gte: 1, lte: 1024}
+  ];
+}
+
+// One rule in a RoutingPolicy, evaluated against typed `offer` and `profile` variables.
+message RoutingRule {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "prefer-carries-positive-weight"
+    message: "PREFER rules require a positive weight; REQUIRE and EXCLUDE rules must leave weight at zero"
+    expression: "this.action == 3 ? this.weight > 0.0 : this.weight == 0.0"
+  };
+  option (buf.validate.message).cel = {
+    id: "prefer-carries-positive-weight"
+    message: "PREFER rules require a positive weight; REQUIRE and EXCLUDE rules must leave weight at zero"
+    expression: "this.action == 3 ? this.weight > 0.0 : this.weight == 0.0"
+  };
+
+  // Stable rule identifier unique within its containing RoutingPolicy.
+  string id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        slug: true
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+  // CEL boolean predicate over `offer` (RoutingOffer) and `profile` (ModelProfile).
+  string when = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {min_len: 1, max_len: 4096}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {min_len: 1, max_len: 4096}
+    }
+  ];
+  // Effect when the predicate matches (or fails, for REQUIRE).
+  RoutingAction action = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    },
+    (buf.validate.field) = {
+      required: true
+      enum: {defined_only: true, not_in: [0]}
+    }
+  ];
+  // Positive preference score added when action is PREFER and `when` holds.
+  double weight = 4 [
+    (ai.protomolt.proto.validate.v1.field).double.finite = true,
+    (buf.validate.field).double.finite = true
+  ];
+  // Human-readable diagnostic recorded when REQUIRE or EXCLUDE filters out a profile.
+  string message = 5 [
+    (ai.protomolt.proto.validate.v1.field).string.max_len = 2048,
+    (buf.validate.field).string.max_len = 2048
+  ];
+}
+
+// Ordered CEL routing rules evaluated identically on coordinator offer/acceptance
+// and on provider-host bidding.
+message RoutingPolicy {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "distinct-rule-ids"
+    message: "every rule in a routing policy must have a distinct id"
+    expression: "this.rules.all(a, this.rules.filter(b, b.id == a.id).size() == 1)"
+  };
+  option (buf.validate.message).cel = {
+    id: "distinct-rule-ids"
+    message: "every rule in a routing policy must have a distinct id"
+    expression: "this.rules.all(a, this.rules.filter(b, b.id == a.id).size() == 1)"
+  };
+
+  // Optional policy identifier when multiple named policies coexist in a registry.
+  string policy_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        max_len: 128
+        slug: true
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+  // Rules evaluated in declaration order: REQUIRE and EXCLUDE filter, PREFER sums weights.
+  repeated RoutingRule rules = 2 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 256,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+}
+
+// Execution and token settlement metadata reported by a worker host for an attempt.
+// Carries the concrete model_used when a provider-selected profile such as Cursor's
+// `auto` resolves its underlying model at turn time, plus measured session tokens.
+//
+// Token counters are cumulative attempt totals, not per-frame deltas: a later
+// report supersedes earlier ones for the same attempt, and scorecard projection
+// credits only the increase over previously committed totals.
+message TaskSettlement {
+  // Profile identifier under which the worker host executed the attempt.
+  string profile_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        max_len: 128
+        slug: true
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+  // Concrete model identifier reported by the provider after execution.
+  string model_used = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {
+        max_len: 256
+        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+    }
+  ];
+  // Measured input or prompt tokens consumed by the attempt.
+  int64 input_tokens = 3 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+  // Measured output or completion tokens consumed by the attempt.
+  int64 output_tokens = 4 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0
+  ];
+}

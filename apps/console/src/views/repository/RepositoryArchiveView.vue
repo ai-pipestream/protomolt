@@ -280,9 +280,9 @@ import {
   entryRow,
   planRenditionUpload,
   sendRenditionUpload,
-  suggestEntryIdFromFilename,
   type EntryRow,
 } from '@/repository/archiveCore'
+import { suggestEntryIdFromFilename } from '@/repository/archiveWriteCore'
 import { REPOSITORY_UPLOAD_REQUEST, useRepositoryClients } from '@/repository/clients'
 import { byteSize, enumLabel, instant } from '@/repository/formatCore'
 import { PageCursor } from '@/repository/listingCore'

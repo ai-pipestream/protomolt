@@ -1,5 +1,9 @@
 package ai.protomolt.proto.grpc.workspace;
 
+import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
+import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
+import ai.protomolt.proto.grpc.profile.v1.Transport;
 import ai.protomolt.proto.grpc.workspace.v1.ApprovedTlsEndpoint;
 import ai.protomolt.proto.grpc.workspace.v1.ClientCertificateMount;
 import ai.protomolt.proto.grpc.workspace.v1.ProfileTlsConfig;
@@ -8,6 +12,9 @@ import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
+import io.grpc.ChannelCredentials;
+import io.grpc.InsecureChannelCredentials;
+import io.grpc.TlsChannelCredentials;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -23,8 +30,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Loads and validates {@link ProfileTlsConfig} documents for host launchers ({@code protomolt-serve}
- * and {@code protomolt-mcp}) and builds a {@link FileProfileTlsResolver} over mounted PEM files.
+ * Loads and validates {@link ProfileTlsConfig} documents for host launchers
+ * ({@code protomolt-serve}, {@code protomolt-mcp}, {@code DocumentPlatform}, and the standalone
+ * parse coordinator), builds a {@link FileProfileTlsResolver} over mounted PEM files, and resolves
+ * outbound {@link ChannelCredentials} from service-profile endpoints.
  *
  * <p>Every field is checked against its declared {@code validate.v1} and {@code buf.validate}
  * rules, reference and binding uniqueness is enforced, and every {@code trust_ref} or
@@ -34,10 +43,86 @@ import java.util.stream.Collectors;
  */
 public final class ProfileTlsConfigs {
 
+    /** Environment variable naming a {@link ProfileTlsConfig} file path. */
+    public static final String ENV_PROFILE_TLS_CONFIG = "PROTOMOLT_PROFILE_TLS_CONFIG";
+
+    /** Command-line flag naming a {@link ProfileTlsConfig} file path. */
+    public static final String FLAG_PROFILE_TLS_CONFIG = "--profile-tls-config";
+
     /** Maximum byte size accepted for a profile TLS configuration file (1 MiB). */
     public static final int MAX_CONFIG_BYTES = 1_048_576;
 
+    private static final String CODE_UNSUPPORTED_TRANSPORT = "unsupported-transport";
+    private static final String CODE_CREDENTIAL_UNAVAILABLE = "credential-unavailable";
+
     private ProfileTlsConfigs() {
+    }
+
+    /**
+     * Resolves custom TLS channel credentials for {@code endpoint}, or answers {@code null} when
+     * the endpoint names neither {@code trust_ref} nor {@code client_certificate_ref}.
+     *
+     * <p>Either reference requires {@link Transport#TRANSPORT_TLS} and a non-null TLS resolver;
+     * referenced PEM material is loaded eagerly before any channel opens.
+     */
+    public static ChannelCredentials customChannelCredentials(
+            ServiceProfile profile,
+            ServiceEndpoint endpoint,
+            ProfileTlsResolver resolver) throws ActionException {
+        Objects.requireNonNull(profile, "profile");
+        Objects.requireNonNull(endpoint, "endpoint");
+        if (endpoint.getTrustRef().isBlank() && endpoint.getClientCertificateRef().isBlank()) {
+            return null;
+        }
+        if (endpoint.getTransport() != Transport.TRANSPORT_TLS) {
+            throw new ActionException(CODE_UNSUPPORTED_TRANSPORT,
+                    "trust and client-certificate references need TLS transport");
+        }
+        if (resolver == null) {
+            throw new ActionException(CODE_UNSUPPORTED_TRANSPORT,
+                    "custom trust and client-certificate references need a configured TLS resolver");
+        }
+        ChannelCredentials credentials = resolver.channelCredentials(profile, endpoint);
+        if (credentials == null) {
+            throw new ActionException(CODE_CREDENTIAL_UNAVAILABLE,
+                    "profile TLS material could not be resolved");
+        }
+        return credentials;
+    }
+
+    /**
+     * Resolves custom TLS channel credentials through a {@link ProfileCredentialResolver}, or
+     * answers {@code null} when the endpoint names no TLS reference.
+     */
+    public static ChannelCredentials customChannelCredentials(
+            ServiceProfile profile,
+            ServiceEndpoint endpoint,
+            ProfileCredentialResolver resolver) throws ActionException {
+        ProfileTlsResolver tls = resolver == null ? null : resolver::channelCredentials;
+        return customChannelCredentials(profile, endpoint, tls);
+    }
+
+    /**
+     * Resolves complete gRPC {@link ChannelCredentials} for {@code endpoint}: custom TLS
+     * credentials from {@code resolver} when {@code trust_ref} or {@code client_certificate_ref}
+     * is present, system trust roots ({@link TlsChannelCredentials#create()}) for plain
+     * {@link Transport#TRANSPORT_TLS}, or {@link InsecureChannelCredentials#create()} for
+     * {@link Transport#TRANSPORT_PLAINTEXT}.
+     */
+    public static ChannelCredentials endpointChannelCredentials(
+            ServiceProfile profile,
+            ServiceEndpoint endpoint,
+            ProfileTlsResolver resolver) throws ActionException {
+        ChannelCredentials custom = customChannelCredentials(profile, endpoint, resolver);
+        if (custom != null) {
+            return custom;
+        }
+        return switch (endpoint.getTransport()) {
+            case TRANSPORT_PLAINTEXT -> InsecureChannelCredentials.create();
+            case TRANSPORT_TLS -> TlsChannelCredentials.create();
+            default -> throw new ActionException(CODE_UNSUPPORTED_TRANSPORT,
+                    "endpoint transport must be plaintext or TLS");
+        };
     }
 
     /** Refuses an invalid, duplicate, or dangling configuration; returns {@code config} for chaining. */
