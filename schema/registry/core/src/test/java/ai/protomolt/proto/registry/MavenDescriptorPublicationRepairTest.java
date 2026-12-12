@@ -51,7 +51,8 @@ class MavenDescriptorPublicationRepairTest {
      * The JAR is built from a hand-made descriptor set, so the hash depends only on this module's
      * code and protobuf-java's serializer: a change here means published bytes changed.
      */
-    private static final String GOLDEN_JAR_SHA256 = "PIN_ME";
+    private static final String GOLDEN_JAR_SHA256 =
+            "12f19f77fb5bbabe6ff91b32af16e5800ad0077137457be303c256f81abaaea0";
 
     @TempDir
     Path tempDir;
