@@ -17,9 +17,24 @@ runs:
     - name: Select the release cache
       shell: bash
       env:
+        BUILD_ROOT: ${{ inputs.build-root }}
         # Keep the pinned published consumer and the changing candidate graph separate.
-        CACHE_KEY: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles(format('{0}**/*.gradle', inputs.build-root), format('{0}**/*.gradle.kts', inputs.build-root), format('{0}**/libs.versions.toml', inputs.build-root), format('{0}**/gradle-wrapper.properties', inputs.build-root), '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
-      run: echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_KEY" >> "$GITHUB_ENV"
+        CACHE_PREFIX: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles(format('{0}**/*.gradle', inputs.build-root), format('{0}**/*.gradle.kts', inputs.build-root), format('{0}**/libs.versions.toml', inputs.build-root), format('{0}**/gradle-wrapper.properties', inputs.build-root), '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
+      run: |
+        # Without the trailing slash the hashFiles patterns above match only
+        # top-level files of the directory, so nested Gradle files would drop
+        # out of the key without notice.
+        if [[ -n "$BUILD_ROOT" && "$BUILD_ROOT" != */ ]]; then
+          echo "::error::public-maven-cache build-root must be empty or end in /, got '$BUILD_ROOT'"
+          exit 1
+        fi
+        # A snapshot dependency can be republished without any Gradle file
+        # changing, and actions/cache never re-saves an existing key. The ISO
+        # week rotates the key so main saves new release transitives at least
+        # weekly; the restore keys below start from the newest cache of the
+        # same build graph.
+        echo "PUBLIC_MAVEN_CACHE_PREFIX=$CACHE_PREFIX-" >> "$GITHUB_ENV"
+        echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_PREFIX-$(date -u +%G-W%V)" >> "$GITHUB_ENV"
 
     - name: Restore public releases (read only)
       if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -30,6 +45,7 @@ runs:
           ${{ runner.temp }}/public-maven/reposilite.jar
           ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
         key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
+        restore-keys: ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
 
     - name: Restore and save public releases on main
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -40,6 +56,7 @@ runs:
           ${{ runner.temp }}/public-maven/reposilite.jar
           ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
         key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
+        restore-keys: ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
 
     - name: Start loopback mirror
       shell: bash
