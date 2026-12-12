@@ -26,7 +26,6 @@ import {
   EXTERNAL_BINDING_PAGE_SIZE,
   buildExternalPublicationsView,
   buildRevisionNavigation,
-  externalRevisionRoute,
   getExternalPublicationLedgerRequest,
   listExternalBindingsRequest,
 } from './externalLinksViewCore'
@@ -121,7 +120,7 @@ function makeLink(
   })
 }
 
-describe('externalLinksViewCore requests and routes', () => {
+describe('externalLinksViewCore requests', () => {
   it('builds binding list and ledger read requests with exact coordinates', () => {
     const listReq = listExternalBindingsRequest('acct-a', 'tok-2')
     expect(listReq).toMatchObject({
@@ -133,18 +132,6 @@ describe('externalLinksViewCore requests and routes', () => {
     const ledgerReq = getExternalPublicationLedgerRequest(addr, 'search-primary')
     expect(ledgerReq.source).toEqual(addr)
     expect(ledgerReq.bindingId).toBe('search-primary')
-  })
-
-  it('builds bookmarkable routes targeting the external publications tab', () => {
-    const call = { accountId: 'acct-a', graphId: 'intake:acct-a', graphAddressId: 'ds-files', docId: 'doc-1' }
-    expect(externalRevisionRoute(call, 3n)).toEqual({
-      name: 'repository-document',
-      query: { account: 'acct-a', graph: 'intake:acct-a', node: 'ds-files', doc: 'doc-1', revision: '3', tab: 'external' },
-    })
-    expect(externalRevisionRoute(call, null)).toEqual({
-      name: 'repository-document',
-      query: { account: 'acct-a', graph: 'intake:acct-a', node: 'ds-files', doc: 'doc-1', tab: 'external' },
-    })
   })
 })
 
@@ -215,6 +202,19 @@ describe('buildRevisionNavigation', () => {
       openSourceRevision: 4n,
       openCurrentRevision: true,
       currentButtonLabel: 'Open current rev 5',
+    })
+  })
+
+  it('reports NEWER_THAN_LOADED on an unpinned route when the link is locked past the loaded revision', () => {
+    expect(
+      buildRevisionNavigation(6n, { shownRevision: 5n, isPinnedRoute: false, currentRevision: 5n }),
+    ).toEqual({
+      alignment: 'NEWER_THAN_LOADED',
+      statusLabel: 'Locked to rev 6, newer than the loaded rev 5 (reload the document)',
+      statusColor: 'warning',
+      openSourceRevision: 6n,
+      openCurrentRevision: false,
+      currentButtonLabel: null,
     })
   })
 

@@ -593,12 +593,22 @@ class ExternalPublicationHostIT {
         assertThat(new String(unboundCaller.body(), StandardCharsets.UTF_8))
                 .contains("bound to no account");
 
-        for (String unexposed : List.of(
+        // Derive the unexposed set from the service descriptor so an RPC added later is
+        // covered without editing this list; pin the mutators so the set is never vacuous.
+        List<String> unexposedProcedures = ExternalPublicationServiceGrpc.getServiceDescriptor().getMethods()
+                .stream()
+                .map(io.grpc.MethodDescriptor::getFullMethodName)
+                .filter(procedure -> !ConsoleProcedures.ALL.contains(procedure))
+                .sorted()
+                .toList();
+        assertThat(unexposedProcedures).contains(
                 ExternalPublicationServiceGrpc.getSaveExternalBindingMethod().getFullMethodName(),
                 ExternalPublicationServiceGrpc.getRetireExternalBindingMethod().getFullMethodName(),
-                ExternalPublicationServiceGrpc.getGetExternalBindingMethod().getFullMethodName(),
-                ExternalPublicationServiceGrpc.getGetExternalPublicationOperationMethod().getFullMethodName(),
-                ExternalPublicationServiceGrpc.getListActiveExternalLinksMethod().getFullMethodName())) {
+                ExternalPublicationServiceGrpc.getPublishExternalDocumentMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getDeleteExternalPublicationMethod().getFullMethodName(),
+                ExternalPublicationServiceGrpc.getReconcileExternalPublicationMethod().getFullMethodName());
+        assertThat(unexposedProcedures).doesNotContain(listBindingsProc, getLedgerProc);
+        for (String unexposed : unexposedProcedures) {
             HttpResponse<byte[]> refused = connectUnary(OPERATOR, unexposed,
                     ListExternalBindingsRequest.getDefaultInstance());
             assertThat(refused.statusCode()).as(unexposed).isEqualTo(404);

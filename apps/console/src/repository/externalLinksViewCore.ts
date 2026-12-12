@@ -1,7 +1,7 @@
 /**
  * Pure DTOs, binding grouping, and source-vs-current revision navigation for
  * the repository document external-publication panel. Spends `externalLinkRows`
- * and `documentRoute` from `linksCore.ts` over `ListExternalBindings` and
+ * from `linksCore.ts` over `ListExternalBindings` and
  * `GetExternalPublicationLedger` binary protobuf responses.
  */
 import { create } from '@bufbuild/protobuf'
@@ -26,9 +26,8 @@ import {
   type GetExternalPublicationLedgerResponse,
   type ListExternalBindingsRequest,
 } from '@/gen/ai/protomolt/proto/repo/external/v1/external_publication_service_pb'
-import type { CallNumber } from './documentCore'
 import { enumLabel, instant } from './formatCore'
-import { documentRoute, externalLinkRows, type ExternalLinkRow } from './linksCore'
+import { externalLinkRows, type ExternalLinkRow } from './linksCore'
 
 /** Bindings requested per `ListExternalBindings` page. */
 export const EXTERNAL_BINDING_PAGE_SIZE = 50
@@ -70,6 +69,7 @@ export type ExternalRevisionAlignment =
   | 'AT_CURRENT_NOT_SHOWN'
   | 'BEHIND_SHOWN'
   | 'AHEAD_OF_SHOWN'
+  | 'NEWER_THAN_LOADED'
 
 /** Revision comparison and one-click navigation targets for one ExternalLinkRow. */
 export interface ExternalRevisionNavigationDto {
@@ -218,6 +218,21 @@ export function buildRevisionNavigation(
     }
   }
 
+  if (!isPinnedRoute) {
+    // On an unpinned route "current" is the revision the document view loaded,
+    // so a link locked to a later revision means the document moved on after
+    // that load. Say so instead of calling the loaded revision both "older"
+    // and "current".
+    return {
+      alignment: 'NEWER_THAN_LOADED',
+      statusLabel: `Locked to rev ${sourceRevision}, newer than the loaded rev ${shownRevision} (reload the document)`,
+      statusColor: 'warning',
+      openSourceRevision: sourceRevision,
+      openCurrentRevision: false,
+      currentButtonLabel: null,
+    }
+  }
+
   return {
     alignment: 'AHEAD_OF_SHOWN',
     statusLabel: `Locked to rev ${sourceRevision} (viewing older rev ${shownRevision}${effectiveCurrent !== null ? `, current rev ${effectiveCurrent}` : ''})`,
@@ -352,10 +367,4 @@ export function buildExternalPublicationsView(
     totalProjectionCount,
     activeProjectionCount,
   }
-}
-
-/** Bookmarkable document route opening an exact or current revision on the External publications tab. */
-export function externalRevisionRoute(call: CallNumber, revision: bigint | null) {
-  const base = documentRoute(call, revision)
-  return { ...base, query: { ...base.query, tab: 'external' } }
 }

@@ -128,6 +128,22 @@ function linkFixture(
   })
 }
 
+function registerDocumentsWithFailingHead(router: ConnectRouter, headCode: Code) {
+  router.service(DocumentService, {
+    getManifest(request) {
+      const s = request.revision?.selector
+      if (s?.case !== 'revision') {
+        throw new ConnectError('head manifest read failed', headCode)
+      }
+      return create(GetManifestResponseSchema, {
+        manifest: create(DocumentManifestSchema, { address: request.address, revision: s.value }),
+        validation: create(RevisionValidationSchema, { status: ValidationStatus.TYPED_VALID }),
+      })
+    },
+    getDocument: () => create(GetDocumentResponseSchema, { validation: create(RevisionValidationSchema) }),
+  })
+}
+
 function registerDocumentsAtHead(router: ConnectRouter, headRevision = 5n) {
   router.service(DocumentService, {
     getManifest(request) {
@@ -370,6 +386,125 @@ describe('RepositoryDocumentView external publications', () => {
     })
     await settle()
     expect(wrapper.find('[data-testid="binding-group-search-ninth"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+  it('surfaces a failed current-revision read on a pinned route instead of hiding it', async () => {
+    const binding = bindingFixture('search-primary')
+    const { wrapper } = await mountRepositoryView(
+      RepositoryDocumentView,
+      `${DOC_EXTERNAL}&revision=5`,
+      (routes) => {
+        registerDocumentsWithFailingHead(routes, Code.Unavailable)
+        routes.service(ExternalPublicationService, {
+          listExternalBindings: () => create(ListExternalBindingsResponseSchema, { bindings: [binding] }),
+          getExternalPublicationLedger: (request) =>
+            create(GetExternalPublicationLedgerResponseSchema, {
+              sourceAddress: request.source,
+              bindingId: 'search-primary',
+              currentLink: linkFixture(binding, 5n),
+              highestFencedSourceRevision: 5n,
+            }),
+        })
+      },
+    )
+    await settle()
+    expect(wrapper.get('[data-testid="revision-chip"]').text()).toBe('revision 5')
+    const alert = wrapper.get('[data-testid="external-head-failure"]').text()
+    expect(alert).toContain('Reading the current revision')
+    expect(alert).toContain('UNAVAILABLE')
+    expect(alert).toContain('head manifest read failed')
+    expect(wrapper.get('[data-testid="external-header-open-current"]').text()).toBe('Open current revision')
+    wrapper.unmount()
+  })
+
+  it('treats a NotFound current-revision read on a pinned route as a deleted document, not a failure', async () => {
+    const { wrapper } = await mountRepositoryView(
+      RepositoryDocumentView,
+      `${DOC_EXTERNAL}&revision=2`,
+      (routes) => {
+        registerDocumentsWithFailingHead(routes, Code.NotFound)
+        routes.service(ExternalPublicationService, {
+          listExternalBindings: () => create(ListExternalBindingsResponseSchema, { bindings: [] }),
+        })
+      },
+    )
+    await settle()
+    expect(wrapper.find('[data-testid="external-head-failure"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="external-viewed-revision"]').text()).toBe('viewing rev 2')
+    wrapper.unmount()
+  })
+
+  it('refuses a binding listing that repeats a page token instead of looping or showing a partial list', async () => {
+    const seenTokens: string[] = []
+    const { wrapper } = await mountRepositoryView(RepositoryDocumentView, DOC_EXTERNAL, (routes) => {
+      registerDocumentsAtHead(routes, 3n)
+      routes.service(ExternalPublicationService, {
+        listExternalBindings(request) {
+          seenTokens.push(request.pageToken)
+          return create(ListExternalBindingsResponseSchema, {
+            bindings: [bindingFixture(`b-${seenTokens.length}`)],
+            nextPageToken: 'same-token',
+          })
+        },
+        getExternalPublicationLedger() {
+          throw new ConnectError('ledger absent', Code.NotFound)
+        },
+      })
+    })
+    await settle()
+    expect(seenTokens).toEqual(['', 'same-token'])
+    const alert = wrapper.get('[data-testid="rpc-failure"]').text()
+    expect(alert).toContain('Listing external-system bindings')
+    expect(alert).toContain('ListExternalBindings repeated a page token; binding list is incomplete.')
+    expect(wrapper.find('[data-testid="external-publications-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="external-publications-no-bindings"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps at most 8 ledger reads in flight and still reads every binding', async () => {
+    const bindings = Array.from({ length: 20 }, (_, i) => bindingFixture(`b-${String(i).padStart(2, '0')}`))
+    let inFlight = 0
+    let maxInFlight = 0
+    const started: string[] = []
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { wrapper } = await mountRepositoryView(RepositoryDocumentView, DOC_EXTERNAL, (routes) => {
+      registerDocumentsAtHead(routes, 4n)
+      routes.service(ExternalPublicationService, {
+        listExternalBindings: () => create(ListExternalBindingsResponseSchema, { bindings }),
+        async getExternalPublicationLedger(request) {
+          started.push(request.bindingId)
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await gate
+          inFlight -= 1
+          const binding = bindings.find((b) => b.bindingId === request.bindingId)!
+          return create(GetExternalPublicationLedgerResponseSchema, {
+            sourceAddress: request.source,
+            bindingId: request.bindingId,
+            currentLink: linkFixture(binding, 4n),
+            highestFencedSourceRevision: 4n,
+          })
+        },
+      })
+    })
+    // Wait on the condition, not on time: every slot is taken once 8 reads block on the gate.
+    for (let i = 0; i < 20 && inFlight < 8; i++) {
+      await settle()
+    }
+    await settle()
+    expect(inFlight).toBe(8)
+    expect(started).toHaveLength(8)
+    release()
+    for (let i = 0; i < 40 && started.length < 20; i++) {
+      await settle()
+    }
+    await settle()
+    expect(maxInFlight).toBe(8)
+    expect([...started].sort()).toEqual(bindings.map((b) => b.bindingId))
+    expect(wrapper.get('[data-testid="external-projection-counts"]').text()).toContain('20 active · 20 total across 20 bindings')
     wrapper.unmount()
   })
 })

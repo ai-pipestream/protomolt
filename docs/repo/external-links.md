@@ -458,8 +458,9 @@ configured alongside the `registry` role) serve
 
 When `ExternalPublicationService` is mounted on a repository host,
 `ConsoleProcedures` exposes `ListExternalBindings` and
-`GetExternalPublicationLedger` on `/connect` alongside gRPC (leaving binding
-mutations on gRPC only). On a host without `PROTOMOLT_EXTERNAL_*`, `/connect`
+`GetExternalPublicationLedger` on `/connect` alongside gRPC. Every other
+`ExternalPublicationService` method, including the binding mutations and the
+publish, delete and reconcile executions, stays gRPC only. On a host without `PROTOMOLT_EXTERNAL_*`, `/connect`
 answers `UNIMPLEMENTED` for those procedures and the console's External
 publications tab (`?tab=external` on `/console/repository/document`) reports
 that external publications are not enabled on the host.
@@ -472,4 +473,8 @@ snapshots alongside current binding headers, display guarded `display_url`
 links with `rel="noopener noreferrer"`, keep unsettled or failed operations
 distinct from confirmed projections, and offer one-click revision navigation
 between each projection's locked `source_revision` and the document's current
-revision.
+revision. On a pinned route the tab reads the current head itself; a failed
+read is shown as an error, and only `NOT_FOUND` (a deleted document) is shown
+as having no current revision. On an unpinned route "current" is the revision
+the document view loaded, so a projection locked to a later revision is
+labelled as newer than the loaded revision, with a prompt to reload.

@@ -49,6 +49,9 @@
           </div>
           <v-progress-linear v-if="loading" indeterminate class="mt-2" />
           <RpcFailureAlert v-if="bindingsFailure" :failure="bindingsFailure" title="Listing external-system bindings" class="mt-2" />
+          <div v-if="headFailure" data-testid="external-head-failure">
+            <RpcFailureAlert :failure="headFailure" title="Reading the current revision" class="mt-2" />
+          </div>
           <RpcFailureAlert
             v-for="item in ledgerFailures"
             :key="item.bindingId"
@@ -332,6 +335,9 @@ const ledgerFailures = shallowRef<{ bindingId: string; failure: RpcFailure }[]>(
 const rawBindings = shallowRef<ExternalSystemBinding[]>([])
 const rawLedgers = shallowRef<Map<string, GetExternalPublicationLedgerResponse>>(new Map())
 const headRevision = ref<bigint | null>(null)
+// Set when the current-revision read fails for any reason other than a deleted
+// document, so a pinned route never silently loses its "current rev" context.
+const headFailure = ref<RpcFailure | null>(null)
 
 let loadedAddressKey = ''
 
@@ -373,6 +379,7 @@ function servingVisibilityColor(visibility: string): string {
 
 async function refreshHeadRevision() {
   const signal = headScope.next()
+  headFailure.value = null
   if (!props.isPinnedRoute) {
     headRevision.value = props.revision
     return
@@ -386,8 +393,13 @@ async function refreshHeadRevision() {
       headRevision.value = answer.manifest.revision
     }
   } catch (error) {
-    if (!isOwnCancellation(error, signal)) {
-      headRevision.value = null
+    if (isOwnCancellation(error, signal)) return
+    headRevision.value = null
+    // A deleted document has no current revision; that is the one expected
+    // absence (RepositoryDocumentView treats NotFound the same way). Any other
+    // failure is surfaced instead of being rendered as "no current revision".
+    if (ConnectError.from(error).code !== Code.NotFound) {
+      headFailure.value = rpcFailure(error)
     }
   }
 }
@@ -490,6 +502,10 @@ watch(
       void reloadAll()
       return
     }
+    // Revision navigation normally remounts this tab, because the parent's
+    // routeDocumentKey includes the revision. This branch covers a prop update
+    // that keeps the same document (for example a replaced address object), where
+    // only the head needs re-reading.
     void refreshHeadRevision()
   },
 )
