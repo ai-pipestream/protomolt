@@ -105,6 +105,30 @@ configured native path prefix (`/protomolt` by default):
   identical subject, entry file, and bytes returns the recorded registration
   (`replayed: true`), whereas reusing an `operationId` for a different subject
   or altered payload fails with HTTP 409.
+
+  What the binary path accepts and how it reads the set:
+  - The schema is the entry file's transitive import closure. Every file in
+    the set is validated and linked and the exact bytes are kept, but a file
+    the entry never imports is not rendered, compared for compatibility, or
+    federated. Without `file`, the entry is the file named like the subject,
+    the only file, or the one non-well-known file nothing imports.
+  - A set may carry at most 4096 files and an import chain at most 256 files
+    deep; cyclic imports are refused and named.
+  - Proto2 `group` fields are refused for every binary registration: the
+    `.proto` text the registry derives cannot express them, so accepting them
+    would lose fields when the version is served as text or federated to a
+    text-only registry.
+  - Unknown fields are refused everywhere except inside `*Options` messages,
+    where custom options live.
+  - The derived `.proto` text writes every type and custom option name fully
+    qualified with a leading dot, keeps custom options (including
+    message-typed ones such as `buf.validate.field`) whether or not the set
+    carries its own `google/protobuf/descriptor.proto`, and refuses the
+    registration if an option does not decode.
+  - A text schema can reference a binary subject version only when that
+    version's closure is the entry file alone: the reference contributes the
+    entry's derived text, not the binary's own imports, so a multi-file binary
+    referenced from text fails to compile.
 - `GET /protomolt/subjects/{subject}/parquet-schema?message={fqn}[&version={n}]`:
   the Parquet schema of one message of the subject as canonical schema
   text (`text/plain`). The schema is a pure function of the descriptor, so
@@ -188,7 +212,17 @@ paths avoid touching unselected subjects:
   route through `OutboundChannelPolicy` and sanitize credentials in target
   identifiers and diagnostics. Re-running synchronization for already-mirrored
   versions is an idempotent no-op; binary `FileDescriptorSet` payloads transfer
-  byte-for-byte between binary-capable peers and decompose cleanly into
-  topologically ordered `.proto` files with explicit references when targeting
-  text-only registries; and incompatible or diverged target subjects produce
-  per-subject conflict reports without blocking other selected subjects.
+  byte-for-byte between binary-capable peers and, when targeting text-only
+  registries, decompose into topologically ordered `.proto` files of the entry
+  file's import closure with explicit references; and incompatible or diverged
+  target subjects produce per-subject conflict reports without blocking other
+  selected subjects. The decomposition is not lossless: bundled well-known
+  files (`google/protobuf/*.proto`) are replaced by the target's own copies,
+  and features the text form cannot carry (comments aside) are refused at
+  registration rather than dropped. A binary version that no longer passes
+  validation, a reference into another Apicurio group, or an unreadable
+  descriptor-set or compatibility answer from a peer fails that subject or the
+  run instead of being read as absent. A `subjectMapper` that maps two source
+  subjects to one destination subject is refused before any write, and binary
+  operation ids longer than 256 characters are written as
+  `<prefix>:sha256:<hex>`.

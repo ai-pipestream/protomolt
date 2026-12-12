@@ -6,6 +6,8 @@ import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
+import ai.protomolt.proto.registry.DescriptorRegistrationResult;
+import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoreFederationPeer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
@@ -115,6 +117,79 @@ class ConfluentFederationPeerTest {
             assertThatThrownBy(() -> peer.compatibilityMode("broken"))
                     .isInstanceOf(RegistryStoreException.class)
                     .hasMessageContaining("503");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void unexpectedBinaryAndConfigAnswersFailClosedInsteadOfReadingAsAbsent() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String body;
+            int status = 200;
+            switch (path) {
+                case "/subjects/orders/versions" -> body = "[1]";
+                case "/subjects/orders/versions/1" -> body = "{\"schema\":\"syntax = \\\"proto3\\\";\","
+                        + "\"schemaType\":\"PROTOBUF\",\"references\":[]}";
+                case "/protomolt/subjects/orders/descriptor-set" -> {
+                    status = 503;
+                    body = "{\"message\":\"registry warming up\"}";
+                }
+                case "/protomolt/subjects/orders/versions/descriptor-set" -> body = "{\"replayed\":false}";
+                case "/config/sideways" -> body = "{\"compatibilityLevel\":\"SIDEWAYS\"}";
+                case "/config/garbled" -> body = "not json";
+                default -> {
+                    status = 404;
+                    body = "{}";
+                }
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            ConfluentFederationPeer peer = ConfluentFederationPeer.builder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                    .outboundPolicy(LOOPBACK_POLICY)
+                    .nativePathPrefix("/protomolt")
+                    .build();
+
+            // A 503 on the binary read must not turn the version into a text-only one.
+            assertThatThrownBy(() -> peer.history("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("503")
+                    .hasMessageContaining("fetching binary descriptor for orders v1");
+
+            // A 2xx registration answer without a version must not read as version 1.
+            ByteString set = FileDescriptorSet.newBuilder()
+                    .addFile(FileDescriptorProto.newBuilder()
+                            .setName("orders.proto")
+                            .setSyntax("proto3"))
+                    .build()
+                    .toByteString();
+            assertThatThrownBy(() -> peer.registerBinaryVersion(
+                    "orders",
+                    new DescriptorRegistrationResult.Artifact(
+                            "orders.proto",
+                            DescriptorSetArtifacts.sha256(set),
+                            DescriptorSetArtifacts.sha256(set),
+                            set),
+                    "op-1"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("names no positive version");
+
+            // A 2xx config answer that names no mode must not fall back to the default mode.
+            assertThatThrownBy(() -> peer.compatibilityMode("sideways"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("no compatibility mode");
+            assertThatThrownBy(() -> peer.compatibilityMode("garbled"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("no compatibility mode");
         } finally {
             server.stop(0);
         }

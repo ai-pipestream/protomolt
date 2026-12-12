@@ -111,7 +111,7 @@ final class FederationSchemaIdentity {
                 continue;
             }
             FileDescriptor fd = entry.getValue();
-            String text = DescriptorProtoPrinter.print(fd, linked.values());
+            String text = validated.renderedFiles().get(path);
             String syntheticLabel = "sha256:" + DescriptorSetArtifacts.sha256(
                     ByteString.copyFromUtf8(text)).substring(0, 16);
             depLabels.put(path, syntheticLabel);
@@ -123,7 +123,7 @@ final class FederationSchemaIdentity {
         FileDescriptor rootFd = linked.get(entryFile);
         List<FederatedReference> rootRefs = directNonWktReferences(
                 rootFd, depLabels, binaryVersion.versionLabel());
-        String rootText = DescriptorProtoPrinter.print(rootFd, linked.values());
+        String rootText = validated.entrySchemaText();
         FederatedVersion rewrittenRoot = new FederatedVersion(
                 binaryVersion.subject(),
                 binaryVersion.versionLabel(),

@@ -143,31 +143,34 @@ public final class ApicurioFederationPeer implements FederationPeer {
     @Override
     public Optional<String> compatibilityMode(String subject) {
         RegistrationSupport.requireSubject(subject);
+        Rule artifactRule = null;
         try {
-            Rule artifactRule = client.groups().byGroupId(groupId)
+            artifactRule = client.groups().byGroupId(groupId)
                     .artifacts().byArtifactId(subject)
                     .rules().byRuleType(RuleType.COMPATIBILITY.getValue())
                     .get();
-            Optional<String> parsed = parseRuleMode(artifactRule);
-            if (parsed.isPresent()) {
-                return parsed;
-            }
         } catch (Exception e) {
             if (!isNotFound(e)) {
                 throw compatibilityReadFailure("reading the artifact compatibility rule", e);
             }
         }
+        if (artifactRule != null) {
+            return Optional.of(parseRuleMode(artifactRule, "artifact '" + subject + "'"));
+        }
+        Rule globalRule;
         try {
-            Rule globalRule = client.admin().rules()
+            globalRule = client.admin().rules()
                     .byRuleType(RuleType.COMPATIBILITY.getValue())
                     .get();
-            return parseRuleMode(globalRule);
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return Optional.empty();
             }
             throw compatibilityReadFailure("reading the global compatibility rule", e);
         }
+        return globalRule == null
+                ? Optional.empty()
+                : Optional.of(parseRuleMode(globalRule, "global"));
     }
 
     @Override
@@ -276,6 +279,7 @@ public final class ApicurioFederationPeer implements FederationPeer {
             List<FederatedReference> refs = new ArrayList<>();
             if (rawRefs != null) {
                 for (ArtifactReference ref : rawRefs) {
+                    requireSameGroup(artifactId, versionLabel, ref);
                     refs.add(new FederatedReference(
                             ref.getName(),
                             ref.getArtifactId(),
@@ -347,12 +351,40 @@ public final class ApicurioFederationPeer implements FederationPeer {
         return !Objects.equals(before.version(), result.getVersion());
     }
 
-    private static Optional<String> parseRuleMode(Rule rule) {
-        if (rule == null || rule.getConfig() == null) {
-            return Optional.empty();
+    /**
+     * The mode a present compatibility rule names. A rule whose config names no mode fails the
+     * read instead of reading as "no rule", which would let the default mode apply.
+     */
+    private String parseRuleMode(Rule rule, String scope) {
+        String config = rule.getConfig();
+        String candidate = config == null ? "" : config.trim().toUpperCase(Locale.ROOT);
+        if (!CompatibilityModes.isValid(candidate)) {
+            throw new RegistryStoreException(
+                    "Apicurio registry " + target() + " has a " + scope
+                            + " compatibility rule whose config '" + config
+                            + "' names no compatibility mode");
         }
-        String candidate = rule.getConfig().trim().toUpperCase(Locale.ROOT);
-        return CompatibilityModes.isValid(candidate) ? Optional.of(candidate) : Optional.empty();
+        return candidate;
+    }
+
+    /**
+     * A federated reference names a subject, not a group, and is written back into this peer's
+     * group; a reference into another group would resolve against the wrong artifact, so it is
+     * refused. Apicurio reports the default group as null or {@code default}.
+     */
+    private void requireSameGroup(String artifactId, String versionLabel, ArtifactReference ref) {
+        String refGroup = normalizeGroup(ref.getGroupId());
+        if (!refGroup.equals(normalizeGroup(groupId))) {
+            throw new InvalidSchemaException(
+                    artifactId,
+                    "version " + versionLabel + " references '" + ref.getName() + "' in group '"
+                            + refGroup + "', outside the federated group '" + groupId
+                            + "'; cross-group references are not federated");
+        }
+    }
+
+    private static String normalizeGroup(String group) {
+        return group == null || group.isBlank() ? "default" : group;
     }
 
     private static boolean isNotFound(Throwable error) {
