@@ -47,11 +47,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.ECHO_SERVICE_FQN;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.PROFILE_NAME;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.awaitTerminal;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.countingFilter;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.echoPipeline;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.echoService;
+import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.echoServiceClosureFingerprint;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.submitPipeline;
 import static ai.protomolt.proto.serve.JobsFleetTlsTestFixture.writeProfileTlsConfig;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -151,6 +153,8 @@ class JobsFleetPipelineOutboundPolicyIT {
                         .setSourceRef("serve_echo.proto")
                         .setDescriptorFingerprint(schema.descriptorFingerprint())
                         .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
+                        .putServiceClosureFingerprints(
+                                ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
                         .build())
                 .addEndpoints(ServiceEndpoint.newBuilder()
                         .setName("plain")

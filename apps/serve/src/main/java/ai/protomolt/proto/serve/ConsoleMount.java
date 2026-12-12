@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.ConsoleSessions;
 import ai.protomolt.proto.delegation.DelegationBridge;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
 import ai.protomolt.proto.server.jdk.JdkProtoRestServer;
 import ai.protomolt.proto.workflow.RecordSigning;
 import java.util.function.IntSupplier;
@@ -32,6 +33,7 @@ final class ConsoleMount {
                       ProtoMoltServe.TaskConsoleOptions taskConsole, CallerResolver callers,
                       DelegationBridge bridge, CorrectionStarter starter, ActionCatalog catalog,
                       WorkflowAuthoringMount.Prepared authoring,
+                      RecordSigning signing, DelegationReceiptPipeline receiptPipeline,
                       IntSupplier registryPort, IntSupplier servePort) {
         ConsoleSessions taskSessions = taskConsole == null
                 ? TaskConsoleSessions.open()
@@ -42,8 +44,8 @@ final class ConsoleMount {
                     .withContext("/api/task-session",
                             new TaskConsoleSessionHandler(taskSessions))
                     .withContext("/api/tasks",
-                            new TaskConsoleApiHandler(bridge, taskSessions,
-                                    RecordSigning.fromEnvironment()));
+                            new TaskConsoleApiHandler(bridge, taskSessions, signing,
+                                    receiptPipeline));
             if (starter != null) {
                 http.withContext("/api/correction",
                         new CorrectionConsoleApiHandler(catalog, taskSessions));

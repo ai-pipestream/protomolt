@@ -1,5 +1,8 @@
 package ai.protomolt.proto.parse.service;
 
+import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsConfigs;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsResolver;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,14 +19,16 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The routing rules come from {@code DOCUMENT_PLATFORM_PARSE_RULES_JSON}
  * (an inline proto3-JSON array) or {@code DOCUMENT_PLATFORM_PARSE_RULES_FILE}
- * (a file holding the same) — exactly one must be set. The parser fleet comes
+ * (a file holding the same): exactly one must be set. The parser fleet comes
  * from {@code DOCUMENT_PLATFORM_PARSE_PROFILES} (a service-profile store
  * directory plus {@code DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT}, the
- * endpoint name every profile must carry — how fleet parsers register), or
- * from {@code DOCUMENT_PLATFORM_PARSE_PARSERS}, a comma-separated list of
- * {@code <parser_name>=<target>} entries. Exactly one source; a coordinator
- * with zero parsers can parse nothing, so a missing fleet fails the boot
- * loudly.
+ * endpoint name every profile must carry), or from
+ * {@code DOCUMENT_PLATFORM_PARSE_PARSERS}, a comma-separated list of
+ * {@code <parser_name>=<target>} entries. When parser profiles declare custom
+ * {@code trust_ref} or {@code client_certificate_ref} bindings,
+ * {@code PROTOMOLT_PROFILE_TLS_CONFIG} (or {@code --profile-tls-config <path>})
+ * supplies the host {@code ProfileTlsConfig} file. Exactly one parser source
+ * must be configured; a coordinator with zero parsers fails boot loudly.
  */
 public final class ParseCoordinatorMain {
 
@@ -35,10 +40,12 @@ public final class ParseCoordinatorMain {
     /**
      * Boots the coordinator from the environment and serves until terminated.
      *
-     * @param args unused
+     * @param args optional {@code --profile-tls-config <path>} override
      * @throws Exception when the boot fails
      */
     public static void main(String[] args) throws Exception {
+        Path tlsConfigPath = profileTlsConfigPath(
+                args, System.getenv(ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG));
         ParseCoordinatorConfig config = ParseCoordinatorConfig.fromEnvironment();
         RoutingRules rules = rulesFromEnvironment(
                 System.getenv(ParseCoordinatorConfig.ENV_RULES_JSON),
@@ -46,7 +53,8 @@ public final class ParseCoordinatorMain {
         ParserRegistry parsers = registryFromEnvironment(
                 System.getenv(ParseCoordinatorConfig.ENV_PROFILES),
                 System.getenv(ParseCoordinatorConfig.ENV_PROFILE_ENDPOINT),
-                System.getenv(ParseCoordinatorConfig.ENV_PARSERS));
+                System.getenv(ParseCoordinatorConfig.ENV_PARSERS),
+                tlsConfigPath);
         ParseCoordinatorServices services = ParseCoordinatorServices.build(config, rules, parsers);
         services.startNetty(config.grpcPort());
         LOG.info(
@@ -60,6 +68,54 @@ public final class ParseCoordinatorMain {
     }
 
     /**
+     * Resolves the optional {@code ProfileTlsConfig} file path from CLI flags
+     * ({@code --profile-tls-config <path>}) or {@code PROTOMOLT_PROFILE_TLS_CONFIG},
+     * with the CLI flag taking precedence.
+     */
+    static Path profileTlsConfigPath(String[] args, String envTlsConfig) {
+        Path path = envTlsConfig == null || envTlsConfig.isBlank()
+                ? null : Path.of(envTlsConfig.trim());
+        if (args == null) {
+            return path;
+        }
+        for (int i = 0; i < args.length; i++) {
+            if (ProfileTlsConfigs.FLAG_PROFILE_TLS_CONFIG.equals(args[i])) {
+                if (i + 1 >= args.length || args[i + 1] == null || args[i + 1].isBlank()) {
+                    throw new IllegalArgumentException(
+                            ProfileTlsConfigs.FLAG_PROFILE_TLS_CONFIG + " requires a path");
+                }
+                path = Path.of(args[++i].trim());
+            } else {
+                throw new IllegalArgumentException("unknown argument: " + args[i]);
+            }
+        }
+        return path;
+    }
+
+    /**
+     * Picks the parser source the environment configures without custom TLS
+     * mounts.
+     */
+    static ParserRegistry registryFromEnvironment(
+            String profilesDir, String endpointName, String parsersSpec) {
+        return registryFromEnvironment(profilesDir, endpointName, parsersSpec, (Path) null);
+    }
+
+    /**
+     * Picks the parser source the environment configures, loading
+     * {@code profileTlsConfig} when non-blank.
+     */
+    static ParserRegistry registryFromEnvironment(
+            String profilesDir,
+            String endpointName,
+            String parsersSpec,
+            String profileTlsConfig) {
+        Path tlsPath = profileTlsConfig == null || profileTlsConfig.isBlank()
+                ? null : Path.of(profileTlsConfig.trim());
+        return registryFromEnvironment(profilesDir, endpointName, parsersSpec, tlsPath);
+    }
+
+    /**
      * Picks the parser source the environment configures: the
      * service-profile store when {@code DOCUMENT_PLATFORM_PARSE_PROFILES}
      * is set (the endpoint name then required by name; the target list must
@@ -68,10 +124,14 @@ public final class ParseCoordinatorMain {
      * @param profilesDir the {@code PROFILES} value, possibly null
      * @param endpointName the {@code PROFILE_ENDPOINT} value, possibly null
      * @param parsersSpec the {@code PARSERS} value, possibly null
+     * @param profileTlsConfig the {@code ProfileTlsConfig} file path, possibly null
      * @return the parser registry
      */
     static ParserRegistry registryFromEnvironment(
-            String profilesDir, String endpointName, String parsersSpec) {
+            String profilesDir,
+            String endpointName,
+            String parsersSpec,
+            Path profileTlsConfig) {
         boolean profiles = profilesDir != null && !profilesDir.isBlank();
         boolean inline = parsersSpec != null && !parsersSpec.isBlank();
         if (profiles && inline) {
@@ -79,6 +139,7 @@ public final class ParseCoordinatorMain {
                     + ParseCoordinatorConfig.ENV_PARSERS
                     + " are both set; configure exactly one parser source");
         }
+        ProfileTlsResolver tlsResolver = loadTlsResolver(profileTlsConfig);
         if (profiles) {
             if (endpointName == null || endpointName.isBlank()) {
                 throw new IllegalArgumentException(ParseCoordinatorConfig.ENV_PROFILE_ENDPOINT
@@ -86,15 +147,29 @@ public final class ParseCoordinatorMain {
             }
             try {
                 return ParserRegistry.fromProfiles(
-                        new ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository(
-                                Path.of(profilesDir.trim())),
-                        endpointName.trim());
+                        new FileSystemServiceProfileRepository(Path.of(profilesDir.trim())),
+                        endpointName.trim(),
+                        tlsResolver);
             } catch (IOException e) {
                 throw new IllegalArgumentException(
                         "could not open the service-profile store at " + profilesDir, e);
             }
         }
         return ParserRegistry.of(parsersFromEnvironment(parsersSpec));
+    }
+
+    private static ProfileTlsResolver loadTlsResolver(Path profileTlsConfig) {
+        if (profileTlsConfig == null) {
+            return null;
+        }
+        try {
+            return ProfileTlsConfigs.loadResolver(profileTlsConfig);
+        } catch (IOException | IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "could not read " + ParseCoordinatorConfig.ENV_PROFILE_TLS_CONFIG
+                            + " at " + profileTlsConfig + ": " + e.getMessage(),
+                    e);
+        }
     }
 
     /**

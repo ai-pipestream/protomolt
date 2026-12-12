@@ -33,7 +33,10 @@ public final class CelEvaluator {
      */
     private static final int MAX_CACHE_SIZE = 1024;
 
-    private record Compiled(CelRuntime.Program program, CelType resultType) {}
+    private record Compiled(
+            CelRuntime.Program program,
+            CelType resultType,
+            CelAbstractSyntaxTree ast) {}
 
     private final Cel cel;
     private final ConcurrentHashMap<String, Compiled> programs = new ConcurrentHashMap<>();
@@ -91,6 +94,17 @@ public final class CelEvaluator {
      */
     public CelType resultType(String expression) {
         return compile(expression).resultType();
+    }
+
+    /**
+     * Returns the checked abstract syntax tree from the same compilation used for evaluation,
+     * enabling static field-reference and metadata-propagation analysis.
+     *
+     * @param expression the CEL expression to compile
+     * @return the checked {@link CelAbstractSyntaxTree}
+     */
+    public CelAbstractSyntaxTree ast(String expression) {
+        return compile(expression).ast();
     }
 
     public void warmup(Collection<String> expressions) {
@@ -167,7 +181,7 @@ public final class CelEvaluator {
                 throw new CelCompilationException("Invalid CEL expression: " + validation.getErrorString());
             }
             CelAbstractSyntaxTree ast = validation.getAst();
-            return new Compiled(cel.createProgram(ast), ast.getResultType());
+            return new Compiled(cel.createProgram(ast), ast.getResultType(), ast);
         } catch (CelCompilationException e) {
             throw e;
         } catch (Exception e) {

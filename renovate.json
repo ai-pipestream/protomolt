@@ -1,10 +1,39 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the LocalStack S3 fixture image tag declared in gradle/libs.versions.toml.",
+      "managerFilePatterns": ["/^gradle/libs\\.versions\\.toml$/"],
+      "matchStrings": [
+        "localstack-image\\s*=\\s*\"(?<currentValue>[0-9][0-9A-Za-z._-]*)\""
+      ],
+      "depNameTemplate": "localstack/localstack",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track LocalStack container image literals in Java test and fixture sources, including IDE fallback constants.",
+      "managerFilePatterns": [
+        "/^(.+/)?src/(test|testFixtures|integrationTest|eval)/java/.+\\.java$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>localstack/localstack):(?<currentValue>[0-9][0-9A-Za-z._-]*)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "description": "Nano1 uses JetPack 7.2 with the CUDA 13.2 and TensorRT 10.16 runtime line. Newer NGC TensorRT images require a newer host runtime.",
       "matchPackageNames": ["nvcr.io/nvidia/tensorrt"],
       "allowedVersions": "/^26\\.05-py3$/"
+    },
+    {
+      "description": "LocalStack 2026.3.0 and newer unified images require LOCALSTACK_AUTH_TOKEN at container startup. Keep unauthenticated S3 test fixtures on the 3.x and 4.x Community release lines unless authenticated runner secrets are adopted.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["localstack/localstack"],
+      "allowedVersions": "/^[34]\\.[0-9]+(?:\\.[0-9]+)?$/"
     },
     {
       "description": "maven-resolver-provider 3.10.x pulls in maven-resolver 2.x, which drops DefaultTrackingFileManager and breaks maven-resolver-supplier 1.9.x.",

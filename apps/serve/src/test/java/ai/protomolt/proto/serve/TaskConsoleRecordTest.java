@@ -1,8 +1,11 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.delegation.AdmissionPolicy;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.CandidateReviewer;
+import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.CheckEvidence;
 import ai.protomolt.proto.delegation.v1.CheckVerdict;
@@ -38,6 +41,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.KeyPair;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
@@ -65,7 +69,11 @@ class TaskConsoleRecordTest {
 
     @BeforeAll
     static void start() throws Exception {
-        bridge = new DelegationBridge(new InProcessDelegationCoordinator());
+        InMemoryTranscriptRepository transcripts = new InMemoryTranscriptRepository();
+        RecordSigner signer = new RecordSigner(KEY_ID, KEYS.getPrivate());
+        bridge = new DelegationBridge(new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), Clock.systemUTC(),
+                transcripts));
         bridge.registerWorker(WorkerHello.newBuilder()
                 .setWorkerId("record-worker")
                 .setProtocolVersion(1)
@@ -85,7 +93,8 @@ class TaskConsoleRecordTest {
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         http.createContext("/api/tasks", new TaskConsoleApiHandler(bridge,
                 TaskConsoleSessions.open(),
-                new RecordSigning(ISSUER, new RecordSigner(KEY_ID, KEYS.getPrivate()))));
+                new RecordSigning(ISSUER, signer),
+                new DelegationReceiptPipeline(transcripts, ISSUER, signer, null)));
         http.start();
         base = "http://127.0.0.1:" + http.getAddress().getPort();
         client = HttpClient.newHttpClient();

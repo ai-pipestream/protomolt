@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.iggy.v1;
+
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "IggyWireProto";
+option java_package = "ai.protomolt.proto.iggy.v1";
+
+// Schema identity carried in an Apache Iggy message's typed user header
+// (`HeaderKind.Raw` under key `protomolt.schema.v1`) while Iggy's 64-bit
+// reserved message-header slot remains zero-enforced on the server. Keeping
+// the message payload as bare binary protobuf means adopting the reserved
+// message-header schema-id slot later changes only header handling, never the
+// message payload bytes.
+message IggySchemaHeader {
+  // Canonical protobuf full message name (for example
+  // "ai.protomolt.proto.repo.v2.DocumentEvent"). Bounded to 180 bytes so the
+  // serialized protobuf header always fits Iggy's 255-byte user-header limit.
+  string message_type = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 180
+      }
+    },
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 180
+    }
+  ];
+
+  // Raw 32-byte SHA-256 digest of the canonical FileDescriptorSet closure
+  // computed by DescriptorFingerprints.fingerprintOf(Descriptor).
+  bytes descriptor_sha256 = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      bytes: {len: 32}
+    },
+    (buf.validate.field).bytes.len = 32
+  ];
+
+  // Optional 32-bit schema identifier; zero when registry-free, matching the
+  // planned u32 schema-id width for Iggy's reserved header field.
+  uint32 schema_id = 3;
+}

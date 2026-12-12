@@ -53,7 +53,7 @@ final class OutboundNameResolver extends NameResolver {
     /** Refusals of addresses the rule cannot judge; no CIDR admits them. */
     private static final Set<String> UNJUDGED = Set.of(PROXIED, NON_IP, UNRESOLVED);
 
-    private static final String NOT_CHECKABLE = "the policy checks only resolved IP addresses and"
+    static final String NOT_CHECKABLE = "the policy checks only resolved IP addresses and"
             + " HTTP CONNECT proxies with resolved IP endpoints, so no CIDR allows these";
 
     private final NameResolver delegate;
@@ -126,9 +126,9 @@ final class OutboundNameResolver extends NameResolver {
         }
         String classes = String.join(", ", refusedClasses);
         if (admitted.isEmpty()) {
-            Status unavailable = Status.UNAVAILABLE.withDescription("outbound policy refused every"
-                    + " address resolved for " + target + " (" + classes + "); "
-                    + (judged ? rule.uncovered("them") : NOT_CHECKABLE));
+            Status unavailable = Status.UNAVAILABLE.withDescription(
+                    OutboundChannelPolicy.ALL_ADDRESSES_REFUSED_PREFIX + target + " (" + classes
+                            + "); " + (judged ? rule.uncovered("them") : NOT_CHECKABLE));
             logger.log(ChannelLogger.ChannelLogLevel.WARNING, unavailable.getDescription());
             return result.toBuilder().setAddressesOrError(StatusOr.fromStatus(unavailable)).build();
         }
@@ -215,7 +215,7 @@ final class OutboundNameResolver extends NameResolver {
      * True for RFC 6761 {@code localhost} and {@code *.localhost} domain names (ASCII
      * case-insensitive, with or without a trailing root dot).
      */
-    private static boolean isLocalhostDomain(String host) {
+    static boolean isLocalhostDomain(String host) {
         int end = host.endsWith(".") ? host.length() - 1 : host.length();
         int labelLen = LOCALHOST_LABEL.length();
         if (end < labelLen) {
@@ -228,7 +228,7 @@ final class OutboundNameResolver extends NameResolver {
         return labelStart == 0 || host.charAt(labelStart - 1) == '.';
     }
 
-    private static String canonicalIpLiteral(String host) {
+    static String canonicalIpLiteral(String host) {
         if (host.charAt(0) == '[') {
             if (host.length() <= 2 || host.charAt(host.length() - 1) != ']') {
                 return null;
@@ -244,7 +244,7 @@ final class OutboundNameResolver extends NameResolver {
      * ASCII hex digits, which {@code inet_aton} and {@code getaddrinfo} on HTTP proxies parse as
      * a numeric IPv4 component without querying DNS.
      */
-    private static boolean hasHexRightmostLabel(String host) {
+    static boolean hasHexRightmostLabel(String host) {
         String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
         int start = name.lastIndexOf('.') + 1;
         if (name.length() - start < 2 || name.charAt(start) != '0') {

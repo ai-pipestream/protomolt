@@ -6,10 +6,12 @@ import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
 import ai.protomolt.proto.grpc.validate.ValidatingServerInterceptor;
 import ai.protomolt.proto.grpc.workspace.EnvProfileCredentialResolver;
 import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsConfigs;
 import ai.protomolt.proto.inference.spi.EnvCredentialResolver;
 import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.repo.accession.external.ExternalBindingStore;
+import ai.protomolt.proto.repo.accession.external.ExternalProviderGateway;
 import ai.protomolt.proto.repo.accession.external.ExternalProviderVerifier;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationCoordinator;
 import ai.protomolt.proto.repo.accession.external.ExternalPublicationProtoSources;
@@ -28,11 +30,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Wires the external-system binding store, read-side publication coordinator, and
- * validated {@link ExternalPublicationGrpcService} over the repository's caller-preserving
- * {@code DocumentService} channel.
+ * Wires the external-system binding store, outbound gRPC provider gateway, receipt
+ * verifier, publication coordinator, and validated {@link ExternalPublicationGrpcService}
+ * over the repository's caller-preserving {@code DocumentService} channel.
  */
 final class RepoExternalPublications {
+
+    static final String ENV_PROFILE_TLS_CONFIG = "PROTOMOLT_PROFILE_TLS_CONFIG";
 
     record Spec(
             ExternalPublicationHostConfig config,
@@ -50,7 +54,7 @@ final class RepoExternalPublications {
     private RepoExternalPublications() {
     }
 
-    /** Freezes the operator-provisioned endpoint and credential pairs at startup. */
+    /** Freezes the operator-provisioned endpoint, bearer, and TLS pairs at startup. */
     static void mountProfiles(NodeContext context, Path directory) {
         try {
             var profiles = new FileSystemServiceProfileRepository(directory);
@@ -64,13 +68,27 @@ final class RepoExternalPublications {
                     }
                 }
             }
-            var credentials = new EnvProfileCredentialResolver(
+            ProfileCredentialResolver bearer = new EnvProfileCredentialResolver(
                     allowed, new EnvCredentialResolver(context.environment()::get));
+            ProfileCredentialResolver credentials = composeOptionalTls(context, bearer);
             context.contributions().contribute(ServiceProfileRepository.class, profiles);
             context.contributions().contribute(ProfileCredentialResolver.class, credentials);
         } catch (IOException failure) {
             throw new UncheckedIOException("Cannot load external publication profiles", failure);
         }
+    }
+
+    private static ProfileCredentialResolver composeOptionalTls(
+            NodeContext context, ProfileCredentialResolver bearer) throws IOException {
+        if (!context.environment().containsKey(ENV_PROFILE_TLS_CONFIG)) {
+            return bearer;
+        }
+        String rawTlsPath = context.environment().get(ENV_PROFILE_TLS_CONFIG);
+        if (rawTlsPath == null || rawTlsPath.isBlank()) {
+            throw new IllegalArgumentException(ENV_PROFILE_TLS_CONFIG + " must not be blank");
+        }
+        return ProfileCredentialResolver.withTls(
+                bearer, ProfileTlsConfigs.loadResolver(Path.of(rawTlsPath.strip())));
     }
 
     /**
@@ -130,11 +148,13 @@ final class RepoExternalPublications {
                 externalConfig.bindingWriters(),
                 Clock.systemUTC())
                 .withCursorKey(externalConfig.cursorKey());
-        ExternalProviderVerifier verifier = new ExternalProviderVerifier(null, false);
+        ExternalProviderVerifier verifier = externalConfig.createVerifier();
+        ExternalProviderGateway gateway = new GrpcExternalProviderGateway(
+                externalConfig.outboundPolicy(), spec.credentials());
         ExternalPublicationCoordinator coordinator = new ExternalPublicationCoordinator(
                 callerPreservingDocuments,
                 bindingStore,
-                new UnavailableExternalProviderGateway(),
+                gateway,
                 verifier,
                 externalConfig.drive(),
                 callerBindings::current,

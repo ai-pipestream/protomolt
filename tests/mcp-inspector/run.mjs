@@ -12,7 +12,7 @@
 // Every check runs; the process exits 1 when any fails. Nothing is skipped.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -105,10 +105,10 @@ function expectExit(result, exit) {
 }
 
 /** Checks any conforming server must pass; the self-test reuses them on the fixture. */
-function baseChecks(report, target, headers = []) {
+function baseChecks(report, target, headers = [], invoke = inspect) {
   let tools = [];
   report.check("initialize negotiates the protocol", () => {
-    const init = inspect(target, ["--method", "initialize", ...headers]);
+    const init = invoke(target, ["--method", "initialize", ...headers]);
     expectExit(init, EXIT_OK);
     const result = init.output?.result;
     expect(result?.protocolVersion === PROTOCOL_VERSION,
@@ -117,7 +117,7 @@ function baseChecks(report, target, headers = []) {
     expect(result?.capabilities?.tools !== undefined, "tools capability is not advertised");
   });
   report.check("tools/list passes the inspector's strict schema portability check", () => {
-    const listed = inspect(target, ["--method", "tools/list", "--strict", ...headers]);
+    const listed = invoke(target, ["--method", "tools/list", "--strict", ...headers]);
     expectExit(listed, EXIT_OK);
     tools = listed.output?.result?.tools;
     expect(Array.isArray(tools) && tools.length > 0, "tools/list returned no tools");
@@ -334,6 +334,27 @@ function checkManifestAlignment(manifest, lock) {
   return inspectorEntry.version;
 }
 
+// The Inspector ignores malformed envelopes and mismatched response IDs. A
+// timeout counts only if this invocation actually emitted the faulty reply.
+function fixtureRejected(name, results) {
+  if (results.length !== 2) return false;
+  if (name === "tool-schema") {
+    const [init, listed] = results;
+    const tools = listed.output?.result?.tools;
+    return init.exit === EXIT_OK && init.output?.result?.protocolVersion === PROTOCOL_VERSION
+      && listed.exit === EXIT_OK && Array.isArray(tools) && tools.length === 0;
+  }
+  if (name === "protocol-version") {
+    return results.every(({ exit, error }) => exit === 1 && error?.code === "error"
+      && error.message?.includes("1999-01-01"));
+  }
+  return results.every(({ exit, error, reply }) => {
+    if (exit !== 4 || error?.code !== "unreachable" || !reply) return false;
+    if (name === "jsonrpc-version") return reply.jsonrpc === "1.0";
+    return name === "response-id" && String(reply.id).startsWith("not-");
+  });
+}
+
 function selfTest() {
   const baseline = new Report("fixture baseline");
   console.log("fixture baseline (must pass)");
@@ -408,13 +429,30 @@ function selfTest() {
         `${message}: refused for another reason: ${refusal?.message}`);
     }
   });
+  baseline.check("a crashed or silent fixture cannot establish protocol rejection", () => {
+    const crash = { exit: 14, error: { code: "server_exited" } };
+    const timeout = { exit: 4, error: { code: "unreachable" } };
+    for (const name of FIXTURE_BREAKS) {
+      expect(!fixtureRejected(name, [crash, crash]), `accepted a crash for ${name}`);
+      expect(!fixtureRejected(name, [timeout, timeout]), `accepted silence for ${name}`);
+    }
+  });
   let ok = baseline.failed.length === 0;
   for (const name of FIXTURE_BREAKS) {
     const broken = new Report(`break ${name}`);
     console.log(`break ${name} (must fail)`);
-    baseChecks(broken, ["-e", `MCP_BREAK=${name}`, process.execPath, FIXTURE]);
-    if (broken.failed.length === 0) {
-      console.log(`  FAIL  the lane did not detect break ${name}`);
+    const results = [];
+    const target = ["-e", `MCP_BREAK=${name}`, process.execPath, FIXTURE];
+    baseChecks(broken, target, [], (command, args) => {
+      const path = join(scratch, `${name}-${results.length}.json`);
+      const result = inspect([...command, path], args);
+      const reply = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+      results.push({ ...result, reply });
+      return result;
+    });
+    const expectedFailures = name === "tool-schema" ? 1 : 2;
+    if (broken.failed.length !== expectedFailures || !fixtureRejected(name, results)) {
+      console.log(`  FAIL  the lane did not observe the expected rejection for ${name}`);
       ok = false;
     } else {
       console.log(`  ok    break ${name} detected`);

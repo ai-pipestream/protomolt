@@ -147,8 +147,22 @@ final class DelegationReplay {
             return;
         }
         TaskRuntime task = state.requireRestoredTask(frame.getTaskId(), workerId);
+        if (frame.hasSettlement()) {
+            if (!frame.getSettlement().getProfileId().isEmpty()
+                    && task.acceptedProfileId.isEmpty()) {
+                task.acceptedProfileId = frame.getSettlement().getProfileId();
+            }
+            if (!frame.getSettlement().getModelUsed().isEmpty()) {
+                task.latestModelUsed = frame.getSettlement().getModelUsed();
+            }
+        }
         switch (frame.getPayloadCase()) {
-            case ACCEPT -> task.phase = DelegationReducer.Phase.LEASED;
+            case ACCEPT -> {
+                task.phase = DelegationReducer.Phase.LEASED;
+                if (!frame.getAccept().getProfileId().isEmpty()) {
+                    task.acceptedProfileId = frame.getAccept().getProfileId();
+                }
+            }
             case REJECT -> task.phase = DelegationReducer.Phase.REJECTED;
             case BLOCKED -> task.phase = DelegationReducer.Phase.BLOCKED;
             case FAILED -> task.phase = DelegationReducer.Phase.FAILED;
@@ -160,8 +174,11 @@ final class DelegationReplay {
                 // These frames do not independently change the reconstructed phase.
             }
             case TASK_MESSAGE -> {
-                // Non-transitioning on the live path, so nothing to reconstruct:
-                // the restored entry is already in the transcript and event feed.
+                if (frame.getTaskMessage().hasSettlement()
+                        && !frame.getTaskMessage().getSettlement().getModelUsed().isEmpty()) {
+                    task.latestModelUsed =
+                            frame.getTaskMessage().getSettlement().getModelUsed();
+                }
             }
             case HELLO, PAYLOAD_NOT_SET -> throw new IllegalArgumentException(
                     "stored transcript contains an unexpected worker payload");
@@ -186,6 +203,8 @@ final class DelegationReplay {
             task.workerId = workerId;
             task.attempt = offer.getAttempt();
             task.offer = offer;
+            task.acceptedProfileId = offer.getSelectedProfileId();
+            task.latestModelUsed = "";
             task.phase = DelegationReducer.Phase.OFFERED;
             task.expiry = DelegationTimes.toInstant(offer.getExpiresAt());
             task.leaseGeneration++;

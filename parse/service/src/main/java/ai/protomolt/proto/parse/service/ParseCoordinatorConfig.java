@@ -54,6 +54,9 @@ public record ParseCoordinatorConfig(
     /** Env var naming the endpoint each parser profile must carry. */
     public static final String ENV_PROFILE_ENDPOINT = "DOCUMENT_PLATFORM_PARSE_PROFILE_ENDPOINT";
 
+    /** Env var naming a {@code ProfileTlsConfig} file for parser profile TLS/mTLS references. */
+    public static final String ENV_PROFILE_TLS_CONFIG = "PROTOMOLT_PROFILE_TLS_CONFIG";
+
     public ParseCoordinatorConfig {
         if (repoTarget == null || repoTarget.isBlank()) {
             throw new IllegalArgumentException("repoTarget must not be blank");

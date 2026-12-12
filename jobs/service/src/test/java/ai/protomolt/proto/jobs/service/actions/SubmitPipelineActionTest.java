@@ -335,14 +335,18 @@ class SubmitPipelineActionTest {
             }
             set.addFile(link);
         }
+        FileDescriptorSet builtSet = set.build();
         String rootFp = ServiceProfileValidation.sha256(
                 FileDescriptorSet.newBuilder().addFile(root).build().toByteArray());
+        String closureFp = ai.protomolt.proto.descriptors.DescriptorFingerprints
+                .serviceClosureFingerprint(builtSet, "jobs.pipeline.verb.Ledger");
         Pipeline pipeline = ledgerPipeline().toBuilder()
                 .setDescriptorFingerprint(rootFp)
                 .setDependencies(0, ledgerPipeline().getDependencies(0).toBuilder()
-                        .setDescriptorFingerprint(rootFp))
+                        .setDescriptorFingerprint(rootFp)
+                        .putServiceClosureFingerprints("jobs.pipeline.verb.Ledger", closureFp))
                 .build();
-        return request(pipeline, set.build(), List.of(ROOT), validInput(), jobId);
+        return request(pipeline, builtSet, List.of(ROOT), validInput(), jobId);
     }
 
     @Test
@@ -588,7 +592,10 @@ class SubmitPipelineActionTest {
                         .setAlias("ledger")
                         .setServiceProfile("ledger")
                         .setEndpoint("in-process.verb-ledger")
-                        .setDescriptorFingerprint(descriptorFp))
+                        .setDescriptorFingerprint(descriptorFp)
+                        .putAllServiceClosureFingerprints(
+                                ai.protomolt.proto.descriptors.DescriptorFingerprints
+                                        .serviceClosureFingerprints(List.of(file))))
                 .addSteps(PipelineStep.newBuilder()
                         .setName("record")
                         .setDependency("ledger")

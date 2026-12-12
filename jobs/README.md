@@ -71,9 +71,14 @@ silently dropped.
 ## Checkpointing, retries, verdicts, poison
 
 **Step checkpointing is the whole game.** Each step's response is persisted
-to the job row (same transaction as its STEP_CHECKPOINT event) before the
+as canonical protobuf wire (`responseBase64`) on the job row (same transaction
+as its STEP_CHECKPOINT event) before the
 next step runs, so a worker crash — or a lost lease swept back to QUEUED —
-resumes at the first missing checkpoint instead of at step zero. The
+resumes at the first missing checkpoint instead of at step zero. Non-skipped
+checkpoint entries without `responseBase64` (including pre-upgrade external step
+completions recorded as JSON-only `response`) are refused on resume with
+`CorruptCheckpointException`; before upgrading, operators should allow runs with
+completed external steps to finish or cancel them. The
 in-flight step that never checkpointed re-executes: **side-effecting steps
 must be idempotent on `job_id + step_name`**. Likewise, a store failure
 inside the checkpoint observer requeues the job (the response may not have
@@ -147,6 +152,24 @@ state machine, lease sweeper, `WorkerClaim` fencing, and outbox relay:
   `ServiceProfileRepository` and validate every target, TLS setting, and call
   deadline through `OutboundChannelPolicy` / `ChannelFactory` before opening
   outbound channels, closing owned channels on worker shutdown.
+- Profile-to-pipeline schema identity uses the shared canonical transitive
+  service-closure fingerprint (`DescriptorFingerprints.serviceClosureFingerprint`):
+  starting from the target service's defining file, walking its minimal transitive
+  import closure, stripping `source_code_info`, sorting closure files in UTF-8
+  lexicographical order by file name, and hashing the deterministic
+  `FileDescriptorSet` serialization with SHA-256. Reflected profiles store per-service
+  closure fingerprints in `schema_source.service_closure_fingerprints` alongside the
+  whole-artifact `descriptor_fingerprint`, and compiled pipelines carry matching
+  per-service closure fingerprints on `ServiceDependency.service_closure_fingerprints`.
+  A pipeline targeting one service matches a reflected profile hosting additional
+  unrelated services regardless of reflection file discovery order or source comments,
+  while any schema change in the target service or its transitive imports is refused
+  before connecting. A profile or pipeline dependency that does not declare
+  `service_closure_fingerprints` for the called service is refused at submit and
+  dispatch time. Stored profiles registered before `service_closure_fingerprints`
+  was introduced must be refreshed with `service-refresh`, and pipelines compiled
+  before this requirement must be recompiled so each called service dependency
+  carries its closure fingerprint.
 - `pipeline_checkpoints_pb` holds a `PipelineRunCheckpoints`: per step, the
   output message bytes, cardinality (`ONE` or `MANY`), `StepOutcome` counts and
   fan-out `BranchOutcome` evidence. `pipeline_result_pb` holds the

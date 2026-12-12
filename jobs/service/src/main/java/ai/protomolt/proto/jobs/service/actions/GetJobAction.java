@@ -75,7 +75,7 @@ public final class GetJobAction implements ProtoAction {
                     .build();
         }
         Reply result = Reply.of(responseType()).set("ok", true);
-        ActionSupport.writeJob(result.nest("job"), job.get(), true);
+        ActionSupport.writeJob(result.nest("job"), job.get(), true, context);
         return result.build();
     }
 }

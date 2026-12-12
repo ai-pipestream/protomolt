@@ -3,7 +3,6 @@ package ai.protomolt.proto.grpc.workspace;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
-import ai.protomolt.proto.grpc.profile.v1.Transport;
 import io.grpc.CallCredentials;
 import io.grpc.ChannelCredentials;
 import io.grpc.CallOptions;
@@ -72,23 +71,7 @@ final class ProfileCredentials {
                                                  ServiceEndpoint endpoint,
                                                  ProfileCredentialResolver resolver)
             throws ActionException {
-        if (endpoint.getTrustRef().isBlank() && endpoint.getClientCertificateRef().isBlank()) {
-            return null;
-        }
-        if (endpoint.getTransport() != Transport.TRANSPORT_TLS) {
-            throw new ActionException("unsupported-transport",
-                    "trust and client-certificate references need TLS transport");
-        }
-        if (resolver == null) {
-            throw new ActionException("unsupported-transport",
-                    "custom trust and client-certificate references need a configured TLS resolver");
-        }
-        ChannelCredentials credentials = resolver.channelCredentials(profile, endpoint);
-        if (credentials == null) {
-            throw new ActionException("credential-unavailable",
-                    "profile TLS material could not be resolved");
-        }
-        return credentials;
+        return ProfileTlsConfigs.customChannelCredentials(profile, endpoint, resolver);
     }
 
     static Metadata headers(ServiceProfile profile, ServiceEndpoint endpoint,

@@ -8,6 +8,7 @@ import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.SubmitCandidateRequest;
 import ai.protomolt.proto.delegation.v1.SubmitCandidateResponse;
+import ai.protomolt.proto.delegation.v1.TaskSettlement;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -61,8 +62,19 @@ final class DelegationCandidateAction extends DelegationAction {
         SubmitCandidateRequest request = CatalogContract.as(
                 input, SubmitCandidateRequest.getDefaultInstance(), name());
         CompletionCandidate candidate = request.getCandidate();
+        TaskSettlement settlement = null;
+        if (!request.getModelUsed().isEmpty()
+                || request.getInputTokens() > 0
+                || request.getOutputTokens() > 0) {
+            settlement = TaskSettlement.newBuilder()
+                    .setModelUsed(request.getModelUsed())
+                    .setInputTokens(request.getInputTokens())
+                    .setOutputTokens(request.getOutputTokens())
+                    .build();
+        }
         try {
-            bridge.submitCandidate(request.getWorkerId(), request.getTaskId(), candidate);
+            bridge.submitCandidate(
+                    request.getWorkerId(), request.getTaskId(), candidate, settlement);
         } catch (RuntimeException e) {
             throw failure(request.getWorkerId(), e);
         }

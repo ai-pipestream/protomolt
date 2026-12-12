@@ -1,5 +1,6 @@
 package ai.protomolt.proto.jobs.service.worker;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import ai.protomolt.proto.grpc.invoke.UpstreamStatus;
@@ -27,6 +28,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -75,7 +77,7 @@ final class ServiceProfilePipelineTransport implements PipelineTransport, AutoCl
         validateInvokeArguments(dependency, method, requests, deadlineMillis, maxResponses);
         long startedNanos = System.nanoTime();
 
-        ServiceProfile profile = resolveProfile(dependency);
+        ServiceProfile profile = resolveProfile(dependency, method);
         ServiceEndpoint endpoint = resolveEndpoint(profile, dependency.getEndpoint());
         long effectiveDeadlineMs =
                 applyMethodPolicy(profile, profileMethodName(method), deadlineMillis);
@@ -156,7 +158,7 @@ final class ServiceProfilePipelineTransport implements PipelineTransport, AutoCl
         }
     }
 
-    private ServiceProfile resolveProfile(ServiceDependency dependency) {
+    private ServiceProfile resolveProfile(ServiceDependency dependency, MethodDescriptor method) {
         if (serviceProfiles == null) {
             throw new OutboundChannelPolicyException(
                     "service profile repository is not configured; cannot resolve pipeline "
@@ -173,17 +175,54 @@ final class ServiceProfilePipelineTransport implements PipelineTransport, AutoCl
             throw new UncheckedIOException(
                     "failed to read service profile '" + dependency.getServiceProfile() + "'", e);
         }
-        ServiceProfileValidation.validateConnectionProfile(profile);
         if (profile.hasSchemaSource()) {
-            String profileFp = profile.getSchemaSource().getDescriptorFingerprint();
-            if (!profileFp.isEmpty() && !profileFp.equals(dependency.getDescriptorFingerprint())) {
-                throw new IllegalArgumentException("service profile '" + profile.getName()
-                        + "' descriptor fingerprint '" + profileFp
-                        + "' does not match pipeline dependency fingerprint '"
-                        + dependency.getDescriptorFingerprint() + "'");
-            }
+            ServiceProfileValidation.validate(profile);
+            verifySchemaIdentity(profile, dependency, method);
+        } else {
+            ServiceProfileValidation.validateConnectionProfile(profile);
         }
         return profile;
+    }
+
+    private static void verifySchemaIdentity(
+            ServiceProfile profile,
+            ServiceDependency dependency,
+            MethodDescriptor method) {
+        String serviceName = method.getService().getFullName();
+        String derivedServiceFp = DescriptorFingerprints.serviceClosureFingerprint(
+                method.getService());
+        String declaredServiceFp = dependency.getServiceClosureFingerprintsMap().get(serviceName);
+        if (declaredServiceFp == null) {
+            throw new IllegalArgumentException("pipeline dependency '" + dependency.getAlias()
+                    + "' does not declare a service closure fingerprint for service '"
+                    + serviceName + "'");
+        }
+        if (!declaredServiceFp.equals(derivedServiceFp)) {
+            throw new IllegalArgumentException("pipeline dependency '" + dependency.getAlias()
+                    + "' service closure fingerprint '" + declaredServiceFp
+                    + "' for service '" + serviceName
+                    + "' does not match linked method descriptor fingerprint '"
+                    + derivedServiceFp + "'");
+        }
+        Map<String, String> profileClosures =
+                profile.getSchemaSource().getServiceClosureFingerprintsMap();
+        if (profileClosures.isEmpty()) {
+            throw new IllegalArgumentException("service profile '" + profile.getName()
+                    + "' has no service closure fingerprints; re-register or refresh it with"
+                    + " service-refresh");
+        }
+        String profileServiceFp = profileClosures.get(serviceName);
+        if (profileServiceFp == null) {
+            throw new IllegalArgumentException("service profile '" + profile.getName()
+                    + "' schema does not declare service '" + serviceName + "'");
+        }
+        if (!profileServiceFp.equals(derivedServiceFp)) {
+            throw new IllegalArgumentException("service profile '" + profile.getName()
+                    + "' service closure fingerprint '" + profileServiceFp
+                    + "' for service '" + serviceName
+                    + "' does not match pipeline service closure fingerprint '"
+                    + derivedServiceFp + "'");
+        }
     }
 
     private static ServiceEndpoint findEndpoint(ServiceProfile profile, String requested) {

@@ -22,6 +22,8 @@ import java.util.Set;
 public final class ServiceProfileValidation {
 
     private static final int MAX_NAME_LENGTH = 128;
+    private static final int MAX_SERVICE_NAME_LENGTH = 512;
+    private static final int MAX_SERVICE_CLOSURES = 1_024;
 
     /** Maximum serialized profile size accepted by the durable repository. */
     public static final int MAX_PROFILE_BYTES = 256 * 1024;
@@ -146,6 +148,18 @@ public final class ServiceProfileValidation {
         validateReference(source.getDescriptorArtifactRef(), "schema_source.descriptor_artifact_ref");
         require(!source.getDescriptorArtifactRef().isBlank(),
                 "schema_source.descriptor_artifact_ref must not be blank");
+        require(source.getServiceClosureFingerprintsCount() <= MAX_SERVICE_CLOSURES,
+                "schema_source.service_closure_fingerprints exceeds the maximum of "
+                        + MAX_SERVICE_CLOSURES + " entries");
+        source.getServiceClosureFingerprintsMap().forEach((serviceName, closureFingerprint) -> {
+            require(serviceName != null
+                            && !serviceName.isEmpty()
+                            && serviceName.length() <= MAX_SERVICE_NAME_LENGTH
+                            && Formats.isProtobufFqn(serviceName),
+                    "schema_source.service_closure_fingerprints key must be a protobuf service name");
+            require(closureFingerprint != null && Formats.isSha256Hex(closureFingerprint),
+                    "schema_source.service_closure_fingerprints value must be a lowercase SHA-256 fingerprint");
+        });
     }
 
     private static void validateHealthProbe(HealthProbe probe) {

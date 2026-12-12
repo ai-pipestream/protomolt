@@ -50,7 +50,8 @@ an unnest or live response that exceeds the limit.
 `PipelineChecker` validates a pipeline against its descriptor set before any
 service call. It checks:
 
-- the descriptor fingerprint and every service dependency;
+- the descriptor fingerprint, every service dependency, and required
+  `service_closure_fingerprints` entries for each gRPC step's called service;
 - method names, request and response types, and streaming flags;
 - edge sources, mappings, CEL expressions, projections, and validation types;
 - declared input and output cardinality;
@@ -110,8 +111,17 @@ of the workflow JSON columns. `get-job` and `list-jobs` render the stored
 protobuf to JSON for display only; nothing reads that JSON back. Production
 workers (`JobsFleetMount`, `JobsModule`, and policy-backed `WorkflowRunWorker`
 constructors) resolve `ServiceDependency` endpoints from
-`ServiceProfileRepository` and enforce `OutboundChannelPolicy` allowlists,
-plaintext/TLS rules, and deadline bounds before opening any channel. External
+`ServiceProfileRepository`, verify per-service schema identity against the
+profile's `schema_source.service_closure_fingerprints` (minimal transitive file
+closure of the called gRPC service with `source_code_info` stripped and files
+sorted by UTF-8 name), and enforce `OutboundChannelPolicy` allowlists,
+plaintext/TLS rules, and deadline bounds before opening any channel. Both
+`ServiceDependency.service_closure_fingerprints` and
+`schema_source.service_closure_fingerprints` are required for gRPC dispatch:
+pipelines compiled before this field was required must be recompiled so every
+called gRPC service dependency carries its closure fingerprint, and stored
+service profiles without `service_closure_fingerprints` must be updated via
+`service-refresh`. External
 completions validate against the parked step's descriptor and
 `validate_response` rules, accept idempotent redeliveries, and refuse altered
 intent or conflicting payloads without mutating committed outcomes.

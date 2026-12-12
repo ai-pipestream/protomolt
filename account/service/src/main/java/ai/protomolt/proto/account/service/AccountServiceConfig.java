@@ -42,6 +42,7 @@ import ai.protomolt.proto.account.service.store.AccountStoreConfig;
  *        ({@code DOCUMENT_PLATFORM_ACCOUNT_RELAY_INTERVAL_MS}, default 5000);
  *        a non-empty drain loops again immediately, so this is the
  *        empty-outbox backoff
+ * @param outbox explicit outbox event transport ({@code off}, {@code kafka}, or {@code iggy})
  */
 public record AccountServiceConfig(
         int grpcPort,
@@ -51,7 +52,28 @@ public record AccountServiceConfig(
         String kafkaTopic,
         String schemaRegistryUrl,
         boolean lifecycleEnabled,
-        long relayIntervalMs) {
+        long relayIntervalMs,
+        AccountOutboxConfig outbox) {
+
+    /** Compatibility constructor: derives outbox transport from Kafka bootstrap presence. */
+    public AccountServiceConfig(
+            int grpcPort,
+            AccountStoreConfig store,
+            String repoGrpcTarget,
+            String kafkaBootstrapServers,
+            String kafkaTopic,
+            String schemaRegistryUrl,
+            boolean lifecycleEnabled,
+            long relayIntervalMs) {
+        this(grpcPort, store, repoGrpcTarget, kafkaBootstrapServers, kafkaTopic,
+                schemaRegistryUrl, lifecycleEnabled, relayIntervalMs, null);
+    }
+
+    /** Returns a copy of this configuration with an explicit outbox transport. */
+    public AccountServiceConfig withOutbox(AccountOutboxConfig outboxConfig) {
+        return new AccountServiceConfig(grpcPort, store, repoGrpcTarget, kafkaBootstrapServers,
+                kafkaTopic, schemaRegistryUrl, lifecycleEnabled, relayIntervalMs, outboxConfig);
+    }
 
     /** Environment variable for the gRPC listen port. */
     public static final String ENV_GRPC_PORT = "DOCUMENT_PLATFORM_ACCOUNT_GRPC_PORT";
@@ -106,16 +128,40 @@ public record AccountServiceConfig(
         if (relayIntervalMs <= 0) {
             relayIntervalMs = DEFAULT_RELAY_INTERVAL_MS;
         }
+        if (outbox == null) {
+            outbox = kafkaBootstrapServers != null
+                    ? AccountOutboxConfig.kafka()
+                    : AccountOutboxConfig.off();
+        } else {
+            if (outbox.kafkaEnabled() && kafkaBootstrapServers == null) {
+                throw new IllegalArgumentException(ENV_KAFKA_BOOTSTRAP_SERVERS
+                        + " is required when " + AccountOutboxConfig.ENV_OUTBOX_TRANSPORT
+                        + "=kafka");
+            }
+            if (!outbox.kafkaEnabled() && kafkaBootstrapServers != null) {
+                throw new IllegalArgumentException(ENV_KAFKA_BOOTSTRAP_SERVERS
+                        + " conflicts with outbox choice " + outbox.choice());
+            }
+        }
     }
 
     /**
-     * Whether Kafka eventing is on (bootstrap servers configured). When off:
-     * no outbox writes, no relay loop, no producer.
+     * Whether Kafka eventing is selected.
      *
-     * @return true when eventing is configured
+     * @return true when Kafka eventing is configured
      */
     public boolean kafkaEnabled() {
-        return kafkaBootstrapServers != null;
+        return outbox.kafkaEnabled();
+    }
+
+    /** Whether native Apache Iggy eventing is selected. */
+    public boolean iggyEnabled() {
+        return outbox.iggyEnabled();
+    }
+
+    /** Whether any outbox eventing transport (Kafka or Apache Iggy) is enabled. */
+    public boolean eventingEnabled() {
+        return outbox.enabled();
     }
 
     /**
@@ -149,21 +195,29 @@ public record AccountServiceConfig(
      * @return the resolved config
      */
     public static AccountServiceConfig fromEnvironment() {
-        return new AccountServiceConfig(
-                parseIntOrDefault(ENV_GRPC_PORT, System.getenv(ENV_GRPC_PORT), DEFAULT_GRPC_PORT),
-                AccountStoreConfig.fromEnvironment(),
-                envOrDefault(ENV_REPO_GRPC_TARGET, DEFAULT_REPO_GRPC_TARGET),
-                System.getenv(ENV_KAFKA_BOOTSTRAP_SERVERS),
-                envOrDefault(ENV_KAFKA_TOPIC, DEFAULT_KAFKA_TOPIC),
-                System.getenv(ENV_SCHEMA_REGISTRY_URL),
-                parseBoolOrDefault(ENV_LIFECYCLE_ENABLED, System.getenv(ENV_LIFECYCLE_ENABLED),
-                        DEFAULT_LIFECYCLE_ENABLED),
-                parseLongOrDefault(ENV_RELAY_INTERVAL_MS, System.getenv(ENV_RELAY_INTERVAL_MS),
-                        DEFAULT_RELAY_INTERVAL_MS));
+        return fromEnvironment(System.getenv());
     }
 
-    private static String envOrDefault(String name, String fallback) {
-        String value = System.getenv(name);
+    /** Resolves an account-service configuration from an explicit environment snapshot. */
+    public static AccountServiceConfig fromEnvironment(java.util.Map<String, String> environment) {
+        String kafkaBootstrap = blankToNull(environment.get(ENV_KAFKA_BOOTSTRAP_SERVERS));
+        return new AccountServiceConfig(
+                parseIntOrDefault(ENV_GRPC_PORT, environment.get(ENV_GRPC_PORT), DEFAULT_GRPC_PORT),
+                AccountStoreConfig.fromEnvironment(),
+                mapOrDefault(environment, ENV_REPO_GRPC_TARGET, DEFAULT_REPO_GRPC_TARGET),
+                kafkaBootstrap,
+                mapOrDefault(environment, ENV_KAFKA_TOPIC, DEFAULT_KAFKA_TOPIC),
+                environment.get(ENV_SCHEMA_REGISTRY_URL),
+                parseBoolOrDefault(ENV_LIFECYCLE_ENABLED, environment.get(ENV_LIFECYCLE_ENABLED),
+                        DEFAULT_LIFECYCLE_ENABLED),
+                parseLongOrDefault(ENV_RELAY_INTERVAL_MS, environment.get(ENV_RELAY_INTERVAL_MS),
+                        DEFAULT_RELAY_INTERVAL_MS),
+                AccountOutboxConfig.fromEnvironment(environment, kafkaBootstrap != null));
+    }
+
+    private static String mapOrDefault(
+            java.util.Map<String, String> environment, String name, String fallback) {
+        String value = environment.get(name);
         return value == null || value.isBlank() ? fallback : value;
     }
 

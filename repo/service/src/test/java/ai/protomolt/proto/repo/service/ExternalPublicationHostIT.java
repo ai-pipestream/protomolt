@@ -68,7 +68,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Booted-host integration tests for {@code ExternalPublicationService} over the Netty TCP
@@ -84,8 +83,7 @@ class ExternalPublicationHostIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String OPERATOR = "synthetic-operator-token";
     private static final String ALICE_TOKEN = "synthetic-alice-token";

@@ -9,6 +9,7 @@ and does not interpret hints at all.
 | Artifact | Role |
 |---|---|
 | `protomolt-search-index-spi` | Mapping model, hint sources, engine SPI, the hints `.proto` |
+| `protomolt-search-index-shape` | Declarative `IndexShape` one-to-many projection, `map<K, V>` carving, and metadata-propagating compilation ([index shapes](index-shapes.md)) |
 | `protomolt-search-chunk` | Deterministic chunking-policy execution ([chunking](chunking.md)) |
 | `protomolt-search-service` | The mapping-subject-gated query and indexing gRPC service ([search service](service.md)) |
 | `protomolt-search-index-ndjson` | Message → NDJSON lines (including bulk-index pairs) |
