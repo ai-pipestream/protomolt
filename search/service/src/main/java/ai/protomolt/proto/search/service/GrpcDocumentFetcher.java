@@ -122,25 +122,23 @@ public final class GrpcDocumentFetcher implements DocumentFetcher, DocumentListe
         return null;
     }
 
-    private static String extractSchemaVersion(RevisionValidation validation) {
-        String fallback = null;
+    /**
+     * The schema identity of chunk evidence is the CORE part's fragment
+     * descriptor digest. A PARSED or other part's digest names a different
+     * schema, so it is never substituted: without a CORE binding the evidence
+     * carries no schema version.
+     */
+    static String extractSchemaVersion(RevisionValidation validation) {
         for (PartSchemaBinding binding : validation.getPartSchemasList()) {
-            if (!binding.hasFragmentSchema()) {
+            if (!binding.hasPart()
+                    || binding.getPart().getPart() != DocumentPart.DOCUMENT_PART_CORE
+                    || !binding.hasFragmentSchema()) {
                 continue;
             }
             String sha = binding.getFragmentSchema().getDescriptorSha256();
-            if (sha.isBlank()) {
-                continue;
-            }
-            if (binding.hasPart()
-                    && binding.getPart().getPart() == DocumentPart.DOCUMENT_PART_CORE) {
-                return sha;
-            }
-            if (fallback == null) {
-                fallback = sha;
-            }
+            return sha.isBlank() ? null : sha;
         }
-        return fallback;
+        return null;
     }
 
     @Override

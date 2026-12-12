@@ -26,6 +26,12 @@ export interface HighlightLinkInput {
 }
 
 export interface ParsedHighlightQuery {
+  /**
+   * Set when the link is malformed in a way that must not be read as "absent":
+   * only one of `hlSha256` / `hlUtf8Len`, or an `hlRevision` that is not a
+   * positive integer. The panel refuses such a link instead of highlighting.
+   */
+  error: string | null
   startOffset: string
   endOffset: string
   offsetUnit: string
@@ -88,6 +94,16 @@ export function buildHighlightQuery(input: HighlightLinkInput): Record<string, s
   return query
 }
 
+/** Parses a positive decimal revision without a regex; anything else is null. */
+function parsePositiveRevision(raw: string): bigint | null {
+  if (raw.length === 0) return null
+  for (const ch of raw) {
+    if (ch < '0' || ch > '9') return null
+  }
+  const parsed = BigInt(raw)
+  return parsed > 0n ? parsed : null
+}
+
 function singleString(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : ''
 }
@@ -102,16 +118,21 @@ export function parseHighlightQuery(query: Record<string, unknown>): ParsedHighl
   const hlSha256 = singleString(query.hlSha256)
   const hlUtf8Len = singleString(query.hlUtf8Len)
   const hlRevRaw = singleString(query.hlRevision)
+  const errors: string[] = []
+  if ((hlSha256 === '') !== (hlUtf8Len === '')) {
+    errors.push(
+      `The link carries ${hlSha256 === '' ? 'hlUtf8Len without hlSha256' : 'hlSha256 without hlUtf8Len'}; a source-text binding needs both.`,
+    )
+  }
   let boundRevision: bigint | null = null
   if (hlRevRaw !== '') {
-    try {
-      const parsed = BigInt(hlRevRaw)
-      if (parsed > 0n) boundRevision = parsed
-    } catch {
-      boundRevision = null
+    boundRevision = parsePositiveRevision(hlRevRaw)
+    if (boundRevision === null) {
+      errors.push(`hlRevision "${hlRevRaw}" is not a positive revision number.`)
     }
   }
   return {
+    error: errors.length > 0 ? errors.join(' ') : null,
     startOffset: hlStart,
     endOffset: hlEnd,
     offsetUnit: hlUnit,

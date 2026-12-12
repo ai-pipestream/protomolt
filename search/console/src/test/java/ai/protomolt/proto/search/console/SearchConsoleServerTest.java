@@ -347,6 +347,9 @@ class SearchConsoleServerTest {
         String page = get(console, "/").body();
         assertThat(page)
                 .contains("span-mark")
+                .contains("span-pending")
+                .contains("No SourceTextBinding on this chunk")
+                .contains("Web Crypto needs HTTPS")
                 .contains("sliceBoundSpan")
                 .contains("OFFSET_UNIT_UTF8_BYTE")
                 .contains("OFFSET_UNIT_UTF16_CODE_UNIT")

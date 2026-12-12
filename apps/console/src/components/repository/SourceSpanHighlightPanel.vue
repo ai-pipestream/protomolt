@@ -193,6 +193,10 @@ const spanSummary = computed(() => {
 })
 
 const result = computed<SpanHighlightResult | null>(() => {
+  // A malformed link is refused outright rather than read as "no binding" or "no revision".
+  if (props.queryHighlight?.error) {
+    return { ok: false, kind: 'invalid-link', reason: props.queryHighlight.error }
+  }
   // Check revision mismatch first so stale offsets never apply even before reading bytes.
   if (
     props.queryHighlight?.boundRevision !== null
@@ -204,6 +208,7 @@ const result = computed<SpanHighlightResult | null>(() => {
       startOffset: props.queryHighlight.startOffset,
       endOffset: props.queryHighlight.endOffset,
       offsetUnit: props.queryHighlight.offsetUnit,
+      sourceTextBinding: props.queryHighlight.sourceTextBinding,
       boundRevision: props.queryHighlight.boundRevision,
       viewedRevision: props.pinnedRevision,
     })

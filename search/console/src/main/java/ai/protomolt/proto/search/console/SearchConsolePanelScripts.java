@@ -105,31 +105,44 @@ final class SearchConsolePanelScripts {
                 bar.appendChild(link);
               }
               card.appendChild(bar);
-              const srcCell = (ev.sourceField && stored[ev.sourceField]) || null;
+              const srcCell = (ev.sourceField && stored[ev.sourceField])
+                  || (ev.sourceFieldPath && stored[ev.sourceFieldPath]) || null;
               if (srcCell && 'stringValue' in srcCell) {
-                const sliced = sliceBoundSpan(srcCell.stringValue, ev);
-                if (sliced.ok) {
-                  const p = document.createElement('p');
-                  p.className = 'span-preview';
-                  p.append(document.createTextNode(sliced.before));
-                  const mark = document.createElement('mark');
-                  mark.className = 'span-mark';
-                  mark.textContent = sliced.match;
-                  p.append(mark, document.createTextNode(sliced.after));
-                  card.appendChild(p);
-                  verifyShaAsync(srcCell.stringValue, ev, p, card);
+                // Nothing is highlighted until the whole stored text has matched
+                // the binding's UTF-8 length and SHA-256.
+                if (!ev.sourceTextBinding || !ev.sourceTextBinding.resolvedTextSha256) {
+                  spanWarn(card, 'No SourceTextBinding on this chunk; the span cannot be'
+                      + ' verified and is not highlighted.');
                   return;
                 }
-                const warn = document.createElement('p');
-                warn.className = 'span-warn';
-                warn.textContent = sliced.reason;
-                card.appendChild(warn);
+                if (!globalThis.crypto?.subtle) {
+                  spanWarn(card, 'This page cannot compute SHA-256 (Web Crypto needs HTTPS'
+                      + ' or localhost); refusing an unverified highlight.');
+                  return;
+                }
+                const sliced = sliceBoundSpan(srcCell.stringValue, ev);
+                if (!sliced.ok) {
+                  spanWarn(card, sliced.reason);
+                  return;
+                }
+                const pending = document.createElement('p');
+                pending.className = 'span-pending';
+                pending.textContent = 'Verifying SHA-256 before highlighting...';
+                card.appendChild(pending);
+                verifyShaAsync(srcCell.stringValue, ev, sliced, pending);
+                return;
               } else if (stored.chunk_text) {
                 const body = document.createElement('p');
                 body.className = 'text';
                 body.textContent = cell(stored.chunk_text);
                 card.appendChild(body);
               }
+            }
+            function spanWarn(parent, text) {
+              const warn = document.createElement('p');
+              warn.className = 'span-warn';
+              warn.textContent = text;
+              parent.appendChild(warn);
             }
             function addChip(parent, label) {
               const s = document.createElement('span');
@@ -171,8 +184,8 @@ final class SearchConsolePanelScripts {
                 return { ok: false, reason: 'Invalid chunk offset range.' };
               }
               const utf8 = UTF8_ENC.encode(sourceText);
-              const expectedLen = Number(ev.sourceTextBinding?.utf8Length ?? -1);
-              if (expectedLen >= 0 && utf8.length !== expectedLen) {
+              const expectedLen = Number(ev.sourceTextBinding?.utf8Length);
+              if (!Number.isInteger(expectedLen) || utf8.length !== expectedLen) {
                 return { ok: false, reason: 'Stored source length disagrees with SourceTextBinding.' };
               }
               const u = ev.offsetUnit;
@@ -229,18 +242,32 @@ final class SearchConsolePanelScripts {
                   match: s.slice(start, end),
                   after: s.slice(end, to) + (to < s.length ? '...' : '') };
             }
-            async function verifyShaAsync(text, ev, previewNode, card) {
-              const expected = (ev.sourceTextBinding?.resolvedTextSha256 || '').toLowerCase();
-              if (!expected || !globalThis.crypto?.subtle) return;
-              const buf = await crypto.subtle.digest('SHA-256', UTF8_ENC.encode(text));
-              const hex = Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
-              if (hex !== expected) {
-                previewNode.remove();
-                const warn = document.createElement('p');
-                warn.className = 'span-warn';
-                warn.textContent = 'Source SHA-256 disagrees with SourceTextBinding; refusing stale highlight.';
-                card.appendChild(warn);
+            async function verifyShaAsync(text, ev, sliced, pendingNode) {
+              const expected = ev.sourceTextBinding.resolvedTextSha256.toLowerCase();
+              let hex;
+              try {
+                const buf = await crypto.subtle.digest('SHA-256', UTF8_ENC.encode(text));
+                hex = Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+              } catch (err) {
+                pendingNode.className = 'span-warn';
+                pendingNode.textContent = 'SHA-256 could not be computed ('
+                    + (err && err.message ? err.message : String(err)) + '); refusing an unverified highlight.';
+                return;
               }
+              if (hex !== expected) {
+                pendingNode.className = 'span-warn';
+                pendingNode.textContent =
+                    'Source SHA-256 disagrees with SourceTextBinding; refusing stale highlight.';
+                return;
+              }
+              const p = document.createElement('p');
+              p.className = 'span-preview';
+              p.append(document.createTextNode(sliced.before));
+              const mark = document.createElement('mark');
+              mark.className = 'span-mark';
+              mark.textContent = sliced.match;
+              p.append(mark, document.createTextNode(sliced.after));
+              pendingNode.replaceWith(p);
             }
             function cell(v) {
               if (v == null || typeof v !== 'object') return String(v);

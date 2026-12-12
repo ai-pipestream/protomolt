@@ -37,10 +37,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -162,6 +164,7 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         List<EmbeddingSet> allEmbeddingSets = document.getSearchMetadata().getEmbeddingSetsList();
         Map<String, String> modelByVectorName = new LinkedHashMap<>();
         Map<String, Distance> distanceByVectorName = new LinkedHashMap<>();
+        Set<String> usedChunkIds = new LinkedHashSet<>();
         for (Segmentation segmentation : document.getSearchMetadata().getSegmentationsList()) {
             List<EmbeddingSet> matchingSets = matchingEmbeddingSets(
                     segmentation, allEmbeddingSets, vectorHint,
@@ -197,6 +200,17 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
                 payload.put("doc_id", stringValue(document.getDocId()));
                 payload.put("result_id", stringValue(segmentation.getSegmentationId()));
                 payload.put("segmentation_id", stringValue(segmentation.getSegmentationId()));
+                String chunkId;
+                try {
+                    chunkId = ChunkEvidences.uniqueChunkId(
+                            document.getDocId(), segmentation, segment, usedChunkIds);
+                } catch (IllegalArgumentException duplicate) {
+                    throw new MappingException(duplicate.getMessage(),
+                            "search_metadata.segmentations.segments.segment_id");
+                }
+                // The cross-engine SearchHit.chunk_id; chunk_id/segment_id below stay the bare
+                // segment id for payload filters that already use them.
+                payload.put(ChunkEvidences.CHUNK_ID_FIELD, stringValue(chunkId));
                 payload.put("chunk_id", stringValue(segment.getSegmentId()));
                 payload.put("segment_id", stringValue(segment.getSegmentId()));
                 payload.put("chunk_number", Value.newBuilder()

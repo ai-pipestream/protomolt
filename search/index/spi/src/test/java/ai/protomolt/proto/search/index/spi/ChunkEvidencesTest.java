@@ -201,4 +201,76 @@ class ChunkEvidencesTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("address requires non-blank");
     }
+
+    private static Segmentation fieldSegmentation(String fieldPath, String boundText) {
+        byte[] utf8 = boundText.getBytes(StandardCharsets.UTF_8);
+        return Segmentation.newBuilder()
+                .setSegmentationId("seg-field")
+                .setContentDigest(SHA_A)
+                .setKind(SegmentationKind.SEGMENTATION_KIND_SENTENCE)
+                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                .setSource(TextSource.newBuilder()
+                        .setFieldPath(fieldPath)
+                        .setBinding(SourceTextBinding.newBuilder()
+                                .setResolvedTextSha256(ChunkEvidences.sha256Hex(utf8))
+                                .setUtf8Length(utf8.length)))
+                .addSegments(Segment.newBuilder()
+                        .setSegmentId("s-0")
+                        .setOrdinal(0)
+                        .setText("")
+                        .setStart(0)
+                        .setEnd(0))
+                .build();
+    }
+
+    private static ChunkEvidence evidenceFor(Document doc, Segmentation segmentation)
+            throws MappingException {
+        IndexMapping mapping = new IndexMapping(Document.getDescriptor().getFullName(), List.of());
+        var mapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
+        return ChunkEvidences.fromSegment(
+                new ChunkEvidences.SegmentSource(
+                        doc, segmentation, segmentation.getSegments(0), mapping, mapper),
+                null);
+    }
+
+    @Test
+    void anEmptyStringFieldIsVerifiedAsEmptyTextAndNotSkipped() throws Exception {
+        Document emptyBody = Document.newBuilder()
+                .setDocId("doc-empty")
+                .setSearchMetadata(SearchMetadata.newBuilder().setTitle("t").setBody(""))
+                .build();
+
+        ChunkEvidence evidence = evidenceFor(emptyBody, fieldSegmentation("search_metadata.body", ""));
+        assertThat(evidence.getSourceFieldPath()).isEqualTo("search_metadata.body");
+
+        assertThatThrownBy(() -> evidenceFor(
+                emptyBody, fieldSegmentation("search_metadata.body", "text that is no longer there")))
+                .isInstanceOf(MappingException.class)
+                .hasMessageContaining("failed source verification");
+    }
+
+    @Test
+    void aFieldPathToANonStringValueIsRefused() {
+        Document doc = Document.newBuilder()
+                .setDocId("doc-ts")
+                .setSearchMetadata(SearchMetadata.newBuilder()
+                        .setCreationDate(com.google.protobuf.Timestamp.newBuilder().setSeconds(1L)))
+                .build();
+
+        assertThatThrownBy(() -> evidenceFor(doc, fieldSegmentation("search_metadata.creation_date", "")))
+                .isInstanceOf(MappingException.class)
+                .hasMessageContaining("not a single string field");
+    }
+
+    @Test
+    void aFieldWhoseParentIsAbsentFromTheIndexedDocumentClaimsNoFieldBinding() throws Exception {
+        Document noMetadata = Document.newBuilder().setDocId("doc-bare").build();
+
+        ChunkEvidence evidence = evidenceFor(
+                noMetadata, fieldSegmentation("search_metadata.body", "unchecked"));
+
+        assertThat(evidence.hasSourceFieldPath()).isFalse();
+        assertThat(evidence.getSourceField()).isEmpty();
+        assertThat(evidence.getSourceTextBinding().getUtf8Length()).isEqualTo(9L);
+    }
 }

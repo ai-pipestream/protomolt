@@ -199,7 +199,7 @@ class QdrantLiveIntegrationTest {
         assertThat(projected.getHitsCount()).isEqualTo(2);
         var top = projected.getHits(0);
         assertThat(top.getDocId()).isEqualTo("it-doc-1");
-        assertThat(top.getChunkId()).isEqualTo("c-oranges");
+        assertThat(top.getChunkId()).isEqualTo("it-doc-1#" + DIGEST.substring(0, 12) + "#1");
         assertThat(top.hasEngineScore()).isTrue();
         assertThat(top.hasRerankScore()).isFalse();
         assertThat(top.hasChunkEvidence()).isTrue();

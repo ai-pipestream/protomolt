@@ -170,6 +170,11 @@ const lineageChip = computed(() => {
   return lin.producerVersion ? `${lin.producerId}@${lin.producerVersion}` : lin.producerId
 })
 
+// The inline preview needs the whole bound source field on the hit. Engines
+// that store it (OpenSearch, Solr, Qdrant payloads) get a verified preview;
+// Lucene chunk children store only chunk_text, which cannot be checked against
+// a binding of the whole text, so they show none and the verified highlight is
+// the document link below.
 const inlinePreview = computed<SpanHighlightResult | null>(() => {
   const ev = evidence.value
   const stored = props.hit.stored

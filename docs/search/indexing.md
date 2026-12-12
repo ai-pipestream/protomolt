@@ -383,12 +383,26 @@ across OpenSearch, Solr, and Qdrant through shared `ChunkEvidences` and
   inventing chunk metadata.
 - **Qdrant**: `QdrantPointMapper` embeds validated `_protomolt_chunk_evidence`
   in every point payload alongside `doc_id`, `segmentation_id`, `segment_id`,
-  `chunk_ordinal`, and `chunk_text`. `QdrantSink.searchHits` and
+  `chunk_number`, `chunk_text`, and `_protomolt_chunk_id`, the same
+  `<doc_id>#<digest12>#<ordinal>` chunk id OpenSearch and Solr store (from
+  `ChunkEvidences.uniqueChunkId`). The legacy `chunk_id` payload key keeps the
+  bare segment id for existing filters; hits read `_protomolt_chunk_id`, so
+  `SearchHit.chunk_id` is identical across engines. `QdrantSink.searchHits` and
   `QdrantSink.rerankHits` project recall and cross-encoder reranked points into
   `SearchResponse` with `ChunkEvidence`, `engine_score`, and `rerank_score`.
+  A stored repeated field is written as a payload list (filterable) but has no
+  `StoredValue` arm, so it is left out of `SearchHit.stored` rather than failing
+  the hit.
 
 Across all engines, `ChunkEvidence` preserves the explicit `OffsetUnit`,
 root-source `SourceTextBinding`, `segmentation_id`, `segmentation_digest`,
 `source_field_path` or `derived_text_id`, transformation `lineage`, and
 optional `ChunkProvenance` (`address`, positive `revision`, `schema_version`,
 and `source_uri`) when supplied from an authorized repository read.
+`schema_version` is the CORE part's retained fragment descriptor SHA-256 and is
+absent when the revision has no CORE binding; another part's digest is never
+used in its place. For a retained segmentation, `source_field_path` is set only
+after the indexer has checked the binding and span against that field on the
+indexed document. A field path that resolves to a list or a non-string value is
+refused, and one whose parent message is absent from the indexed read produces
+evidence without `source_field_path` or `source_field`.

@@ -131,6 +131,7 @@ describe('resolveHighlightedSpan', () => {
       startOffset: 0,
       endOffset: 7,
       offsetUnit: OffsetUnit.UTF8_BYTE,
+      sourceTextBinding: bindingOf('original revision 2 body'),
       boundRevision: 2n,
       viewedRevision: 5n,
     })
@@ -165,9 +166,25 @@ describe('resolveHighlightedSpan', () => {
       startOffset: 0,
       endOffset: 4,
       offsetUnit: OffsetUnit.UNSPECIFIED,
+      sourceTextBinding: richBinding,
     })
     expect(badUnit.ok).toBe(false)
     if (!badUnit.ok) expect(badUnit.kind).toBe('invalid-unit')
+  })
+
+  it('refuses to highlight when no SourceTextBinding is supplied, even for in-range offsets', () => {
+    const res = resolveHighlightedSpan(richText, {
+      startOffset: 0,
+      endOffset: 4,
+      offsetUnit: OffsetUnit.UTF8_BYTE,
+      sourceTextBinding: null,
+    })
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.kind).toBe('binding-missing')
+      expect(res.actualSha256).toBe(richBinding.resolvedTextSha256)
+      expect(res.actualUtf8Length).toBe(richBinding.utf8Length)
+    }
   })
 
   it('keeps context-window boundaries off UTF-16 low surrogates', () => {
@@ -178,6 +195,7 @@ describe('resolveHighlightedSpan', () => {
       startOffset: start,
       endOffset: start + 5,
       offsetUnit: OffsetUnit.UTF16_CODE_UNIT,
+      sourceTextBinding: bindingOf(body),
       contextChars: 25,
     })
     expect(res.ok).toBe(true)
@@ -206,6 +224,7 @@ describe('sourceSpanQuery helpers', () => {
     })
     const parsed = parseHighlightQuery(query)
     expect(parsed).toEqual({
+      error: null,
       startOffset: '12',
       endOffset: '42',
       offsetUnit: 'OFFSET_UNIT_UTF8_BYTE',
@@ -218,6 +237,28 @@ describe('sourceSpanQuery helpers', () => {
     })
     const stripped = withoutHighlightQuery({ account: 'acct-a', ...query })
     expect(stripped).toEqual({ account: 'acct-a' })
+  })
+
+  it('reports an incomplete binding pair or an invalid hlRevision as a link error, not as absent', () => {
+    const base = { hlStart: '0', hlEnd: '40', hlUnit: 'OFFSET_UNIT_UTF16_CODE_UNIT', hlPath: 'search_metadata.body' }
+    expect(parseHighlightQuery({ ...base, hlUtf8Len: '40', hlRevision: '3' })?.error).toBe(
+      'The link carries hlUtf8Len without hlSha256; a source-text binding needs both.',
+    )
+    expect(parseHighlightQuery({ ...base, hlSha256: 'a'.repeat(64), hlRevision: '3' })?.error).toBe(
+      'The link carries hlSha256 without hlUtf8Len; a source-text binding needs both.',
+    )
+    for (const bad of ['abc', 'x', '0', '-3', '1.5', '3 ']) {
+      const parsed = parseHighlightQuery({ ...base, hlSha256: 'a'.repeat(64), hlUtf8Len: '40', hlRevision: bad })
+      if (bad.trim() === '3') {
+        expect(parsed?.error).toBeNull()
+        continue
+      }
+      expect(parsed?.error, bad).toBe(`hlRevision "${bad.trim()}" is not a positive revision number.`)
+      expect(parsed?.boundRevision).toBeNull()
+    }
+    const noBinding = parseHighlightQuery({ ...base, hlRevision: '3' })
+    expect(noBinding?.error).toBeNull()
+    expect(noBinding?.sourceTextBinding).toBeNull()
   })
 
   it('maps Document field paths to owning parts and extracts reflected field paths and segmentations', () => {

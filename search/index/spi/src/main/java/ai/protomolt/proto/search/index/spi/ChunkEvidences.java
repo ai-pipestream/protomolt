@@ -127,6 +127,36 @@ public final class ChunkEvidences {
     }
 
     /**
+     * The chunk id an engine stores for {@code segment}, unique within one document: the
+     * canonical {@link #chunkId} unless {@code used} already holds it, in which case
+     * {@code <docId>#<segmentationId>#<segmentId>}. Every engine indexes chunk entries
+     * through this so {@code SearchHit.chunk_id} names the same chunk across engines.
+     *
+     * @param docId parent document identifier
+     * @param segmentation parent segmentation
+     * @param segment chunk segment
+     * @param used chunk ids already assigned in this document; the returned id is added
+     * @return the chunk id to index
+     * @throws IllegalArgumentException when the fallback id is already used too, which means
+     *         two segments share both segmentation id and segment id
+     */
+    public static String uniqueChunkId(
+            String docId, Segmentation segmentation, Segment segment, Set<String> used) {
+        Objects.requireNonNull(used, "used");
+        String canonical = chunkId(docId, segmentation, segment);
+        if (used.add(canonical)) {
+            return canonical;
+        }
+        String fallback = docId + "#" + segmentation.getSegmentationId() + "#" + segment.getSegmentId();
+        if (!used.add(fallback)) {
+            throw new IllegalArgumentException("Duplicate chunk id '" + fallback
+                    + "': segmentation '" + segmentation.getSegmentationId()
+                    + "' repeats segment id '" + segment.getSegmentId() + "'");
+        }
+        return fallback;
+    }
+
+    /**
      * Validates a decoded {@link ChunkEvidence} message against structural,
      * offset-unit, range, binding, lineage, and provenance invariants.
      *
@@ -282,11 +312,16 @@ public final class ChunkEvidences {
      * {@link SourceTextBinding}. When the bound source text is present on
      * {@code source.document()} (or carried inline as {@code DerivedText}),
      * verifies the SHA-256 digest, UTF-8 byte length, and exact sliced span text.
+     * {@code source_field_path} (and the mapped {@code source_field}) are set only
+     * after that check passed against the field; when a parent message of the
+     * field path is absent from {@code source.document()}, the span cannot be
+     * checked and the evidence carries neither.
      *
      * @param source document, segmentation, segment, mapping, and mapper context
      * @param provenance optional repository provenance
      * @return validated chunk evidence
-     * @throws MappingException when the segmentation binding or span is invalid
+     * @throws MappingException when the segmentation binding or span is invalid, or
+     *         the field path resolves to a list or a non-string value
      */
     public static ChunkEvidence fromSegment(SegmentSource source, ChunkProvenance provenance)
             throws MappingException {
@@ -410,17 +445,31 @@ public final class ChunkEvidences {
         }
         if (textSource.hasFieldPath()) {
             String fieldPath = textSource.getFieldPath();
+            // Defaults are read so an empty string field is verified as the
+            // empty text it is, not skipped. A path under a repeated ancestor
+            // throws here: a list of values is never one chunked text.
+            Object resolved = MappingValues.readWhole(
+                    source.fieldMapper(), source.document(), fieldPath, true);
+            if (resolved == null) {
+                // A parent message of the field is absent from the indexed
+                // document (for example a part this read did not select), so
+                // the span cannot be checked here. The evidence then claims no
+                // direct field binding: no source_field_path, no source_field.
+                return;
+            }
+            if (!(resolved instanceof String presentText)) {
+                throw new MappingException("Segmentation '"
+                        + source.segmentation().getSegmentationId() + "' sources text from "
+                        + fieldPath + ", which is not a single string field ("
+                        + resolved.getClass().getSimpleName() + ")", fieldPath);
+            }
+            verifyLiveSpan(presentText, binding, unit, segment, fieldPath);
             builder.setSourceFieldPath(fieldPath);
             var mapped = source.mapping().indexable().stream()
                     .filter(f -> f.path().equals(fieldPath))
                     .toList();
             if (mapped.size() == 1 && !mapped.getFirst().fieldName().isBlank()) {
                 builder.setSourceField(mapped.getFirst().fieldName());
-            }
-            Object resolved = MappingValues.read(
-                    source.fieldMapper(), source.document(), fieldPath, false);
-            if (resolved instanceof String presentText) {
-                verifyLiveSpan(presentText, binding, unit, segment, fieldPath);
             }
         }
     }

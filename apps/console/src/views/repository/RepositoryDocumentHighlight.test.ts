@@ -78,7 +78,7 @@ function shaHex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function buildRepositoryFixture() {
+function buildRepositoryFixture(options: { unboundBodySegmentation?: boolean } = {}) {
   const coreRev2 = toBinary(
     DocumentSchema,
     create(DocumentSchema, {
@@ -107,10 +107,12 @@ function buildRepositoryFixture() {
             offsetUnit: OffsetUnit.UTF8_BYTE,
             source: create(TextSourceSchema, {
               source: { case: 'fieldPath', value: 'search_metadata.body' },
-              binding: create(SourceTextBindingSchema, {
-                resolvedTextSha256: REV2_SHA,
-                utf8Length: BigInt(REV2_UTF8.length),
-              }),
+              binding: options.unboundBodySegmentation
+                ? undefined
+                : create(SourceTextBindingSchema, {
+                    resolvedTextSha256: REV2_SHA,
+                    utf8Length: BigInt(REV2_UTF8.length),
+                  }),
             }),
             segments: [
               create(SegmentSchema, {
@@ -370,6 +372,78 @@ describe('RepositoryDocumentView bound source-span highlighting', () => {
 
     expect(wrapper.find('[data-testid="highlight-source-label"]').text()).toBe('derived:norm-v1')
     expect(wrapper.find('[data-testid="highlight-mark"]').text()).toBe('🧪 derived match')
+    wrapper.unmount()
+  })
+
+  function linkQuery(drop: string[], extra: Record<string, string> = {}) {
+    const highlight: Record<string, string> = buildHighlightQuery({
+      startOffset: TARGET_UTF8_START,
+      endOffset: TARGET_UTF8_END,
+      offsetUnit: OffsetUnit.UTF8_BYTE,
+      resolvedTextSha256: REV2_SHA,
+      utf8Length: REV2_UTF8.length,
+      boundRevision: 2n,
+      sourceFieldPath: 'search_metadata.body',
+    })
+    for (const key of drop) delete highlight[key]
+    return {
+      name: 'repository-document',
+      query: {
+        account: 'acct-a',
+        graph: 'intake:acct-a',
+        node: 'ds-files',
+        doc: 'doc-1',
+        revision: '2',
+        ...highlight,
+        ...extra,
+      },
+    }
+  }
+
+  it.each([
+    ['hlSha256 missing', ['hlSha256'], {}, 'The link carries hlUtf8Len without hlSha256; a source-text binding needs both.'],
+    ['hlUtf8Len missing', ['hlUtf8Len'], {}, 'The link carries hlSha256 without hlUtf8Len; a source-text binding needs both.'],
+    ['hlRevision not a number', [], { hlRevision: 'abc' }, 'hlRevision "abc" is not a positive revision number.'],
+  ])('refuses a deep link with %s instead of highlighting unverified text', async (_label, drop, extra, message) => {
+    const { wrapper } = await mountRepositoryView(
+      RepositoryDocumentView,
+      linkQuery(drop, extra),
+      buildRepositoryFixture(),
+    )
+    expect(wrapper.find('[data-testid="source-span-panel"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="highlight-error"]').text()).toBe(message)
+    expect(wrapper.find('[data-testid="highlight-verified"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="highlight-mark"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refuses a deep link that carries no source-text binding at all', async () => {
+    const { wrapper } = await mountRepositoryView(
+      RepositoryDocumentView,
+      linkQuery(['hlSha256', 'hlUtf8Len']),
+      buildRepositoryFixture(),
+    )
+    expect(wrapper.get('[data-testid="highlight-error"]').text()).toContain('No SourceTextBinding')
+    expect(wrapper.find('[data-testid="highlight-verified"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="highlight-mark"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refuses to highlight a segmentation whose source carries no binding', async () => {
+    const { wrapper } = await mountRepositoryView(
+      RepositoryDocumentView,
+      {
+        name: 'repository-document',
+        query: { account: 'acct-a', graph: 'intake:acct-a', node: 'ds-files', doc: 'doc-1', revision: '2' },
+      },
+      buildRepositoryFixture({ unboundBodySegmentation: true }),
+    )
+    // Part index 2 is CHUNKS/seg-body, here without a SourceTextBinding.
+    await wrapper.find('[data-testid="read-part-2"]').trigger('click')
+    await settle()
+    expect(wrapper.get('[data-testid="highlight-error"]').text()).toContain('No SourceTextBinding')
+    expect(wrapper.find('[data-testid="highlight-verified"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="highlight-mark"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

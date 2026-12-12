@@ -171,4 +171,79 @@ describe('SearchView', () => {
       hlChunk: 'doc-42#abcdef012345#1',
     })
   })
+
+  it('shows a warning instead of a highlighted preview when chunk evidence has no source-text binding', async () => {
+    const bodyText = 'unbound body text with a span'
+    api.findSearchProfile.mockResolvedValue('search-node')
+    api.listSubjects.mockResolvedValue([{ subject: 'docs', textFields: ['body'], hasVectorLane: false }])
+    api.search.mockResolvedValue([
+      {
+        docId: 'doc-7',
+        chunkId: 'doc-7#abcdef012345#0',
+        score: 0.5,
+        stored: { body: { stringValue: bodyText } },
+        chunkEvidence: {
+          startOffset: 0,
+          endOffset: 7,
+          offsetUnit: 'OFFSET_UNIT_UTF8_BYTE',
+          sourceField: 'body',
+          revision: '2',
+        },
+      },
+    ])
+
+    const wrapper = await mountView()
+    const query = wrapper.findAll('input').find((i) =>
+      i.attributes('type') !== 'number' && (i.element as HTMLInputElement).value === '')
+    await query!.setValue('span')
+    await wrapper.findAll('button').find((b) => b.text() === 'Search')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="search-hit-mark"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="search-hit-span-warning"]').text()).toContain('No SourceTextBinding')
+  })
+
+  it('shows no inline preview but keeps the highlight link for a Lucene chunk hit that stores only chunk_text', async () => {
+    const bodyText = 'lucene body text with the chunk inside'
+    const bodyUtf8 = Buffer.from(bodyText, 'utf8')
+    const bodySha = createHash('sha256').update(bodyUtf8).digest('hex')
+    api.findSearchProfile.mockResolvedValue('search-node')
+    api.listSubjects.mockResolvedValue([{ subject: 'docs', textFields: ['body'], hasVectorLane: true }])
+    api.search.mockResolvedValue([
+      {
+        docId: 'doc-9',
+        chunkId: 'doc-9#abcdef012345#0',
+        score: 0.7,
+        stored: { chunk_text: { stringValue: 'the chunk' } },
+        chunkEvidence: {
+          startOffset: 21,
+          endOffset: 30,
+          offsetUnit: 'OFFSET_UNIT_UTF16_CODE_UNIT',
+          sourceField: 'body',
+          sourceFieldPath: 'search_metadata.body',
+          sourceTextBinding: { resolvedTextSha256: bodySha, utf8Length: bodyUtf8.length },
+          revision: '3',
+          address: { accountId: 'acct-a', graphId: 'intake:acct-a', graphAddressId: 'ds-docs', docId: 'doc-9' },
+        },
+      },
+    ])
+
+    const wrapper = await mountView()
+    const query = wrapper.findAll('input').find((i) =>
+      i.attributes('type') !== 'number' && (i.element as HTMLInputElement).value === '')
+    await query!.setValue('chunk')
+    await wrapper.findAll('button').find((b) => b.text() === 'Search')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="search-hit-mark"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="search-hit-span-warning"]').exists()).toBe(false)
+    const href = wrapper.get('[data-testid="open-highlighted-document"]').attributes('href') ?? ''
+    expect(wrapper.testRouter.resolve(href).query).toMatchObject({
+      doc: 'doc-9',
+      hlStart: '21',
+      hlEnd: '30',
+      hlSha256: bodySha,
+      hlRevision: '3',
+    })
+  })
 })

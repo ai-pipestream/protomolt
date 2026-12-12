@@ -170,7 +170,7 @@ class QdrantChunkEvidenceTest {
                 winningFirstReranker());
         SearchHit top = reranked.getHits(0);
         assertThat(top.getDocId()).isEqualTo("qdoc-7");
-        assertThat(top.getChunkId()).isEqualTo("seg-1");
+        assertThat(top.getChunkId()).isEqualTo("qdoc-7#" + SEG_DIGEST.substring(0, 12) + "#1");
         assertThat(top.getEngineScore()).isEqualTo((double) 0.62f);
         assertThat(top.getRerankScore()).isEqualTo(0.96);
         assertThat(top.getScore()).isEqualTo(0.96f);
@@ -188,6 +188,25 @@ class QdrantChunkEvidenceTest {
                 evidence.getOffsetUnit(),
                 evidence.getStartOffset(),
                 evidence.getEndOffset())).isEqualTo(c1);
+
+        // A stored repeated field is a payload list with no StoredValue arm: it is
+        // left out of stored and does not fail the hit.
+        IndexMapping withRepeatedStored = new IndexMapping(Document.getDescriptor().getFullName(),
+                List.of(mapping.fields().get(0), mapping.fields().get(1),
+                        new IndexMapping.IndexedField("search_metadata.title", "title_list",
+                                ResolvedFieldHint.of(IndexFieldKind.KEYWORD), true)));
+        ScoredPoint withList = stubbedPoints.get(1).toBuilder()
+                .putPayload("title_list", qdrant.JsonWithInt.Value.newBuilder()
+                        .setListValue(qdrant.JsonWithInt.ListValue.newBuilder()
+                                .addValues(qdrant.JsonWithInt.Value.newBuilder().setStringValue("a"))
+                                .addValues(qdrant.JsonWithInt.Value.newBuilder().setStringValue("b")))
+                        .build())
+                .build();
+        stubbedPoints.clear();
+        stubbedPoints.add(withList);
+        SearchHit listHit = sink.searchHits("col", "bge-m3", List.of(1f, 0f), 1, withRepeatedStored)
+                .getHits(0);
+        assertThat(listHit.getStoredMap()).containsKey("title").doesNotContainKey("title_list");
 
         // Tampered point without evidence must fail loudly rather than returning unverified hits.
         ScoredPoint stripped = stubbedPoints.get(0).toBuilder()

@@ -12,9 +12,9 @@ import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Message;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -112,7 +112,7 @@ public final class DocumentSegmentChunks {
         Optional<String> selectedModel = Optional.empty();
         List<ProjectedChunk> chunks = new ArrayList<>();
         List<EmbeddingSet> allSets = document.getSearchMetadata().getEmbeddingSetsList();
-        Map<String, Boolean> usedChunkIds = new LinkedHashMap<>();
+        Set<String> usedChunkIds = new LinkedHashSet<>();
         for (Segmentation segmentation : document.getSearchMetadata().getSegmentationsList()) {
             List<EmbeddingSet> matching =
                     matchingSets(segmentation, allSets, vectorField.map(IndexMapping.IndexedField::hint));
@@ -132,11 +132,13 @@ public final class DocumentSegmentChunks {
                                         + "'); select one model per index",
                                 "search_metadata.embedding_sets.model");
                     }
-                    String chunkId = ChunkEvidences.chunkId(
-                            document.getDocId(), segmentation, segment);
-                    if (usedChunkIds.putIfAbsent(chunkId, Boolean.TRUE) != null) {
-                        chunkId = document.getDocId() + "#" + segmentation.getSegmentationId()
-                                + "#" + segment.getSegmentId();
+                    String chunkId;
+                    try {
+                        chunkId = ChunkEvidences.uniqueChunkId(
+                                document.getDocId(), segmentation, segment, usedChunkIds);
+                    } catch (IllegalArgumentException duplicate) {
+                        throw new MappingException(duplicate.getMessage(),
+                                "search_metadata.segmentations.segments.segment_id");
                     }
                     ChunkEvidence evidence = ChunkEvidences.fromSegment(
                             new ChunkEvidences.SegmentSource(

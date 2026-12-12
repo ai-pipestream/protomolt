@@ -39,7 +39,7 @@ final class QdrantHitProjection {
         }
         Map<String, Value> payload = point.getPayloadMap();
         String docId = requiredString(payload, "doc_id", hitId);
-        String chunkId = requiredString(payload, "chunk_id", hitId);
+        String chunkId = requiredString(payload, ChunkEvidences.CHUNK_ID_FIELD, hitId);
         Value rawEvidence = payload.get(ChunkEvidences.EVIDENCE_FIELD);
         Object encodedEvidence = rawEvidence != null
                 && rawEvidence.getKindCase() == Value.KindCase.STRING_VALUE
@@ -87,7 +87,13 @@ final class QdrantHitProjection {
                 throw new IOException(
                         "Reserved chunk evidence field in mapping: " + field.fieldName());
             }
+            // A repeated field is written as a payload ListValue (filterable in
+            // Qdrant), but StoredValue has one scalar arm and no list arm, so it
+            // has no stored projection: it is left out of SearchHit.stored, the
+            // same as the non-scalar values the point mapper never writes. It is
+            // not a reason to fail every hit of a mapping that declares one.
             if (!field.stored()
+                    || field.repeated()
                     || field.hint().isSkip()
                     || field.type() == IndexFieldKind.VECTOR
                     || DocumentSegmentChunks.isSemanticSubtree(field.path())) {
@@ -98,10 +104,6 @@ final class QdrantHitProjection {
                 continue;
             }
             try {
-                if (field.repeated()) {
-                    throw new IllegalArgumentException(
-                            "StoredValue cannot represent repeated Qdrant payload lists");
-                }
                 hit.putStored(field.fieldName(), scalar(field, value));
             } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
                 throw new IOException("Invalid " + field.type() + " stored field '"

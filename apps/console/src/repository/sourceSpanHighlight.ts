@@ -31,7 +31,12 @@ export interface SpanHighlightRequest {
   startOffset: bigint | number | string
   endOffset: bigint | number | string
   offsetUnit: OffsetUnitInput
-  sourceTextBinding?: SourceTextBindingInput | null
+  /**
+   * Required: a span is only highlighted against text whose SHA-256 and UTF-8
+   * length match this binding. `null` (no binding available) fails closed with
+   * `binding-missing` instead of highlighting unverified text.
+   */
+  sourceTextBinding: SourceTextBindingInput | null
   boundRevision?: bigint | null
   viewedRevision?: bigint | null
   expectedText?: string
@@ -40,7 +45,9 @@ export interface SpanHighlightRequest {
 
 export type SpanHighlightFailureKind =
   | 'revision-mismatch'
+  | 'binding-missing'
   | 'binding-mismatch'
+  | 'invalid-link'
   | 'invalid-unit'
   | 'out-of-range'
   | 'invalid-boundary'
@@ -194,22 +201,31 @@ export function resolveHighlightedSpan(
   const utf8 = UTF8_ENCODER.encode(sourceText)
   const actualSha = new Sha256().update(utf8).hex()
 
-  if (request.sourceTextBinding) {
-    const expectedLen = parseNonNegativeSafeInt(request.sourceTextBinding.utf8Length)
-    const expectedSha = request.sourceTextBinding.resolvedTextSha256.trim().toLowerCase()
-    if (expectedLen === null || utf8.length !== expectedLen || actualSha !== expectedSha) {
-      return {
-        ok: false,
-        kind: 'binding-mismatch',
-        expectedSha256: expectedSha,
-        actualSha256: actualSha,
-        expectedUtf8Length: expectedLen ?? -1,
-        actualUtf8Length: utf8.length,
-        reason:
-          expectedLen !== utf8.length
-            ? `Source text UTF-8 byte length is ${utf8.length}, but SourceTextBinding requires ${String(request.sourceTextBinding.utf8Length)}.`
-            : `Source text SHA-256 (${actualSha.slice(0, 12)}...) does not match SourceTextBinding (${expectedSha.slice(0, 12)}...).`,
-      }
+  const binding = request.sourceTextBinding
+  if (binding === null || binding === undefined) {
+    return {
+      ok: false,
+      kind: 'binding-missing',
+      actualSha256: actualSha,
+      actualUtf8Length: utf8.length,
+      reason:
+        'No SourceTextBinding (SHA-256 and UTF-8 length) was supplied for this span, so the text it points at cannot be verified and is not highlighted.',
+    }
+  }
+  const expectedLen = parseNonNegativeSafeInt(binding.utf8Length)
+  const expectedSha = binding.resolvedTextSha256.trim().toLowerCase()
+  if (expectedLen === null || utf8.length !== expectedLen || actualSha !== expectedSha) {
+    return {
+      ok: false,
+      kind: 'binding-mismatch',
+      expectedSha256: expectedSha,
+      actualSha256: actualSha,
+      expectedUtf8Length: expectedLen ?? -1,
+      actualUtf8Length: utf8.length,
+      reason:
+        expectedLen !== utf8.length
+          ? `Source text UTF-8 byte length is ${utf8.length}, but SourceTextBinding requires ${String(binding.utf8Length)}.`
+          : `Source text SHA-256 (${actualSha.slice(0, 12)}...) does not match SourceTextBinding (${expectedSha.slice(0, 12)}...).`,
     }
   }
 

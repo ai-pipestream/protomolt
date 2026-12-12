@@ -244,6 +244,10 @@ final class SearchConsoleStyles {
                   outline: 2px solid Highlight; border-bottom: none;
                 }
               }
+              .hit .span-pending {
+                margin: .45rem 0 0; font-size: .78rem; color: var(--ink);
+                font-style: italic;
+              }
               .hit .span-warn {
                 margin: .45rem 0 0; font-size: .78rem; color: var(--danger);
                 background: var(--danger-soft); border: 1px solid var(--danger);

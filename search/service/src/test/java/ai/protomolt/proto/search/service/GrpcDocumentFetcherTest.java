@@ -171,4 +171,36 @@ class GrpcDocumentFetcherTest {
             }
         }
     }
+
+    private static ai.protomolt.proto.repo.v2.PartSchemaBinding schemaBinding(
+            ai.protomolt.proto.repo.v2.DocumentPart part, String descriptorSha256) {
+        return ai.protomolt.proto.repo.v2.PartSchemaBinding.newBuilder()
+                .setPart(ai.protomolt.proto.repo.v2.PartSelector.newBuilder().setPart(part))
+                .setFragmentSchema(ai.protomolt.proto.repo.v1.RepositorySchemaAssetReference.newBuilder()
+                        .setTypeUrl("type.googleapis.com/example.Fragment")
+                        .setDescriptorSha256(descriptorSha256))
+                .build();
+    }
+
+    @Test
+    void schemaVersionIsTheCoreDigestAndNeverAnotherPartsDigest() {
+        var core = ai.protomolt.proto.repo.v2.DocumentPart.DOCUMENT_PART_CORE;
+        var parsed = ai.protomolt.proto.repo.v2.DocumentPart.DOCUMENT_PART_PARSED;
+        var parsedFirst = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                .addPartSchemas(schemaBinding(parsed, "b".repeat(64)))
+                .addPartSchemas(schemaBinding(core, "a".repeat(64)))
+                .build();
+        assertThat(GrpcDocumentFetcher.extractSchemaVersion(parsedFirst)).isEqualTo("a".repeat(64));
+
+        var parsedOnly = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                .addPartSchemas(schemaBinding(parsed, "b".repeat(64)))
+                .build();
+        assertThat(GrpcDocumentFetcher.extractSchemaVersion(parsedOnly)).isNull();
+
+        var blankCore = ai.protomolt.proto.repo.v2.RevisionValidation.newBuilder()
+                .addPartSchemas(schemaBinding(core, ""))
+                .addPartSchemas(schemaBinding(parsed, "b".repeat(64)))
+                .build();
+        assertThat(GrpcDocumentFetcher.extractSchemaVersion(blankCore)).isNull();
+    }
 }

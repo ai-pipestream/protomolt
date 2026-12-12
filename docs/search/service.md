@@ -99,6 +99,14 @@ to a string equal to the chunked text; computed or transformed source callbacks
 remain unbound to a document field. Consumers must verify `source_text_binding`
 against their source text before highlighting.
 
+When index-time screening rewrites a field (the response lists it in
+`screened_fields`), chunks are cut from the screened text. Their evidence still
+carries the fetched `revision` and `source_field_path`, but
+`source_text_binding` names the screened text, so a highlight that reads the
+field from the repository at that revision gets the unscreened text, fails the
+binding check and is refused instead of highlighted. That refusal is expected
+for screened documents and is not index corruption.
+
 `score` retains its existing lane meaning, including reciprocal-rank fusion.
 The optional `engine_score` keeps the original engine score through fusion.
 `rerank_score` is absent on this service path because it does not run a reranker;
@@ -254,4 +262,9 @@ half-open range `[start_offset, end_offset)` in its declared `OffsetUnit`
 `OFFSET_UNIT_CODE_POINT`) without splitting multi-byte UTF-8 sequences or
 UTF-16 surrogate pairs, renders an accessible `<mark>` span preview, and links
 chunk hits directly to the bound repository revision (refusing to apply offsets
-from one revision onto mutated text from another revision).
+from one revision onto mutated text from another revision). Lucene chunk
+children store only `chunk_text`, not the whole source field, so a Lucene chunk
+hit shows no inline preview on the search page; its verified highlight is the
+document link. Evidence without a `source_text_binding`, or a link without both
+`hlSha256` and `hlUtf8Len` or with an invalid `hlRevision`, is refused with a
+warning instead of highlighted.

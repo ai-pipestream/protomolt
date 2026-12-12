@@ -244,9 +244,10 @@ message ChunkEvidence {
   // retained Segmentation cuts unmapped or derived text.
   string source_field = 5;
   // Protobuf field path on the source message, present only when the chunked
-  // text binds directly to a document field. Absent for computed callbacks and
-  // derived-text segmentations; never infer it from source_field, and never
-  // blank when present.
+  // text binds directly to a document field and the indexer verified the span
+  // against that field. Absent for computed callbacks, derived-text
+  // segmentations and fields the indexed read did not carry; never infer it
+  // from source_field, and never blank when present.
   optional string source_field_path = 6;
   // Chunker or segmentation provenance; required for index-time chunking
   // policies (carrying strategy, strategy version, and full policy digest),
