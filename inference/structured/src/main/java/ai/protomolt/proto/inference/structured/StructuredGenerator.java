@@ -162,7 +162,8 @@ public final class StructuredGenerator {
         }
         String typeUrl = request.getGrounding().getTypeUrl();
         String typeName = typeUrl.substring(typeUrl.lastIndexOf('/') + 1);
-        if (registry.find(typeName) == null) {
+        Descriptor groundingDescriptor = registry.find(typeName);
+        if (groundingDescriptor == null) {
             throw new StructuredGenerationException(
                     "unknown grounding type '" + typeName
                             + "': not resolvable from the descriptor source",
@@ -217,6 +218,21 @@ public final class StructuredGenerator {
                                                          JsonFormat.TypeRegistry typeRegistry) {
         String model = request.getModel();
         String targetType = request.getTargetType();
+        if (request.hasGrounding() && typeRegistry != null) {
+            String typeUrl = request.getGrounding().getTypeUrl();
+            Descriptor groundingType = typeRegistry.find(
+                    typeUrl.substring(typeUrl.lastIndexOf('/') + 1));
+            if (groundingType != null) {
+                try {
+                    ai.protomolt.proto.meta.MetadataPropagation.verifyInferenceGrounding(
+                            groundingType, descriptor);
+                } catch (ai.protomolt.proto.meta.MetadataPropagationException e) {
+                    throw new StructuredGenerationException(
+                            "grounding violates metadata propagation policy: " + e.getMessage(),
+                            e, model, targetType, List.of());
+                }
+            }
+        }
 
         ModelEntry entry = describeModel(request);
         boolean promptGuided = request.getMode() == ai.protomolt.proto.inference.v1.StructuredGenerationMode

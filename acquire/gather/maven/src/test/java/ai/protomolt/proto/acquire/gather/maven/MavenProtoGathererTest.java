@@ -52,6 +52,7 @@ class MavenProtoGathererTest {
     private MavenProtoGatherer.Builder gatherer() {
         return MavenProtoGatherer.builder()
                 .repositories(List.of(repoDir.toUri().toString()))
+                .allowLocalFileRepositories(true)
                 .localRepository(localRepo);
     }
 

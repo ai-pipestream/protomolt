@@ -57,7 +57,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -94,8 +93,7 @@ class RepoConnectGatewayIT {
 
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8"))
-                    .withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String OPERATOR = "synthetic-connect-operator-token";
     private static final String ALICE = "synthetic-connect-alice-credential";
@@ -329,6 +327,41 @@ class RepoConnectGatewayIT {
         requests.put(ai.protomolt.proto.repo.sink.v1.RepositorySinkServiceGrpc.getListRenditionProvenanceMethod().getFullMethodName(),
                 ai.protomolt.proto.repo.sink.v1.ListRenditionProvenanceRequest.newBuilder()
                         .setAddress(entry()).build());
+        String credUuid = "00000000-0000-0000-0000-000000000001";
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getListWriterGrantsMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.ListWriterGrantsRequest.newBuilder()
+                        .setAccountId(ACCOUNT).setPageSize(10).build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getInstallWriterGrantMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.InstallWriterGrantRequest.newBuilder()
+                        .setGrant(ai.protomolt.proto.repo.admin.v1.WriterGrantSpec.newBuilder()
+                                .setGrantId("grant-connect-probe")
+                                .setAccountId(ACCOUNT)
+                                .setCredential(ai.protomolt.proto.repo.admin.v1.WriterCredentialRef.newBuilder()
+                                        .setIssuer("issuer-connect").setCredentialId(credUuid))
+                                .setIntake(ai.protomolt.proto.repo.admin.v1.IntakeGrantScope.newBuilder()
+                                        .setDatasourceId(DATASOURCE)))
+                        .build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getRevokeWriterGrantMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.RevokeWriterGrantRequest.newBuilder()
+                        .setAccountId(ACCOUNT).setGrantId("grant-connect-probe").build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getListWriterCredentialsMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.ListWriterCredentialsRequest.newBuilder()
+                        .setIssuer("issuer-connect").setPageSize(10).build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getRegisterWriterCredentialMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.RegisterWriterCredentialRequest.newBuilder()
+                        .setIssuer("issuer-connect").setCredentialId(credUuid).setPrincipal("probe-writer").build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getRotateWriterCredentialMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.RotateWriterCredentialRequest.newBuilder()
+                        .setIssuer("issuer-connect").setCredentialId(credUuid).build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getRevokeWriterCredentialMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.RevokeWriterCredentialRequest.newBuilder()
+                        .setIssuer("issuer-connect").setCredentialId(credUuid).build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getListRecentOperationOutcomesMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.ListRecentOperationOutcomesRequest.newBuilder()
+                        .setAccountId(ACCOUNT).setPageSize(10).build());
+        requests.put(ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc.getGetOutboxSummaryMethod().getFullMethodName(),
+                ai.protomolt.proto.repo.admin.v1.GetOutboxSummaryRequest.newBuilder()
+                        .setAccountId(ACCOUNT).build());
         return requests;
     }
 

@@ -4,6 +4,7 @@
  */
 import { createClient, type Client, type Transport } from '@connectrpc/connect'
 import { inject, type InjectionKey } from 'vue'
+import { RepositoryAdminService } from '@/gen/ai/protomolt/proto/repo/admin/v1/repository_admin_service_pb'
 import { ArchiveMutationService } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_mutation_service_pb'
 import { ArchiveService } from '@/gen/ai/protomolt/proto/repo/archive/v1/archive_service_pb'
 import { RepositorySinkService } from '@/gen/ai/protomolt/proto/repo/sink/v1/repository_sink_pb'
@@ -19,6 +20,7 @@ export interface RepositoryClients {
   archives: Client<typeof ArchiveService>
   archiveMutations: Client<typeof ArchiveMutationService>
   repositorySink: Client<typeof RepositorySinkService>
+  admin: Client<typeof RepositoryAdminService>
 }
 
 /** Clients for every repository service over one transport. */
@@ -29,6 +31,7 @@ export function repositoryClients(transport: Transport): RepositoryClients {
     archives: createClient(ArchiveService, transport),
     archiveMutations: createClient(ArchiveMutationService, transport),
     repositorySink: createClient(RepositorySinkService, transport),
+    admin: createClient(RepositoryAdminService, transport),
   }
 }
 

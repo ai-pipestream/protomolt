@@ -77,7 +77,7 @@ class ConfluenceGrpcServiceTest {
                 .apiToken("token-123")
                 .build();
         client = new ConfluenceClient(config.baseUrl(), config.email(), config.apiToken(),
-                Duration.ZERO);
+                Duration.ZERO, FakeConfluenceServer.loopbackHttp());
         startServer(new ConfluenceGrpcService(config, client,
                 ConfluenceGrpcService.DEFAULT_ATTACHMENT_MAX_BYTES));
     }

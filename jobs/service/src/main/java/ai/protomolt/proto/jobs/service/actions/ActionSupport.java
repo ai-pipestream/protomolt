@@ -1,15 +1,23 @@
 package ai.protomolt.proto.jobs.service.actions;
 
+import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.Reply;
+import ai.protomolt.proto.http.json.ProtobufJsonException;
 import ai.protomolt.proto.jobs.service.PipelineJobCoordinator;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunRecord;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunStore;
+import ai.protomolt.proto.workflow.CompiledWorkflow;
+import ai.protomolt.proto.workflow.WorkflowJson;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.InvalidProtocolBufferException;
 
 import java.time.Instant;
+import java.util.Base64;
 import java.util.UUID;
 
 /**
@@ -134,7 +142,7 @@ final class ActionSupport {
      * @param full true for get-job (input, checkpoints and result included), false for the
      *        list-jobs summary
      */
-    static void writeJob(Reply run, WorkflowRunRecord job, boolean full) {
+    static void writeJob(Reply run, WorkflowRunRecord job, boolean full, ActionContext context) {
         run.set("jobId", job.jobId.toString())
                 .set("workflowName", job.workflowName)
                 .set("status", job.status)
@@ -143,15 +151,22 @@ final class ActionSupport {
         if (full) {
             RunDocuments documents = RunDocuments.of(job);
             run.set("input", documents.input());
+            boolean pipeline = PipelineJobCoordinator.isPipelineJob(job);
+            CompiledWorkflow workflow = pipeline ? null : workflow(job, context);
             for (JsonNode entry : documents.checkpoints()) {
                 var checkpoint = run.append("checkpoints")
                         .set("name", entry.path("name").asText())
                         .set("skipped", entry.path("skipped").asBoolean());
-                // A gate-skipped step stores no response; an unset proto3 field
-                // already reads as the output type's default instance.
-                JsonNode response = entry.path("response");
-                if (!response.isMissingNode() && !response.isNull()) {
-                    checkpoint.set("response", response);
+                if (pipeline) {
+                    JsonNode response = entry.get("response");
+                    if (response != null && !response.isNull()) {
+                        checkpoint.set("response", response);
+                    }
+                } else {
+                    JsonNode rendered = workflowResponse(entry, workflow, context);
+                    if (rendered != null) {
+                        checkpoint.set("response", rendered);
+                    }
                 }
                 checkpoint.build();
             }
@@ -178,6 +193,69 @@ final class ActionSupport {
             return UUID.fromString(text.trim());
         } catch (IllegalArgumentException e) {
             throw invalidInput("'jobId' must be a uuid; got '" + text + "'");
+        }
+    }
+
+    /** The stored workflow definition, resolved so a checkpoint can be rendered for display. */
+    private static CompiledWorkflow workflow(WorkflowRunRecord job, ActionContext context) {
+        if (context == null) {
+            throw new IllegalStateException("workflow checkpoint display requires an action context");
+        }
+        try {
+            JsonNode tree = context.objectMapper().readTree(
+                    job.workflowDefinition == null ? "{}" : job.workflowDefinition);
+            if (!(tree instanceof ObjectNode object)) {
+                throw new IllegalStateException("stored workflow definition is not an object");
+            }
+            return WorkflowJson.parse(object, context);
+        } catch (WorkflowJson.WorkflowParseException | java.io.IOException e) {
+            throw new IllegalStateException(
+                    "stored workflow definition is not readable: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The step output as proto3 JSON for the get-job reply. The stored
+     * {@code responseBase64} wire bytes stay the checkpoint.
+     */
+    private static JsonNode workflowResponse(
+            JsonNode entry, CompiledWorkflow workflow, ActionContext context) {
+        JsonNode wire = entry.get("responseBase64");
+        if (wire == null || !wire.isTextual()) {
+            return null;
+        }
+        String name = entry.path("name").asText();
+        Descriptor output = null;
+        for (CompiledWorkflow.Step step : workflow.steps()) {
+            if (step.name().equals(name)) {
+                output = step.method().getOutputType();
+                break;
+            }
+        }
+        if (output == null) {
+            throw new IllegalStateException(
+                    "checkpoint '" + name + "' does not name a step in the stored workflow");
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getDecoder().decode(wire.asText());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(
+                    "checkpoint '" + name + "' responseBase64 is not valid base64", e);
+        }
+        DynamicMessage message;
+        try {
+            message = DynamicMessage.parseFrom(output, bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException(
+                    "checkpoint '" + name + "' responseBase64 is not valid protobuf wire for "
+                            + output.getFullName(), e);
+        }
+        try {
+            return context.objectMapper().readTree(context.transcoder().toJson(message));
+        } catch (ProtobufJsonException | java.io.IOException e) {
+            throw new IllegalStateException(
+                    "checkpoint '" + name + "' did not render as proto3 JSON: " + e.getMessage(), e);
         }
     }
 

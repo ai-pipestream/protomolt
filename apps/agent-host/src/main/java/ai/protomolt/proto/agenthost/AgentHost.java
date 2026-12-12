@@ -114,6 +114,7 @@ final class AgentHost implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean gaveUp = new AtomicBoolean();
 
+    private HostBidRouter bidRouter;
     private AgentHostState state;
 
     AgentHost(Config config, McpHttpClient mcp, AgentProvider provider,
@@ -130,6 +131,7 @@ final class AgentHost implements AutoCloseable {
         this.states = states;
         this.state = state;
         this.sleeper = sleeper;
+        this.bidRouter = new HostBidRouter(HostRoutingConfig.none(), states.path());
         state.contracts().forEach((taskId, json) -> {
             DeliverableContract.Builder contract = DeliverableContract.newBuilder();
             try {
@@ -142,6 +144,14 @@ final class AgentHost implements AutoCloseable {
         provider.deliverableContracts(Map.copyOf(contracts));
         provider.outputSchema(AgentTurn.outputSchema(config.role(), contracts));
         syncProviderSession();
+    }
+
+    /** Installs multi-profile registration and host bid routing policy on this worker host. */
+    AgentHost withRouting(HostRoutingConfig routingConfig) {
+        this.bidRouter = new HostBidRouter(
+                java.util.Objects.requireNonNull(routingConfig, "routingConfig"),
+                states.path());
+        return this;
     }
 
     /** Registers a worker when necessary, or verifies that its durable stream is still live. */
@@ -187,6 +197,7 @@ final class AgentHost implements AutoCloseable {
         ArrayNode capabilities = arguments.putArray("capabilities");
         capabilities.addObject().put("name", "structured-delegation")
                 .put("description", "Consumes event batches and emits validated MCP commands");
+        bidRouter.populateRegistration(arguments, provider.name());
         ObjectNode registered = mcp.callTool("delegation-worker-register", arguments);
         if (!registered.path("admitted").asBoolean()) {
             throw new AgentHostException("worker admission was rejected: "
@@ -227,7 +238,7 @@ final class AgentHost implements AutoCloseable {
         executePending();
     }
 
-    /** Performs one long poll and one model turn when the batch has relevant events. */
+    /** Polls once and runs the provider turns needed for the relevant events. */
     boolean pollOnce() {
         if (state.pending() != null) {
             // A command remains pending across process and coordinator restarts. Re-establish
@@ -265,18 +276,53 @@ final class AgentHost implements AutoCloseable {
             return true;
         }
         noteContracts(relevant);
-        ObjectNode packet = MAPPER.createObjectNode();
-        packet.put("kind", "delegation-events");
-        packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
-        packet.put("identity", config.identity());
-        packet.set("events", presented(relevant));
-        AgentTurn turn = prompt(packet, relevantCursors);
+        List<AgentTurn> turnsForReporting = new ArrayList<>();
+        List<AgentTurn.Command> finalCommands = runRoutedTurns(relevant, turnsForReporting);
         state = state.withPending(new AgentHostState.PendingTurn(
-                targetCursor, relevantCursors, turn.commands(), 0, false));
+                targetCursor, relevantCursors, finalCommands, 0, false));
         states.save(state);
         executePending();
-        reportUnfinishedWork(turn);
+        for (AgentTurn turn : turnsForReporting) {
+            reportUnfinishedWork(turn);
+        }
         return true;
+    }
+
+    /**
+     * Runs one provider turn per routing-group plan, selecting each group's profile
+     * immediately before its own turn so the model that does a task's work is the
+     * profile recorded for that task. Enrichment runs group by group for the same
+     * reason: the reported model is captured before the next group switches profile.
+     */
+    List<AgentTurn.Command> runRoutedTurns(ArrayNode relevantEvents,
+                                           List<AgentTurn> turnsForReporting) {
+        List<HostBidRouter.BatchRoutingPlan> turns = bidRouter.planBatch(
+                config.role(), relevantEvents, provider);
+        List<AgentTurn.Command> finalCommands = new ArrayList<>();
+        for (HostBidRouter.BatchRoutingPlan turnPlan : turns) {
+            if (turnPlan.promptEvents().isEmpty()) {
+                finalCommands.addAll(bidRouter.assembleAndEnrich(
+                        config.role(), turnPlan.promptEvents(), turnPlan, List.of(), provider));
+                continue;
+            }
+            if (turnPlan.activeProfile() != null) {
+                provider.selectProfile(turnPlan.activeProfile());
+            }
+            ObjectNode packet = MAPPER.createObjectNode();
+            packet.put("kind", "delegation-events");
+            packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
+            packet.put("identity", config.identity());
+            packet.set("events", HostPromptFormatter.presented(turnPlan.promptEvents()));
+            AgentProvider.Usage usageBefore = provider.usage().orElse(null);
+            AgentTurn turn = prompt(packet, turnPlan.promptCursors());
+            AgentProvider.Usage usageAfter = provider.usage().orElse(null);
+            bidRouter.recordTurnUsage(turnPlan.promptEvents(), usageBefore, usageAfter);
+            finalCommands.addAll(bidRouter.assembleAndEnrich(
+                    config.role(), turnPlan.promptEvents(), turnPlan, turn.commands(),
+                    provider));
+            turnsForReporting.add(turn);
+        }
+        return finalCommands;
     }
 
     /**
@@ -402,7 +448,8 @@ final class AgentHost implements AutoCloseable {
     }
 
     private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors) {
-        String prompt = promptText(packet, expectedCursors, null);
+        String prompt = HostPromptFormatter.promptText(
+                config, contracts, packet, expectedCursors, null);
         AgentHostException firstFailure;
         try {
             String response = provider.prompt(prompt);
@@ -412,7 +459,8 @@ final class AgentHost implements AutoCloseable {
             firstFailure = e;
             syncProviderSession();
         }
-        String repair = promptText(packet, expectedCursors, firstFailure.getMessage());
+        String repair = HostPromptFormatter.promptText(
+                config, contracts, packet, expectedCursors, firstFailure.getMessage());
         String response = provider.prompt(repair);
         syncProviderSession();
         return parseTurn(response, packet, expectedCursors);
@@ -476,97 +524,6 @@ final class AgentHost implements AutoCloseable {
         states.save(state);
         provider.deliverableContracts(Map.copyOf(contracts));
         provider.outputSchema(AgentTurn.outputSchema(config.role(), contracts));
-    }
-
-    /**
-     * The batch as the model reads it: an offer's contract shows its type name and its
-     * rendered schema as an object, and the descriptor bytes the host resolves itself are
-     * replaced by a note, since base64 is noise to a model and the bytes are large.
-     */
-    private static ArrayNode presented(ArrayNode events) {
-        ArrayNode shown = events.deepCopy();
-        for (JsonNode event : shown) {
-            JsonNode contract = event.path("entry").path("coordinatorFrame").path("offer")
-                    .path("spec").path("contract");
-            if (!(contract instanceof ObjectNode visible)) {
-                continue;
-            }
-            JsonNode bytes = visible.remove("descriptorSet");
-            if (bytes != null) {
-                visible.put("descriptorSetNote", "the host holds the descriptor set ("
-                        + bytes.asText().length() + " base64 characters) and reads the"
-                        + " result with it");
-            }
-            JsonNode schema = visible.remove("jsonSchema");
-            if (schema != null && schema.isTextual()) {
-                try {
-                    visible.set("schema", MAPPER.readTree(schema.asText()));
-                } catch (java.io.IOException notJson) {
-                    visible.put("schema", schema.asText());
-                }
-            }
-        }
-        return shown;
-    }
-
-    /** One sentence per known contract, so the model knows which type each task returns. */
-    private String contractLines() {
-        if (contracts.isEmpty()) {
-            return "";
-        }
-        StringBuilder lines = new StringBuilder();
-        contracts.forEach((taskId, contract) -> lines.append(" Task ").append(taskId)
-                .append(" requires delegation-candidate with candidate.result of type ")
-                .append(contract.getTypeName())
-                .append(" (\"@type\": \"type.googleapis.com/").append(contract.getTypeName())
-                .append("\" plus the fields of the schema in its offer)."));
-        return lines.toString();
-    }
-
-    private String promptText(ObjectNode packet, List<Long> expectedCursors, String error) {
-        String allowed = String.join(", ", AgentTurn.tools(config.role()));
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("You are the ")
-                .append(config.role().name().toLowerCase(java.util.Locale.ROOT))
-                .append(" agent attached to ProtoMolt as '").append(config.identity())
-                .append("'. Process every supplied event. Return only one JSON object with "
-                        + "handledEventCursors and commands. handledEventCursors must equal ")
-                .append(expectedCursors).append(" in that order. Allowed tools: ")
-                .append(allowed).append(". Each command has tool and arguments. Use host-ack "
-                        + "with a short reason when an event needs no protocol action. Do not "
-                        + "claim completion without the required passing evidence and a commit "
-                        + "or artifact. Do not add Markdown fences or prose outside the JSON. ")
-                .append(commandContract()).append(contractLines());
-        if (error != null) {
-            prompt.append(" Your previous response was rejected: ").append(error)
-                    .append(". Correct the response for the same packet.");
-        }
-        prompt.append("\nPacket:\n").append(packet);
-        return prompt.toString();
-    }
-
-    /**
-     * What a command may contain, in the words of the delegation request messages.
-     *
-     * <p>The shape and the message rules are rendered from the same descriptors the turn
-     * is validated against, so the prompt cannot describe a command the host would refuse.
-     * What follows them is the host's own policy: which event obliges which verb, which is
-     * a property of the loop rather than of any request message.
-     */
-    private String commandContract() {
-        String contract = AgentTurn.commandContract(config.role());
-        return config.role() == AgentRole.WORKER
-                ? contract + " An offer requires delegation-accept or delegation-reject."
-                + " A question requires "
-                + "delegation-message. Guidance and revision requests require a task "
-                + "action and cannot use host-ack alone."
-                : contract + " A completion candidate requires delegation-review naming "
-                + "the attempt and revision of the candidate you inspected. A "
-                + "question requires delegation-message. A worker accept, progress, or "
-                + "checkpoint requires guidance (a delegation-message of kind "
-                + "TASK_MESSAGE_KIND_GUIDANCE) or delegation-cancel; delegation-review "
-                + "also answers them when the same batch carries the task's completion "
-                + "candidate.";
     }
 
     /** The worker command that takes on a task. */

@@ -14,12 +14,15 @@ import ai.protomolt.proto.workflow.WorkflowRunner;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.DynamicMessage;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Base64;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -267,8 +270,14 @@ class WorkflowRunActionsTest {
         WorkflowRunRecord job = store.get(UUID.fromString(jobId)).orElseThrow();
         JsonNode checkpoints = MAPPER.readTree(job.checkpoints);
         assertThat(checkpoints).hasSize(2);
-        assertThat(checkpoints.get(1).get("response").get("notes").asText())
+        DynamicMessage review = decodeCheckpoint(checkpoints.get(1), "Review");
+        assertThat(review.getField(review.getDescriptorForType().findFieldByName("notes")))
                 .isEqualTo("ship it");
+        assertThat(checkpoints.get(1).has("response")).isFalse();
+        ObjectNode viewed = dispatch(getJob, envelope("{\"jobId\": \"" + jobId + "\"}"));
+        JsonNode reviewView = viewed.get("job").get("checkpoints").get(1);
+        assertThat(reviewView.get("response").get("notes").asText()).isEqualTo("ship it");
+        assertThat(reviewView.has("responseWire")).isFalse();
         assertThat(store.events().stream().map(e -> e.eventType))
                 .contains(WorkflowRunEventRecord.TYPE_STEP_CHECKPOINT);
 
@@ -308,6 +317,13 @@ class WorkflowRunActionsTest {
             throws ActionException {
         return ActionCatalog.defaults(ActionContext.create())
                 .replace(verb).execute(verb.name(), input);
+    }
+
+    private DynamicMessage decodeCheckpoint(JsonNode entry, String messageName) throws Exception {
+        assertThat(entry.has("response")).isFalse();
+        Descriptor type = workflows.file().findMessageTypeByName(messageName);
+        byte[] wire = Base64.getDecoder().decode(entry.get("responseBase64").asText());
+        return DynamicMessage.parseFrom(type, wire);
     }
 
 }

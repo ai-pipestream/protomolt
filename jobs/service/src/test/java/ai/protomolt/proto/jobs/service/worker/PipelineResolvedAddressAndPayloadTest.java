@@ -4,10 +4,8 @@ import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.grpc.invoke.ChannelFactory;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.profile.FileSystemServiceProfileRepository;
-import ai.protomolt.proto.grpc.profile.v1.SchemaSource;
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
-import ai.protomolt.proto.grpc.profile.v1.SourceKind;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
 import ai.protomolt.proto.jobs.service.WorkflowRunSubmitter;
 import ai.protomolt.proto.jobs.service.store.InMemoryWorkflowRunStore;
@@ -38,10 +36,12 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.PROFILE_NAME;
 import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.echoPipeline;
+import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.echoSchemaSource;
 import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.echoService;
 import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.submitPipeline;
 import static ai.protomolt.proto.jobs.service.worker.PipelinePolicyTestFixture.workerConfig;
@@ -108,12 +108,7 @@ class PipelineResolvedAddressAndPayloadTest {
         }
         serviceProfiles.save(ServiceProfile.newBuilder()
                 .setName(PROFILE_NAME)
-                .setSchemaSource(SchemaSource.newBuilder()
-                        .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
-                        .setSourceRef("policy_echo.proto")
-                        .setDescriptorFingerprint(schema.descriptorFingerprint())
-                        .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
-                        .build())
+                .setSchemaSource(echoSchemaSource(schema))
                 .addEndpoints(ep.build())
                 .build());
     }
@@ -177,7 +172,8 @@ class PipelineResolvedAddressAndPayloadTest {
 
     @Test
     void enforcesMessagePayloadCapAndDoesNotLeakBearerSecretOnFailure() throws Exception {
-        String secret = "Bearer ultra-secret-durable-pipeline-token";
+        String token = "ultra-secret-durable-pipeline-token";
+        AtomicBoolean suppliedCredentials = new AtomicBoolean();
 
         saveProfile("127.0.0.1", null);
         OutboundChannelPolicy tinyCap = OutboundChannelPolicy.builder()
@@ -198,6 +194,7 @@ class PipelineResolvedAddressAndPayloadTest {
         assertThat(oversized.status).isIn(
                 WorkflowRunRecord.STATUS_DEAD, WorkflowRunRecord.STATUS_FAILED);
         assertThat(oversized.error).contains("RESOURCE_EXHAUSTED");
+        assertThat(calls.get()).isZero();
 
         dnsProvider = new SwitchableDnsProvider("secret.rebind.example",
                 new InetSocketAddress(InetAddress.ofLiteral("10.99.0.5"), port));
@@ -210,7 +207,9 @@ class PipelineResolvedAddressAndPayloadTest {
             @Override
             public Metadata headers(ServiceProfile profile, ServiceEndpoint endpoint) {
                 Metadata md = new Metadata();
-                md.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), secret);
+                md.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
+                        "Bearer " + token);
+                suppliedCredentials.set(true);
                 return md;
             }
         };
@@ -223,7 +222,9 @@ class PipelineResolvedAddressAndPayloadTest {
         WorkflowRunRecord failedSecret = secretStore.get(UUID.fromString(secretJob)).orElseThrow();
         assertThat(failedSecret.status).isIn(
                 WorkflowRunRecord.STATUS_DEAD, WorkflowRunRecord.STATUS_FAILED);
-        assertThat(failedSecret.error).doesNotContain(secret);
+        assertThat(suppliedCredentials).isTrue();
+        assertThat(failedSecret.error).contains("UNAVAILABLE").doesNotContain(token, "10.99.0.5");
+        assertThat(calls.get()).isZero();
     }
 
     private static final class SwitchableDnsProvider extends NameResolverProvider {

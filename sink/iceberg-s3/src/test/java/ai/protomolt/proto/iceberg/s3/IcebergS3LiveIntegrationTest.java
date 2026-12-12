@@ -62,7 +62,7 @@ class IcebergS3LiveIntegrationTest {
 
     @Container
     static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:4.13"))
+            DockerImageName.parse("localstack/localstack:4.14"))
             .withServices("s3")
             .withNetwork(NETWORK)
             // The catalog container reaches the store by this alias; the test JVM uses the

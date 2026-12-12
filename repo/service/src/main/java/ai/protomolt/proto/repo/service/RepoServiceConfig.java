@@ -3,7 +3,10 @@ package ai.protomolt.proto.repo.service;
 import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.alias;
 import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.blankToNull;
 import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.defaultRedisTtlSeconds;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.normalizeBlobStore;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.normalizePurgeQueue;
 import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.parseConceptSchemePaths;
+import static ai.protomolt.proto.repo.service.RepoServiceConfigSupport.resolveOutbox;
 
 import ai.protomolt.proto.repo.container.ledger.LedgerConfig;
 import java.nio.file.Path;
@@ -132,6 +135,7 @@ import java.util.List;
  * @param conceptSchemePaths optional paths (files, directories, or {@code schemeId=path} specs)
  *        to concept scheme definitions mounted at startup
  *        ({@code DOCUMENT_PLATFORM_CONCEPT_SCHEMES} or {@code PROTOMOLT_REPO_CONCEPT_SCHEME_PATHS})
+ * @param outbox explicit outbox event transport ({@code off}, {@code kafka}, or {@code iggy})
  */
 public record RepoServiceConfig(
         int grpcPort,
@@ -161,103 +165,61 @@ public record RepoServiceConfig(
         boolean s3ConditionalWrites,
         ManagedStoragePolicy managedStorage,
         long readBudgetBytes,
-        List<Path> conceptSchemePaths) {
+        List<Path> conceptSchemePaths,
+        RepoOutboxConfig outbox) {
+
+    /** Compatibility constructor: derives outbox transport from Kafka bootstrap presence. */
+    public RepoServiceConfig(
+        int grpcPort, LedgerConfig ledger, String s3Endpoint, String s3Region, String s3AccessKey,
+        String s3SecretKey, String defaultBucketBase, int httpPort, String blobStore,
+        String redisUri, int redisTtlSeconds, long redisMaxObjectBytes, boolean lifecycleEnabled,
+        long purgeIntervalMs, long sweepIntervalMs, boolean reconcileEnabled,
+        boolean reconcileDryRun, long reconcileMinAgeMs, String kafkaBootstrapServers,
+        String kafkaTopic, String schemaRegistryUrl, String seedAccountId, String purgeQueue,
+        String kafkaPurgeTopic, boolean s3ConditionalWrites, ManagedStoragePolicy managedStorage,
+        long readBudgetBytes, List<Path> conceptSchemePaths) {
+        this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, conceptSchemePaths, null);
+    }
 
     /** Compatibility constructor: without startup concept scheme paths. */
     public RepoServiceConfig(
-        int grpcPort,
-        LedgerConfig ledger,
-        String s3Endpoint,
-        String s3Region,
-        String s3AccessKey,
-        String s3SecretKey,
-        String defaultBucketBase,
-        int httpPort,
-        String blobStore,
-        String redisUri,
-        int redisTtlSeconds,
-        long redisMaxObjectBytes,
-        boolean lifecycleEnabled,
-        long purgeIntervalMs,
-        long sweepIntervalMs,
-        boolean reconcileEnabled,
-        boolean reconcileDryRun,
-        long reconcileMinAgeMs,
-        String kafkaBootstrapServers,
-        String kafkaTopic,
-        String schemaRegistryUrl,
-        String seedAccountId,
-        String purgeQueue,
-        String kafkaPurgeTopic,
-        boolean s3ConditionalWrites,
-        ManagedStoragePolicy managedStorage,
+        int grpcPort, LedgerConfig ledger, String s3Endpoint, String s3Region, String s3AccessKey,
+        String s3SecretKey, String defaultBucketBase, int httpPort, String blobStore,
+        String redisUri, int redisTtlSeconds, long redisMaxObjectBytes, boolean lifecycleEnabled,
+        long purgeIntervalMs, long sweepIntervalMs, boolean reconcileEnabled,
+        boolean reconcileDryRun, long reconcileMinAgeMs, String kafkaBootstrapServers,
+        String kafkaTopic, String schemaRegistryUrl, String seedAccountId, String purgeQueue,
+        String kafkaPurgeTopic, boolean s3ConditionalWrites, ManagedStoragePolicy managedStorage,
         long readBudgetBytes) {
-        this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, List.of());
+        this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, List.of(), null);
     }
 
     /** Compatibility constructor: the pre-read-budget components, with the default read budget. */
     public RepoServiceConfig(
-        int grpcPort,
-        LedgerConfig ledger,
-        String s3Endpoint,
-        String s3Region,
-        String s3AccessKey,
-        String s3SecretKey,
-        String defaultBucketBase,
-        int httpPort,
-        String blobStore,
-        String redisUri,
-        int redisTtlSeconds,
-        long redisMaxObjectBytes,
-        boolean lifecycleEnabled,
-        long purgeIntervalMs,
-        long sweepIntervalMs,
-        boolean reconcileEnabled,
-        boolean reconcileDryRun,
-        long reconcileMinAgeMs,
-        String kafkaBootstrapServers,
-        String kafkaTopic,
-        String schemaRegistryUrl,
-        String seedAccountId,
-        String purgeQueue,
-        String kafkaPurgeTopic,
-        boolean s3ConditionalWrites,
-        ManagedStoragePolicy managedStorage) {
-        this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, DEFAULT_READ_BUDGET_BYTES, List.of());
+        int grpcPort, LedgerConfig ledger, String s3Endpoint, String s3Region, String s3AccessKey,
+        String s3SecretKey, String defaultBucketBase, int httpPort, String blobStore,
+        String redisUri, int redisTtlSeconds, long redisMaxObjectBytes, boolean lifecycleEnabled,
+        long purgeIntervalMs, long sweepIntervalMs, boolean reconcileEnabled,
+        boolean reconcileDryRun, long reconcileMinAgeMs, String kafkaBootstrapServers,
+        String kafkaTopic, String schemaRegistryUrl, String seedAccountId, String purgeQueue,
+        String kafkaPurgeTopic, boolean s3ConditionalWrites, ManagedStoragePolicy managedStorage) {
+        this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, DEFAULT_READ_BUDGET_BYTES, List.of(), null);
     }
 
     /** Compatibility constructor: managed ingestion requires separate explicit qualification. */
     public RepoServiceConfig(
-        int grpcPort,
-        LedgerConfig ledger,
-        String s3Endpoint,
-        String s3Region,
-        String s3AccessKey,
-        String s3SecretKey,
-        String defaultBucketBase,
-        int httpPort,
-        String blobStore,
-        String redisUri,
-        int redisTtlSeconds,
-        long redisMaxObjectBytes,
-        boolean lifecycleEnabled,
-        long purgeIntervalMs,
-        long sweepIntervalMs,
-        boolean reconcileEnabled,
-        boolean reconcileDryRun,
-        long reconcileMinAgeMs,
-        String kafkaBootstrapServers,
-        String kafkaTopic,
-        String schemaRegistryUrl,
-        String seedAccountId,
-        String purgeQueue,
-        String kafkaPurgeTopic,
-        boolean s3ConditionalWrites) {
+        int grpcPort, LedgerConfig ledger, String s3Endpoint, String s3Region, String s3AccessKey,
+        String s3SecretKey, String defaultBucketBase, int httpPort, String blobStore,
+        String redisUri, int redisTtlSeconds, long redisMaxObjectBytes, boolean lifecycleEnabled,
+        long purgeIntervalMs, long sweepIntervalMs, boolean reconcileEnabled,
+        boolean reconcileDryRun, long reconcileMinAgeMs, String kafkaBootstrapServers,
+        String kafkaTopic, String schemaRegistryUrl, String seedAccountId, String purgeQueue,
+        String kafkaPurgeTopic, boolean s3ConditionalWrites) {
         this(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, ManagedStoragePolicy.disabled());
     }
 
     public RepoServiceConfig withManagedStorage(ManagedStoragePolicy policy) {
-        return new RepoServiceConfig(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, policy, readBudgetBytes, conceptSchemePaths);
+        return new RepoServiceConfig(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, policy, readBudgetBytes, conceptSchemePaths, outbox);
     }
 
     /**
@@ -267,7 +229,12 @@ public record RepoServiceConfig(
      * @return the updated configuration
      */
     public RepoServiceConfig withConceptSchemePaths(List<Path> paths) {
-        return new RepoServiceConfig(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, paths);
+        return new RepoServiceConfig(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, paths, outbox);
+    }
+
+    /** Returns a copy of this configuration with an explicit outbox eventing transport. */
+    public RepoServiceConfig withOutbox(RepoOutboxConfig outboxConfig) {
+        return new RepoServiceConfig(grpcPort, ledger, s3Endpoint, s3Region, s3AccessKey, s3SecretKey, defaultBucketBase, httpPort, blobStore, redisUri, redisTtlSeconds, redisMaxObjectBytes, lifecycleEnabled, purgeIntervalMs, sweepIntervalMs, reconcileEnabled, reconcileDryRun, reconcileMinAgeMs, kafkaBootstrapServers, kafkaTopic, schemaRegistryUrl, seedAccountId, purgeQueue, kafkaPurgeTopic, s3ConditionalWrites, managedStorage, readBudgetBytes, conceptSchemePaths, outboxConfig);
     }
 
 
@@ -523,27 +490,7 @@ public record RepoServiceConfig(
         if (httpPort < 0) {
             httpPort = DEFAULT_HTTP_PORT;
         }
-        if (blobStore == null || blobStore.isBlank()) {
-            blobStore = BLOB_STORE_S3;
-        }
-        blobStore = blobStore.trim().toLowerCase(java.util.Locale.ROOT);
-        if (blobStore.equals(BLOB_STORE_REPO) || blobStore.equals(BLOB_STORE_REPO_INPROCESS)) {
-            throw new IllegalArgumentException("Remote repository blob storage is retired: " + blobStore);
-        }
-        if (!blobStore.equals(BLOB_STORE_S3)
-                && !blobStore.equals(BLOB_STORE_VALKEY)
-                && !blobStore.equals(BLOB_STORE_S3_VALKEY_CACHE)
-                && !blobStore.equals(BLOB_STORE_REDIS)
-                && !blobStore.equals(BLOB_STORE_S3_REDIS_CACHE)) {
-            throw new IllegalArgumentException(ENV_BLOB_STORE
-                    + " must be one of s3|valkey|s3-valkey-cache|redis|s3-redis-cache");
-        }
-        if (s3ConditionalWrites && !blobStore.equals(BLOB_STORE_S3)
-                && !blobStore.equals(BLOB_STORE_S3_VALKEY_CACHE)
-                && !blobStore.equals(BLOB_STORE_S3_REDIS_CACHE)) {
-            throw new IllegalArgumentException(ENV_S3_CONDITIONAL_WRITES
-                    + " requires s3, s3-valkey-cache or s3-redis-cache backing storage");
-        }
+        blobStore = normalizeBlobStore(blobStore, s3ConditionalWrites);
         if (redisUri == null || redisUri.isBlank()) {
             redisUri = DEFAULT_REDIS_URI;
         }
@@ -568,18 +515,7 @@ public record RepoServiceConfig(
         }
         schemaRegistryUrl = blankToNull(schemaRegistryUrl);
         seedAccountId = blankToNull(seedAccountId);
-        if (purgeQueue == null || purgeQueue.isBlank()) {
-            purgeQueue = PURGE_QUEUE_JDBC;
-        }
-        purgeQueue = purgeQueue.trim().toLowerCase(java.util.Locale.ROOT);
-        if (!purgeQueue.equals(PURGE_QUEUE_JDBC) && !purgeQueue.equals(PURGE_QUEUE_KAFKA)) {
-            throw new IllegalArgumentException(ENV_PURGE_QUEUE
-                    + " must be one of jdbc|kafka");
-        }
-        if (purgeQueue.equals(PURGE_QUEUE_KAFKA) && kafkaBootstrapServers == null) {
-            throw new IllegalArgumentException(ENV_KAFKA_BOOTSTRAP_SERVERS + " is required when "
-                    + ENV_PURGE_QUEUE + "=" + PURGE_QUEUE_KAFKA);
-        }
+        purgeQueue = normalizePurgeQueue(purgeQueue, kafkaBootstrapServers);
         if (kafkaPurgeTopic == null || kafkaPurgeTopic.isBlank()) {
             kafkaPurgeTopic = DEFAULT_KAFKA_PURGE_TOPIC;
         }
@@ -587,6 +523,7 @@ public record RepoServiceConfig(
             readBudgetBytes = DEFAULT_READ_BUDGET_BYTES;
         }
         conceptSchemePaths = conceptSchemePaths == null ? List.of() : List.copyOf(conceptSchemePaths);
+        outbox = resolveOutbox(outbox, kafkaBootstrapServers, purgeQueue);
     }
 
     /**
@@ -622,13 +559,22 @@ public record RepoServiceConfig(
 
 
     /**
-     * Whether Kafka eventing is on (bootstrap servers configured). When off:
-     * no outbox writes, no relay loop, no producer.
+     * Whether Kafka outbox eventing is selected.
      *
-     * @return true when eventing is configured
+     * @return true when Kafka outbox eventing is configured
      */
     public boolean kafkaEnabled() {
-        return kafkaBootstrapServers != null;
+        return outbox.kafkaEnabled();
+    }
+
+    /** Whether native Apache Iggy outbox eventing is selected. */
+    public boolean iggyEnabled() {
+        return outbox.iggyEnabled();
+    }
+
+    /** Whether any outbox eventing transport (Kafka or Apache Iggy) is enabled. */
+    public boolean outboxEnabled() {
+        return outbox.enabled();
     }
 
     /**
@@ -646,6 +592,11 @@ public record RepoServiceConfig(
         var env = new RepositoryEnvironment(environment);
         String selectedBlobStore = env.text(ENV_BLOB_STORE, BLOB_STORE_S3);
         int defaultRedisTtl = defaultRedisTtlSeconds(selectedBlobStore);
+        String kafkaBootstrap = blankToNull(environment.get(ENV_KAFKA_BOOTSTRAP_SERVERS));
+        String selectedPurgeQueue = env.text(ENV_PURGE_QUEUE, PURGE_QUEUE_JDBC);
+        boolean kafkaForOutbox = kafkaBootstrap != null
+                && !(PURGE_QUEUE_KAFKA.equals(selectedPurgeQueue.trim().toLowerCase(java.util.Locale.ROOT))
+                        && RepoOutboxConfig.explicitNonKafkaTransport(environment));
         return new RepoServiceConfig(
                 (int) env.number(ENV_GRPC_PORT, DEFAULT_GRPC_PORT, 0, 65535),
                 LedgerConfig.fromEnvironment(environment),
@@ -665,16 +616,17 @@ public record RepoServiceConfig(
                 env.flag(ENV_RECONCILE_ENABLED, DEFAULT_RECONCILE_ENABLED),
                 env.flag(ENV_RECONCILE_DRY_RUN, DEFAULT_RECONCILE_DRY_RUN),
                 env.number(ENV_RECONCILE_MIN_AGE_MS, DEFAULT_RECONCILE_MIN_AGE_MS, 0, Long.MAX_VALUE),
-                environment.get(ENV_KAFKA_BOOTSTRAP_SERVERS),
+                kafkaBootstrap,
                 env.text(ENV_KAFKA_TOPIC, DEFAULT_KAFKA_TOPIC),
                 environment.get(ENV_SCHEMA_REGISTRY_URL),
                 environment.get(ENV_SEED_ACCOUNT_ID),
-                env.text(ENV_PURGE_QUEUE, PURGE_QUEUE_JDBC),
+                selectedPurgeQueue,
                 env.text(ENV_KAFKA_PURGE_TOPIC, DEFAULT_KAFKA_PURGE_TOPIC),
                 env.flag(ENV_S3_CONDITIONAL_WRITES, false),
                 ManagedStoragePolicy.fromEnvironment(environment),
                 env.number(ENV_READ_BUDGET_BYTES, DEFAULT_READ_BUDGET_BYTES, 1, Long.MAX_VALUE),
-                parseConceptSchemePaths(environment));
+                parseConceptSchemePaths(environment),
+                RepoOutboxConfig.fromEnvironment(environment, kafkaForOutbox));
     }
 
 }

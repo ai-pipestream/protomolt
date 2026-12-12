@@ -349,7 +349,7 @@ class AuthoringRemoteProcessIT {
             }
             broker = new RedpandaContainer(DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
             broker.start();
             String bootstrap = broker.getBootstrapServers();
             String topic = "accepted-launch-" + UUID.randomUUID().toString().substring(0, 8);

@@ -35,7 +35,7 @@ dependencies {
     implementation "ai.pipestream:protomolt-http-openapi:${protomoltVersion}"
 }
 
-protobuf { protoc { artifact = 'com.google.protobuf:protoc:4.36.2' } }
+protobuf { protoc { artifact = 'com.google.protobuf:protoc:4.37.0' } }
 application { mainClass = 'example.ToolkitExample' }
 
 tasks.register('workflowInput', JavaExec) {

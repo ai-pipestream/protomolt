@@ -354,6 +354,8 @@ public final class ToolkitSchemaResolver implements SchemaResolverProvider {
                 com.google.protobuf.DescriptorProtos.getDescriptor(),
                 ai.protomolt.proto.validate.ValidateProto.getDescriptor(),
                 ai.protomolt.proto.meta.MetadataProto.getDescriptor(),
+                ai.protomolt.proto.meta.StabilityProto.getDescriptor(),
+                ai.protomolt.proto.meta.PropagationProto.getDescriptor(),
                 ai.protomolt.proto.search.index.hints.IndexingHintsProto.getDescriptor())) {
             map.put(file.getName(), file);
         }

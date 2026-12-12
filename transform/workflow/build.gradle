@@ -19,6 +19,7 @@ dependencies {
 
     // WorkflowVerifier and SuggestMappingsAction check step/source identifiers with
     // the shared zero-regex grammar.
+    implementation project(':protomolt-descriptors')
     implementation project(':protomolt-formats')
     implementation project(':protomolt-http-json')
     implementation project(':protomolt-protobuf-validation')

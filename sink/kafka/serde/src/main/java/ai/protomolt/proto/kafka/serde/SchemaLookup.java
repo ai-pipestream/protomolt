@@ -3,6 +3,8 @@ package ai.protomolt.proto.kafka.serde;
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
 import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.schema.confluent.ConfluentSchemaRegistryLoader;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import org.apache.kafka.common.config.ConfigException;
@@ -59,16 +61,48 @@ interface SchemaLookup extends AutoCloseable {
         };
     }
 
+    /**
+     * The policy for the configured registry. When a registry is configured its URL is checked
+     * against the policy here (scheme, host, port, TLS and a literal address), so a URL the
+     * policy can never admit is a {@link ConfigException} at configure time rather than a
+     * failure on the first record. A host name is resolved and checked on each lookup.
+     */
     static OutboundChannelPolicy policyFor(ProtoMoltSerdeConfig config, boolean registryConfigured) {
         String configuredCidrs = config.getString(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+        OutboundChannelPolicy policy;
         try {
             if (configuredCidrs != null) {
-                return OutboundAllowedCidrs.policy(
+                policy = OutboundAllowedCidrs.policy(
                         configuredCidrs, ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+            } else {
+                policy = registryConfigured ? OutboundAllowedCidrs.policyFromEnvironment() : null;
             }
-            return registryConfigured ? OutboundAllowedCidrs.policyFromEnvironment() : null;
         } catch (IllegalArgumentException e) {
             throw new ConfigException(e.getMessage());
+        }
+        if (registryConfigured) {
+            checkRegistryUrl(config.getString(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL), policy);
+        }
+        return policy;
+    }
+
+    private static void checkRegistryUrl(String registryUrl, OutboundChannelPolicy policy) {
+        URI uri;
+        try {
+            uri = URI.create(registryUrl.trim());
+        } catch (IllegalArgumentException e) {
+            throw new ConfigException(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL + " is not a valid URI: "
+                    + OutboundHttpClient.sanitizeUriText(registryUrl));
+        }
+        try {
+            new OutboundHttpClient(policy).validateHttpUri(uri);
+        } catch (OutboundChannelPolicyException e) {
+            throw new ConfigException("The outbound policy refuses "
+                    + ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL + " "
+                    + OutboundHttpClient.sanitizeUriText(registryUrl) + ": " + e.getMessage()
+                    + ". Allow the registry's address with "
+                    + ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS + " or "
+                    + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
         }
     }
 }

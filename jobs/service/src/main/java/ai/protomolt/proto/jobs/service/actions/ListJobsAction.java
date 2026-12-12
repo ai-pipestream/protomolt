@@ -100,7 +100,7 @@ public final class ListJobsAction implements ProtoAction {
                 limit, Fields.integer(input, "offset"));
         Reply result = Reply.of(responseType()).set("ok", true);
         for (WorkflowRunRecord job : jobs) {
-            ActionSupport.writeJob(result.append("jobs"), job, false);
+            ActionSupport.writeJob(result.append("jobs"), job, false, context);
         }
         return result.build();
     }

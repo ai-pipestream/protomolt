@@ -147,7 +147,43 @@ configured peer.
 - **Maven gathering:** `MavenProtoGatherer` registers only a policy-backed Maven Resolver
   `TransporterFactory` over `OutboundHttpClient`, refusing unallowed schemes, hosts, ports,
   private/loopback/link-local resolved addresses, redirects to unadmitted targets, oversized
-  artifacts, and embedded userinfo with no fallback to unguarded HTTP transports.
+  artifacts, and embedded userinfo with no fallback to unguarded HTTP transports. Local
+  `file:` repositories, including ones declared inside fetched POMs, need
+  `allowLocalFileRepositories(true)` or a policy that allows the `file` scheme; the local
+  repository cache location does not admit them.
+
+### Transfer budget
+
+Git packs, loose objects and ref advertisements, and Maven POMs and jars are transfers, not
+messages. `OutboundHttpClient.executeTransfer` streams their bodies to the destination (JGit's
+pack parser, Maven Resolver's file writer) with a running byte count, so a transfer is never
+held in memory whole and is not bounded by the gRPC message cap or deadline. It has its own
+budget, `OutboundTransferLimits`:
+
+| Variable | Default | Bounds |
+|---|---|---|
+| `PROTOMOLT_OUTBOUND_TRANSFER_MAX_BYTES` | 2 GiB | the body of one transfer |
+| `PROTOMOLT_OUTBOUND_TRANSFER_IDLE_TIMEOUT_MS` | 60 s | connecting, and every single read |
+| `PROTOMOLT_OUTBOUND_TRANSFER_DEADLINE_MS` | 30 min | one transfer from connect to its last byte |
+
+Every other rule still applies to a transfer and to each of its redirect hops: scheme, host,
+port, TLS, the address rule with its CIDR allowance, proxy admission, and the active-channel
+budget (a transfer holds its slot until the body is read or closed). A response outside 2xx
+(an error page, a redirect that is not followed) is a message again and is read whole under
+`PROTOMOLT_GRPC_MAX_INBOUND_MESSAGE_BYTES`. `GitProtoGatherer.Builder.transferLimits`,
+`MavenProtoGatherer.Builder.transferLimits` and `OutboundJGitTransport(client, limits)` take an
+explicit budget; without one they read the three variables.
+
+### JVM proxy settings
+
+`OutboundHttpClient` honors `ProxySelector.getDefault()`, which reads `http.proxyHost`,
+`https.proxyHost` and `http.nonProxyHosts`. The Confluent and Apicurio registry clients used
+the JDK `HttpClient` and a Vert.x adapter before they moved to `OutboundHttpClient`, and both
+ignored those JVM properties. A deployment that sets proxy properties for other traffic and
+reaches its registry directly must now list the registry in `http.nonProxyHosts`; otherwise
+the request goes to the proxy, and the proxy is refused unless a CIDR allowance covers its
+address ("proxy address not in allowed outbound CIDRs"). This fails closed: no request bypasses
+the policy.
 - **Confluent and Apicurio registry clients:** `ConfluentSchemaPublisher`,
   `ConfluentSchemaRegistryLoader`, `ConfluentDescriptorSource`, `ApicurioSchemaPublisher`, and
   `ApicurioDescriptorLoader` execute HTTP(S) requests over IP-pinned sockets validated by
@@ -162,3 +198,22 @@ under the same target validation and channel lease. Secret values are kept out o
 logs. Custom factories remain a compatibility seam and are not
 automatically bounded; migrate them to the policy-aware factory when outbound traffic is in
 scope.
+
+## Confluence and Microsoft Graph
+
+By default, `ConfluenceClient`, `GraphClient` and `GraphAuth` build an
+`OutboundHttpClient` with `OutboundAllowedCidrs.policyFromEnvironment()`.
+Set `PROTOMOLT_GRPC_ALLOWED_CIDRS` in the connector process to admit a
+special-use address, including one returned by DNS. Hosts can instead pass
+an `OutboundHttpClient` with their own policy. The default request and
+response limits are 4 MiB each, including attachments, file transfers,
+OAuth responses and operation monitors.
+
+Allowing an address does not authorize sending credentials to it. Confluence
+Basic authentication stays on the tenant origin, including pagination and
+attachment downloads. Graph bearer tokens stay on the configured Graph
+origin. Both clients reject cross-origin page links, comparing scheme, host
+and effective port. Entra forms go only to the configured authority. These
+clients do not follow HTTP redirects. Graph polls async operation locations
+without a bearer token, even on the Graph origin, and applies the same
+outbound policy to each poll.

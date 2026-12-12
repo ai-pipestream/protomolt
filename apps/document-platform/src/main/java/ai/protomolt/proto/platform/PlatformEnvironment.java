@@ -46,6 +46,13 @@ final class PlatformEnvironment {
         return value.isEmpty() ? null : Path.of(value);
     }
 
+    /** The profile TLS configuration file ({@code PROTOMOLT_PROFILE_TLS_CONFIG}), or null. */
+    static Path profileTlsConfigFromEnvironment(Map<String, String> environment) {
+        String value = environment
+                .getOrDefault(DocumentPlatformConfig.ENV_PROFILE_TLS_CONFIG, "").trim();
+        return value.isEmpty() ? null : Path.of(value);
+    }
+
     /**
      * The operations panel's explicitly configured remote actions route
      * ({@code DOCUMENT_PLATFORM_ACTIONS_URL}), or empty when the co-mounted

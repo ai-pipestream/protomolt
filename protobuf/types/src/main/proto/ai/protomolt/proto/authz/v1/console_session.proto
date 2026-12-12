@@ -85,6 +85,28 @@ message ConsoleSessionStatus {
   // The intake owners the session may upload and delete as, from the
   // principal's account binding; empty when the session only reads.
   repeated IntakeWriterScope intake_writers = 5;
+  // The bound accounts the session may administer through
+  // RepositoryAdminService, from the principal's account binding; empty when
+  // the session holds no account administration authority.
+  repeated string admin_account_ids = 6 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 200, pattern: ".*\\S.*"}
+      }
+    }
+  ];
+  // The M2M writer credential issuers the session may administer through
+  // RepositoryAdminService, from the principal's account binding; empty when
+  // the session holds no credential administration authority.
+  repeated string admin_credential_issuers = 7 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      unique: true
+      items: {
+        string: {min_len: 1, max_len: 128, pattern: ".*\\S.*"}
+      }
+    }
+  ];
 }
 
 // Why a sign-in did not complete; the callback route sends the browser back

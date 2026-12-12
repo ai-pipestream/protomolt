@@ -93,6 +93,49 @@ public final class RendererRegistry {
         return entry.capability();
     }
 
+    /**
+     * Evaluates whether a capability refusal reported by {@link #check} for {@code id} can be
+     * resolved by explicit renderer options, without rendering or mutating state.
+     *
+     * @param id provider identifier
+     * @param input inspected source message
+     * @param options options evaluated by {@link #check}
+     * @param failure refusal reported by {@link #check}
+     * @param cancellation cooperative cancellation check
+     * @return structured incompatibility and option-remediation assessment
+     * @throws RenderFailure with {@link RenderFailure.Kind#CANCELLED} if cancelled
+     */
+    public RendererProvider.IncompatibilityAssessment assessIncompatibility(
+            String id,
+            Message input,
+            Message options,
+            RenderFailure failure,
+            RendererProvider.Cancellation cancellation)
+            throws RenderFailure {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(failure, "failure");
+        Objects.requireNonNull(cancellation, "cancellation").check();
+        Entry entry = enabled.get(id);
+        if (entry == null
+                || (long) input.getSerializedSize() > entry.capability().getMaxInputBytes()) {
+            return RendererProvider.IncompatibilityAssessment.NONE;
+        }
+        try {
+            RendererProvider.IncompatibilityAssessment assessment =
+                    entry.provider().assessIncompatibility(input, options, failure, cancellation);
+            cancellation.check();
+            return assessment != null ? assessment : RendererProvider.IncompatibilityAssessment.NONE;
+        } catch (RenderFailure assessFailure) {
+            if (assessFailure.kind() == RenderFailure.Kind.CANCELLED) {
+                throw assessFailure;
+            }
+            return RendererProvider.IncompatibilityAssessment.NONE;
+        } catch (RuntimeException unexpected) {
+            return RendererProvider.IncompatibilityAssessment.NONE;
+        }
+    }
+
     /** No bytes escape on failed rendering. Returning an artifact is not repository success. */
     public ByteString render(String id, Message input, Message options, Authorization authorization,
                              RendererProvider.Cancellation cancellation) throws IOException {

@@ -1,8 +1,10 @@
 name: Iggy integration
 
-# Forgejo-only opt-in lane: GitHub ignores .forgejo/. Runs OutboxIggyGatewayIT and
-# KafkaSourceIggyGatewayIT against Apache Iggy behind its Kafka gateway alongside
-# their Redpanda regression pair (OutboxKafkaIT and KafkaSourceLiveIntegrationTest).
+# Forgejo-only opt-in lane: GitHub ignores .forgejo/. Runs the native Apache Iggy Java SDK
+# suites (IggyTransportLiveIT, IggyOutboxPublisherIT, AccountEventRelayIggyIT,
+# WorkflowRunEventRelayIggyIT, and IggySourceLiveIT) alongside the Kafka-gateway lane
+# (OutboxIggyGatewayIT and KafkaSourceIggyGatewayIT) and their Redpanda regression pair
+# (OutboxKafkaIT and KafkaSourceLiveIntegrationTest).
 on:
   schedule:
     - cron: '0 6 * * 1'
@@ -36,15 +38,24 @@ jobs:
         with:
           cache-provider: basic
 
-      # --no-parallel runs the two module suites sequentially so only one Iggy server
+      # --no-parallel runs the module suites sequentially so only one Iggy server
       # (16 io_uring shards, memlock=-1) and one custom Docker bridge network exist at a time.
-      - name: Run the Iggy Kafka-gateway lane and Redpanda regression pair
+      - name: Run native Iggy SDK, Kafka-gateway, and Redpanda regression suites
         run: >-
           ./gradlew -I gradle/public-maven.init.gradle
+          :protomolt-iggy:integrationTest
+          --tests ai.protomolt.proto.iggy.IggyTransportLiveIT
+          :protomolt-repo-service:integrationTest
+          --tests ai.protomolt.proto.repo.service.IggyOutboxPublisherIT
+          :protomolt-account-service:integrationTest
+          --tests ai.protomolt.proto.account.service.events.AccountEventRelayIggyIT
+          :protomolt-jobs-service:integrationTest
+          --tests ai.protomolt.proto.jobs.service.events.WorkflowRunEventRelayIggyIT
           :protomolt-repo-accession:integrationTest
           --tests ai.protomolt.proto.repo.accession.OutboxIggyGatewayIT
           --tests ai.protomolt.proto.repo.accession.OutboxKafkaIT
           :protomolt-acquire-connector:integrationTest
+          --tests ai.protomolt.proto.acquire.connector.IggySourceLiveIT
           --tests ai.protomolt.proto.acquire.connector.KafkaSourceIggyGatewayIT
           --tests ai.protomolt.proto.acquire.connector.KafkaSourceLiveIntegrationTest
           --no-daemon --no-parallel --max-workers=2 --rerun-tasks --console=plain
@@ -55,6 +66,10 @@ jobs:
         with:
           name: iggy-integration-test-results-${{ github.run_attempt }}
           path: |
+            sink/iggy/build/test-results/integrationTest/*.xml
+            repo/service/build/test-results/integrationTest/*.xml
+            account/service/build/test-results/integrationTest/*.xml
+            jobs/service/build/test-results/integrationTest/*.xml
             repo/accession/build/test-results/integrationTest/*.xml
             acquire/connector/build/test-results/integrationTest/*.xml
           if-no-files-found: warn

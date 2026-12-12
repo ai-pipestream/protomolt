@@ -191,4 +191,34 @@ class ServiceProfileValidationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("operation must be recognized");
     }
+
+    @Test
+    void validatesPerServiceClosureFingerprintsOnSchemaSource() {
+        String validHash = "a".repeat(64);
+        ServiceProfile withClosures = TestProfiles.profile("closures").toBuilder()
+                .setSchemaSource(TestProfiles.profile("other").getSchemaSource().toBuilder()
+                        .putServiceClosureFingerprints("orders.v1.OrderService", validHash)
+                        .putServiceClosureFingerprints("TopLevelService", validHash)
+                        .build())
+                .build();
+        ServiceProfileValidation.validate(withClosures);
+
+        ServiceProfile badServiceKey = TestProfiles.profile("bad-service-key").toBuilder()
+                .setSchemaSource(TestProfiles.profile("other").getSchemaSource().toBuilder()
+                        .putServiceClosureFingerprints("orders/v1/OrderService", validHash)
+                        .build())
+                .build();
+        assertThatThrownBy(() -> ServiceProfileValidation.validate(badServiceKey))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("service_closure_fingerprints key");
+
+        ServiceProfile badClosureHash = TestProfiles.profile("bad-closure-hash").toBuilder()
+                .setSchemaSource(TestProfiles.profile("other").getSchemaSource().toBuilder()
+                        .putServiceClosureFingerprints("orders.v1.OrderService", "A".repeat(64))
+                        .build())
+                .build();
+        assertThatThrownBy(() -> ServiceProfileValidation.validate(badClosureHash))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("service_closure_fingerprints value");
+    }
 }

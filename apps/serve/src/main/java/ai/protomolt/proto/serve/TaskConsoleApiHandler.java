@@ -7,17 +7,15 @@ import ai.protomolt.proto.delegation.CandidateReviewer;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
-import ai.protomolt.proto.delegation.receipt.DelegationRecordProjector;
+import ai.protomolt.proto.delegation.receipt.DelegationReceiptPipeline;
+import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordRequest;
+import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordResponse;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
-import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
-import ai.protomolt.proto.delegation.v1.TranscriptEntry;
-import ai.protomolt.proto.receipt.WorkRecord;
-import ai.protomolt.proto.receipt.WorkRecords;
 import ai.protomolt.proto.workflow.RecordSigning;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,12 +23,12 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat;
-import com.google.protobuf.util.Timestamps;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,16 +58,23 @@ final class TaskConsoleApiHandler implements HttpHandler {
     private final DelegationBridge bridge;
     private final ConsoleSessions sessions;
     private final RecordSigning signing;
+    private final DelegationReceiptPipeline receiptPipeline;
 
     TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions) {
-        this(bridge, sessions, null);
+        this(bridge, sessions, null, null);
     }
 
     TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions,
                           RecordSigning signing) {
+        this(bridge, sessions, signing, null);
+    }
+
+    TaskConsoleApiHandler(DelegationBridge bridge, ConsoleSessions sessions,
+                          RecordSigning signing, DelegationReceiptPipeline receiptPipeline) {
         this.bridge = java.util.Objects.requireNonNull(bridge, "delegation bridge");
         this.sessions = java.util.Objects.requireNonNull(sessions, "task console sessions");
         this.signing = signing;
+        this.receiptPipeline = receiptPipeline;
     }
 
     @Override
@@ -357,39 +362,97 @@ final class TaskConsoleApiHandler implements HttpHandler {
     }
 
     /**
-     * Projects the task's transcript into a signed work record: the receipt a
-     * delegation hands over. The projector refuses a task still in flight, and
+     * Projects the task's reduced transcript into a signed work record: the receipt a
+     * delegation hands over. Export runs through the shared {@link DelegationReceiptPipeline}
+     * every other surface uses, so console-issued records publish to the
+     * {@code work-records} transparency log and reuse the same idempotent-replay and
+     * anti-equivocation gate. The pipeline refuses a task still in flight, and
      * an unsigned server refuses by naming what signing needs.
      */
     private void exportRecord(HttpExchange exchange, String taskId) throws IOException {
-        if (signing == null) {
+        if (signing == null || receiptPipeline == null) {
             respondError(exchange, 503, "work-record signing is not configured; set "
                     + RecordSigning.ENV_KEY_FILE + ", " + RecordSigning.ENV_KEY_ID
                     + ", and " + RecordSigning.ENV_ISSUER);
             return;
         }
-        List<TranscriptEntry> entries = bridge.coordinator().eventsAfter(taskId, 0).stream()
-                .map(InProcessDelegationCoordinator.Event::entry)
-                .toList();
-        WorkRecord manifest;
-        try {
-            manifest = DelegationRecordProjector.project(taskId, entries,
-                    new DelegationRecordProjector.Issuance(
-                            "record-" + taskId, signing.issuer(), signing.signer().keyId(),
-                            Timestamps.fromMillis(System.currentTimeMillis()), ""));
-        } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(e.getMessage());
+        byte[] body = TaskConsoleRequests.readBody(exchange, MAX_BODY_BYTES);
+        if (body == null) {
+            exchange.sendResponseHeaders(413, -1);
+            return;
         }
-        byte[] record = signing.signer().sign(manifest).toByteArray();
+        JsonNode options = body.length == 0 ? JSON.createObjectNode() : parseExportBody(body);
+        String requestedRecordId = TaskConsoleRequests.optionalText(options, "recordId", 128);
+        String recordId = requestedRecordId.isBlank() ? "record-" + taskId : requestedRecordId;
+        String prior = TaskConsoleRequests.optionalText(options, "priorManifestSha256", 64);
+        String discloseOf = TaskConsoleRequests.optionalText(options, "discloseOf", 64);
+        List<String> maskClasses = exportMaskClasses(options);
+        if (maskClasses.isEmpty() != discloseOf.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "a disclosure names both 'maskClasses' and 'discloseOf'");
+        }
+        ExportDelegationWorkRecordResponse exported;
+        try {
+            exported = receiptPipeline.export(ExportDelegationWorkRecordRequest.newBuilder()
+                    .setTaskId(taskId)
+                    .setRecordId(recordId)
+                    .setPriorManifestSha256(prior)
+                    .addAllMaskClasses(maskClasses)
+                    .setDiscloseOf(discloseOf)
+                    .build());
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && (e.getMessage().contains("still in flight")
+                    || e.getMessage().contains("no recorded offer"))) {
+                throw new IllegalStateException(e.getMessage());
+            }
+            throw e;
+        }
         ObjectNode response = JSON.createObjectNode();
-        response.put("recordBase64", java.util.Base64.getEncoder().encodeToString(record));
-        byte[] transcript = WorkRecords.deterministicBytes(
-                Transcript.newBuilder().addAllEntries(entries).build());
-        response.put("transcriptBase64", java.util.Base64.getEncoder().encodeToString(transcript));
-        response.put("manifestDigest",
-                WorkRecords.sha256Hex(WorkRecords.canonicalBytes(manifest)));
-        response.put("recordId", "record-" + taskId);
+        response.put("recordBase64", exported.getRecordBase64());
+        response.put("transcriptBase64", exported.getTranscriptBase64());
+        response.put("manifestDigest", exported.getManifestDigest());
+        response.put("recordId", exported.getRecordId());
+        if (!exported.getMaskedPathsList().isEmpty()) {
+            ArrayNode masked = response.putArray("maskedPaths");
+            exported.getMaskedPathsList().forEach(masked::add);
+        }
         respondJson(exchange, 200, response);
+    }
+
+    private static JsonNode parseExportBody(byte[] body) {
+        JsonNode parsed;
+        try {
+            parsed = JSON.readTree(body);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("invalid JSON");
+        }
+        if (parsed == null || parsed.isMissingNode() || parsed.isNull()) {
+            return JSON.createObjectNode();
+        }
+        if (!parsed.isObject()) {
+            throw new IllegalArgumentException("record body must be a JSON object");
+        }
+        return parsed;
+    }
+
+    private static List<String> exportMaskClasses(JsonNode options) {
+        JsonNode node = options.get("maskClasses");
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        if (!node.isArray() || node.size() > 64) {
+            throw new IllegalArgumentException(
+                    "maskClasses must be an array of at most 64 sensitivity classes");
+        }
+        List<String> classes = new ArrayList<>(node.size());
+        for (JsonNode entry : node) {
+            if (!entry.isTextual() || entry.asText().isBlank() || entry.asText().length() > 128) {
+                throw new IllegalArgumentException(
+                        "each maskClasses entry is a non-empty string of at most 128 characters");
+            }
+            classes.add(entry.asText());
+        }
+        return List.copyOf(classes);
     }
 
     /**

@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class OutboundHttpWire {
 
-    private static final int MAX_HEADER_BLOCK_BYTES = 64 * 1024;
+    static final int MAX_HEADER_BLOCK_BYTES = 64 * 1024;
     private static final int READ_BUFFER_BYTES = 8 * 1024;
     private static final String DEFAULT_USER_AGENT = "ProtoMolt-OutboundHttp/1.0";
     private static final Set<String> SENSITIVE_REDIRECT_HEADERS = Set.of(
@@ -53,36 +53,106 @@ final class OutboundHttpWire {
 
     static RawResponse exchange(Socket socket, WireRequest request,
                                 long deadlineNanos, int maxInboundBytes) throws IOException {
-        socket.setSoTimeout(remainingMillis(deadlineNanos));
-        OutputStream out = socket.getOutputStream();
-        writeHeaders(out, request);
-        if (request.body().length > 0) {
-            out.write(request.body());
-        }
-        out.flush();
-
         InputStream in = socket.getInputStream();
-        HeaderCounter headerBudget = new HeaderCounter(MAX_HEADER_BLOCK_BYTES);
-        StatusLine status;
-        Map<String, List<String>> responseHeaders;
-        while (true) {
-            socket.setSoTimeout(remainingMillis(deadlineNanos));
-            String statusLineText = readLine(in, headerBudget);
-            if (statusLineText == null) {
-                throw new EOFException("HTTP server closed connection before sending status line");
-            }
-            status = parseStatusLine(statusLineText);
-            responseHeaders = readHeaders(in, headerBudget);
-            if (status.code() >= 100 && status.code() < 200 && status.code() != 101) {
-                continue;
-            }
-            break;
-        }
-
+        Head head = sendAndReadHead(socket, in, request, ReadClock.request(deadlineNanos));
         BodyReadLimits limits = new BodyReadLimits(deadlineNanos, maxInboundBytes);
         byte[] responseBody = readResponseBody(socket, in, request.method(),
-                new ResponseMeta(status.code(), responseHeaders, limits));
-        return new RawResponse(status.code(), status.reason(), responseHeaders, responseBody);
+                new ResponseMeta(head.statusCode(), head.headers(), limits));
+        return new RawResponse(head.statusCode(), head.reasonPhrase(), head.headers(), responseBody);
+    }
+
+    /**
+     * Writes {@code request} and reads the final status line and headers (interim 1xx responses
+     * are skipped), leaving {@code in} at the first body byte. {@code clock} arms the socket
+     * timeout before every read; a timeout surfaces as the clock names it.
+     */
+    static Head sendAndReadHead(Socket socket, InputStream in, WireRequest request, ReadClock clock)
+            throws IOException {
+        try {
+            clock.arm(socket);
+            OutputStream out = socket.getOutputStream();
+            writeHeaders(out, request);
+            if (request.body().length > 0) {
+                out.write(request.body());
+            }
+            out.flush();
+
+            HeaderCounter headerBudget = new HeaderCounter(MAX_HEADER_BLOCK_BYTES);
+            while (true) {
+                clock.arm(socket);
+                String statusLineText = readLine(in, headerBudget);
+                if (statusLineText == null) {
+                    throw new EOFException("HTTP server closed connection before sending status line");
+                }
+                StatusLine status = parseStatusLine(statusLineText);
+                Map<String, List<String>> responseHeaders = readHeaders(in, headerBudget);
+                if (status.code() >= 100 && status.code() < 200 && status.code() != 101) {
+                    continue;
+                }
+                return new Head(status.code(), status.reason(), responseHeaders);
+            }
+        } catch (SocketTimeoutException e) {
+            throw clock.timedOut(e);
+        }
+    }
+
+    /** The final status line and headers of a response whose body has not been read yet. */
+    record Head(int statusCode, String reasonPhrase, Map<String, List<String>> headers) {
+    }
+
+    /**
+     * Socket timeouts for the reads of one exchange. A buffered request arms each read with what
+     * remains of its deadline. A transfer arms each read with its idle allowance, never past its
+     * overall deadline, and names which of the two fired.
+     */
+    static final class ReadClock {
+        private final long deadlineNanos;
+        private final long idleMillis;
+        private final String idleText;
+        private final String deadlineText;
+        private boolean idleArmed;
+
+        private ReadClock(long deadlineNanos, long idleMillis, String idleText, String deadlineText) {
+            this.deadlineNanos = deadlineNanos;
+            this.idleMillis = idleMillis;
+            this.idleText = idleText;
+            this.deadlineText = deadlineText;
+        }
+
+        static ReadClock request(long deadlineNanos) {
+            return new ReadClock(deadlineNanos, Long.MAX_VALUE, null,
+                    "outbound HTTP request deadline exceeded");
+        }
+
+        static ReadClock transfer(long deadlineNanos, OutboundTransferLimits limits) {
+            return new ReadClock(deadlineNanos, limits.idleMillis(),
+                    "outbound transfer received nothing for " + limits.idleMillis()
+                            + " ms (idle timeout, " + OutboundTransferLimits.IDLE_TIMEOUT_VARIABLE + ")",
+                    "outbound transfer deadline of " + limits.deadline().toMillis()
+                            + " ms exceeded (" + OutboundTransferLimits.DEADLINE_VARIABLE + ")");
+        }
+
+        /** Sets the socket timeout for the next read, or fails once the deadline has passed. */
+        void arm(Socket socket) throws IOException {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                throw new SocketTimeoutException(deadlineText);
+            }
+            long remainingMillis = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+            idleArmed = idleMillis < remainingMillis;
+            long timeout = Math.min(Math.min(idleMillis, remainingMillis), Integer.MAX_VALUE);
+            socket.setSoTimeout((int) timeout);
+        }
+
+        /** The timeout as this clock names it: the original for a request, idle or deadline for a transfer. */
+        SocketTimeoutException timedOut(SocketTimeoutException cause) {
+            if (idleText == null) {
+                return cause;
+            }
+            SocketTimeoutException named = new SocketTimeoutException(idleArmed ? idleText : deadlineText);
+            named.initCause(cause);
+            return named;
+        }
     }
 
     /**
@@ -196,7 +266,7 @@ final class OutboundHttpWire {
         return readUntilEofBounded(socket, in, limits.deadlineNanos(), limits.maxInboundBytes());
     }
 
-    private static boolean isChunked(Map<String, List<String>> headers) {
+    static boolean isChunked(Map<String, List<String>> headers) {
         List<String> values = headers.get("Transfer-Encoding");
         if (values == null) {
             return false;
@@ -211,7 +281,7 @@ final class OutboundHttpWire {
         return false;
     }
 
-    private static Long parseContentLength(Map<String, List<String>> headers) throws IOException {
+    static Long parseContentLength(Map<String, List<String>> headers) throws IOException {
         List<String> values = headers.get("Content-Length");
         if (values == null || values.isEmpty()) {
             return null;
@@ -329,7 +399,7 @@ final class OutboundHttpWire {
         throw new IOException("Malformed HTTP chunk terminator");
     }
 
-    private static Map<String, List<String>> readHeaders(InputStream in, HeaderCounter budget)
+    static Map<String, List<String>> readHeaders(InputStream in, HeaderCounter budget)
             throws IOException {
         Map<String, List<String>> map = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         while (true) {
@@ -379,7 +449,7 @@ final class OutboundHttpWire {
         return new StatusLine(code, reason);
     }
 
-    private static String readLine(InputStream in, HeaderCounter budget) throws IOException {
+    static String readLine(InputStream in, HeaderCounter budget) throws IOException {
         ByteArrayOutputStream line = new ByteArrayOutputStream(64);
         while (true) {
             int b = in.read();
@@ -482,11 +552,12 @@ final class OutboundHttpWire {
     }
 
     static String requestTarget(URI uri) {
-        String path = uri.getRawPath();
+        URI ascii = URI.create(uri.toASCIIString());
+        String path = ascii.getRawPath();
         if (path == null || path.isEmpty()) {
             path = "/";
         }
-        String query = uri.getRawQuery();
+        String query = ascii.getRawQuery();
         return query == null ? path : path + "?" + query;
     }
 
@@ -499,15 +570,15 @@ final class OutboundHttpWire {
     private record StatusLine(int code, String reason) {
     }
 
-    private static final class HeaderCounter {
+    static final class HeaderCounter {
         private final int limit;
         private int used;
 
-        private HeaderCounter(int limit) {
+        HeaderCounter(int limit) {
             this.limit = limit;
         }
 
-        private void consume(int bytes) throws IOException {
+        void consume(int bytes) throws IOException {
             used += bytes;
             if (used > limit) {
                 throw new IOException("HTTP response headers exceed " + limit + " bytes");

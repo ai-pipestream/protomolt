@@ -42,6 +42,7 @@ class DelegationActionSchemaTest {
                 new DelegationWorkerRegisterAction(bridge),
                 new DelegationWorkerListAction(bridge),
                 new DelegationOfferAction(bridge),
+                new DelegationRouteAction(bridge),
                 new DelegationAcceptAction(bridge),
                 new DelegationProgressAction(bridge),
                 new DelegationCheckpointAction(bridge),

@@ -3,13 +3,16 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.InitialOffer;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.RoutedOffer;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.contract.DeliverableContracts;
+import ai.protomolt.proto.delegation.contract.RoutingPolicies;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
@@ -44,11 +47,24 @@ final class CoordinatorTaskDispatch {
 
     private final CoordinatorPublication publication;
     private final CoordinatorLeaseSchedule leaseSchedule;
+    private final CoordinatorRoutingRuntime routing;
 
     CoordinatorTaskDispatch(CoordinatorPublication publication,
-            CoordinatorLeaseSchedule leaseSchedule) {
+            CoordinatorLeaseSchedule leaseSchedule,
+            CoordinatorRoutingRuntime routing) {
         this.publication = Objects.requireNonNull(publication, "publication");
         this.leaseSchedule = Objects.requireNonNull(leaseSchedule, "leaseSchedule");
+        this.routing = Objects.requireNonNull(routing, "routing");
+    }
+
+    /** Terms of a policy-routed offer across connected workers. */
+    record RouteRequest(String taskId, TaskSpec spec, Duration leaseDuration,
+                        CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
+        RouteRequest {
+            Objects.requireNonNull(taskId, "taskId");
+            Objects.requireNonNull(spec, "spec");
+            Objects.requireNonNull(leaseDuration, "leaseDuration");
+        }
     }
 
     /** Envelope carrying the payload of one coordinator-to-worker task message. */
@@ -68,6 +84,10 @@ final class CoordinatorTaskDispatch {
     private record OfferTerms(TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, String startBindingSha256,
             Predicate<TaskOffer> matchesStartBinding) {
+    }
+
+    private record ProfileSelection(String selectedProfileId, List<String> allowedProfileIds) {
+        static final ProfileSelection NONE = new ProfileSelection("", List.of());
     }
 
     /** Offers a new task attempt with an optional checkpoint from a prior attempt. */
@@ -92,9 +112,45 @@ final class CoordinatorTaskDispatch {
                 throw new IllegalStateException("task already has an open attempt");
             }
             int attempt = existing == null ? 1 : existing.attempt + 1;
+            List<String> allowedProfiles = routing.evaluateAllowedProfilesForWorker(
+                    session, offeredSpec, leaseDuration, attempt);
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, existing, attempt),
-                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, "", null));
+                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, "", null),
+                    new ProfileSelection("", allowedProfiles));
+        } finally {
+            publication.lock().unlock();
+        }
+    }
+
+    /** Selects the best connected worker and profile by routing policy and emits the offer. */
+    RoutedOffer routeOffer(RouteRequest request) {
+        if (request.leaseDuration().isZero() || request.leaseDuration().isNegative()) {
+            throw new IllegalArgumentException("leaseDuration must be positive");
+        }
+        RoutingPolicies.CompiledPolicy override = request.policyOverride() == null
+                ? null
+                : RoutingPolicies.compile(request.policyOverride());
+        TaskSpec offeredSpec = DeliverableContracts.rendered(request.spec());
+        publication.lock().lock();
+        try {
+            DelegationCoordinatorState state = publication.state();
+            state.requireOpen();
+            TaskRuntime existing = state.tasks.get(request.taskId());
+            if (existing != null && !existing.attemptTerminal()) {
+                throw new IllegalStateException("task already has an open attempt");
+            }
+            int attempt = existing == null ? 1 : existing.attempt + 1;
+            CoordinatorRoutingRuntime.SelectedTarget selected = routing.selectWorkerAndProfile(
+                    offeredSpec, request.leaseDuration(), attempt, override);
+            TaskOffer emitted = commitOffer(
+                    new OfferTarget(selected.session(), selected.workerId(),
+                            request.taskId(), existing, attempt),
+                    new OfferTerms(offeredSpec, request.leaseDuration(),
+                            request.resumeFrom(), "", null),
+                    new ProfileSelection(
+                            selected.selectedProfileId(), selected.allowedProfileIds()));
+            return new RoutedOffer(selected.workerId(), selected.selectedProfileId(), emitted);
         } finally {
             publication.lock().unlock();
         }
@@ -153,7 +209,8 @@ final class CoordinatorTaskDispatch {
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, null, 1),
                     new OfferTerms(rendered, initial.leaseDuration(), null,
-                            initial.startBindingSha256(), matchesCommitted));
+                            initial.startBindingSha256(), matchesCommitted),
+                    ProfileSelection.NONE);
         } finally {
             publication.lock().unlock();
         }
@@ -258,7 +315,8 @@ final class CoordinatorTaskDispatch {
         }
     }
 
-    private TaskOffer commitOffer(OfferTarget target, OfferTerms terms) {
+    private TaskOffer commitOffer(OfferTarget target, OfferTerms terms,
+                                  ProfileSelection selection) {
         Instant expiry = publication.clock().instant().plus(terms.leaseDuration());
         TaskOffer.Builder offerBuilder = TaskOffer.newBuilder()
                 .setAttempt(target.attempt())
@@ -270,6 +328,12 @@ final class CoordinatorTaskDispatch {
         }
         if (!terms.startBindingSha256().isEmpty()) {
             offerBuilder.setStartBindingSha256(terms.startBindingSha256());
+        }
+        if (!selection.selectedProfileId().isEmpty()) {
+            offerBuilder.setSelectedProfileId(selection.selectedProfileId());
+        }
+        if (!selection.allowedProfileIds().isEmpty()) {
+            offerBuilder.addAllAllowedProfileIds(selection.allowedProfileIds());
         }
         TaskOffer offer = offerBuilder.build();
         DelegationValidation.validate(offer);
@@ -284,6 +348,8 @@ final class CoordinatorTaskDispatch {
                     task.workerId = target.workerId();
                     task.attempt = target.attempt();
                     task.offer = offer;
+                    task.acceptedProfileId = selection.selectedProfileId();
+                    task.latestModelUsed = "";
                     task.phase = DelegationReducer.Phase.OFFERED;
                     task.expiry = expiry;
                     task.leaseGeneration++;

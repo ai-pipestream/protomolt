@@ -6,8 +6,11 @@ import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
 
+import java.util.ArrayDeque;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -58,6 +61,28 @@ final class DescriptorSets {
                     }
                 }
             }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a fully-qualified {@code package.Service} across {@code files} and their
+     * transitive imports, or returns {@code null} when absent.
+     */
+    static ServiceDescriptor resolveService(List<FileDescriptor> files, String serviceFullName) {
+        ArrayDeque<FileDescriptor> queue = new ArrayDeque<>(files);
+        Set<String> seen = new HashSet<>();
+        while (!queue.isEmpty()) {
+            FileDescriptor file = queue.removeFirst();
+            if (!seen.add(file.getName())) {
+                continue;
+            }
+            for (ServiceDescriptor service : file.getServices()) {
+                if (service.getFullName().equals(serviceFullName)) {
+                    return service;
+                }
+            }
+            queue.addAll(file.getDependencies());
         }
         return null;
     }

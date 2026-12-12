@@ -7,6 +7,8 @@ import ai.protomolt.proto.composer.Composer;
 import ai.protomolt.proto.composer.ServiceModule;
 import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsConfigs;
+import ai.protomolt.proto.grpc.workspace.ProfileTlsResolver;
 import ai.protomolt.proto.intake.service.IntakeModule;
 import ai.protomolt.proto.intake.service.IntakeServiceConfig;
 import ai.protomolt.proto.intake.service.identity.ApiKeyIdentityResolver;
@@ -22,6 +24,7 @@ import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
 import ai.protomolt.proto.repo.service.ExternalPublicationHostConfig;
 import ai.protomolt.proto.repo.service.RepoServiceModule;
 import ai.protomolt.proto.schema.registry.git.service.RegistryModule;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -107,13 +110,27 @@ final class PlatformRoleModules {
                 ? Map.of()
                 : Map.of(TextParserService.PARSER_NAME, TextParserModule.ROLE);
         Path profilesPath = config.profilesDir() != null ? Path.of(config.profilesDir()) : null;
-        return new ParseModule(new ParseModule.Config(
-                rules,
-                embeddedParsers,
-                profilesPath,
-                config.profileEndpoint(),
-                config.parseDeadlineSeconds(),
-                config.parseGrpcPort()));
+        Path tlsConfigFile = config.profileTlsConfig();
+        ProfileTlsResolver tlsResolver = null;
+        if (tlsConfigFile != null) {
+            try {
+                tlsResolver = ProfileTlsConfigs.loadResolver(tlsConfigFile);
+            } catch (IOException | IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "could not read " + DocumentPlatformConfig.ENV_PROFILE_TLS_CONFIG
+                                + " at " + tlsConfigFile + ": " + e.getMessage(),
+                        e);
+            }
+        }
+        return new ParseModule(
+                new ParseModule.Config(
+                        rules,
+                        embeddedParsers,
+                        profilesPath,
+                        config.profileEndpoint(),
+                        config.parseDeadlineSeconds(),
+                        config.parseGrpcPort()),
+                tlsResolver);
     }
 
     /** Default routing rules directing plain text and Markdown to the reference text parser. */

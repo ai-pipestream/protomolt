@@ -1,5 +1,6 @@
 package ai.protomolt.proto.pipeline;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.workflow.CompiledWorkflow;
 import ai.protomolt.proto.workflow.WorkflowCompiler;
 import ai.protomolt.proto.workflow.WorkflowVerifier;
@@ -324,6 +325,54 @@ class WorkflowPipelineCompilerTest {
                 PipelineFixtures.files()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("[name] required");
+    }
+
+    @Test
+    void stampsCanonicalServiceClosureFingerprintsAndRefusesServiceClosureDrift() {
+        Workflow authored = workflowWithSteps(fetchStep("fetch"));
+        assertThat(authored.getDependencies(0).getServiceClosureFingerprintsMap()).isEmpty();
+
+        Pipeline compiled = WorkflowPipelineCompiler.compile(authored, PipelineFixtures.files());
+        String expectedClosureFp = DescriptorFingerprints.serviceClosureFingerprint(
+                PipelineFixtures.file().findServiceByName("Lookup"));
+        assertThat(compiled.getDependencies(0).getServiceClosureFingerprintsMap())
+                .containsEntry("pipeline.test.Lookup", expectedClosureFp);
+        assertThat(checker.verify(compiled, PipelineFixtures.files())).isEmpty();
+
+        String wrongFp = "0".repeat(64);
+        Workflow driftedWorkflow = authored.toBuilder()
+                .setDependencies(0, authored.getDependencies(0).toBuilder()
+                        .putServiceClosureFingerprints("pipeline.test.Lookup", wrongFp)
+                        .build())
+                .build();
+        assertThatThrownBy(() -> WorkflowPipelineCompiler.compile(
+                driftedWorkflow, PipelineFixtures.files()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("fingerprints service 'pipeline.test.Lookup' closure");
+
+        Pipeline tamperedPipeline = compiled.toBuilder()
+                .setDependencies(0, compiled.getDependencies(0).toBuilder()
+                        .putServiceClosureFingerprints("pipeline.test.Lookup", wrongFp)
+                        .build())
+                .build();
+        assertThat(checker.verify(tamperedPipeline, PipelineFixtures.files()))
+                .singleElement()
+                .satisfies(finding -> {
+                    assertThat(finding.kind()).isEqualTo("pipeline");
+                    assertThat(finding.error()).contains("service_closure_fingerprints");
+                });
+
+        Pipeline unknownServicePipeline = compiled.toBuilder()
+                .setDependencies(0, compiled.getDependencies(0).toBuilder()
+                        .putServiceClosureFingerprints("pipeline.test.Absent", wrongFp)
+                        .build())
+                .build();
+        assertThat(checker.verify(unknownServicePipeline, PipelineFixtures.files()))
+                .singleElement()
+                .satisfies(finding -> {
+                    assertThat(finding.kind()).isEqualTo("pipeline");
+                    assertThat(finding.error()).contains("unknown service 'pipeline.test.Absent'");
+                });
     }
 
     private static Workflow workflowWithSteps(WorkflowStep... steps) {
