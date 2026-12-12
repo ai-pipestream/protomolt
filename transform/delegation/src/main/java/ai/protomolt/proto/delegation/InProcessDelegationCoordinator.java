@@ -189,6 +189,7 @@ public final class InProcessDelegationCoordinator
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
+        this.leaseSchedule.bindDispatch(this.taskDispatch);
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing);
         lock.lock();

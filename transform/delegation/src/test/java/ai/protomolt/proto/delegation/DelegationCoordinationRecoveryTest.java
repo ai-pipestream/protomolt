@@ -4,23 +4,36 @@ import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 
-import ai.protomolt.proto.delegation.v1.CheckpointReference;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
+import ai.protomolt.proto.delegation.v1.LatencyClass;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RoutingAction;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
+import ai.protomolt.proto.delegation.v1.RoutingRule;
+import ai.protomolt.proto.delegation.v1.StructuredOutput;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
+import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.TaskSpec;
+import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.util.Timestamps;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -149,30 +162,276 @@ class DelegationCoordinationRecoveryTest {
         }
     }
 
-    @Test
-    void reofferCarriesTheRecordedCheckpointFromThePreviousAttempt() {
+    @ParameterizedTest
+    @ValueSource(longs = {30_000_000_000L, 30_000_123_456L, 500_000L})
+    void leaseExpiryReoffersFromTheLatestRecordedCheckpoint(long leaseNanos) {
         MutableClock clock = new MutableClock(START);
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
-                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock,
+                     new InMemoryTranscriptRepository(), false);
              DelegationBridge bridge = new DelegationBridge(coordinator)) {
             register(bridge);
-            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            TaskOffer original = bridge.offer(WORKER, TASK, spec("tests"),
+                    Duration.ofNanos(leaseNanos), null);
             bridge.accept(WORKER, TASK, 1);
             assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1",
                     "saved after the first check", null)).isEqualTo(1);
-            coordinator.expireLeases(START.plusSeconds(31));
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-2",
+                    "saved after the second check", null)).isEqualTo(2);
 
-            CheckpointReference resume = CheckpointReference.newBuilder()
-                    .setAttempt(1).setCheckpointSeq(1).setResumeToken("resume-token-1")
-                    .build();
-            var reoffer = bridge.offer(WORKER, TASK, spec("tests"),
-                    Duration.ofSeconds(30), resume);
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
 
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            TaskOffer reoffer = latestOffer(coordinator);
             assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getLeaseDuration()).isEqualTo(original.getLeaseDuration());
             assertThat(reoffer.hasResumeFrom()).isTrue();
             assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
+            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-2");
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void restartAfterAnElapsedLeaseReoffersTheLatestCheckpoint() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            register(bridge);
+            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1);
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-1", "first", null))
+                    .isEqualTo(1);
+            assertThat(bridge.checkpoint(WORKER, TASK, 1, "resume-token-2", "second", null))
+                    .isEqualTo(2);
+        }
+
+        clock.advance(Duration.ofSeconds(31));
+        var reloaded = new InMemoryTranscriptRepository();
+        reloaded.save(Transcript.parseFrom(repository.load().orElseThrow().toByteArray()));
+        try (var restored = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, reloaded);
+             var bridge = new DelegationBridge(restored)) {
+            register(bridge);
+
+            assertThat(restored.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(restored.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            TaskOffer reoffer = latestOffer(restored);
+            assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
+            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-2");
+            assertThat(reoffer.getSpec()).isEqualTo(spec("tests"));
+            assertThat(reoffer.getLeaseDuration().getSeconds()).isEqualTo(30);
+            assertThat(Timestamps.toMillis(reoffer.getExpiresAt()))
+                    .isEqualTo(START.plusSeconds(61).toEpochMilli());
+            assertThat(restored.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void anAttemptThatExpiresWhileItsWorkerIsDisconnectedStaysExpired() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock)) {
+            try (WorkerPipe worker = new WorkerPipe(coordinator)) {
+                worker.hello();
+                coordinator.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+                worker.accept(1);
+                worker.checkpoint(1, 1, "resume-token");
+                worker.disconnect();
+            }
+            int offers = offerCount(coordinator);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(1);
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void reconnectReoffersAnAttemptThatExpiredWhileItsWorkerWasDisconnected() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock)) {
+            try (WorkerPipe worker = new WorkerPipe(coordinator)) {
+                worker.hello();
+                coordinator.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+                worker.accept(1);
+                worker.checkpoint(1, 1, "resume-token");
+                worker.disconnect();
+            }
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+
+            try (WorkerPipe returned = new WorkerPipe(coordinator)) {
+                returned.hello();
+            }
+            TaskOffer reoffer = latestOffer(coordinator);
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(1);
             assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
-            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token-1");
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token");
+            assertThat(reoffer.getSpec()).isEqualTo(spec("tests"));
+            assertThat(reoffer.getLeaseDuration().getSeconds()).isEqualTo(30);
+            int offers = offerCount(coordinator);
+
+            try (WorkerPipe again = new WorkerPipe(coordinator)) {
+                again.hello();
+            }
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void aSecondExpiryResumesFromTheSecondAttemptsOwnCheckpoint() {
+        MutableClock clock = new MutableClock(START);
+        TaskSpec spec = spec("tests");
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            register(bridge);
+            bridge.offer(WORKER, TASK, spec, Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1);
+            bridge.checkpoint(WORKER, TASK, 1, "first-attempt-token", "saved", null);
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+            bridge.accept(WORKER, TASK, 2);
+            assertThat(bridge.checkpoint(WORKER, TASK, 2, "second-attempt-token",
+                    "saved on the second attempt", null)).isEqualTo(1);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(3);
+            TaskOffer reoffer = latestOffer(coordinator);
+            assertThat(reoffer.getAttempt()).isEqualTo(3);
+            assertThat(reoffer.getResumeFrom().getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
+            assertThat(reoffer.getResumeFrom().getResumeToken())
+                    .isEqualTo("second-attempt-token");
+            assertThat(reoffer.getSpec()).isEqualTo(spec);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void aResumedAttemptThatRecordsNoCheckpointStaysExpired() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            register(bridge);
+            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1);
+            bridge.checkpoint(WORKER, TASK, 1, "first-attempt-token", "saved", null);
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+            bridge.accept(WORKER, TASK, 2);
+            int offers = offerCount(coordinator);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(latestOffer(coordinator).hasResumeFrom()).isTrue();
+            assertThat(latestOffer(coordinator).getResumeFrom().getResumeToken())
+                    .isEqualTo("first-attempt-token");
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void aRefusedCheckpointFrameDoesNotChangeTheResumePoint() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock)) {
+            try (WorkerPipe worker = new WorkerPipe(coordinator)) {
+                worker.hello();
+                coordinator.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+                worker.accept(1);
+                worker.checkpoint(1, 1, "good-token");
+                worker.checkpoint(1, 1, "evil-token");
+                assertThat(worker.failure().getMessage()).contains("regresses");
+            }
+            try (WorkerPipe returned = new WorkerPipe(coordinator)) {
+                returned.hello();
+                assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+                TaskOffer reoffer = latestOffer(coordinator);
+                assertThat(reoffer.getAttempt()).isEqualTo(2);
+                assertThat(reoffer.getResumeFrom().getCheckpointSeq()).isEqualTo(1);
+                assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("good-token");
+                assertThat(coordinator.state().clean()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void aRefusedReofferLeavesTheAttemptExpired() {
+        MutableClock clock = new MutableClock(START);
+        ModelProfile profile = ModelProfile.newBuilder()
+                .setProfileId("fixture")
+                .setProvider("fixture")
+                .setModelId("fixture-1")
+                .addTierTags("tier-1")
+                .addSkillTags("java-gradle")
+                .setStructuredOutput(StructuredOutput.STRUCTURED_OUTPUT_PROMPTED)
+                .setToolUse(true)
+                .setContextWindow(8_000)
+                .setLatencyClass(LatencyClass.LATENCY_CLASS_STANDARD)
+                .setMaxTurn(com.google.protobuf.Duration.newBuilder().setSeconds(60).build())
+                .setCostInput(1.0)
+                .setCostOutput(1.0)
+                .setCurrency("USD")
+                .build();
+        RoutingPolicy excludeFixture = RoutingPolicy.newBuilder()
+                .setPolicyId("hold-fixture")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("exclude-fixture")
+                        .setWhen("profile.profile_id == 'fixture'")
+                        .setAction(RoutingAction.ROUTING_ACTION_EXCLUDE)
+                        .setMessage("held back after the lease")
+                        .build())
+                .build();
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(WorkerHello.newBuilder()
+                    .setWorkerId(WORKER)
+                    .setProtocolVersion(1)
+                    .setProvider("fixture")
+                    .setModel("fixture-1")
+                    .addCapabilities(WorkerCapability.newBuilder().setName("structured-delegation"))
+                    .addProfiles(profile)
+                    .build());
+            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1, "fixture");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+            coordinator.setRoutingPolicy(excludeFixture);
+            int offers = offerCount(coordinator);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(1);
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(coordinator.state().clean()).isTrue();
         }
     }
 
@@ -213,11 +472,117 @@ class DelegationCoordinationRecoveryTest {
         assertThat(accepted.getCoordinatorFrame().getAccepted().getAttempt()).isEqualTo(2);
     }
 
+    private static int offerCount(InProcessDelegationCoordinator coordinator) {
+        int offers = 0;
+        for (TranscriptEntry entry : coordinator.transcript().getEntriesList()) {
+            if (entry.getCoordinatorFrame().hasOffer()) {
+                offers++;
+            }
+        }
+        return offers;
+    }
+
+    private static TaskOffer latestOffer(InProcessDelegationCoordinator coordinator) {
+        TaskOffer offer = null;
+        for (TranscriptEntry entry : coordinator.transcript().getEntriesList()) {
+            if (entry.getCoordinatorFrame().hasOffer()) {
+                offer = entry.getCoordinatorFrame().getOffer();
+            }
+        }
+        assertThat(offer).isNotNull();
+        return offer;
+    }
+
     private static void register(DelegationBridge bridge) {
         bridge.registerWorker(WorkerHello.newBuilder()
                 .setWorkerId(WORKER).setProtocolVersion(1).setProvider("fixture")
                 .addCapabilities(WorkerCapability.newBuilder().setName("structured-delegation"))
                 .build());
+    }
+
+    /**
+     * One worker stream on the coordinator. Frame sequences follow the recorded transcript
+     * for the session scope, so a replacement stream continues the hello sequence.
+     */
+    private static final class WorkerPipe implements AutoCloseable {
+        private final InProcessDelegationCoordinator coordinator;
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final Map<String, Long> sequences = new HashMap<>();
+        private final StreamObserver<DelegateRequest> outbound;
+        private boolean open = true;
+
+        private WorkerPipe(InProcessDelegationCoordinator coordinator) {
+            this.coordinator = coordinator;
+            this.outbound = coordinator.delegate(new StreamObserver<>() {
+                @Override public void onNext(DelegateResponse response) {}
+                @Override public void onError(Throwable error) { failure.set(error); }
+                @Override public void onCompleted() {}
+            });
+        }
+
+        private Throwable failure() {
+            return failure.get();
+        }
+
+        private void hello() {
+            long next = 1;
+            for (TranscriptEntry entry : coordinator.transcript().getEntriesList()) {
+                DelegateRequest frame = entry.getWorkerFrame();
+                if (frame.hasHello() && WORKER.equals(entry.getWorkerId())) {
+                    next = Math.max(next, frame.getSeq() + 1);
+                }
+            }
+            send("", 0, next, DelegateRequest.newBuilder()
+                    .setHello(WorkerHello.newBuilder()
+                            .setWorkerId(WORKER)
+                            .setProtocolVersion(1)
+                            .setProvider("fixture")
+                            .addCapabilities(WorkerCapability.newBuilder()
+                                    .setName("structured-delegation"))));
+            assertThat(failure.get()).isNull();
+        }
+
+        private void accept(int attempt) {
+            send(TASK, attempt, DelegateRequest.newBuilder()
+                    .setAccept(TaskAccept.newBuilder().setAttempt(attempt)));
+            assertThat(failure.get()).isNull();
+        }
+
+        private void checkpoint(int attempt, int checkpointSeq, String token) {
+            send(TASK, attempt, DelegateRequest.newBuilder()
+                    .setCheckpoint(Checkpoint.newBuilder()
+                            .setAttempt(attempt)
+                            .setCheckpointSeq(checkpointSeq)
+                            .setResumeToken(token)));
+        }
+
+        private void send(String taskId, int attempt, DelegateRequest.Builder payload) {
+            String key = taskId + "\n" + attempt;
+            long seq = sequences.getOrDefault(key, 0L) + 1;
+            send(taskId, attempt, seq, payload);
+        }
+
+        private void send(String taskId, int attempt, long seq, DelegateRequest.Builder payload) {
+            sequences.put(taskId + "\n" + attempt, seq);
+            outbound.onNext(payload
+                    .setFrameId(UUID.randomUUID().toString())
+                    .setTaskId(taskId)
+                    .setSeq(seq)
+                    .setSentAt(Timestamps.fromMillis(START.toEpochMilli()))
+                    .build());
+        }
+
+        private void disconnect() {
+            if (open && failure.get() == null) {
+                open = false;
+                outbound.onCompleted();
+            }
+        }
+
+        @Override
+        public void close() {
+            disconnect();
+        }
     }
 
     private static final class MutableClock extends Clock {
