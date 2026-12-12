@@ -59,6 +59,16 @@ public class ApicurioDescriptorLoaderProducer {
     @Produces
     @Singleton
     public ApicurioRegistryClientHolder registryClientHolder(ProtoToolsApicurioConfig config) {
+        return registryClientHolder(config, resolveAllowedCidrs());
+    }
+
+    /**
+     * Builds the holder with {@code allowedCidrs} standing in for the
+     * {@code protomolt.apicurio.allowed-cidrs} property, which is read outside the
+     * {@link ProtoToolsApicurioConfig} mapping.
+     */
+    ApicurioRegistryClientHolder registryClientHolder(
+            ProtoToolsApicurioConfig config, Optional<String> allowedCidrs) {
         if (!config.enabled()) {
             return new ApicurioRegistryClientHolder(null);
         }
@@ -69,7 +79,6 @@ public class ApicurioDescriptorLoaderProducer {
             return new ApicurioRegistryClientHolder(null);
         }
 
-        Optional<String> allowedCidrs = config.allowedCidrs();
         OutboundChannelPolicy policy = allowedCidrs.isPresent()
                 ? OutboundAllowedCidrs.policy(
                         allowedCidrs.get(), "protomolt.apicurio.allowed-cidrs")
@@ -123,5 +132,10 @@ public class ApicurioDescriptorLoaderProducer {
                 .getOptionalValue("mp.messaging.connector.smallrye-kafka.apicurio.registry.url", String.class)
                 .or(() -> ConfigProvider.getConfig().getOptionalValue("apicurio.registry.url", String.class))
                 .orElse(null);
+    }
+
+    private Optional<String> resolveAllowedCidrs() {
+        return ConfigProvider.getConfig()
+                .getOptionalValue("protomolt.apicurio.allowed-cidrs", String.class);
     }
 }
