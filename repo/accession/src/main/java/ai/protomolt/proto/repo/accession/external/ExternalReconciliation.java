@@ -125,6 +125,8 @@ final class ExternalReconciliation {
         String operationId = op.getOperationId();
         ExternalProviderGateway.OutboundAuthContext outboundAuth =
                 bindingStore.resolveOutboundAuth(op.getBindingSnapshot());
+        // A status query carries the operation's intent and credentials; it goes only to the
+        // endpoint the operation's binding snapshot recorded.
         ExternalDeletionRegistration.requireEndpointUnmoved(op.getBindingSnapshot(), outboundAuth);
 
         Timestamp startedAt = timestamp(clock.instant());

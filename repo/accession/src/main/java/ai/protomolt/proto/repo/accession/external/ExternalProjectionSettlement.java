@@ -99,6 +99,9 @@ final class ExternalProjectionSettlement {
         ExternalPublicationOperationRecord updatedOp = opBuilder
                 .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_FAILED)
                 .setPendingPhase(ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNSPECIFIED)
+                // A rejection of a send settles that send. An earlier send whose outcome was
+                // never learned may still have committed; a status query answers for the
+                // operation as a whole.
                 .setProviderMayHoldObject(op.getIntent().getAction()
                                 == ExternalPublicationAction.EXTERNAL_PUBLICATION_ACTION_PUBLISH
                         && settlement.trigger()
@@ -165,11 +168,17 @@ final class ExternalProjectionSettlement {
         boolean sourceDeleted = current.getSourcePurged()
                 || (current.hasTombstonedAtSourceRevision()
                         && intent.getSourceRevision() <= current.getTombstonedAtSourceRevision());
+        // Only a confirmed newer projection supersedes this one. A newer publication that is
+        // merely registered raises the fence but may still fail, and then this projection is
+        // the one the provider serves.
         boolean superseded = isSupersededByCurrentLink(current, intent);
 
         ExternalPublicationLedger withOp = replaceOperation(current, confirmedOp);
         ExternalPublicationLedger.Builder ledgerBuilder = withOp.toBuilder();
         if (sourceDeleted) {
+            // The provider published after the source was tombstoned or purged. The object is
+            // live there and nothing has deleted it, so it is recorded as owed a deletion and
+            // never as deleted: only verified deletion evidence for it does that.
             ExternalLink owedDeletion = linkBuilder
                     .setProjectionLifecycle(
                             ExternalProjectionLifecycle.EXTERNAL_PROJECTION_LIFECYCLE_DELETION_PENDING)
@@ -250,6 +259,9 @@ final class ExternalProjectionSettlement {
         }
         ExternalLink currentLink = current.getCurrentLink();
         return currentLink.getSourceRevision() > intent.getSourceRevision()
+                // The same source revision, published since under a newer binding
+                // revision: the older binding's projection arrives late and does not
+                // take its place.
                 || (currentLink.getSourceRevision() == intent.getSourceRevision()
                         && currentLink.getBindingRevision() > intent.getBindingRevision());
     }
@@ -306,6 +318,13 @@ final class ExternalProjectionSettlement {
         return retireDeletedProjection(withOp, deletedOp, evidence);
     }
 
+    /**
+     * Marks as deleted every projection the deletion claimed and the evidence covers: the
+     * current link and any historical link of the deleted object at the same place in the
+     * external system. Late publications can leave several such links owed a deletion, and one
+     * verified deletion of the object settles them all. Links the deletion did not claim stay
+     * as they were, because its evidence says nothing about them.
+     */
     private static ExternalPublicationLedger retireDeletedProjection(
             ExternalPublicationLedger ledger,
             ExternalPublicationOperationRecord deletedOp,
@@ -329,13 +348,20 @@ final class ExternalProjectionSettlement {
     private static boolean isDeletionTarget(
             ExternalLink link, ExternalPublicationOperationRecord deletedOp) {
         ExternalPublicationIntent deletion = deletedOp.getIntent();
+        // A tombstone deletion removes what was published up to that tombstone. Anything
+        // published for a later revision came after it and is not what it deleted. A purge
+        // deletion (source revision 0) is for every revision.
         boolean publishedBeforeDeletion = deletion.getSourceRevision() == 0L
                 || link.getSourceRevision() <= deletion.getSourceRevision();
+        // Source revisions and clocks do not order what the provider did. The deletion named
+        // itself on the links that were on record when it was sent; a link without that name
+        // was recorded later and may be a publication the provider ran after the deletion.
         boolean recordedBeforeDeletionWasSent =
                 link.getDeletionClaimedByOperationIdsList().contains(deletedOp.getOperationId());
         return publishedBeforeDeletion
                 && recordedBeforeDeletionWasSent
                 && link.getExternalObjectId().equals(deletion.getExternalObjectId())
+                // The same place in the external system, whatever the binding revision number.
                 && ExternalDeleteTargets.sameExternalTarget(
                         link.getBindingSnapshot(), deletedOp.getBindingSnapshot());
     }

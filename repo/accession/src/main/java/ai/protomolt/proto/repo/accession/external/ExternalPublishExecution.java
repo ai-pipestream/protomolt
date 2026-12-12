@@ -91,6 +91,8 @@ final class ExternalPublishExecution {
         ExternalSystemBinding requestedBinding = resolveActiveBindingRevision(
                 accountId, request.bindingId(), request.bindingRevision());
 
+        // A source that is deleted now fences every revision of it, whether or not a tombstone
+        // deletion has reached this ledger yet to say so.
         if (sources.isCurrentlyTombstoned(request.sourceAddress())
                 || (existingLedgerOpt.isPresent()
                         && isSourceRevisionFenced(
@@ -99,6 +101,9 @@ final class ExternalPublishExecution {
                     context, requestedBinding, ExternalAttemptTrigger.EXTERNAL_ATTEMPT_TRIGGER_INITIAL);
         }
 
+        // The ledger keeps the source's access as it is now. The published revision's own
+        // security is history: taking it would hand access back to anyone a later revision
+        // revoked.
         ExternalPublicationCoordinator.VerifiedSourceSnapshot verifiedSource =
                 sources.inspectSourceRevision(request.sourceAddress(), request.sourceRevision());
         ExternalSourceAccess.verifyDeclaredProcessingMatchesSource(
@@ -106,6 +111,7 @@ final class ExternalPublishExecution {
 
         ExternalProviderGateway.OutboundAuthContext outboundAuth =
                 bindingStore.resolveOutboundAuth(requestedBinding);
+        // What is recorded as published to endpoint A must have been sent to endpoint A.
         ExternalDeletionRegistration.requireEndpointUnmoved(requestedBinding, outboundAuth);
 
         PreRegistrationOutcome preOutcome =
@@ -118,6 +124,9 @@ final class ExternalPublishExecution {
                     false);
         }
         if (!preOutcome.registeredHere()) {
+            // Another call registered this operation first and owns its dispatch. Sending it
+            // again from here would be a second "attempt 1" whose outcome could overwrite the
+            // first's; this call reports the operation as it stands.
             return new ExternalPublicationCoordinator.OperationResult(
                     preOutcome.operation(),
                     optionalCurrentLink(preOutcome.ledger()),
@@ -215,6 +224,9 @@ final class ExternalPublishExecution {
                     true,
                     false));
         }
+        // The source has been deleted since this operation was first sent. It
+        // is not sent again; what the first attempt did is still for
+        // reconciliation to find out, so the operation is left as it is.
         if (sources.isCurrentlyTombstoned(context.target().sourceAddress())) {
             return Optional.of(new ExternalPublicationCoordinator.OperationResult(
                     priorOp, optionalCurrentLink(existingLedger), true, false));
@@ -272,6 +284,7 @@ final class ExternalPublishExecution {
                         .setUpdatedAt(startedAt)
                         .build();
 
+        // Set inside the ledger update: true only when this call registered the operation.
         final boolean[] registeredHere = new boolean[] {false};
         ExternalPublicationLedger afterPreSave = ledgers.updateLedgerWithCas(
                 context.target(),
@@ -355,6 +368,9 @@ final class ExternalPublishExecution {
     private ExternalPublicationCoordinator.OperationResult dispatchInitialPublish(
             PublishOperationContext context,
             ExternalProviderGateway.OutboundAuthContext outboundAuth) {
+        // The source was read before the operation was registered, and reading it can take a
+        // while. If it was deleted, purged, or had caller write access revoked since, nothing is
+        // sent to the provider.
         LedgerAccess currentSecurity = context.retainedSecurity();
         String removedCode = null;
         try {
@@ -388,6 +404,11 @@ final class ExternalPublishExecution {
         return attempts.executeAndSettlePublishAttempt(refreshedContext, 1, outboundAuth);
     }
 
+    /**
+     * Records a never-sent operation as failed before the caller's refusal propagates. When that
+     * write itself fails, the operation stays registered as unsent, so the write failure travels
+     * with the refusal as a suppressed exception instead of being dropped.
+     */
     private void failNeverDispatchedOrAttach(
             StatusRuntimeException refusal,
             PublishOperationContext context,

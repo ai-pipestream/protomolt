@@ -203,6 +203,10 @@ final class ExternalDeletionLifecycle {
         Optional<ExternalLedgerStore.LoadedLedger> ledgerOpt =
                 ledgers.loadOptionalLedger(targetSlot.ledgerAddress(), request.sourceAddress());
         if (ledgerOpt.isEmpty()) {
+            // The source is gone and nothing was ever recorded for it under this binding:
+            // there are no access rules to check the caller against and no object the
+            // coordinator knows it published. Deleting whatever ID the caller names would be
+            // an external deletion on their word alone.
             throw Status.FAILED_PRECONDITION
                     .withDescription("No external publication is recorded for this source under "
                             + "binding '" + request.bindingId() + "'; there is nothing to purge")
@@ -401,6 +405,8 @@ final class ExternalDeletionLifecycle {
         }
 
         if (callResult instanceof ExternalProviderGateway.ProviderCallResult.Refused refused) {
+            // The provider turned the deletion down, so the object is still there: the
+            // operation fails and the link stays owed a deletion.
             Timestamp finishedAt = timestamp(clock.instant());
             ExternalPublicationLedger updated = ledgers.updateLedgerWithCas(
                     targetSlot,

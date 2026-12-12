@@ -316,6 +316,11 @@ final class ExternalDeletionRegistration {
         }
     }
 
+    /**
+     * Adds {@code operationId} to the deletions that claim {@code link}. Claims of other
+     * deletions stay: one still in flight may settle later, and its evidence must still find
+     * the link it named.
+     */
     private static ExternalLink withDeletionClaim(ExternalLink link, String operationId) {
         if (link.getDeletionClaimedByOperationIdsList().contains(operationId)) {
             return link;

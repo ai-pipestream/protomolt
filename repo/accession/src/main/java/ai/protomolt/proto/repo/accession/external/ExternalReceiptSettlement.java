@@ -195,6 +195,8 @@ final class ExternalReceiptSettlement {
                     ExternalPublicationOperationRecord updatedOp = opBuilder
                             .setOutcome(ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_FAILED)
                             .setPendingPhase(ExternalPendingPhase.EXTERNAL_PENDING_PHASE_UNSPECIFIED)
+                            // The operation fails hard, but the provider answered: it may
+                            // have committed before sending evidence that does not verify.
                             .setProviderMayHoldObject(op.getIntent().getAction()
                                     == ExternalPublicationAction.EXTERNAL_PUBLICATION_ACTION_PUBLISH)
                             .setFailureCode(invalidEvidence.diagnosticCode())
@@ -232,6 +234,8 @@ final class ExternalReceiptSettlement {
                 || settlement == ExternalProviderSettlement.EXTERNAL_PROVIDER_SETTLEMENT_DELETED;
         if (timing.explicitTrigger() != null && !settles
                 && !ExternalLedgerCapacity.hasRoomForUnsettledAttempt(op)) {
+            // A receipt that settles nothing is not written into the last attempt slot:
+            // that slot is reserved for the receipt that ends the operation.
             return current;
         }
         VerifiedSettlement verified = new VerifiedSettlement(
@@ -258,7 +262,9 @@ final class ExternalReceiptSettlement {
 
     /**
      * True when the ledger records nothing still owed: no operation is pending, and every
-     * external object any link names has verified deletion evidence.
+     * external object any link names has verified deletion evidence. The ledger is the only
+     * record of an object's identity and of what is owed for it, so it is purged with its
+     * source only once this holds.
      */
     static boolean nothingOutstanding(ExternalPublicationLedger ledger) {
         for (int i = 0; i < ledger.getOperationsCount(); i++) {
@@ -270,6 +276,7 @@ final class ExternalReceiptSettlement {
         if (ledger.hasCurrentLink()) {
             return false;
         }
+        // The newest source revision each object has deletion evidence for.
         Map<ObjectKey, Long> deletedUpTo = new HashMap<>();
         for (ExternalLink link : ledger.getHistoricalLinksList()) {
             if (link.getProjectionLifecycle()
@@ -283,12 +290,15 @@ final class ExternalReceiptSettlement {
                     // Settled.
                 }
                 case EXTERNAL_PROJECTION_LIFECYCLE_SUPERSEDED -> {
+                    // An earlier projection of an object is gone once a later projection of
+                    // that same object has been deleted. Evidence from before it proves nothing.
                     Long covered = deletedUpTo.get(objectKey(link));
                     if (covered == null || covered < link.getSourceRevision()) {
                         return false;
                     }
                 }
                 default -> {
+                    // Owed a deletion, or in a state that should not be in history at all.
                     return false;
                 }
             }
@@ -296,6 +306,11 @@ final class ExternalReceiptSettlement {
         return true;
     }
 
+    /**
+     * One object in the external system: its ID at one place there. Two binding revisions that
+     * point at the same provider, dataset, namespace and endpoint name the same object, as
+     * {@link ExternalDeleteTargets#sameExternalTarget} has it.
+     */
     private record ObjectKey(
             String provider,
             String dataset,
@@ -317,6 +332,13 @@ final class ExternalReceiptSettlement {
     /**
      * Purges the ledger with its source when the source is purged, every operation on it was
      * recorded under {@code PURGE_WITH_SOURCE}, and nothing is outstanding.
+     *
+     * <p>The decision is made again inside a ledger update against the ledger as it stands then,
+     * and that update marks {@code purge_with_source_started_at}. A ledger so marked takes no
+     * further save, so an operation registered after the check either lands before the mark (and
+     * the check sees it) or is refused. {@code PurgeDocument} runs only once the mark is saved; a
+     * non-admin writer who settles the last external operation leaves the mark in place so a
+     * purge-administrator replay completes the repository purge.
      *
      * @return true when the ledger document is purged
      */
@@ -377,6 +399,12 @@ final class ExternalReceiptSettlement {
         }
     }
 
+    /**
+     * Whether the ledger may be purged with its source: the source is purged, nothing is
+     * outstanding, and every operation on the ledger was recorded under a binding revision
+     * with {@code PURGE_WITH_SOURCE}. One operation recorded under {@code RETAIN_HISTORY}
+     * keeps the ledger, whichever deletion settles last.
+     */
     static boolean eligibleForPurgeWithSource(ExternalPublicationLedger ledger) {
         if (!ledger.getSourcePurged() || ledger.getOperationsCount() == 0) {
             return false;

@@ -321,7 +321,8 @@ final class ExternalTextSanitizers {
      * Whether free text, such as an error message from a provider or the transport, carries
      * something that reads as a credential: an Authorization value ({@code Bearer} or
      * {@code Basic} followed by a token), a PEM block, a compact JWT, a URL with userinfo, or
-     * a {@code key=value} pair under a credential key name.
+     * a {@code key=value} pair under a credential key name. Used to keep such text out of
+     * anything that is stored; it recognizes the plain cases and cannot prove absence.
      */
     static boolean containsCredentialMaterial(String text) {
         if (text == null || text.isEmpty()) {
@@ -353,6 +354,9 @@ final class ExternalTextSanitizers {
         if ((scheme.equals("bearer") || scheme.equals("basic")
                         || scheme.endsWith(":bearer") || scheme.endsWith(":basic"))
                 && word.length() >= MIN_AUTH_TOKEN_LENGTH) {
+            // Any word of token length after an authorization scheme, letters-only included:
+            // a message such as "basic validation" is withheld too, which costs a diagnostic
+            // and never a credential.
             return true;
         }
         if (looksLikeCompactJwt(trimPunctuation(word))) {
@@ -362,6 +366,7 @@ final class ExternalTextSanitizers {
         if (schemeSep >= 0 && word.indexOf('@', schemeSep + 3) >= 0) {
             return true;
         }
+        // key=value, alone or inside a URL query or fragment.
         int from = 0;
         while (from < word.length()) {
             int eq = word.indexOf('=', from);

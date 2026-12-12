@@ -134,6 +134,8 @@ final class ExternalLedgerStore {
                         return current;
                     }
                     if (!ExternalLedgerCapacity.hasRoomForUnsettledAttempt(op)) {
+                        // This lookup settled nothing, and the one attempt slot left is for
+                        // the receipt that ends the operation, so it is not recorded.
                         return current;
                     }
                     ExternalPublicationOperationRecord updatedOp = op.toBuilder()
@@ -189,6 +191,8 @@ final class ExternalLedgerStore {
                         .build());
                 return next;
             } catch (StatusRuntimeException refused) {
+                // Only a stale expected revision is a lost race worth retrying; the repository
+                // reports it as ABORTED. Any other refusal is the answer and is passed on as is.
                 if (refused.getStatus().getCode() == Status.Code.ABORTED) {
                     lastConflict = refused;
                     continue;
@@ -217,6 +221,8 @@ final class ExternalLedgerStore {
     private static void validateLedgerTransition(
             ExternalPublicationLedger base, ExternalPublicationLedger next) {
         if (base.hasPurgeWithSourceStartedAt()) {
+            // Nothing was outstanding when the purge was decided, and the ledger is about to
+            // go. A change recorded now would be purged with it, unseen.
             throw Status.FAILED_PRECONDITION
                     .withDescription("External publication ledger is being purged with its source; "
                             + "nothing more is recorded on it")
@@ -257,9 +263,13 @@ final class ExternalLedgerStore {
      * The access rules a ledger save writes.
      * <ul>
      *   <li>A purge preparation writes the rules it read from the source, exactly.</li>
-     *   <li>Once a purge is prepared, every other save keeps the prepared rules.</li>
-     *   <li>Rules from the source's live revision are written exactly, even with no explicit grant.</li>
-     *   <li>With no live rules to give, the ledger keeps its own.</li>
+     *   <li>Once a purge is prepared, every other save keeps the prepared rules. An operation
+     *       that captured older rules before then, and settles now, must not put them back:
+     *       they may hold a grant the source has since revoked.</li>
+     *   <li>Rules from the source's live revision are written exactly, even with no explicit
+     *       grant: that is a revocation, not an absence of rules.</li>
+     *   <li>With no live rules to give, the ledger keeps its own. A ledger that does not exist
+     *       yet has none, so callers that may create one pass live rules.</li>
      * </ul>
      */
     static DocumentSecurity securityToSave(LedgerAccess access, Optional<LoadedLedger> existing) {
@@ -375,11 +385,22 @@ final class ExternalLedgerStore {
         return builder;
     }
 
+    /**
+     * The trigger of attempt {@code attemptNumber}: the attempt a result belongs to, not the
+     * newest one, which may be a later retry or a status query.
+     *
+     * @throws IllegalStateException when the operation records no such attempt
+     */
     static ExternalAttemptTrigger attemptTrigger(
             ExternalPublicationOperationRecord op, int attemptNumber) {
         return attempt(op, attemptNumber).getTrigger();
     }
 
+    /**
+     * When attempt {@code attemptNumber} started.
+     *
+     * @throws IllegalStateException when the operation records no such attempt
+     */
     static Timestamp attemptStartedAt(ExternalPublicationOperationRecord op, int attemptNumber) {
         return attempt(op, attemptNumber).getStartedAt();
     }
@@ -395,6 +416,11 @@ final class ExternalLedgerStore {
                 + "' records no attempt " + attemptNumber);
     }
 
+    /**
+     * Whether an attempt other than {@code settledAttempt} sent the operation to the provider
+     * (an initial send or a retry, not a status query) and has not learned its outcome. An
+     * attempt already settled, refused or answered, does not count.
+     */
     static boolean anotherSendIsUnresolved(ExternalPublicationOperationRecord op, int settledAttempt) {
         for (ExternalPublicationAttempt attempt : op.getAttemptsList()) {
             boolean send = attempt.getTrigger()
@@ -437,6 +463,10 @@ final class ExternalLedgerStore {
                 .setDiagnosticMessage(message)
                 .build();
         if (anotherSendIsUnresolved(op, attemptNumber)) {
+            // This attempt was refused, but the operation is only still open because an
+            // earlier attempt was sent and never answered. That one may have gone through,
+            // so the refusal is recorded against this attempt and the operation stays
+            // unresolved for reconciliation to ask the provider.
             boolean deleting = op.getOutcome()
                     == ExternalPublicationOutcome.EXTERNAL_PUBLICATION_OUTCOME_DELETION_PENDING;
             return replaceAttempt(op, refusedAttempt)
@@ -477,6 +507,9 @@ final class ExternalLedgerStore {
             return "External provider failure";
         }
         if (ExternalPublicationCoordinates.containsCredentialMaterial(raw)) {
+            // Providers and transports echo requests into their errors. The ledger is read by
+            // everyone with access to the source, so a message that reads as carrying a
+            // credential is not stored at all; the diagnostic code beside it still is.
             return WITHHELD_DIAGNOSTIC;
         }
         return result;
