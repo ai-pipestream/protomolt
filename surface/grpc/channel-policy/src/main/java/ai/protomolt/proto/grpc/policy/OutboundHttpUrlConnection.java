@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * {@link HttpsURLConnection} adapter backed directly by {@link OutboundHttpClient}.
@@ -28,6 +29,11 @@ import java.util.Objects;
  * <p>Allows callers whose SPI requires {@code HttpURLConnection}-shaped methods (such as JGit's
  * {@code HttpConnection}) to share one single policy-guarded request buffer, TLS customization,
  * and response stream implementation without duplicating HTTP connection state.</p>
+ *
+ * <p>Built with {@link OutboundTransferLimits}, the connection is a transfer: a 2xx body streams
+ * through {@link OutboundHttpClient#executeTransfer} under those limits, and the read timeout a
+ * caller sets can only shorten the idle timeout. Without them the response is buffered under the
+ * policy's message cap and deadline.</p>
  */
 public final class OutboundHttpUrlConnection extends HttpsURLConnection {
 
@@ -39,16 +45,27 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
     private Duration connectTimeoutDuration = Duration.ofSeconds(10);
     private Duration readTimeoutDuration;
     private BoundedRequestBuffer outputBuffer;
-    private OutboundHttpClient.Response response;
+    private final OutboundTransferLimits transferLimits;
+    private Outcome response;
 
     public OutboundHttpUrlConnection(OutboundHttpClient client, URL url) {
         this(client, url, null);
     }
 
     public OutboundHttpUrlConnection(OutboundHttpClient client, URL url, Proxy proxy) {
+        this(client, url, proxy, null);
+    }
+
+    /**
+     * A connection whose 2xx body streams under {@code transferLimits}; {@code null} buffers the
+     * response under the policy's message cap and deadline instead.
+     */
+    public OutboundHttpUrlConnection(OutboundHttpClient client, URL url, Proxy proxy,
+                                     OutboundTransferLimits transferLimits) {
         super(Objects.requireNonNull(url, "url"));
         this.client = Objects.requireNonNull(client, "client");
         this.explicitProxy = proxy;
+        this.transferLimits = transferLimits;
     }
 
     @Override
@@ -61,6 +78,9 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
     @Override
     public void disconnect() {
         connected = false;
+        if (response != null) {
+            response.close();
+        }
     }
 
     @Override
@@ -155,7 +175,7 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
 
     @Override
     public InputStream getInputStream() throws IOException {
-        OutboundHttpClient.Response res = executeIfNeeded();
+        Outcome res = executeIfNeeded();
         int status = res.statusCode();
         if (status == 404 || status == 410) {
             throw new FileNotFoundException(OutboundHttpClient.sanitizeUriText(url.toString()));
@@ -164,7 +184,7 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
             throw new IOException("HTTP " + status + " from "
                     + OutboundHttpClient.sanitizeUriText(url.toString()));
         }
-        return new ByteArrayInputStream(res.body());
+        return res.body().get();
     }
 
     @Override
@@ -172,7 +192,7 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
         if (response == null || response.statusCode() < 400) {
             return null;
         }
-        return new ByteArrayInputStream(response.body());
+        return response.body().get();
     }
 
     @Override
@@ -195,8 +215,14 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
 
     @Override
     public int getContentLength() {
+        long length = getContentLengthLong();
+        return length > Integer.MAX_VALUE ? -1 : (int) length;
+    }
+
+    @Override
+    public long getContentLengthLong() {
         try {
-            return executeIfNeeded().body().length;
+            return executeIfNeeded().contentLength();
         } catch (IOException e) {
             return -1;
         }
@@ -239,7 +265,7 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
         return new Certificate[0];
     }
 
-    private OutboundHttpClient.Response executeIfNeeded() throws IOException {
+    private Outcome executeIfNeeded() throws IOException {
         if (response != null) {
             return response;
         }
@@ -255,18 +281,57 @@ public final class OutboundHttpUrlConnection extends HttpsURLConnection {
                 .connectTimeout(connectTimeoutDuration)
                 .followRedirects(getInstanceFollowRedirects())
                 .proxy(explicitProxy);
-        if (readTimeoutDuration != null) {
+        if (readTimeoutDuration != null && transferLimits == null) {
             req.defaultTimeout(readTimeoutDuration);
         }
         if (outputBuffer != null) {
             req.body(outputBuffer.toByteArray());
         }
         connected = true;
-        response = client.execute(req.build());
+        response = transferLimits == null
+                ? Outcome.of(client.execute(req.build()))
+                : Outcome.of(client.executeTransfer(req.build(), effectiveTransferLimits()));
         this.url = response.uri().toURL();
         this.responseCode = response.statusCode();
         this.responseMessage = response.reasonPhrase();
         return response;
+    }
+
+    /** The caller's read timeout, when set, can only shorten the transfer's idle timeout. */
+    private OutboundTransferLimits effectiveTransferLimits() {
+        if (readTimeoutDuration == null || readTimeoutDuration.compareTo(transferLimits.idleTimeout()) >= 0) {
+            return transferLimits;
+        }
+        return transferLimits.withIdleTimeout(readTimeoutDuration);
+    }
+
+    /** A buffered response or a transfer, seen through the accessors this adapter needs. */
+    private record Outcome(int statusCode, String reasonPhrase, URI uri,
+                           Map<String, List<String>> headers, boolean proxied, long contentLength,
+                           Supplier<InputStream> body, AutoCloseable resource) {
+        static Outcome of(OutboundHttpClient.Response response) {
+            byte[] bytes = response.body();
+            return new Outcome(response.statusCode(), response.reasonPhrase(), response.uri(),
+                    response.headers(), response.proxied(), bytes.length,
+                    () -> new ByteArrayInputStream(bytes), null);
+        }
+
+        static Outcome of(OutboundHttpTransfer transfer) {
+            return new Outcome(transfer.statusCode(), transfer.reasonPhrase(), transfer.uri(),
+                    transfer.headers(), transfer.proxied(), transfer.contentLength(),
+                    transfer::body, transfer);
+        }
+
+        String firstHeader(String name) {
+            List<String> values = headers.get(name);
+            return values == null || values.isEmpty() ? null : values.getFirst();
+        }
+
+        void close() {
+            if (resource instanceof OutboundHttpTransfer transfer) {
+                transfer.close();
+            }
+        }
     }
 
     private static final class BoundedRequestBuffer extends OutputStream {

@@ -51,18 +51,20 @@ final class ConfluentHttpTransport {
     }
 
     /**
-     * Sends {@code method} requests with one retry on {@link IOException}; policy refusals
-     * are never retried.
-     *
-     * <p>Callers use this only for idempotent reads and for register-or-lookup POSTs whose
-     * server-side effect is the record a retry would create or read; do not reuse it for
-     * arbitrary non-idempotent requests.
+     * Sends one request. A {@code GET} is retried once on an {@link IOException}, because a read
+     * commits nothing; any other method (a register or lookup {@code POST}) is sent exactly once,
+     * because the server may have committed it before its reply was lost. Policy refusals are
+     * never retried. {@link OutboundHttpClient} opens a fresh connection for every request, so
+     * there is no pooled connection to go stale.
      */
     OutboundHttpClient.Response sendIdempotent(String method, String relativePath,
                                                Map<String, String> headers, byte[] body)
             throws IOException {
         OutboundHttpClient.Request request = buildRequest(method, relativePath, headers, body,
                 requestTimeout, explicitTimeouts);
+        if (!method.equalsIgnoreCase("GET")) {
+            return httpClient.execute(request);
+        }
         try {
             return httpClient.execute(request);
         } catch (OutboundChannelPolicyException policyRefused) {

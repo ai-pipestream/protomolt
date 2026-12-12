@@ -4,6 +4,7 @@ import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundTransferLimits;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -16,13 +17,18 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarOutputStream;
 import java.util.zip.ZipEntry;
@@ -33,8 +39,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Verifies {@link MavenProtoGatherer} enforcement of {@link OutboundChannelPolicy} across HTTP
  * remote repositories: default loopback/private/IMDS refusal, DNS-rebinding and redirect checks,
- * artifact size limits, deadline ceilings, local {@code file:} repository gating, and allowed
- * CIDR pass-through.
+ * streamed artifacts larger than the gRPC message cap under the transfer budget (ceiling, idle
+ * timeout, deadline), explicit local {@code file:} repository admission, and allowed CIDR
+ * pass-through.
  */
 class MavenProtoGathererPolicyTest {
 
@@ -211,44 +218,165 @@ class MavenProtoGathererPolicyTest {
     }
 
     @Test
-    void enforcesArtifactByteCeilingAndDeadline() throws Exception {
+    void streamsAJarLargerThanTheGrpcMessageCapUnderTheTransferBudget() throws Exception {
+        // 5 MiB of incompressible bytes next to the proto: the jar is larger than the policy's
+        // 4 MiB message cap, which used to bound every artifact download.
+        byte[] filler = new byte[5 * 1024 * 1024 + 321];
+        new Random(42).nextBytes(filler);
+        ByteArrayOutputStream big = new ByteArrayOutputStream();
+        try (JarOutputStream jar = new JarOutputStream(big)) {
+            jar.putNextEntry(new ZipEntry("maven/policy/v1/item.proto"));
+            jar.write(PROTO.getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+            jar.putNextEntry(new ZipEntry("blobs/filler.bin"));
+            jar.write(filler);
+            jar.closeEntry();
+        }
+        jarBytes = big.toByteArray();
+        assertThat(jarBytes.length).isGreaterThan(OutboundChannelPolicy.DEFAULT_MAX_MESSAGE_BYTES);
         mountStandardRepo("/maven2");
-        server.createContext("/slow/", exchange -> {
+        server.start();
+        OutboundChannelPolicy loopback = OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").build();
+        assertThat(loopback.maxInboundMessageBytes()).isEqualTo(OutboundChannelPolicy.DEFAULT_MAX_MESSAGE_BYTES);
+        Path cache = Files.createDirectories(tempDir.resolve("local-big"));
+
+        ProtoSourceSet gathered = MavenProtoGatherer.builder()
+                .coordinate("com.example:policy-protos:1.0.0")
+                .repositories(List.of("http://127.0.0.1:" + port + "/maven2/"))
+                .localRepository(cache)
+                .outboundPolicy(loopback)
+                .transferLimits(OutboundTransferLimits.defaults())
+                .build()
+                .gather();
+
+        assertThat(gathered.paths()).containsExactly("maven/policy/v1/item.proto");
+        Path stored = cache.resolve("com/example/policy-protos/1.0.0/policy-protos-1.0.0.jar");
+        assertThat(Files.readAllBytes(stored)).isEqualTo(jarBytes);
+
+        // The same jar against a transfer ceiling below its size is refused by name.
+        assertThatThrownBy(() -> MavenProtoGatherer.builder()
+                .coordinate("com.example:policy-protos:1.0.0")
+                .repositories(List.of("http://127.0.0.1:" + port + "/maven2/"))
+                .localRepository(Files.createDirectories(tempDir.resolve("local-big-capped")))
+                .outboundPolicy(loopback)
+                .transferLimits(OutboundTransferLimits.defaults().withMaxBytes(1024 * 1024))
+                .build()
+                .gather())
+                .isInstanceOf(GatherException.class)
+                .hasMessageContaining("exceeds the transfer maximum of 1048576 bytes")
+                .hasMessageContaining(OutboundTransferLimits.MAX_BYTES_VARIABLE);
+    }
+
+    @Test
+    void aChunkedArtifactOverTheTransferCeilingIsRefusedWhileStreaming() throws Exception {
+        byte[] filler = new byte[3 * 1024 * 1024];
+        new Random(7).nextBytes(filler);
+        server.createContext("/chunked/com/example/policy-protos/1.0.0/policy-protos-1.0.0.jar",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, 0);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(filler);
+                    } catch (IOException clientClosed) {
+                        // The client stops reading once the ceiling is crossed.
+                    }
+                });
+        server.start();
+
+        assertThatThrownBy(() -> MavenProtoGatherer.builder()
+                .coordinate("com.example:policy-protos:1.0.0")
+                .repositories(List.of("http://127.0.0.1:" + port + "/chunked/"))
+                .localRepository(Files.createDirectories(tempDir.resolve("local-chunked")))
+                .outboundPolicy(OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").build())
+                .transferLimits(OutboundTransferLimits.defaults().withMaxBytes(2 * 1024 * 1024))
+                .build()
+                .gather())
+                .isInstanceOf(GatherException.class)
+                .hasMessageContaining("exceeds the transfer maximum of 2097152 bytes");
+    }
+
+    @Test
+    void aStalledArtifactFailsOnTheIdleTimeoutAndASlowOneOnTheTransferDeadline() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext("/stalled/", exchange -> {
             try {
-                Thread.sleep(350);
+                // Holds the reply until the test ends; the bound only keeps a broken timeout
+                // from hanging the build, and its empty 200 would fail differently.
+                release.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            exchange.sendResponseHeaders(200, -1);
+            exchange.sendResponseHeaders(404, -1);
             exchange.close();
         });
         server.start();
+        OutboundChannelPolicy loopback = OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").build();
+        try {
+            assertThatThrownBy(() -> MavenProtoGatherer.builder()
+                    .coordinate("com.example:policy-protos:1.0.0")
+                    .repositories(List.of("http://127.0.0.1:" + port + "/stalled/"))
+                    .localRepository(Files.createDirectories(tempDir.resolve("local-idle")))
+                    .outboundPolicy(loopback)
+                    .transferLimits(OutboundTransferLimits.defaults()
+                            .withIdleTimeout(Duration.ofMillis(200)))
+                    .build()
+                    .gather())
+                    .isInstanceOf(GatherException.class)
+                    .satisfies(e -> assertThat(causeChain(e))
+                            .anyMatch(t -> t instanceof SocketTimeoutException
+                                    && t.getMessage().contains("idle timeout")
+                                    && t.getMessage().contains(OutboundTransferLimits.IDLE_TIMEOUT_VARIABLE)));
 
-        OutboundChannelPolicy tinyCap = OutboundChannelPolicy.builder()
-                .allowCidr("127.0.0.1/32")
-                .maxInboundMessageBytes(64)
-                .build();
-        MavenProtoGatherer oversized = MavenProtoGatherer.builder()
+            assertThatThrownBy(() -> MavenProtoGatherer.builder()
+                    .coordinate("com.example:policy-protos:1.0.0")
+                    .repositories(List.of("http://127.0.0.1:" + port + "/stalled/"))
+                    .localRepository(Files.createDirectories(tempDir.resolve("local-deadline")))
+                    .outboundPolicy(loopback)
+                    .transferLimits(OutboundTransferLimits.defaults()
+                            .withIdleTimeout(Duration.ofSeconds(20))
+                            .withDeadline(Duration.ofMillis(300)))
+                    .build()
+                    .gather())
+                    .isInstanceOf(GatherException.class)
+                    .satisfies(e -> assertThat(causeChain(e))
+                            .anyMatch(t -> t instanceof SocketTimeoutException
+                                    && t.getMessage().contains("deadline of 300 ms exceeded")));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void aLocalCacheDoesNotAdmitFileRepositoriesWithoutAnExplicitAllowance() throws Exception {
+        Path fileRepo = Files.createDirectories(tempDir.resolve("file-repo/com/example/policy-protos/1.0.0"));
+        Files.writeString(fileRepo.resolve("policy-protos-1.0.0.pom"), POM);
+        Files.write(fileRepo.resolve("policy-protos-1.0.0.jar"), jarBytes);
+        String repoUrl = tempDir.resolve("file-repo").toUri().toString();
+
+        assertThatThrownBy(() -> MavenProtoGatherer.builder()
                 .coordinate("com.example:policy-protos:1.0.0")
-                .repositories(List.of("http://127.0.0.1:" + port + "/maven2/"))
-                .localRepository(Files.createDirectories(tempDir.resolve("local-cap")))
-                .outboundPolicy(tinyCap)
-                .build();
-        assertThatThrownBy(oversized::gather)
+                .repositories(List.of(repoUrl))
+                .localRepository(Files.createDirectories(tempDir.resolve("local-file-denied")))
+                .build()
+                .gather())
                 .isInstanceOf(GatherException.class)
-                .hasMessageContaining("inbound HTTP payload");
+                .hasMessageContaining("scheme is not allowed: file");
 
-        OutboundChannelPolicy tightDeadline = OutboundChannelPolicy.builder()
-                .allowCidr("127.0.0.1/32")
-                .maxDeadline(Duration.ofMillis(100))
-                .build();
-        MavenProtoGatherer slow = MavenProtoGatherer.builder()
+        ProtoSourceSet gathered = MavenProtoGatherer.builder()
                 .coordinate("com.example:policy-protos:1.0.0")
-                .repositories(List.of("http://127.0.0.1:" + port + "/slow/"))
-                .localRepository(Files.createDirectories(tempDir.resolve("local-slow")))
-                .outboundPolicy(tightDeadline)
-                .build();
-        assertThatThrownBy(slow::gather)
-                .isInstanceOf(GatherException.class);
+                .repositories(List.of(repoUrl))
+                .localRepository(Files.createDirectories(tempDir.resolve("local-file-allowed")))
+                .allowLocalFileRepositories(true)
+                .build()
+                .gather();
+        assertThat(gathered.paths()).containsExactly("maven/policy/v1/item.proto");
+    }
+
+    private static List<Throwable> causeChain(Throwable error) {
+        List<Throwable> chain = new ArrayList<>();
+        for (Throwable cur = error; cur != null && !chain.contains(cur); cur = cur.getCause()) {
+            chain.add(cur);
+            chain.addAll(List.of(cur.getSuppressed()));
+        }
+        return chain;
     }
 }

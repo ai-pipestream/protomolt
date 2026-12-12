@@ -352,6 +352,9 @@ naming the variable on a malformed value.
 | `PROTOMOLT_GRPC_MAX_ACTIVE_CHANNELS` | `64` | integer |
 | `PROTOMOLT_GRPC_MAX_INBOUND_MESSAGE_BYTES` | `4194304` | positive integer; largest response message on an outbound channel |
 | `PROTOMOLT_GRPC_MAX_OUTBOUND_MESSAGE_BYTES` | `4194304` | positive integer; largest request message on an outbound channel |
+| `PROTOMOLT_OUTBOUND_TRANSFER_MAX_BYTES` | `2147483648` (2 GiB) | positive integer; largest body one repository or artifact transfer may stream (a Git pack, loose object or ref advertisement, a Maven POM or jar). Kept apart from the gRPC message cap: transfers stream to their destination and are never held in memory whole. Read by the Git and Maven gatherers, `gather-git` and registry federation |
+| `PROTOMOLT_OUTBOUND_TRANSFER_IDLE_TIMEOUT_MS` | `60000` | positive integer; longest wait for connecting and for any single read of a transfer |
+| `PROTOMOLT_OUTBOUND_TRANSFER_DEADLINE_MS` | `1800000` (30 min) | positive integer; longest one transfer may take from connect to its last byte, kept apart from `PROTOMOLT_GRPC_MAX_DEADLINE_MS` |
 | `PROTOMOLT_INFERENCE_MODELS` | unset = empty catalog | model catalog entries |
 | `PROTOMOLT_TASK_CONSOLE_TOKEN` | unset = console sessions off | token text |
 | `PROTOMOLT_TASK_CONSOLE_SESSION_SECONDS` | `43200` | integer |

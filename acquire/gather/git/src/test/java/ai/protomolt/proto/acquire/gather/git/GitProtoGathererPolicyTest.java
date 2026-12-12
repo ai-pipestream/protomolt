@@ -4,25 +4,34 @@ import ai.protomolt.proto.acquire.gather.GatherException;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundTransferLimits;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.sun.net.httpserver.HttpServer;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.transport.PacketLineOut;
+import org.eclipse.jgit.transport.RefAdvertiser;
+import org.eclipse.jgit.transport.UploadPack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,8 +40,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Verifies {@link GitProtoGatherer} and {@link GatherGitAction} enforcement of
  * {@link OutboundChannelPolicy}: scheme restrictions ({@code file}, {@code ssh}, {@code git},
  * SCP syntax), default loopback/private/IMDS refusal, CIDR-admitted HTTP clone and fetch,
- * warm-cache re-fetch policy refusal on DNS rebinding, redirect refusal, payload cap, and
- * credential secret hygiene.
+ * warm-cache re-fetch policy refusal on DNS rebinding, redirect refusal, the transfer ceiling,
+ * a smart-HTTP pack larger than the gRPC message cap, and credential secret hygiene.
  */
 class GitProtoGathererPolicyTest {
 
@@ -222,18 +231,134 @@ class GitProtoGathererPolicyTest {
                 .isInstanceOf(GatherException.class)
                 .hasMessageContaining("host is not allowed");
 
-        // Inbound byte cap refuses oversized git objects/refs.
-        OutboundChannelPolicy tinyCap = OutboundChannelPolicy.builder()
-                .allowCidr("127.0.0.1/32")
-                .maxInboundMessageBytes(16)
-                .build();
+        // The transfer ceiling refuses oversized git objects/refs.
         assertThatThrownBy(() -> GitProtoGatherer.builder()
                 .repo("http://127.0.0.1:" + port + "/repo.git")
                 .cacheDir(tempDir.resolve("tiny-cache"))
-                .outboundPolicy(tinyCap)
+                .outboundPolicy(policy)
+                .transferLimits(OutboundTransferLimits.defaults().withMaxBytes(16))
                 .build()
                 .gather())
                 .isInstanceOf(GatherException.class)
-                .hasMessageContaining("inbound HTTP payload");
+                .hasMessageContaining("exceeds the transfer maximum of 16 bytes");
+    }
+
+    /**
+     * A smart-HTTP clone whose pack is larger than the policy's 4 MiB message cap: the pack
+     * streams into JGit's parser under the transfer budget, chunked, as a real
+     * {@code git-upload-pack} endpoint sends it. A transfer ceiling below the pack size still
+     * refuses it.
+     */
+    @Test
+    void clonesASmartHttpPackLargerThanTheGrpcMessageCapAndRefusesItOverTheTransferCeiling()
+            throws Exception {
+        Path bigWork = Files.createDirectories(tempDir.resolve("big-work"));
+        byte[] filler = new byte[6 * 1024 * 1024];
+        new Random(11).nextBytes(filler);
+        try (Git big = Git.init().setDirectory(bigWork.toFile()).setInitialBranch("main").call()) {
+            Path proto = bigWork.resolve("proto/git/policy/v1/account.proto");
+            Files.createDirectories(proto.getParent());
+            Files.writeString(proto, PROTO_V1);
+            Files.write(bigWork.resolve("filler.bin"), filler);
+            big.add().addFilepattern(".").call();
+            big.commit()
+                    .setMessage("big")
+                    .setAuthor("Test", "test@example.com")
+                    .setCommitter("Test", "test@example.com")
+                    .setSign(false)
+                    .call();
+            mountSmartGitHttp("/big.git", big.getRepository());
+
+            OutboundChannelPolicy loopback = OutboundChannelPolicy.builder()
+                    .allowCidr("127.0.0.1/32")
+                    .build();
+            assertThat(loopback.maxInboundMessageBytes())
+                    .isEqualTo(OutboundChannelPolicy.DEFAULT_MAX_MESSAGE_BYTES);
+            Path cacheDir = tempDir.resolve("big-cache");
+            ProtoSourceSet gathered = GitProtoGatherer.builder()
+                    .repo("http://127.0.0.1:" + port + "/big.git")
+                    .cacheDir(cacheDir)
+                    .outboundPolicy(loopback)
+                    .transferLimits(OutboundTransferLimits.defaults())
+                    .build()
+                    .gather();
+
+            assertThat(gathered.paths()).containsExactly("git/policy/v1/account.proto");
+            assertThat(Files.readAllBytes(cacheDir.resolve("filler.bin"))).isEqualTo(filler);
+            assertThat(smartPackBytes.get())
+                    .as("the upload-pack response really was larger than one gRPC message")
+                    .isGreaterThan(OutboundChannelPolicy.DEFAULT_MAX_MESSAGE_BYTES);
+
+            assertThatThrownBy(() -> GitProtoGatherer.builder()
+                    .repo("http://127.0.0.1:" + port + "/big.git")
+                    .cacheDir(tempDir.resolve("big-capped-cache"))
+                    .outboundPolicy(loopback)
+                    .transferLimits(OutboundTransferLimits.defaults().withMaxBytes(1024 * 1024))
+                    .build()
+                    .gather())
+                    .isInstanceOf(GatherException.class)
+                    .hasMessageContaining("exceeds the transfer maximum of 1048576 bytes");
+        }
+    }
+
+    private final AtomicLong smartPackBytes = new AtomicLong();
+
+    /** A minimal smart-HTTP (protocol v0, stateless RPC) {@code git-upload-pack} endpoint. */
+    private void mountSmartGitHttp(String prefix, Repository repository) {
+        server.createContext(prefix + "/info/refs", exchange -> {
+            try (exchange) {
+                exchange.getResponseHeaders().add(
+                        "Content-Type", "application/x-git-upload-pack-advertisement");
+                exchange.sendResponseHeaders(200, 0);
+                OutputStream out = exchange.getResponseBody();
+                PacketLineOut pkt = new PacketLineOut(out);
+                pkt.writeString("# service=git-upload-pack\n");
+                pkt.end();
+                UploadPack upload = new UploadPack(repository);
+                upload.setBiDirectionalPipe(false);
+                upload.sendAdvertisedRefs(new RefAdvertiser.PacketLineOutRefAdvertiser(pkt), null);
+                out.flush();
+            }
+        });
+        server.createContext(prefix + "/git-upload-pack", exchange -> {
+            try (exchange) {
+                InputStream body = exchange.getRequestBody();
+                if ("gzip".equalsIgnoreCase(exchange.getRequestHeaders().getFirst("Content-Encoding"))) {
+                    body = new GZIPInputStream(body);
+                }
+                exchange.getResponseHeaders().add(
+                        "Content-Type", "application/x-git-upload-pack-result");
+                exchange.sendResponseHeaders(200, 0);
+                CountingOutputStream counted = new CountingOutputStream(exchange.getResponseBody());
+                UploadPack upload = new UploadPack(repository);
+                upload.setBiDirectionalPipe(false);
+                try {
+                    upload.upload(body, counted, null);
+                } catch (IOException clientGone) {
+                    // A client that refuses the pack over its ceiling closes mid-stream.
+                }
+                smartPackBytes.set(counted.count);
+            }
+        });
+    }
+
+    private static final class CountingOutputStream extends java.io.FilterOutputStream {
+        private long count;
+
+        private CountingOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            out.write(b);
+            count++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            out.write(b, off, len);
+            count += len;
+        }
     }
 }

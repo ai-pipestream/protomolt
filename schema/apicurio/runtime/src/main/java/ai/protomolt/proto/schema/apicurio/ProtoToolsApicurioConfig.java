@@ -15,6 +15,7 @@ import java.util.Optional;
  * protomolt.apicurio.registry-url=http://localhost:8080/apis/registry/v3
  * protomolt.apicurio.group-id=default
  * protomolt.apicurio.auto-load-on-startup=false
+ * protomolt.apicurio.allowed-cidrs=127.0.0.0/8,::1/128
  * </pre>
  */
 @ConfigMapping(prefix = "protomolt.apicurio")
@@ -43,11 +44,9 @@ public interface ProtoToolsApicurioConfig {
     boolean autoLoadOnStartup();
 
     /**
-     * Comma-separated CIDR ranges admitted for special-use Apicurio Registry addresses.
-     * When unset, falls back to {@code protomolt.apicurio.allowed-cidrs} /
+     * Comma-separated CIDR ranges admitted for special-use Apicurio Registry addresses
+     * ({@code protomolt.apicurio.allowed-cidrs}). When unset, falls back to
      * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS}, with no special-use allowance by default.
      */
-    default Optional<String> allowedCidrs() {
-        return Optional.empty();
-    }
+    Optional<String> allowedCidrs();
 }

@@ -6,6 +6,7 @@ import ai.protomolt.proto.acquire.gather.ProtoGatherer;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import ai.protomolt.proto.grpc.policy.OutboundTransferLimits;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 
 import org.apache.maven.repository.internal.MavenRepositorySystemUtils;
@@ -41,9 +42,12 @@ import java.util.Objects;
  * against the configured remote repositories (default: Maven Central) through a local
  * repository cache (default: {@code ${user.home}/.m2/repository}), enforcing the configured
  * {@link OutboundChannelPolicy} on every remote HTTP/HTTPS repository connection with no
- * unguarded transport fallback. Local {@code file:} repository URLs are admitted only when a
- * local repository cache is explicitly configured on the builder or when the policy explicitly
- * allows the {@code file} scheme.</p>
+ * unguarded transport fallback. POMs and jars stream to the local repository under
+ * {@link OutboundTransferLimits} (by default the operator's
+ * {@link OutboundTransferLimits#fromEnvironment()}), not under the gRPC message cap and deadline.
+ * Local {@code file:} repository URLs, including ones declared inside fetched POMs, are
+ * admitted only with {@link Builder#allowLocalFileRepositories(boolean)} or a policy that
+ * explicitly allows the {@code file} scheme; the local cache location does not admit them.</p>
  *
  * <p>Jar entries are extracted exactly like {@link ai.protomolt.proto.acquire.gather.JarProtoGatherer}
  * does it (shared {@link JarProtoExtraction}): in-jar paths become import paths and
@@ -61,14 +65,14 @@ public final class MavenProtoGatherer implements ProtoGatherer {
     private final JarProtoExtraction.Options extractionOptions;
     private final OutboundHttpClient httpClient;
     private final boolean allowLocalFileRepositories;
+    private final OutboundTransferLimits transferLimits;
 
     private MavenProtoGatherer(Builder builder) {
         this.coordinates = List.copyOf(builder.coordinates);
         this.repositories = builder.repositories.isEmpty()
                 ? List.of(MAVEN_CENTRAL)
                 : List.copyOf(builder.repositories);
-        boolean explicitLocalRepo = builder.localRepository != null;
-        this.localRepository = (explicitLocalRepo
+        this.localRepository = (builder.localRepository != null
                 ? builder.localRepository
                 : Path.of(System.getProperty("user.home"), ".m2", "repository"))
                 .toAbsolutePath().normalize();
@@ -84,9 +88,10 @@ public final class MavenProtoGatherer implements ProtoGatherer {
                 ? builder.outboundHttpClient
                 : new OutboundHttpClient(effectivePolicy);
         this.allowLocalFileRepositories =
-                (builder.outboundPolicy == null && builder.outboundHttpClient == null)
-                        ? explicitLocalRepo
-                        : this.httpClient.allowsScheme("file");
+                builder.allowLocalFileRepositories || this.httpClient.allowsScheme("file");
+        this.transferLimits = builder.transferLimits != null
+                ? builder.transferLimits
+                : OutboundTransferLimits.fromEnvironment();
     }
 
     public static Builder builder() {
@@ -156,7 +161,8 @@ public final class MavenProtoGatherer implements ProtoGatherer {
 
     private RepositorySystem createPolicyRepositorySystem() {
         PolicyMavenTransporterFactory factory =
-                new PolicyMavenTransporterFactory(httpClient, allowLocalFileRepositories);
+                new PolicyMavenTransporterFactory(
+                        httpClient, allowLocalFileRepositories, transferLimits);
         return new RepositorySystemSupplier() {
             @Override
             protected Map<String, TransporterFactory> getTransporterFactories(
@@ -274,6 +280,8 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         private boolean includeGoogleWellKnownTypes = false;
         private OutboundChannelPolicy outboundPolicy;
         private OutboundHttpClient outboundHttpClient;
+        private OutboundTransferLimits transferLimits;
+        private boolean allowLocalFileRepositories;
 
         private Builder() {
         }
@@ -317,6 +325,25 @@ public final class MavenProtoGatherer implements ProtoGatherer {
         /** Shared outbound policy enforced on every remote repository request. */
         public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
             this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        /**
+         * Budget for each POM and jar download; default
+         * {@link OutboundTransferLimits#fromEnvironment()}.
+         */
+        public Builder transferLimits(OutboundTransferLimits transferLimits) {
+            this.transferLimits = Objects.requireNonNull(transferLimits, "transferLimits");
+            return this;
+        }
+
+        /**
+         * Admits local {@code file:} repositories, both configured ones and ones declared in
+         * fetched POMs; default {@code false} (a policy allowing the {@code file} scheme also
+         * admits them).
+         */
+        public Builder allowLocalFileRepositories(boolean allow) {
+            this.allowLocalFileRepositories = allow;
             return this;
         }
 

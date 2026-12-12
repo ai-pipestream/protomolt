@@ -1,10 +1,13 @@
 package ai.protomolt.proto.kafka.serde;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.kafka.wire.ConfluentWireFormat;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import org.apache.kafka.common.errors.SerializationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,6 +36,11 @@ import java.util.function.LongSupplier;
  * exact schema forever), and a lookup that failed is not attempted again until the retry backoff
  * expires. Without the backoff, an outage would cost every record a connection attempt — and a
  * registry that recovers would still be answering for a serde that stopped asking.</p>
+ *
+ * <p>A refusal by the outbound policy is not an outage. The registry's address is not allowed,
+ * so asking again after the backoff would get the same answer, and falling back would hide a
+ * configuration error behind a warning. It fails the record at once with the policy's reason
+ * and the settings that allow the address.</p>
  *
  * <p>Correctness is not traded away for any of it. The fallback only supplies a schema; the
  * message is still validated against the rules that schema declares, and a frame carrying a type
@@ -110,6 +118,7 @@ final class SchemaIds implements AutoCloseable {
             }
             return id;
         } catch (DescriptorLoadException e) {
+            failIfRefusedByPolicy(e);
             couldNotAnswer(subjectRetryAt, subject,
                     "looking up subject " + subject + " failed: " + e.getMessage());
             return OptionalInt.empty();
@@ -141,6 +150,7 @@ final class SchemaIds implements AutoCloseable {
             }
             return message;
         } catch (DescriptorLoadException e) {
+            failIfRefusedByPolicy(e);
             couldNotAnswer(schemaRetryAt, schemaId,
                     "resolving schema id " + schemaId + " failed: " + e.getMessage());
             return null;
@@ -176,9 +186,29 @@ final class SchemaIds implements AutoCloseable {
             }
             return type;
         } catch (DescriptorLoadException e) {
+            failIfRefusedByPolicy(e);
             couldNotAnswer(schemaRetryAt, schemaId,
                     "resolving schema id " + schemaId + " failed: " + e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Throws when {@code e} is the outbound policy refusing the registry. A full channel budget
+     * is transient and stays on the outage path.
+     */
+    private static void failIfRefusedByPolicy(DescriptorLoadException e) {
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            if (cur instanceof OutboundChannelPolicyException refusal) {
+                if (refusal.channelLimitExhausted()) {
+                    return;
+                }
+                throw new SerializationException("The outbound policy refused the schema "
+                        + "registry, so no schema was looked up: " + refusal.getMessage()
+                        + ". Allow the registry's address with "
+                        + ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS + " or "
+                        + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE, e);
+            }
         }
     }
 
