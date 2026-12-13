@@ -294,6 +294,9 @@ public final class DelegationValidation {
         }
         RoutingValidation.validateOfferProfiles(
                 offer.getSelectedProfileId(), offer.getAllowedProfileIdsList());
+        if (offer.hasRoutingPolicy()) {
+            RoutingValidation.validate(offer.getRoutingPolicy());
+        }
     }
 
     /** Validates a task spec: objective, scope, constraints, checks, and context. */

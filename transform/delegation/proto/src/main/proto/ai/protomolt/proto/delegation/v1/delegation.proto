@@ -404,6 +404,10 @@ message TaskOffer {
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // The per-call routing policy the poster routed this task under in place of
+  // the coordinator policy. Unset when the coordinator policy applied. An
+  // automatic re-offer evaluates it again for the next attempt.
+  RoutingPolicy routing_policy = 9 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // The bounded definition of one delegated task: what to achieve, where the

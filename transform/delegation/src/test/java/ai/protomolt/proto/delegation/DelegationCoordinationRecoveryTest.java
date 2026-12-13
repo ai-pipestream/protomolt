@@ -454,8 +454,9 @@ class DelegationCoordinationRecoveryTest {
             assertThat(reoffer.getAttempt()).isEqualTo(2);
             assertThat(reoffer.getAllowedProfileIdsList()).containsExactly("enforced");
             assertThat(reoffer.getSelectedProfileId()).isEqualTo("enforced");
+            assertThat(reoffer.getRoutingPolicy()).isEqualTo(requireEnforced());
             assertThatThrownBy(() -> bridge.accept(WORKER, TASK, 2, "prompted"))
-                    .isInstanceOf(IllegalArgumentException.class)
+                    .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("not among the offer's allowed profiles");
             assertThat(coordinator.state().clean()).isTrue();
         }
@@ -553,6 +554,7 @@ class DelegationCoordinationRecoveryTest {
             assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token");
             assertThat(reoffer.getAllowedProfileIdsList()).containsExactly("enforced");
             assertThat(reoffer.getSelectedProfileId()).isEqualTo("enforced");
+            assertThat(reoffer.getRoutingPolicy()).isEqualTo(requireEnforced());
             assertThat(restored.state().clean()).isTrue();
         }
     }

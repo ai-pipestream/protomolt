@@ -62,6 +62,16 @@ with progress and checkpoints, and gets more time only through a new offer
 that names its last checkpoint. A later attempt can resume from a recorded
 checkpoint.
 
+When a lease expires, the coordinator re-offers the task to the same worker
+from the attempt's latest checkpoint, once that worker's stream is up. It does
+so only when that checkpoint's resume token differs from the one the attempt
+resumed from; an attempt that recorded no checkpoint, or only repeated its
+resume point, stays expired. The re-offer is routed again for the new attempt
+under the policy the task was routed under: a per-call `RoutingPolicy`
+override is recorded on the offer as `routing_policy` and evaluated again,
+otherwise the coordinator policy applies. When the policy admits none of the
+worker's profiles for the new attempt, the task stays expired.
+
 The lease covers the worker's obligation and ends with its completion
 candidate: a submitted candidate waits for review without a deadline, however
 long the reviewer takes and whether or not the coordinator restarts meanwhile.

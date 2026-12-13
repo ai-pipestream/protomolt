@@ -178,6 +178,22 @@ final class CoordinatorRoutingRuntime {
         return eval.allowedProfileIds();
     }
 
+    /**
+     * Evaluates one worker's registered profiles for a new attempt under the given policy,
+     * or under the poster policy when it is null. Returns null when the worker registered
+     * no profiles, so no policy applies to it. Does not throw on a refusal: the caller
+     * reads an empty {@code eligible} list.
+     */
+    RoutingEvaluator.Evaluation evaluateWorker(Session session, TaskSpec spec,
+            Duration leaseDuration, int attempt, RoutingPolicies.CompiledPolicy policy) {
+        List<ModelProfile> available = workerProfiles(session);
+        if (available.isEmpty()) {
+            return null;
+        }
+        return RoutingEvaluator.evaluate(policy != null ? policy : posterPolicy,
+                RoutingOffers.fromSpec(spec, leaseDuration, attempt), available);
+    }
+
     SelectedTarget selectWorkerAndProfile(TaskSpec spec, Duration leaseDuration, int attempt,
                                           RoutingPolicies.CompiledPolicy policyOverride) {
         RoutingPolicies.CompiledPolicy activePolicy = policyOverride != null

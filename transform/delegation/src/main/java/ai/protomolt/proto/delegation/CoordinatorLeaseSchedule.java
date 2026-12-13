@@ -18,9 +18,9 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The coordinator's lease clock: renewals, re-arming after a revision request, expiry
- * timers, and deadline sweeps. An expired attempt that recorded a checkpoint is re-offered
- * from that checkpoint while the worker's stream is up; an attempt with no checkpoint stays
- * expired. The lease clock covers the worker's obligation only: a submitted candidate waits
+ * timers, and deadline sweeps. An expired attempt that recorded a checkpoint past the point
+ * it resumed from is re-offered from that checkpoint, under the task's routing, while the
+ * worker's stream is up; an attempt with no new checkpoint stays expired. The lease clock covers the worker's obligation only: a submitted candidate waits
  * for its review without a deadline, so a task in the candidate phase never expires here,
  * and a revision request re-arms the lease when it hands the task back.
  *
