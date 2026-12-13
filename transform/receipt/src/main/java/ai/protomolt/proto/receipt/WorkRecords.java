@@ -21,6 +21,9 @@ public final class WorkRecords {
     /** The v1 subject kind: a workflow run's evidence. */
     public static final String SUBJECT_KIND_WORKFLOW_RUN = "workflow-run";
 
+    /** The v1 subject kind: a delegated task's reduced transcript. */
+    public static final String SUBJECT_KIND_DELEGATION_TASK = "delegation-task";
+
     /** The size bound on a signed record, matching run evidence at rest. */
     public static final int MAX_RECORD_BYTES = 4 * 1024 * 1024;
 

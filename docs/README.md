@@ -5,7 +5,7 @@ The guides below follow the repository's module layout.
 
 ## Protobuf toolkit overview
 
-The [library catalog](../README.md#1-libraries) lists individual modules and
+The [library catalog](COMPONENTS.md#modules-by-directory) lists individual modules and
 entry points. These are the reusable layers to check before adding another helper:
 
 - **Descriptors and schemas:** [descriptor loading](core/descriptor-sources.md),
@@ -85,6 +85,7 @@ are a draft for review, not a description of completed repairs.
 ## Search and sinks
 
 - [Search indexing](search/indexing.md): index mappings and Lucene, OpenSearch, and Solr output
+- [Index shapes](search/index-shapes.md): declarative one-to-many projection, `map<K, V>` carving, and metadata propagation
 - [Chunking](search/chunking.md): deterministic chunking policies executed by the sentence-packed chunker
 - [Text embeddings](search/embeddings.md): Model2Vec, TEI, and OVMS providers
 - [The search service](search/service.md): the query surface, its workflow-driven indexing RPC, and the console page

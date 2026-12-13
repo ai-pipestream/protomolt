@@ -1,5 +1,6 @@
 package ai.protomolt.proto.workflow;
 
+import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.grpc.profile.ServiceProfileValidation;
 import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
 import ai.protomolt.proto.grpc.workflow.v1.Workflow;
@@ -79,11 +80,14 @@ public final class WorkflowCompiler {
                 continue;
             }
             String service = step.method().getService().getFullName();
+            String serviceClosureFingerprint = DescriptorFingerprints.serviceClosureFingerprint(
+                    step.method().getService());
             dependencies.computeIfAbsent(service, name -> ServiceDependency.newBuilder()
                     .setAlias(name)
                     .setServiceProfile(name)
                     .setEndpoint(endpointName(step.target()))
                     .setDescriptorFingerprint(fingerprint)
+                    .putServiceClosureFingerprints(name, serviceClosureFingerprint)
                     .build());
             steps.add(compileStep(step, service));
         }

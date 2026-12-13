@@ -1,347 +1,107 @@
 package ai.protomolt.proto.repo.service;
 
-import ai.protomolt.proto.repo.engine.DriveProvisioner;
-
-import ai.protomolt.proto.repo.spi.ArchiveRepository;
-import ai.protomolt.proto.repo.spi.CallerIdentityExpansion;
-
+import ai.protomolt.proto.asset.bridge.BridgeEngine;
 import ai.protomolt.proto.authz.AccountBindingResolver;
 import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.OidcConsoleSessions;
 import ai.protomolt.proto.authz.RequestCallerResolver;
-import ai.protomolt.proto.http.connect.ConnectGateway;
-import ai.protomolt.proto.http.connect.ConnectLimits;
-import ai.protomolt.proto.authz.grpc.ApiTokenServerInterceptor;
+import ai.protomolt.proto.config.ConceptSchemeMounts;
+import ai.protomolt.proto.grpc.profile.ServiceProfileRepository;
+import ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver;
+import ai.protomolt.proto.registry.ConfigDocumentStore;
+import ai.protomolt.proto.repo.accession.DocumentSaves;
+import ai.protomolt.proto.repo.accession.DocumentUploads;
+import ai.protomolt.proto.repo.admission.DocumentSchemaAdmission;
+import ai.protomolt.proto.repo.admission.DocumentSchemas;
+import ai.protomolt.proto.repo.archive.DocumentArchive;
+import ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService;
+import ai.protomolt.proto.repo.archive.RepositorySink;
+import ai.protomolt.proto.repo.archive.RepositorySinkRenderers;
 import ai.protomolt.proto.repo.blob.spi.BlobStore;
+import ai.protomolt.proto.repo.blob.spi.BlobStores;
+import ai.protomolt.proto.repo.catalog.PostgresCatalog;
 import ai.protomolt.proto.repo.container.ledger.DriveLedger;
-import ai.protomolt.proto.repo.container.ledger.DriveRecord;
-import ai.protomolt.proto.asset.bridge.BridgeEngine;
-import ai.protomolt.proto.repo.container.ledger.LedgerDatabase;
-import ai.protomolt.proto.repo.container.ledger.Tx;
-import ai.protomolt.proto.repo.v1.DriveType;
+import ai.protomolt.proto.repo.spi.ArchiveMutationRepository;
+import ai.protomolt.proto.repo.spi.ArchiveRepository;
+import ai.protomolt.proto.repo.spi.CallerIdentityExpansion;
+import ai.protomolt.proto.repo.spi.DriveRepository;
+import com.google.protobuf.Descriptors;
 import com.sun.net.httpserver.HttpHandler;
 import io.grpc.BindableService;
-import io.grpc.ServerServiceDefinition;
+import io.grpc.Channel;
 import io.grpc.Server;
-import io.grpc.health.v1.HealthCheckResponse;
-import io.grpc.inprocess.InProcessServerBuilder;
-import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
-import io.grpc.protobuf.services.ProtoReflectionServiceV1;
-import io.grpc.services.HealthStatusManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import io.grpc.ServerServiceDefinition;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
+import javax.sql.DataSource;
 
 /**
- * The repo service set, transport-agnostic: one factory wires the whole
- * claim-check stack and hands out the gRPC services, so the same set can be
- * embedded in-JVM or run standalone — no DI framework, this factory is the
- * SPI.
+ * The repo service set, transport-agnostic: one factory wires the claim-check stack
+ * and hands out the gRPC services so the same set can be embedded in-JVM or run
+ * standalone without a dependency-injection framework.
  *
- * <p>Same-JVM embedding uses {@link #startInProcess(String)}: the in-process
- * transport is zero-copy (no sockets, no serialization round-trip) while
- * keeping full gRPC semantics (interceptors, deadlines, status codes), which
- * is how a host server mounts the repository alongside its own services and
- * how the integration tests boot the stack. Standalone deployment uses
- * {@link #startNetty(int, String, CallerResolver)}: TCP via Netty, plus the gRPC health-status and
- * reflection services; {@link RepoServiceMain} is exactly that path driven
- * from the environment.
+ * <p>Same-JVM embedding uses {@link #startInProcess(String)} over the zero-copy
+ * in-process transport while keeping full gRPC semantics (interceptors, deadlines,
+ * status codes). Standalone deployment uses {@link #startNetty(int, String, CallerResolver)}
+ * over Netty TCP alongside gRPC health-status and server-reflection services;
+ * {@link RepoServiceMain} drives that path from the environment.
  *
- * <p>Boot order (in {@link #build(RepoServiceConfig)}): ledger database
- * (pool → Flyway migration → validated JPA mappings) → transaction wrapper +
- * drive ledger → blob provider (S3, Redis, or S3 with Redis cache) → the
- * parts-based catalog and v2 accession service alongside the v2 document
- * archive and drive services. Construction fails fast (migrations, mapping
- * validation) — nothing starts lazily. Every server's call executor is a
- * virtual-thread-per-task executor: every handler is plain blocking code
- * (JDBC, S3), and a blocked call parks its virtual thread instead of a
- * carrier, so no offload/directExecutor tricks are needed.
+ * <p>Boot order in {@link #build(RepoServiceConfig)}: ledger database (pool, Flyway
+ * migration, validated JPA mappings), transaction wrapper and drive ledger, blob
+ * provider (S3, Redis, or S3 with Redis cache), then the parts-based catalog and v2
+ * accession service alongside the v2 document archive, repository sink, and drive
+ * services. Construction fails fast and every server uses a virtual-thread-per-task
+ * executor for blocking JDBC and object-store handlers.
  *
  * <p>Seeded default account ({@code DOCUMENT_PLATFORM_SEED_ACCOUNT_ID}):
- * standalone deployments without an account-service name ONE seed account in
- * the environment, and {@link #seedAccountDrives()} idempotently ensures its
- * two provisioning-time drives ({@code intake} and {@code pipeline}) exist.
- * Seeding is deliberately NOT part of {@code build()}: {@link RepoServiceMain}
- * opts in after building, and embedded hosts ({@link #startInProcess(String)})
- * call the method themselves when they want it. Unset/blank = no seeding.
- *
- * <p>Bulk uploads are served by {@link #startHttp(int, String, RepositoryConsole)}: the streaming HTTP
- * route whose body flows to object storage without buffering, next to the
- * unary gRPC API.
+ * {@link #seedAccountDrives()} idempotently ensures {@code intake} and {@code pipeline}
+ * drives exist when opted into after construction. Bulk streaming uploads are served by
+ * {@link #startHttp(int, String, RepositoryConsole)}.
  */
 public final class RepoServices implements AutoCloseable {
-    private final ReaderHostOptions readerHost;
-    private boolean readerHostFenced;
-
-    private static final Logger LOG = LoggerFactory.getLogger(RepoServices.class);
-    /** The Connect gateway's message bound, the same as the gRPC transports' inbound limit. */
-    private static final int CONNECT_MESSAGE_BYTES = 10 * 1024 * 1024;
-
-    private final RepoServiceConfig config;
-    private final LedgerDatabase database;
-    private final Tx tx;
-    private final DriveLedger driveLedger;
-    private final OwnedResources owned = new OwnedResources();
-    private final BlobStore blobStore;
-    private boolean lifecycleStarted;
-    private final UnaryRequestAdmission archiveIngress;
-    private final ai.protomolt.proto.repo.engine.ArchivePutAdmission archiveAdmission;
-    private final ai.protomolt.proto.repo.engine.ArchiveGetAdmission archiveReadAdmission;
-    private final DocumentArchiveRepository archiveRepository;
-    private final ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService archiveGrpcService;
-    private final boolean managedStorageQualified;
-    private final java.util.UUID readerIncarnation;
-    private boolean readerIncarnationFenced;
-    private boolean readerIncarnationQuiesced;
-    /** The host read byte budget shared by v2 document reads and streamed rendition reads. */
-    private final ReadByteBudget readBudget;
-    private final DriveProvisioner driveProvisioner;
-    private final ai.protomolt.proto.repo.spi.DriveRepository driveOperations;
-    private final List<BindableService> services;
-
-    // The parts-based v2 stack: the catalog lives in its own schema on the ledger
-    // database, and v2 drives resolve per account through the drive ledger onto this
-    // host's blob store.
-    private final ai.protomolt.proto.repo.catalog.PostgresCatalog catalog;
-    private final ai.protomolt.proto.repo.accession.DocumentUploads v2Uploads;
-    private final ai.protomolt.proto.repo.accession.DocumentSaves.Drives v2Drives;
-    private final ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Resolver v2Resolver;
-    private final ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Limits v2Limits;
-    private final ai.protomolt.proto.repo.accession.OutboxRelay v2OutboxRelay;
-    private final ai.protomolt.proto.repo.archive.DocumentArchive v2Archive;
-    private final ai.protomolt.proto.repo.archive.RepositorySink v2Sink;
-    // One caller mapping for the document, drive and archive services; account
-    // bindings are set before serving (withAccountBindings).
-    private final RepoCallerBindings callerBindings = new RepoCallerBindings();
-    // The catalog supplier reads the field this constructor assigns later; the
-    // rebinding touches the catalog only once the services are serving.
-    private final RepoStepSaveRebinding stepSave = new RepoStepSaveRebinding(this::stepGrantCatalog, callerBindings);
-
-    {
-        // Principals whose account binding lists intake writers save through grants the
-        // host keeps in the catalog; like the step rebinding, it reads the catalog only
-        // once the services are serving.
-        callerBindings.provisionWriters(new RepoBindingWriters(this::stepGrantCatalog));
-    }
-
-    private ai.protomolt.proto.repo.catalog.PostgresCatalog stepGrantCatalog() {
-        return catalog;
-    }
 
     /** Schema the parts-based catalog migrates into when co-hosted with the ledger. */
     private static final String V2_CATALOG_SCHEMA = "repo_catalog";
-    /** Schemas admitted beyond the repository contract, keyed by type URL; set before serving. */
-    private volatile java.util.Map<String, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition>
-            admittedSchemas = defaultAdmittedSchemas();
 
-    private static java.util.Map<String, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition>
-            defaultAdmittedSchemas() {
-        var byTypeUrl = new java.util.HashMap<String, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition>();
-        registerAdmitted(ai.protomolt.proto.repo.archive.v1.ArchiveEntryFacts.getDescriptor(), byTypeUrl);
-        return java.util.Map.copyOf(byTypeUrl);
+    private final RepoServiceConfig config;
+    private final OwnedResources owned = new OwnedResources();
+    private final ReadByteBudget readBudget;
+    private final RepoDriveSpine driveSpine;
+    private final RepoSchemaMounts mounts;
+    private final RepoLifecycleCoordinator lifecycle;
+    private final RepoTransportBindings transports = new RepoTransportBindings();
+
+    private final PostgresCatalog catalog;
+    private final DocumentUploads v2Uploads;
+    private final DocumentSaves.Drives v2Drives;
+    private final DocumentSchemaAdmission.Resolver v2Resolver;
+    private final DocumentSchemaAdmission.Limits v2Limits;
+    private final DocumentArchiveGrpcService archiveGrpcService;
+    private final DocumentArchive v2Archive;
+    private final DocumentArchiveRepository archiveRepository;
+    private final RepositorySink v2Sink;
+    private final List<BindableService> services;
+
+    private final RepoCallerBindings callerBindings = new RepoCallerBindings();
+    private final RepoStepSaveRebinding stepSave =
+            new RepoStepSaveRebinding(this::stepGrantCatalog, callerBindings);
+
+    {
+        callerBindings.provisionWriters(new RepoBindingWriters(this::stepGrantCatalog));
     }
 
-    /**
-     * Admits the message types of descriptors co-mounted modules contributed (the parse
-     * module's fleet document model), so typed {@code Any} content of those types
-     * resolves at admission instead of refusing. Composition roots call this after
-     * {@code build} and before any transport starts serving.
-     *
-     * @param contributed the contributed file descriptors
-     * @return this instance, for chaining
-     */
-    public RepoServices withAdmittedSchemas(java.util.List<com.google.protobuf.Descriptors.FileDescriptor> contributed) {
-        java.util.Objects.requireNonNull(contributed);
-        if (contributed.isEmpty()) {
-            return this;
-        }
-        var byTypeUrl = new java.util.HashMap<String, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition>(
-                defaultAdmittedSchemas());
-        for (var file : contributed) {
-            for (var type : file.getMessageTypes()) {
-                registerAdmitted(type, byTypeUrl);
-            }
-        }
-        this.admittedSchemas = java.util.Map.copyOf(byTypeUrl);
-        return this;
+    private PostgresCatalog stepGrantCatalog() {
+        return catalog;
     }
-
-    /** Schema sources read over gRPC server reflection; none until a composition root supplies them. */
-    private volatile ReflectedSchemas reflectedSchemas;
-
-    /**
-     * Admits typed {@code Any} content whose message a named gRPC server defines, read from
-     * that server over server reflection at each admission that needs it. Types the
-     * repository contract or a co-mounted module defines are never asked of it. These
-     * services own the sources from here on and close them. Composition roots call this
-     * after {@code build} and before any transport starts serving.
-     *
-     * @param reflected the open reflection sources
-     * @return this instance, for chaining
-     */
-    public RepoServices withReflectedSchemas(ReflectedSchemas reflected) {
-        java.util.Objects.requireNonNull(reflected);
-        if (reflectedSchemas != null) {
-            throw new IllegalStateException("Reflected schema sources are already configured");
-        }
-        owned.add(reflected);
-        this.reflectedSchemas = reflected;
-        return this;
-    }
-
-    private ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition reflectedSchema(String typeUrl) {
-        ReflectedSchemas reflected = reflectedSchemas;
-        return reflected == null ? null : reflected.select(typeUrl);
-    }
-
-    /** The host's mounted concept schemes; none until a composition root supplies them. */
-    private volatile ai.protomolt.proto.config.ConceptSchemeMounts conceptSchemes =
-            ai.protomolt.proto.config.ConceptSchemeMounts.empty();
-
-    /**
-     * Mounts the concept schemes that decide bound {@code ConceptRef} tags at save and
-     * expand {@code DocumentFilter.concept} in {@code ListDocuments} and
-     * {@code ResolveLink} (requirements §17). Until a composition root calls this, the
-     * host mounts none: a bound tag refuses fail-closed ({@code concept.unmounted}) and a
-     * concept filter is FAILED_PRECONDITION. Composition roots call this after
-     * {@code build} and before any transport starts serving, typically with
-     * {@link ai.protomolt.proto.config.ConceptSchemeMounts#follow} over the host's config lane.
-     *
-     * @param mounts the mounted schemes
-     * @return this instance, for chaining
-     */
-    public RepoServices withConceptSchemes(ai.protomolt.proto.config.ConceptSchemeMounts mounts) {
-        this.conceptSchemes = java.util.Objects.requireNonNull(mounts);
-        return this;
-    }
-
-    /** Enabled bounded renderer capabilities exposed by {@link #repositorySink()}; none until set. */
-    private volatile ai.protomolt.proto.repo.archive.RepositorySinkRenderers sinkRenderers =
-            ai.protomolt.proto.repo.archive.RepositorySinkRenderers.none();
-
-    /**
-     * Mounts the bounded renderer capabilities exposed through {@code RepositorySinkService} for
-     * capability discovery and conversion before repository publication. Until a composition root
-     * calls this, direct protobuf publication works and capability discovery reports zero
-     * conversion providers.
-     *
-     * @param renderers the enabled renderer capabilities and options descriptors
-     * @return this instance, for chaining
-     */
-    public RepoServices withRenderers(ai.protomolt.proto.repo.archive.RepositorySinkRenderers renderers) {
-        this.sinkRenderers = java.util.Objects.requireNonNull(renderers, "renderers");
-        return this;
-    }
-
-    /**
-     * Loads the standard bounded {@code Save as...} renderer providers enabled on standalone and
-     * platform repository hosts ({@link ai.protomolt.proto.emit.parquet.ParquetRendererProvider#PROVIDER_ID}).
-     *
-     * @return the enabled {@link ai.protomolt.proto.repo.archive.RepositorySinkRenderers}
-     */
-    public static ai.protomolt.proto.repo.archive.RepositorySinkRenderers defaultSaveAsRenderers() {
-        return ai.protomolt.proto.repo.archive.RepositorySinkRenderers.load(
-                RepoServices.class.getClassLoader(),
-                java.util.Set.of(ai.protomolt.proto.emit.parquet.ParquetRendererProvider.PROVIDER_ID));
-    }
-
-    /**
-     * Loads and validates {@code ConceptScheme} definitions from files or directories.
-     *
-     * <p>Each entry in {@code paths} may be:
-     * <ul>
-     *   <li>a directory whose immediate {@code .pb} or {@code .binpb} files
-     *       are loaded (scheme ID = filename stem before the extension),</li>
-     *   <li>a file path {@code /path/to/<schemeId>.{pb,binpb}} (scheme ID = filename stem), or</li>
-     *   <li>an explicit {@code <schemeId>=/path/to/file.{pb,binpb}} specification.</li>
-     * </ul>
-     *
-     * <p>Every loaded scheme is validated through {@link ai.protomolt.proto.config.ConceptSchemeMounts#follow};
-     * any unreadable file, duplicate scheme ID, or validation refusal fails fast with
-     * {@link IllegalArgumentException}.
-     *
-     * @param paths paths to concept scheme files or directories
-     * @return the validated {@link ai.protomolt.proto.config.ConceptSchemeMounts}
-     */
-    public static ai.protomolt.proto.config.ConceptSchemeMounts loadConceptSchemes(
-            java.util.List<java.nio.file.Path> paths) {
-        return ConceptSchemeFiles.load(paths);
-    }
-
-    /**
-     * Binds scoped callers to the accounts and ACL identities {@code resolver} names. The
-     * document, drive and archive services all read the same binding. Until a composition
-     * root calls this, a scoped caller is bound to no account and every account-addressed
-     * call refuses it; process authority is unaffected. Composition roots call this after
-     * {@code build} and before any transport starts serving.
-     *
-     * @param resolver the account-binding source
-     * @return this instance, for chaining
-     */
-    public RepoServices withAccountBindings(AccountBindingResolver resolver) {
-        callerBindings.use(resolver);
-        return this;
-    }
-
-    /**
-     * Expands every scoped caller's ACL identities along the identity links {@code source}
-     * supplies, read again for each bound call so a refreshed link set applies at once.
-     * Composition roots call this before any transport starts serving.
-     *
-     * @param source the current identity expansion
-     * @return this instance, for chaining
-     */
-    public RepoServices withIdentityExpansion(Supplier<CallerIdentityExpansion> source) {
-        callerBindings.expandIdentities(source);
-        return this;
-    }
-
-    private static void registerAdmitted(com.google.protobuf.Descriptors.Descriptor type,
-            java.util.Map<String, ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition> out) {
-        var closure = ai.protomolt.proto.descriptors.DescriptorFingerprints.closure(type);
-        var bytes = closure.toByteString();
-        String artifactSha;
-        try {
-            artifactSha = java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));
-        } catch (java.security.NoSuchAlgorithmException failure) {
-            throw new IllegalStateException("SHA-256 unavailable", failure);
-        }
-        var metadata = ai.protomolt.proto.repo.v1.RepositorySchemaAsset.newBuilder()
-                .setTypeUrl("type.googleapis.com/" + type.getFullName())
-                .setArtifactSha256(artifactSha)
-                .setSchema(ai.protomolt.proto.repo.v1.PublicationSchemaCondition.newBuilder()
-                        .setTypeName(type.getFullName())
-                        .setDescriptorFingerprint(ai.protomolt.proto.descriptors.DescriptorFingerprints.fingerprint(closure)))
-                .setCompilation(ai.protomolt.proto.repo.v1.SchemaCompilationProvenance.newBuilder()
-                        .setOrigin(ai.protomolt.proto.repo.v1.SchemaCompilationOrigin.SCHEMA_COMPILATION_ORIGIN_IMPORTED_DESCRIPTOR)
-                        .setEvidence(ai.protomolt.proto.repo.v1.SchemaCompilerEvidence.SCHEMA_COMPILER_EVIDENCE_UNKNOWN)
-                        .setUnknownCompilerReason("Descriptor contributed by a co-mounted module")
-                        .setAdmissionRuntime(ai.protomolt.proto.repo.admission.BuiltinDocumentSchema.admissionRuntime()))
-                .build();
-        out.put(metadata.getTypeUrl(),
-                new ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Definition(metadata, bytes, java.util.Optional.empty()));
-        for (var nested : type.getNestedTypes()) {
-            registerAdmitted(nested, out);
-        }
-    }
-
-    private final List<GrpcServerLifetime> servers = new CopyOnWriteArrayList<>();
-    private final List<UploadHttpServer> httpServers = new CopyOnWriteArrayList<>();
-    private final List<Thread> lifecycleThreads = new CopyOnWriteArrayList<>();
-    private volatile boolean lifecycleClosed;
 
     private record BuildOptions(
             BridgeEngine bridges,
-            ai.protomolt.proto.repo.blob.spi.BlobStores providers,
+            BlobStores providers,
             BoundedArchiveProfile bounded,
             ReaderHostOptions readerHost,
             RepoExternalPublications.Spec external) {
@@ -352,21 +112,27 @@ public final class RepoServices implements AutoCloseable {
     }
 
     private RepoServices(RepoServiceConfig config, BridgeEngine bridges) {
-        this(config, bridges, ai.protomolt.proto.repo.blob.spi.BlobStores.discover());
+        this(config, bridges, BlobStores.discover());
     }
 
-    RepoServices(RepoServiceConfig config, BridgeEngine bridges, ai.protomolt.proto.repo.blob.spi.BlobStores providers) {
+    RepoServices(RepoServiceConfig config, BridgeEngine bridges, BlobStores providers) {
         this(config, new BuildOptions(bridges, providers, null, null, null));
     }
 
     /** Internal local qualification path; transport allocation is not yet bounded. */
-    RepoServices(RepoServiceConfig config, BridgeEngine bridges,
-            ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded) {
-        this(config, new BuildOptions(bridges, providers, java.util.Objects.requireNonNull(bounded), null, null));
+    RepoServices(
+            RepoServiceConfig config,
+            BridgeEngine bridges,
+            BlobStores providers,
+            BoundedArchiveProfile bounded) {
+        this(config, new BuildOptions(bridges, providers, Objects.requireNonNull(bounded), null, null));
     }
 
-    RepoServices(RepoServiceConfig config, BridgeEngine bridges,
-            ai.protomolt.proto.repo.blob.spi.BlobStores providers, BoundedArchiveProfile bounded,
+    RepoServices(
+            RepoServiceConfig config,
+            BridgeEngine bridges,
+            BlobStores providers,
+            BoundedArchiveProfile bounded,
             ReaderHostOptions readerHost) {
         this(config, new BuildOptions(bridges, providers, bounded, readerHost, null));
     }
@@ -380,54 +146,28 @@ public final class RepoServices implements AutoCloseable {
                     "External publication is not available in the bounded archive profile");
         }
         if (RepoServiceConfig.BLOB_STORE_REPO.equals(config.blobStore())
-                || RepoServiceConfig.BLOB_STORE_REPO_INPROCESS.equals(config.blobStore()))
-            throw new IllegalArgumentException("Remote repository blob storage is retired: " + config.blobStore());
-        this.readerHost = readerHostOpt;
-        if (readerHostOpt != null && !config.managedStorage().retentionQualified())
-            throw new IllegalArgumentException("Host-bound readers require qualified managed storage");
-        Tx registeredHostTx = null;
+                || RepoServiceConfig.BLOB_STORE_REPO_INPROCESS.equals(config.blobStore())) {
+            throw new IllegalArgumentException(
+                    "Remote repository blob storage is retired: " + config.blobStore());
+        }
         this.readBudget = new ReadByteBudget(config.readBudgetBytes());
-        this.archiveAdmission = bounded == null ? null : bounded.openAdmission(config);
-        this.archiveReadAdmission = bounded == null ? null : new ai.protomolt.proto.repo.engine.ArchiveGetAdmission(
-                bounded.readLimits(), bounded.budget(), bounded.maxActive());
-        this.archiveIngress = bounded == null ? null : new UnaryRequestAdmission(bounded.budget(),
-                bounded.limits().maxRequestBytes(), bounded.maxActive(), BoundedArchiveMethods.UNARY,
-                BoundedArchiveMethods.readResponseLimits(bounded.readLimits().maxResponseBytes()));
-        this.managedStorageQualified = config.managedStorage().retentionQualified();
-        java.util.UUID startingReader = null;
+        this.lifecycle = new RepoLifecycleCoordinator(config, bounded, readerHostOpt);
         try {
             this.config = config;
-            if (!config.conceptSchemePaths().isEmpty()) {
-                this.conceptSchemes = loadConceptSchemes(config.conceptSchemePaths());
-            }
-            if (bounded == null && managedStorageQualified
-                    && (!config.lifecycleEnabled() || !config.hasS3Backing()))
-                throw new IllegalArgumentException("Managed storage requires an S3 backing store and enabled lifecycle recovery");
-            this.database = owned.add(new LedgerDatabase(config.ledger()));
-            this.tx = new Tx(database.entityManagerFactory());
-            if (readerHostOpt != null) {
-                ai.protomolt.proto.repo.container.ledger.ReaderHostExecutions.register(tx,
-                        readerHostOpt.execution(), readerHostOpt.hostIdentity(), readerHostOpt.bootIdentity());
-                registeredHostTx = tx;
-            }
-            String selectedDriveProvider = config.hasS3Backing() ? "s3" : config.redisCompatibleProvider();
-            var storage = RepoStorageWiring.wire(
-                    config, options.providers(), bounded != null, owned, tx, readerHostOpt);
-            this.readerIncarnation = startingReader = storage.readerIncarnation();
-            var pool = owned.add(new DriveBackingPool(
-                    config, options.providers(), storage, bounded != null, System::getenv));
-            java.util.function.Consumer<ai.protomolt.proto.repo.container.ledger.DriveRecord> driveGate =
-                    record -> pool.requireStorable(record, pool.resolve(record));
-            this.driveLedger = new DriveLedger(tx, pool::resolve);
-            this.blobStore = storage.blobStore();
-            this.driveProvisioner = new DriveProvisioner(driveLedger,
-                    config.defaultBucketBase(), config.s3Region(), selectedDriveProvider, driveGate,
-                    record -> pool.resolve(record).namespaces());
-            this.driveOperations = new ai.protomolt.proto.repo.engine.DriveOperations(driveLedger, driveProvisioner);
+            this.mounts = new RepoSchemaMounts(config.conceptSchemePaths());
+            lifecycle.validateManagedStorageConfig(bounded);
+            this.driveSpine = RepoDriveSpine.open(
+                    new RepoDriveSpine.OpenSpec(
+                            config, options.providers(), bounded != null, readerHostOpt, owned),
+                    lifecycle);
             RepoV2Wiring.Wired v2 = RepoV2Wiring.wire(new RepoV2Wiring.WireSpec(
-                    new RepoV2Wiring.StorageSpine(config, owned, driveLedger, pool, V2_CATALOG_SCHEMA),
+                    new RepoV2Wiring.StorageSpine(
+                            config, owned, driveSpine.driveLedger(), driveSpine.pool(), V2_CATALOG_SCHEMA),
                     new RepoV2Wiring.SchemaWiring(
-                            () -> admittedSchemas, this::reflectedSchema, () -> conceptSchemes, external != null),
+                            mounts::admittedSchemas,
+                            mounts::reflectedSchema,
+                            mounts::conceptSchemes,
+                            external != null),
                     auth -> ArchiveCallerHandoff.bindCaller(auth, stepSave::bindCaller),
                     readBudget));
             this.catalog = v2.catalog();
@@ -435,132 +175,137 @@ public final class RepoServices implements AutoCloseable {
             this.v2Drives = v2.drives();
             this.v2Resolver = v2.resolver();
             this.v2Limits = v2.limits();
-            this.v2OutboxRelay = bounded == null ? v2.relay() : null;
-            var wiredSurface = wireGrpcSurface(v2.accession(), options.bridges(), bounded, external);
+            lifecycle.bindOutboxRelay(bounded == null ? v2.relay() : null);
+            var wiredSurface = RepoGrpcSurfaceWiring.wire(new RepoGrpcSurfaceWiring.Spec(
+                    new RepoGrpcSurfaceWiring.HostSpine(
+                            owned,
+                            this::privateDocumentChannel,
+                            driveSpine.dataSource(),
+                            driveSpine.driveLedger(),
+                            driveSpine.driveOperations()),
+                    new RepoGrpcSurfaceWiring.AuthAndMounts(
+                            callerBindings,
+                            stepSave,
+                            this::stepGrantCatalog,
+                            mounts,
+                            lifecycle.archiveAdmission()),
+                    v2.accession(),
+                    options.bridges(),
+                    new RepoGrpcSurfaceWiring.ProfileSpec(bounded, external)));
             this.archiveGrpcService = wiredSurface.archiveGrpcService();
             this.v2Archive = wiredSurface.archive();
             this.archiveRepository = wiredSurface.archiveRepository();
             this.v2Sink = wiredSurface.sink();
             this.services = wiredSurface.services();
         } catch (RuntimeException | Error failure) {
-            rollbackConstructorFailure(failure, startingReader, registeredHostTx);
+            lifecycle.rollbackStartup(failure, owned);
             throw failure;
         }
     }
 
-    private record WiredGrpcSurface(
-            ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService archiveGrpcService,
-            ai.protomolt.proto.repo.archive.DocumentArchive archive,
-            DocumentArchiveRepository archiveRepository,
-            ai.protomolt.proto.repo.archive.RepositorySink sink,
-            List<BindableService> services) {
-    }
-
-    io.grpc.Channel privateDocumentChannel(ServerServiceDefinition documents) {
-        String internalName = InProcessServerBuilder.generateName();
-        var internalBuilder = InProcessServerBuilder.forName(internalName)
-                .directExecutor()
-                .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
-                .addService(documents);
-        try {
-            GrpcServerLifetime.start(internalBuilder, servers::add);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        var internalChannel = io.grpc.inprocess.InProcessChannelBuilder.forName(internalName)
-                .directExecutor()
-                .maxInboundMessageSize(CONNECT_MESSAGE_BYTES)
-                .build();
-        owned.add(internalChannel::shutdownNow);
-        return internalChannel;
-    }
-
-    private WiredGrpcSurface wireGrpcSurface(
-            ai.protomolt.proto.repo.accession.AccessionGrpcService accessionImpl,
-            BridgeEngine bridges,
-            BoundedArchiveProfile bounded,
-            RepoExternalPublications.Spec external) {
-        var stepSaveInterceptor = stepSave.interceptor();
-        var documents = io.grpc.ServerInterceptors.intercept(
-                accessionImpl, stepSaveInterceptor, ArchiveCallerHandoff.serverInterceptor());
-        var internalChannel = privateDocumentChannel(documents);
-        var interceptedChannel = ArchiveCallerHandoff.interceptChannel(internalChannel);
-        var bindingsChannel = ArchiveCallerHandoff.interceptBindingsChannel(internalChannel, callerBindings);
-        var archiveBindings = ai.protomolt.proto.repo.archive.ArchiveBindings.overDocuments(
-                bindingsChannel,
-                "ds-archive",
-                (acct, drive) -> driveLedger.findByName(acct, drive).isPresent()
-                        || ("default".equals(drive) && driveLedger.findByName(acct, "intake").isPresent()));
-        long maxUnaryGetBytes = bounded == null
-                ? ai.protomolt.proto.repo.archive.DocumentArchive.DEFAULT_MAX_UNARY_GET_BYTES
-                : bounded.readLimits().maxResponseBytes();
-        var builtArchiveService = new ai.protomolt.proto.repo.archive.DocumentArchiveGrpcService(
-                interceptedChannel, archiveBindings, java.time.Clock.systemUTC(), maxUnaryGetBytes, bridges);
-        var builtArchive = builtArchiveService.archive();
-        var builtArchiveRepository = new DocumentArchiveRepository(
-                builtArchive,
-                new ai.protomolt.proto.repo.archive.RenditionUploads(builtArchive, interceptedChannel),
-                new ai.protomolt.proto.repo.archive.RenditionReads(builtArchive),
-                archiveAdmission,
-                bounded != null);
-        var archiveInterceptor = DocumentArchiveRepository.archiveInterceptor(
-                callerBindings, archiveAdmission, bounded != null);
-        var configuredServices = new java.util.ArrayList<BindableService>();
-        configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
-                builtArchiveService, archiveInterceptor));
-        ai.protomolt.proto.repo.archive.RepositorySink builtSink = null;
-        if (bounded == null) {
-            var sinkJobStore = new JdbcRepositorySinkJobStore(database.dataSource());
-            var sinkAuth = new RepoSinkAuthorization(callerBindings, this::stepGrantCatalog);
-            builtSink = owned.add(new ai.protomolt.proto.repo.archive.RepositorySink(
-                    builtArchive,
-                    new ai.protomolt.proto.repo.archive.RenditionUploads(builtArchive, interceptedChannel),
-                    new ai.protomolt.proto.repo.archive.RenditionReads(builtArchive),
-                    () -> sinkRenderers,
-                    sinkJobStore,
-                    sinkAuth,
-                    () -> sinkLeaseConfig,
-                    java.time.Clock.systemUTC()));
-            configuredServices.add(new DriveGrpcService(driveOperations, callerBindings));
-            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(
-                    accessionImpl, stepSaveInterceptor, ArchiveCallerHandoff.serverInterceptor()));
-            var mutationGrpc = new ai.protomolt.proto.repo.archive.DocumentArchiveMutationGrpcService(builtArchive);
-            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(mutationGrpc, archiveInterceptor));
-            var sinkGrpc = new ai.protomolt.proto.repo.archive.RepositorySinkGrpcService(builtSink);
-            configuredServices.add(() -> io.grpc.ServerInterceptors.intercept(sinkGrpc, sinkAuth.serverInterceptor()));
-            if (external != null) {
-                var externalDocuments = privateDocumentChannel(io.grpc.ServerInterceptors.intercept(
-                        documents, new ai.protomolt.proto.repo.accession.ExternalRecordAuthority()));
-                configuredServices.add(RepoExternalPublications.bindableService(
-                        external, ArchiveCallerHandoff.interceptChannel(externalDocuments), callerBindings));
-            }
-        }
-        return new WiredGrpcSurface(
-                builtArchiveService, builtArchive, builtArchiveRepository, builtSink, List.copyOf(configuredServices));
-    }
-
-    private void rollbackConstructorFailure(
-            Throwable failure, java.util.UUID startingReader, Tx registeredHostTx) {
-        if (archiveIngress != null) archiveIngress.close();
-        if (archiveAdmission != null) archiveAdmission.close();
-        if (archiveReadAdmission != null) archiveReadAdmission.close();
-        if (startingReader != null && registeredHostTx != null) {
-            try {
-                fenceReaderIncarnation(registeredHostTx, startingReader);
-                attestReaderQuiescence(registeredHostTx, startingReader);
-            } catch (RuntimeException | Error cleanup) {
-                if (cleanup != failure) failure.addSuppressed(cleanup);
-            }
-        }
-        if (registeredHostTx != null) {
-            try { fenceReaderHost(registeredHostTx, java.time.Duration.ofSeconds(5)); }
-            catch (RuntimeException | Error cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-        }
-        try { owned.close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+    /**
+     * Admits the message types of descriptors co-mounted modules contributed so typed
+     * {@code Any} content of those types resolves at admission instead of refusing.
+     *
+     * @param contributed the contributed file descriptors
+     * @return this instance, for chaining
+     */
+    public RepoServices withAdmittedSchemas(List<Descriptors.FileDescriptor> contributed) {
+        mounts.admitContributed(contributed);
+        return this;
     }
 
     /**
-     * Wire every component the services need, in boot order.
+     * Admits typed {@code Any} content whose message a named gRPC server defines, read over
+     * server reflection at admission; this host owns and closes {@code reflected}.
+     *
+     * @param reflected the open reflection sources
+     * @return this instance, for chaining
+     */
+    public RepoServices withReflectedSchemas(ReflectedSchemas reflected) {
+        mounts.bindReflectedSchemas(reflected, owned);
+        return this;
+    }
+
+    /**
+     * Mounts the concept schemes that validate bound {@code ConceptRef} tags at save and
+     * expand {@code DocumentFilter.concept} in list and link resolution calls.
+     *
+     * @param conceptSchemes the mounted schemes
+     * @return this instance, for chaining
+     */
+    public RepoServices withConceptSchemes(ConceptSchemeMounts conceptSchemes) {
+        mounts.mountConceptSchemes(conceptSchemes);
+        return this;
+    }
+
+    /**
+     * Mounts the bounded renderer capabilities exposed through {@code RepositorySinkService}
+     * for capability discovery and conversion before repository publication.
+     *
+     * @param renderers the enabled renderer capabilities and options descriptors
+     * @return this instance, for chaining
+     */
+    public RepoServices withRenderers(RepositorySinkRenderers renderers) {
+        mounts.mountRenderers(renderers);
+        return this;
+    }
+
+    /**
+     * Loads the standard bounded {@code Save as...} renderer providers enabled on standalone
+     * and platform repository hosts.
+     *
+     * @return the enabled {@link RepositorySinkRenderers}
+     */
+    public static RepositorySinkRenderers defaultSaveAsRenderers() {
+        return RepoSchemaMounts.defaultSaveAsRenderers();
+    }
+
+    /**
+     * Loads and validates {@code ConceptScheme} definitions from files or directories.
+     *
+     * @param paths paths to concept scheme files or directories
+     * @return the validated {@link ConceptSchemeMounts}
+     */
+    public static ConceptSchemeMounts loadConceptSchemes(List<Path> paths) {
+        return ConceptSchemeFiles.load(paths);
+    }
+
+    /**
+     * Binds scoped callers to the accounts and ACL identities {@code resolver} names across
+     * the document, drive, and archive services.
+     *
+     * @param resolver the account-binding source
+     * @return this instance, for chaining
+     */
+    public RepoServices withAccountBindings(AccountBindingResolver resolver) {
+        callerBindings.use(resolver);
+        return this;
+    }
+
+    /**
+     * Expands every scoped caller's ACL identities along the identity links {@code source}
+     * supplies, re-read on each bound call.
+     *
+     * @param source the current identity expansion
+     * @return this instance, for chaining
+     */
+    public RepoServices withIdentityExpansion(Supplier<CallerIdentityExpansion> source) {
+        callerBindings.expandIdentities(source);
+        return this;
+    }
+
+    RepoServices withSinkLeaseConfig(RepositorySink.LeaseConfig leaseConfig) {
+        mounts.useSinkLeaseConfig(leaseConfig);
+        return this;
+    }
+
+    Channel privateDocumentChannel(ServerServiceDefinition documents) {
+        return transports.openPrivateDocumentChannel(documents, owned);
+    }
+
+    /**
+     * Wires every component the services need, in boot order.
      *
      * @param config the resolved service configuration
      * @return the wired service set, ready to serve over either transport
@@ -570,62 +315,63 @@ public final class RepoServices implements AutoCloseable {
     }
 
     /**
-     * Builds the hosted services with external-system bindings wired in: the binding and
-     * ledger schemas are admitted, and the external publication administration and read
-     * surface serves alongside the document and archive services. Every dependency is
-     * explicit; there is no default drive, datasource, writer set, or verifier.
+     * Builds the hosted services with external-system bindings and external publication
+     * administration and read surfaces wired in alongside the document and archive services.
      *
      * @param config the resolved service configuration
      * @param externalConfig the external publication host configuration
      * @param profiles the durable service-profile repository binding saves resolve against
      * @param credentials the host-owned outbound credential resolver
-     * @param configStore the config-lane store bindings mirror to, or {@code null} when
-     *        the composition mounts no config lane (mirroring then stays off)
+     * @param configStore the config-lane store bindings mirror to, or {@code null} when absent
      * @return the wired service set, ready to serve over either transport
      */
     public static RepoServices buildWithExternalPublications(
             RepoServiceConfig config,
             ExternalPublicationHostConfig externalConfig,
-            ai.protomolt.proto.grpc.profile.ServiceProfileRepository profiles,
-            ai.protomolt.proto.grpc.workspace.ProfileCredentialResolver credentials,
-            ai.protomolt.proto.registry.ConfigDocumentStore configStore) {
-        var spec = new RepoExternalPublications.Spec(externalConfig, profiles, credentials, configStore);
+            ServiceProfileRepository profiles,
+            ProfileCredentialResolver credentials,
+            ConfigDocumentStore configStore) {
+        var spec = new RepoExternalPublications.Spec(
+                externalConfig, profiles, credentials, configStore);
         return new RepoServices(
-                java.util.Objects.requireNonNull(config),
-                new BuildOptions(
-                        BridgeEngine.standard(),
-                        ai.protomolt.proto.repo.blob.spi.BlobStores.discover(),
-                        null,
-                        null,
-                        spec));
+                Objects.requireNonNull(config),
+                new BuildOptions(BridgeEngine.standard(), BlobStores.discover(), null, null, spec));
     }
 
     /** Bounded archive profile with the same supervisor identity rules as a hosted build. */
-    public static RepoServices buildBoundedArchiveHosted(RepoServiceConfig config, BoundedArchiveOptions options,
+    public static RepoServices buildBoundedArchiveHosted(
+            RepoServiceConfig config,
+            BoundedArchiveOptions options,
             ReaderHostOptions host) {
-        return new RepoServices(java.util.Objects.requireNonNull(config), BridgeEngine.standard(),
-                ai.protomolt.proto.repo.blob.spi.BlobStores.discover(),
-                java.util.Objects.requireNonNull(options).profile(), java.util.Objects.requireNonNull(host));
+        return new RepoServices(
+                Objects.requireNonNull(config),
+                BridgeEngine.standard(),
+                BlobStores.discover(),
+                Objects.requireNonNull(options).profile(),
+                Objects.requireNonNull(host));
     }
 
     /**
-     * Builds managed archives with explicit bounded Redis storage and shared input
-     * admission. Requires retention-qualified Redis, zero TTL, a finite object cap
-     * within 9 MiB and lifecycle recovery. Redis persistence and eviction settings
-     * remain the operator's responsibility. This profile supports local archive
-     * operations and {@link #startBoundedArchiveNetty}; document operations, bridge
-     * generation, streaming uploads and the general transport methods are unavailable.
+     * Builds managed archives with explicit bounded Redis storage and shared input admission.
+     * Supports local archive operations and {@link #startBoundedArchiveNetty}; general
+     * document, bridge, and streaming upload surfaces are unavailable in this profile.
+     *
+     * @param config the service configuration
+     * @param options bounded archive byte and concurrency caps
+     * @return the bounded archive service set
      */
-    public static RepoServices buildBoundedArchive(RepoServiceConfig config, BoundedArchiveOptions options) {
-        return new RepoServices(java.util.Objects.requireNonNull(config), BridgeEngine.standard(),
-                ai.protomolt.proto.repo.blob.spi.BlobStores.discover(),
-                java.util.Objects.requireNonNull(options).profile());
+    public static RepoServices buildBoundedArchive(
+            RepoServiceConfig config,
+            BoundedArchiveOptions options) {
+        return new RepoServices(
+                Objects.requireNonNull(config),
+                BridgeEngine.standard(),
+                BlobStores.discover(),
+                Objects.requireNonNull(options).profile());
     }
 
     /**
-     * Builds the service set with an explicit bridge engine. The default
-     * engine runs what needs no other service; a host that can reach a
-     * parser supplies one that also runs the text and OCR bridges.
+     * Builds the service set with an explicit bridge engine.
      *
      * @param config the service configuration
      * @param bridges the bridges this host can execute
@@ -637,112 +383,95 @@ public final class RepoServices implements AutoCloseable {
 
     /** Archive operations sharing this composition's storage lifetime. */
     public ArchiveRepository archiveRepository() {
-        requireOpen();
-        if (managedStorageQualified) startLifecycle();
+        lifecycle.requireOpen();
+        lifecycle.startIfManaged(this::close);
         return archiveRepository;
     }
 
     /**
-     * The v2 {@link ai.protomolt.proto.repo.archive.DocumentArchive} projection over
-     * this composition's parts-based document store.
+     * The v2 {@link DocumentArchive} projection over this composition's parts-based store.
      *
      * @return the document archive projection
      */
-    public ai.protomolt.proto.repo.archive.DocumentArchive documentArchive() {
-        requireOpen();
-        requireFullProfile();
+    public DocumentArchive documentArchive() {
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
         return v2Archive;
     }
 
-    private volatile ai.protomolt.proto.repo.archive.RepositorySink.LeaseConfig sinkLeaseConfig =
-            ai.protomolt.proto.repo.archive.RepositorySink.LeaseConfig.DEFAULT;
-
-    RepoServices withSinkLeaseConfig(
-            ai.protomolt.proto.repo.archive.RepositorySink.LeaseConfig leaseConfig) {
-        this.sinkLeaseConfig = java.util.Objects.requireNonNull(leaseConfig, "leaseConfig");
-        return this;
-    }
-
     /**
-     * The explicit {@link ai.protomolt.proto.repo.archive.RepositorySink} wired over this
-     * composition's parts-based archive, durable sink job store, and caller bindings.
+     * The explicit {@link RepositorySink} wired over this composition's parts-based archive,
+     * durable sink job store, and caller bindings.
      *
      * @return the repository sink
      */
-    public ai.protomolt.proto.repo.archive.RepositorySink repositorySink() {
-        requireOpen();
-        requireFullProfile();
+    public RepositorySink repositorySink() {
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
         return v2Sink;
     }
 
     /** Identified mutations require qualified storage and running recovery. */
-    public ai.protomolt.proto.repo.spi.ArchiveMutationRepository archiveMutationRepository() {
-        requireOpen();
-        if (!managedStorageQualified) throw new IllegalStateException("Managed archive storage is not configured");
+    public ArchiveMutationRepository archiveMutationRepository() {
+        lifecycle.requireOpen();
+        lifecycle.requireManagedStorage();
         startLifecycle();
         return archiveRepository;
     }
 
     /**
-     * The parts-based v2 store as the saves run over it: the catalog, the
-     * per-account drive resolution, and the schema admission the host applies.
+     * The parts-based v2 store as saves run over it: catalog, per-account drive resolution,
+     * and schema admission.
      */
-    public record V2Composition(ai.protomolt.proto.repo.catalog.PostgresCatalog catalog,
-            ai.protomolt.proto.repo.accession.DocumentSaves.Drives drives,
-            ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Resolver resolver,
-            ai.protomolt.proto.repo.admission.DocumentSchemaAdmission.Limits limits,
-            ai.protomolt.proto.repo.admission.DocumentSchemas schemas) {
+    public record V2Composition(
+            PostgresCatalog catalog,
+            DocumentSaves.Drives drives,
+            DocumentSchemaAdmission.Resolver resolver,
+            DocumentSchemaAdmission.Limits limits,
+            DocumentSchemas schemas) {
     }
 
     /**
-     * The v2 composition for a host that writes through its own
-     * {@link ai.protomolt.proto.repo.accession.DocumentSaves} over this store,
-     * such as the dev corpus seeder, which commits under a stepped clock. The
-     * saves it builds see the same catalog, drives and admission as this host's
-     * transports; nothing is copied.
+     * Returns the catalog, drives, and schema admission of this composition for hosts writing
+     * directly through {@link DocumentSaves} over the same store.
      *
-     * @return the catalog, drives and admission of this composition
+     * @return the v2 store composition
      */
     public V2Composition v2Composition() {
-        requireOpen();
-        requireFullProfile();
-        return new V2Composition(catalog, v2Drives, v2Resolver, v2Limits,
-                ai.protomolt.proto.repo.admission.DocumentSchemas.compiled());
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
+        return new V2Composition(
+                catalog, v2Drives, v2Resolver, v2Limits, DocumentSchemas.compiled());
     }
 
     /** Drive operations sharing this composition's storage lifetime. */
-    public ai.protomolt.proto.repo.spi.DriveRepository driveRepository() {
-        requireOpen();
-        return driveOperations;
+    public DriveRepository driveRepository() {
+        lifecycle.requireOpen();
+        return driveSpine.driveOperations();
     }
 
     /** Host read byte budget shared by verified v2 document reads and streamed rendition reads. */
     ReadByteBudget readBudget() {
-        requireOpen();
+        lifecycle.requireOpen();
         return readBudget;
     }
 
     /**
-     * The wired gRPC services for hosts that register them on their own builder.
-     * Mounts {@code DocumentArchiveGrpcService}, {@code DriveGrpcService},
-     * {@code AccessionGrpcService}, {@code DocumentArchiveMutationGrpcService},
-     * {@code RepositorySinkGrpcService}, and {@code ExternalPublicationGrpcService}
-     * when external publication is configured.
+     * The wired gRPC services for hosts registering them on their own server builder.
      *
      * @return the service implementations, unmodifiable
      */
     public List<BindableService> services() {
-        requireOpen();
-        requireFullProfile();
-        if (managedStorageQualified) startLifecycle();
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
+        lifecycle.startIfManaged(this::close);
         return services;
     }
 
     /**
      * Starts all services on an in-process server (same-JVM embedding).
      *
-     * @param name the in-process transport name; clients reach it via
-     *        {@code InProcessChannelBuilder.forName(name)}
+     * @param name the in-process transport name
      * @return the started server (also closed by {@link #close()})
      */
     public synchronized Server startInProcess(String name) {
@@ -751,455 +480,173 @@ public final class RepoServices implements AutoCloseable {
 
     /** Same credential boundary as Netty, including scoped credential resolution. */
     public synchronized Server startInProcess(String name, String apiToken, CallerResolver resolver) {
-        requireOpen();
-        requireTransportAuthentication(apiToken, resolver);
-        try {
-            var builder = InProcessServerBuilder.forName(name).maxInboundMessageSize(10 * 1024 * 1024);
-            if (apiToken != null) builder.intercept(new ApiTokenServerInterceptor(apiToken, resolver));
-            return registerAndStart(builder);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        lifecycle.requireOpen();
+        return transports.startInProcess(name, apiToken, resolver, this::services, this::close);
     }
 
     /**
-     * Starts all services on a Netty TCP server with a required operator credential.
-     *
-     * <p>The repository holds every account's documents and every claim-check blob, so an
-     * unauthenticated listener is a read and write path to all of them. With a token, every
-     * call must present it in {@code api_token} metadata (or {@code authorization: Bearer});
-     * reflection and health are covered too, because reflection enumerates the very RPCs
-     * being guarded. With a {@link CallerResolver}, a credential the mounted access policy
-     * names runs as its principal instead of with process authority.
+     * Starts all services on a Netty TCP server with a required operator credential and
+     * optional policy {@link CallerResolver}.
      *
      * @param port the listen port (0 = ephemeral)
-     * @param apiToken nonblank operator credential; policy-resolved credentials may also authenticate
+     * @param apiToken nonblank operator credential
      * @param resolver resolves a policy-named credential to its principal; requires a token
      * @return the started server (also closed by {@link #close()})
      */
     public synchronized Server startNetty(int port, String apiToken, CallerResolver resolver) {
-        requireOpen();
-        RepositoryNetworkAuthentication.requireOperatorToken(apiToken);
-        requireTransportAuthentication(apiToken, resolver);
-        try {
-            HealthStatusManager health = new HealthStatusManager();
-            var builder = NettyServerBuilder.forPort(port)
-                    .maxInboundMessageSize(10 * 1024 * 1024)
-                    .addService(health.getHealthService())
-                    .addService(ProtoReflectionServiceV1.newInstance());
-            builder.intercept(new ApiTokenServerInterceptor(apiToken, resolver));
-            Server server = registerAndStart(builder);
-            health.setStatus("", HealthCheckResponse.ServingStatus.SERVING);
-            LOG.info("repo-service listening on port {}", server.getPort());
-            return server;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        lifecycle.requireOpen();
+        return transports.startNetty(port, apiToken, resolver, this::services, this::close);
     }
 
     /**
-     * Starts the bounded archive-only Netty listener. Requires a nonblank operator
-     * token granting process-level access across accounts. The listener is plaintext;
-     * use a trusted network or terminate TLS before remote access. Every listener
-     * shares this host's input and GetEntry response budget. Decoded heap and network
-     * buffers are separate. No document, drive, bridge or streaming RPC is exposed.
+     * Starts the bounded archive-only Netty listener with a required nonblank operator token.
+     *
+     * @param port listen port (0 = ephemeral)
+     * @param apiToken nonblank operator credential
+     * @return the started server (also closed by {@link #close()})
      */
     public synchronized Server startBoundedArchiveNetty(int port, String apiToken) {
-        requireOpen();
-        if (archiveIngress == null) throw new IllegalStateException("Bounded archive profile is not configured");
-        if (apiToken == null || apiToken.isBlank()) throw new IllegalArgumentException("Bounded archive transport requires an API token");
-        try {
-            startLifecycle();
-            var archiveInterceptor = DocumentArchiveRepository.archiveInterceptor(
-                    callerBindings, archiveAdmission, true);
-            var builder = NettyServerBuilder.forPort(port)
-                    .addService(io.grpc.ServerInterceptors.intercept(archiveGrpcService, archiveInterceptor))
-                    .addService(io.grpc.ServerInterceptors.intercept(
-                            new ai.protomolt.proto.repo.archive.DocumentArchiveMutationGrpcService(v2Archive),
-                            archiveInterceptor));
-            archiveIngress.configure(builder);
-            // Last registered runs first: authentication precedes request admission.
-            builder.intercept(new ApiTokenServerInterceptor(apiToken, null));
-            return GrpcServerLifetime.start(builder, servers::add).server();
-        } catch (IOException failure) {
-            try { close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw new UncheckedIOException(failure);
-        } catch (RuntimeException | Error failure) {
-            try { close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
-    }
-
-    private void requireTransportAuthentication(String apiToken, CallerResolver resolver) {
-        if (apiToken == null && resolver != null)
-            throw new IllegalArgumentException("an access-policy resolver requires the operator api token");
-    }
-
-    private Server registerAndStart(io.grpc.ServerBuilder<?> builder) throws IOException {
-        GrpcServerLifetime transport = null;
-        try {
-            services().forEach(builder::addService);
-            transport = GrpcServerLifetime.start(builder, servers::add);
-            return transport.server();
-        } catch (IOException | RuntimeException | Error failure) {
-            // services() may have started durable recovery before binding.
-            // A failed listener must not leave that composition running unseen.
-            try { close(); }
-            catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
+        lifecycle.requireOpen();
+        return transports.startBoundedArchiveNetty(
+                new RepoTransportBindings.BoundedNettySpec(
+                        port,
+                        apiToken,
+                        lifecycle.archiveIngress(),
+                        lifecycle.archiveAdmission(),
+                        callerBindings),
+                new RepoTransportBindings.BoundedArchiveEndpoints(archiveGrpcService, v2Archive),
+                this::startLifecycle,
+                this::close);
     }
 
     /**
-     * Starts the streaming HTTP upload server with a required operator credential.
-     * This administrative route writes into any account's drive. Scoped upload
-     * authorization is a separate capability. The parts-based upload handler owns
-     * the document route; the archive rendition route stays mounted alongside it.
-     * The same port serves {@code console} at {@link RepositoryConsole#PATH}.
+     * Starts the streaming HTTP upload and console server with a required operator credential.
      *
-     * @param port the listen port (0 = ephemeral; read the bound port back
-     *        from the returned server)
-     * @param apiToken nonblank operator credential every upload request must present
+     * @param port the listen port (0 = ephemeral)
+     * @param apiToken nonblank operator credential
      * @param console the console bundle served at {@link RepositoryConsole#PATH}
      * @return the started HTTP server (also closed by {@link #close()})
      */
-    public synchronized UploadHttpServer startHttp(int port, String apiToken,
+    public synchronized UploadHttpServer startHttp(
+            int port,
+            String apiToken,
             RepositoryConsole console) {
         return startHttp(port, apiToken, console, Map.of());
     }
 
     /**
-     * {@link #startHttp(int, String, RepositoryConsole)} plus {@code routes}, extra context
-     * path to handler mounted on the same port before it starts ({@link UploadHttpServer}
-     * names the paths it refuses). Each upload resolves its caller the way the Connect
-     * gateway start does, through {@link #requestCallers} and this host's account bindings,
-     * with the operator token as the only credential: the operator token uploads as the
-     * process-authority caller it names, and any other credential answers 401.
+     * {@link #startHttp(int, String, RepositoryConsole)} plus extra HTTP context routes.
      *
      * @param port the listen port (0 = ephemeral)
-     * @param apiToken nonblank operator credential every upload request must present
+     * @param apiToken nonblank operator credential
      * @param console the console bundle served at {@link RepositoryConsole#PATH}
-     * @param routes extra routes; each handler owns its credential check
+     * @param routes extra context routes
      * @return the started HTTP server (also closed by {@link #close()})
      */
-    public synchronized UploadHttpServer startHttp(int port, String apiToken,
-            RepositoryConsole console, Map<String, HttpHandler> routes) {
-        requireOpen();
-        requireFullProfile();
-        RepositoryNetworkAuthentication.requireOperatorToken(apiToken);
-        RequestCallerResolver resolved = boundWriters(requestCallers(apiToken, null, Optional.empty()));
-        if (managedStorageQualified) startLifecycle();
-        return startHttp(port, UploadHttpServer.withArchive(v2Uploads, null, apiToken,
-                v2Archive, console, routes, null, resolved, callerBindings::bind));
+    public synchronized UploadHttpServer startHttp(
+            int port,
+            String apiToken,
+            RepositoryConsole console,
+            Map<String, HttpHandler> routes) {
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
+        return transports.startHttpOperatorOnly(
+                new RepoTransportBindings.HttpUploadSpec(port, apiToken, console, routes, null),
+                new RepoTransportBindings.HttpHostTargets(
+                        v2Uploads, v2Archive, services, callerBindings),
+                () -> lifecycle.startIfManaged(this::close),
+                this::close);
     }
 
     /**
      * {@link #startHttp(int, String, RepositoryConsole, Map)} plus the Connect gateway at
-     * {@link UploadHttpServer#CONNECT_PATH}: the {@link ConsoleProcedures} of this host's
-     * services, each request's caller resolved by {@code requestCallers} and run under the
-     * same caller context the gRPC transport sets. The started server exposes the same
-     * resolver through {@link UploadHttpServer#callers()} for other routes on the port.
+     * {@link UploadHttpServer#CONNECT_PATH} resolving callers via {@code requestCallers}.
      *
      * @param port the listen port (0 = ephemeral)
-     * @param apiToken nonblank operator credential every upload request must present
+     * @param apiToken nonblank operator credential
      * @param console the console bundle served at {@link RepositoryConsole#PATH}
-     * @param routes extra routes; each handler owns its credential check
-     * @param requestCallers resolves the caller of every Connect request; hosts compose
-     *        {@code RequestCallerResolver.firstOf(List.of(bearer(apiToken, policy), sessions))}.
-     *        A scoped caller it resolves without a credential, whose account binding lists
-     *        intake writers, runs with the writer credential the host keeps for its principal
+     * @param routes extra context routes
+     * @param requestCallers resolves the caller of every Connect and upload request
      * @return the started HTTP server (also closed by {@link #close()})
      */
-    public synchronized UploadHttpServer startHttp(int port, String apiToken,
-            RepositoryConsole console, Map<String, HttpHandler> routes,
+    public synchronized UploadHttpServer startHttp(
+            int port,
+            String apiToken,
+            RepositoryConsole console,
+            Map<String, HttpHandler> routes,
             RequestCallerResolver requestCallers) {
-        requireOpen();
-        requireFullProfile();
-        RepositoryNetworkAuthentication.requireOperatorToken(apiToken);
-        Objects.requireNonNull(requestCallers, "requestCallers");
-        RequestCallerResolver resolved = boundWriters(requestCallers);
-        if (managedStorageQualified) startLifecycle();
-        List<ServerServiceDefinition> definitions = services.stream()
-                .map(BindableService::bindService)
-                .toList();
-        ConnectGateway gateway = new ConnectGateway(definitions, ConsoleProcedures.ALL, resolved,
-                new ConnectLimits(CONNECT_MESSAGE_BYTES, CONNECT_MESSAGE_BYTES));
-        UploadHttpServer http;
-        try {
-            http = UploadHttpServer.withArchive(v2Uploads, null, apiToken,
-                    v2Archive, console, routes, gateway, resolved, callerBindings::bind);
-        } catch (RuntimeException | Error failure) {
-            try { gateway.close(); }
-            catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
-        return startHttp(port, http);
+        lifecycle.requireOpen();
+        lifecycle.requireFullProfile();
+        return transports.startHttpWithConnect(
+                new RepoTransportBindings.HttpUploadSpec(
+                        port, apiToken, console, routes, requestCallers),
+                new RepoTransportBindings.HttpHostTargets(
+                        v2Uploads, v2Archive, services, callerBindings),
+                () -> lifecycle.startIfManaged(this::close),
+                this::close);
     }
 
     /**
-     * A host's request resolver for the HTTP port: the bearer credentials its gRPC listener
-     * accepts (the operator token, plus the credential stores when the host has any), then
-     * the console session when sign-in is configured. The bearer form is asked first: an
-     * explicit token is a deliberate per-request credential and needs no session lookup.
+     * Builds the HTTP port request caller resolver checking bearer credentials first and
+     * OIDC console sessions second when configured.
      *
      * @param apiToken the operator credential
-     * @param credentialStores resolves non-operator credentials, or null when the host
-     *        authenticates the operator token only (as {@link #startNetty} takes it)
+     * @param credentialStores resolves non-operator credentials, or {@code null}
      * @param sessions the console session store, or empty when sign-in is not configured
-     * @return the resolver
+     * @return the composed {@link RequestCallerResolver}
      */
-    public static RequestCallerResolver requestCallers(String apiToken, CallerResolver credentialStores,
+    public static RequestCallerResolver requestCallers(
+            String apiToken,
+            CallerResolver credentialStores,
             Optional<OidcConsoleSessions> sessions) {
-        Objects.requireNonNull(sessions, "sessions");
-        RequestCallerResolver bearer = credentialStores == null
-                ? RequestCallerResolver.bearer(apiToken)
-                : RequestCallerResolver.bearer(apiToken, credentialStores);
-        return sessions.<RequestCallerResolver>map(store -> RequestCallerResolver.firstOf(List.of(bearer, store)))
-                .orElse(bearer);
+        return RepoTransportBindings.requestCallers(apiToken, credentialStores, sessions);
     }
 
     /**
-     * A principal whose account binding lists intake writers is resolved with the writer
-     * credential the host keeps for it, on the gateway and the upload routes alike.
-     */
-    private RequestCallerResolver boundWriters(RequestCallerResolver requestCallers) {
-        return headers -> requestCallers.resolve(headers).map(callerBindings::withBindingWriter);
-    }
-
-    private UploadHttpServer startHttp(int port, UploadHttpServer http) {
-        httpServers.add(http);
-        try {
-            http.start(port);
-            return http;
-        } catch (RuntimeException | Error failure) {
-            try { close(); }
-            catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
-    }
-
-    /**
-     * The console's sign-in routes over {@code sessions}, for {@link #startHttp(int, String,
-     * RepositoryConsole, java.util.Map)}: the status answer names the accounts this host's
-     * bindings map the session's principal to and the intake owners its binding lets it
-     * upload and delete as. A host without sign-in mounts the
-     * not-configured handler, which answers 503 naming the variables.
+     * Builds the console sign-in route map over {@code sessions}, or a 503 handler when absent.
      *
      * @param sessions the session store, or empty when sign-in is not configured
-     * @return the route map, one entry at {@link ConsoleSignInHandler#PATH}
+     * @return the route map mounted at {@link ConsoleSignInHandler#PATH}
      */
-    public java.util.Map<String, com.sun.net.httpserver.HttpHandler> consoleSignInRoutes(
-            java.util.Optional<ai.protomolt.proto.authz.OidcConsoleSessions> sessions) {
-        ConsoleSignInHandler handler = sessions
-                .map(store -> ConsoleSignInHandler.over(store, callerBindings::boundAccountIds,
-                        callerBindings::boundIntakeWriters))
-                .orElseGet(ConsoleSignInHandler::notConfigured);
-        return java.util.Map.of(ConsoleSignInHandler.PATH, handler);
+    public Map<String, HttpHandler> consoleSignInRoutes(Optional<OidcConsoleSessions> sessions) {
+        return RepoTransportBindings.consoleSignInRoutes(sessions, callerBindings);
     }
 
     /**
-     * Seeded default account ({@code DOCUMENT_PLATFORM_SEED_ACCOUNT_ID}):
-     * idempotently ensures the seed account's two provisioning-time drives
-     * exist — {@code intake} ({@code INTAKE}) and {@code pipeline}
-     * ({@code PIPELINE}) — through the same {@link DriveProvisioner} the gRPC
-     * {@code CreateDrive} path uses, logging each drive as created vs. found.
-     * {@code account_id} stays required on every request; this only
-     * pre-creates the drives a standalone deployment would otherwise have to
-     * provision by hand. No-op when the variable is unset. Opt-in:
-     * {@link RepoServiceMain} calls this after {@link #build(RepoServiceConfig)}
-     * and before serving; embedded hosts call it themselves when they want it.
+     * Idempotently ensures the configured seed account's {@code intake} and {@code pipeline}
+     * drives exist; no-op when {@code DOCUMENT_PLATFORM_SEED_ACCOUNT_ID} is unset.
      */
     public void seedAccountDrives() {
-        String accountId = config.seedAccountId();
-        if (accountId == null) {
-            return;
-        }
-        DriveRecord intake = driveProvisioner.ensureDrive(accountId, "intake",
-                DriveType.DRIVE_TYPE_INTAKE);
-        DriveRecord pipeline = driveProvisioner.ensureDrive(accountId, "pipeline",
-                DriveType.DRIVE_TYPE_PIPELINE);
-        LOG.info("Seed account '{}' drives ready: intake (id={}), pipeline (id={})",
-                accountId, intake.driveId, pipeline.driveId);
+        driveSpine.seedAccountDrives(config.seedAccountId());
     }
 
     /**
-     * Starts the background lifecycle loops the wired profile needs, including the
-     * v2 outbox relay when Kafka eventing is configured. Every loop catches and logs
-     * per iteration — one bad record never kills a loop. No-op when
-     * {@code DOCUMENT_PLATFORM_LIFECYCLE_ENABLED=false}; the loops stop in
-     * {@link #close()}.
+     * Starts the background lifecycle loops for the wired profile, including the v2 outbox
+     * relay when Kafka eventing is configured.
      */
     public synchronized void startLifecycle() {
-        requireOpen();
-        if (lifecycleStarted) return;
-        if (!config.lifecycleEnabled()) {
-            LOG.info("repo lifecycle loops disabled ({})",
-                    RepoServiceConfig.ENV_LIFECYCLE_ENABLED + "=false");
-            return;
-        }
-        try {
-            if (v2OutboxRelay != null) {
-                startLifecycleThread("repo-v2-outbox-relay", () -> {
-                    try {
-                        int relayed = v2OutboxRelay.relayOnce(RELAY_BATCH_SIZE);
-                        // Idle backoff: work left → relay again immediately; empty → wait.
-                        if (relayed == 0) {
-                            sleep(config.purgeIntervalMs());
-                        }
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                    }
-                });
-            }
-            LOG.info("repo lifecycle loops started (purge interval {} ms, sweep interval {} ms)",
-                    config.purgeIntervalMs(), config.sweepIntervalMs());
-            lifecycleStarted = true;
-        } catch (RuntimeException | Error failure) {
-            // A partial worker set must not leave a usable upload composition.
-            try { close(); } catch (RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
-        }
+        lifecycle.start(this::close);
     }
 
-    /** Outbox-relay drain batch size per loop iteration. */
-    private static final int RELAY_BATCH_SIZE = 100;
-
-    /** Runs {@code iteration} forever (until close), catching everything per iteration. */
-    private void startLifecycleThread(String name, Runnable iteration) {
-        Thread thread = Thread.ofVirtual().name(name).start(() -> {
-            while (!lifecycleClosed) {
-                try {
-                    iteration.run();
-                } catch (RuntimeException e) {
-                    LOG.warn("{} iteration failed (loop continues): {}", name, e.getMessage(), e);
-                    sleep(1000);
-                }
-            }
-        });
-        lifecycleThreads.add(thread);
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    /** Stops lifecycle workers and transports before releasing providers, messaging clients and the ledger. */
+    /** Stops lifecycle workers and transports before releasing providers, messaging clients, and the ledger. */
     @Override
     public synchronized void close() {
-        close(java.time.Duration.ofSeconds(10));
+        close(RepoLifecycleCoordinator.DEFAULT_CLOSE_TIMEOUT);
     }
 
-    synchronized void close(java.time.Duration timeout) {
-        java.util.Objects.requireNonNull(timeout);
-        if (timeout.isNegative() || timeout.isZero()) throw new IllegalArgumentException("Shutdown timeout must be positive");
-        lifecycleClosed = true;
-        if (archiveIngress != null) archiveIngress.close();
-        if (archiveAdmission != null) archiveAdmission.close();
-        if (archiveReadAdmission != null) archiveReadAdmission.close();
-        if (readerIncarnation != null && !readerIncarnationFenced) {
-            fenceReaderIncarnation(tx, readerIncarnation);
-            readerIncarnationFenced = true;
-        }
-        LifecycleShutdown.stopBeforeRelease(lifecycleThreads, timeout, () -> releaseAfterWorkersStop(timeout));
+    synchronized void close(Duration timeout) {
+        lifecycle.close(timeout, transports, owned);
     }
-
-    private void releaseAfterWorkersStop(java.time.Duration timeout) {
-        long started = System.nanoTime();
-        // Bounded admission is already closed. Keep transport/executor alive for
-        // accepted calls; transport shutdown can otherwise forcibly cancel them.
-        // A timeout retains every resource so the owner can retry draining.
-        if (archiveIngress != null) awaitArchiveIdle(timeout);
-        var transports = new java.util.ArrayList<AutoCloseable>();
-        transports.addAll(httpServers);
-        transports.addAll(servers);
-        ShutdownBarrier.releaseAfter(transports, () -> {
-            awaitArchiveIdle(timeout);
-            if (readerIncarnation != null && !readerIncarnationQuiesced) {
-                attestReaderQuiescence(tx, readerIncarnation);
-                readerIncarnationQuiesced = true;
-            }
-            if (readerHost != null && !readerHostFenced) {
-                fenceReaderHost(tx, timeout.minusNanos(System.nanoTime() - started));
-                readerHostFenced = true;
-            }
-            lifecycleThreads.clear();
-            httpServers.clear();
-            servers.clear();
-            owned.close();
-        });
-        LOG.info("repo-service stopped");
-    }
-
-    private static void fenceReaderIncarnation(Tx transaction, java.util.UUID incarnation) {
-        transaction.inTransaction(em -> {
-            if (!Boolean.TRUE.equals(em.createNativeQuery("SELECT fence_repository_reader(:id)")
-                    .setParameter("id", incarnation).getSingleResult()))
-                throw new IllegalStateException("Reader fence was not acknowledged");
-        });
-    }
-
-    private static void attestReaderQuiescence(Tx transaction, java.util.UUID incarnation) {
-        transaction.inTransaction(em -> {
-            if (!Boolean.TRUE.equals(em.createNativeQuery("SELECT attest_local_reader_quiescence(:id)")
-                    .setParameter("id", incarnation).getSingleResult()))
-                throw new IllegalStateException("Reader quiescence was not acknowledged");
-        });
-    }
-
-    private void fenceReaderHost(Tx transaction, java.time.Duration remaining) {
-        long milliseconds = Math.min(5000, remaining.toMillis());
-        if (milliseconds < 1)
-            throw new IllegalStateException("Reader host fence deadline expired; shared resources retained");
-        var limit = java.time.Duration.ofMillis(milliseconds);
-        var bounded = transaction.withTimeouts(new ai.protomolt.proto.repo.container.ledger.SqlTimeouts(limit, limit));
-        ai.protomolt.proto.repo.container.ledger.ReaderHostExecutions.fence(bounded, readerHost.execution());
-    }
-
-    private void awaitArchiveIdle(java.time.Duration timeout) {
-        String phase = "Archive RPC";
-        try {
-            if (archiveIngress != null && !archiveIngress.awaitIdle(timeout))
-                throw new RepositoryDrainTimeoutException(RepositoryDrainTimeoutException.Phase.ARCHIVE_RPC,
-                        "Archive RPCs still active; shared resources retained");
-            phase = "Archive put";
-            if (archiveAdmission != null && !archiveAdmission.awaitIdle(timeout))
-                throw new RepositoryDrainTimeoutException(RepositoryDrainTimeoutException.Phase.ARCHIVE_PUT,
-                        "Archive puts still active; shared resources retained");
-            phase = "Archive reader";
-            if (archiveReadAdmission != null && !archiveReadAdmission.awaitIdle(timeout))
-                throw new RepositoryDrainTimeoutException(RepositoryDrainTimeoutException.Phase.ARCHIVE_READ,
-                        "Archive response construction still active; shared resources retained");
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(phase + " drain interrupted; shared resources retained", interrupted);
-        }
-    }
-
-    private void requireFullProfile() {
-        if (archiveAdmission != null) throw new UnsupportedOperationException(
-                "General transport admission and document operations are unavailable in the bounded archive profile");
-    }
-
-    private void requireOpen() {
-        if (lifecycleClosed) throw new IllegalStateException("repository services are closed");
-    }
-
-    // Package-private accessors: the IT asserts on ledger state through the
-    // same wired components (no mocks).
 
     DriveLedger driveLedger() {
-        return driveLedger;
+        return driveSpine.driveLedger();
     }
 
     BlobStore blobStore() {
-        return blobStore;
+        return driveSpine.blobStore();
     }
 
-    javax.sql.DataSource ledgerDataSource() {
-        return database.dataSource();
+    DataSource ledgerDataSource() {
+        return driveSpine.dataSource();
     }
 }

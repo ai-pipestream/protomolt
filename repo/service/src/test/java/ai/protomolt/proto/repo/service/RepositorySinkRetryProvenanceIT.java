@@ -37,7 +37,6 @@ import org.junit.jupiter.api.*;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Host integration tests verifying that a {@code RepositorySinkService} retry whose upload replays
@@ -50,7 +49,7 @@ class RepositorySinkRetryProvenanceIT {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container
     static final LocalStackContainer LOCALSTACK =
-            new LocalStackContainer(DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+            LocalStackTestImages.s3Container();
 
     private static final String OPERATOR = "synthetic-retry-prov-operator";
     private static final String READER_TOKEN = "synthetic-retry-prov-reader";

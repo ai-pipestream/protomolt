@@ -73,28 +73,70 @@ final class PostgresCatalogAdminQueries {
                 var result = new ArrayList<Grant>();
                 try (var rows = select.executeQuery()) {
                     while (rows.next()) {
-                        String grantId = rows.getString(1);
-                        Grant parsed = PostgresCatalogRows.grant(
-                                rows.getBytes(2), rows.getString(3), rows.getBoolean(4));
-                        var credential = parsed.grant().getCredential();
-                        UUID credentialId;
-                        try {
-                            credentialId = UUID.fromString(credential.getCredentialId());
-                        } catch (IllegalArgumentException invalidId) {
-                            throw new CatalogDataLoss("Writer grant snapshot has an invalid credential identity", invalidId);
-                        }
-                        if (!parsed.grant().getGrantId().equals(grantId)
-                                || !parsed.grant().getAccountId().equals(accountId)
-                                || !credential.getIssuer().equals(rows.getString(5))
-                                || !credentialId.equals(rows.getObject(6, UUID.class))) {
-                            throw new CatalogDataLoss("Writer grant snapshot identity differs from catalog columns");
-                        }
-                        result.add(parsed);
+                        result.add(decodeVerifiedGrant(rows, rows.getString(1), accountId, 2));
                     }
                 }
                 return List.copyOf(result);
             }
         });
+    }
+
+    /**
+     * Permanently revokes {@code grantId} within {@code accountId} in one transaction and returns
+     * its verified stored snapshot, or {@link Optional#empty()} when {@code accountId} owns no
+     * grant with that ID.
+     *
+     * @param catalog the catalog executing the update transaction
+     * @param accountId non-null, nonblank owning account scope without NUL characters
+     * @param grantId non-null, nonblank grant identifier without NUL characters
+     * @return the revoked verified grant, or empty when absent in {@code accountId}
+     * @throws NullPointerException if {@code catalog}, {@code accountId}, or {@code grantId} is null
+     * @throws IllegalArgumentException if {@code accountId} or {@code grantId} is blank, malformed, or contains NUL
+     * @throws CatalogDataLoss if the stored snapshot fails digest, protobuf decode, or row identity checks
+     * @throws CatalogException on database failure
+     */
+    static Optional<Grant> revokeGrant(PostgresCatalog catalog, String accountId, String grantId) {
+        Objects.requireNonNull(catalog, "catalog");
+        requireScope(accountId);
+        requireScope(grantId);
+        return catalog.inTransaction("Administrative grant revocation", connection -> {
+            try (var update = connection.prepareStatement("""
+                    UPDATE catalog_writer_grants SET revoked = true
+                    WHERE account_id = ? AND grant_id = ?
+                    RETURNING snapshot, snapshot_sha256, revoked, issuer, credential_id""")) {
+                update.setString(1, accountId);
+                update.setString(2, grantId);
+                try (var rows = update.executeQuery()) {
+                    if (!rows.next()) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(decodeVerifiedGrant(rows, grantId, accountId, 1));
+                }
+            }
+        });
+    }
+
+    private static Grant decodeVerifiedGrant(
+            ResultSet rows, String expectedGrantId, String expectedAccountId, int snapshotColumn)
+            throws SQLException {
+        Grant parsed = PostgresCatalogRows.grant(
+                rows.getBytes(snapshotColumn),
+                rows.getString(snapshotColumn + 1),
+                rows.getBoolean(snapshotColumn + 2));
+        var credential = parsed.grant().getCredential();
+        UUID credentialId;
+        try {
+            credentialId = UUID.fromString(credential.getCredentialId());
+        } catch (IllegalArgumentException invalidId) {
+            throw new CatalogDataLoss("Writer grant snapshot has an invalid credential identity", invalidId);
+        }
+        if (!parsed.grant().getGrantId().equals(expectedGrantId)
+                || !parsed.grant().getAccountId().equals(expectedAccountId)
+                || !credential.getIssuer().equals(rows.getString(snapshotColumn + 3))
+                || !credentialId.equals(rows.getObject(snapshotColumn + 4, UUID.class))) {
+            throw new CatalogDataLoss("Writer grant snapshot identity differs from catalog columns");
+        }
+        return parsed;
     }
 
     /**

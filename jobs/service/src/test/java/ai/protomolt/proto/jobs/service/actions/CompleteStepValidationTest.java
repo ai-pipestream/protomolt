@@ -11,6 +11,7 @@ import ai.protomolt.proto.jobs.service.store.WorkflowRunEventRecord;
 import ai.protomolt.proto.jobs.service.store.WorkflowRunRecord;
 import ai.protomolt.proto.jobs.service.worker.WorkflowRunWorker;
 import ai.protomolt.proto.workflow.WorkflowRunner;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.grpc.inprocess.InProcessChannelBuilder;
@@ -208,6 +209,34 @@ class CompleteStepValidationTest {
         ObjectNode refused = dispatch(new CompleteStepAction(store), conflict);
         assertThat(refused.path("ok").asBoolean()).isFalse();
         assertThat(refused.path("error").asText()).contains("conflict");
+    }
+
+    @Test
+    void anIdenticalRetryMatchesWhenParsedProtobufWireMatches() throws Exception {
+        String jobId = parkOnReview();
+        ObjectNode first = envelope("{\"jobId\":\"" + jobId
+                + "\",\"stepName\":\"review\","
+                + "\"response\":{\"review_count\":\"0\",\"notes\":\"ship it\"}}");
+        assertThat(dispatch(completeStep, first).path("ok").asBoolean()).isTrue();
+        WorkflowRunRecord stored = store.get(UUID.fromString(jobId)).orElseThrow();
+        String checkpoints = stored.checkpoints;
+        int events = store.events().size();
+        JsonNode entry = MAPPER.readTree(checkpoints).get(0);
+        assertThat(entry.path("responseBase64").asText()).isNotBlank();
+        assertThat(entry.has("response")).isFalse();
+
+        ObjectNode retried = envelope("{\"jobId\":\"" + jobId
+                + "\",\"stepName\":\"review\","
+                + "\"response\":{\"notes\":\"ship it\",\"review_count\":0}}");
+        assertThat(dispatch(new CompleteStepAction(store), retried).path("ok").asBoolean()).isTrue();
+        assertThat(store.events()).hasSize(events);
+        assertThat(store.get(UUID.fromString(jobId)).orElseThrow().checkpoints).isEqualTo(checkpoints);
+
+        ObjectNode conflict = dispatch(new CompleteStepAction(store), envelope("{\"jobId\":\""
+                + jobId + "\",\"stepName\":\"review\","
+                + "\"response\":{\"notes\":\"ship it\",\"review_count\":1}}"));
+        assertThat(conflict.path("ok").asBoolean()).isFalse();
+        assertThat(conflict.path("error").asText()).contains("conflict");
         assertThat(store.get(UUID.fromString(jobId)).orElseThrow().checkpoints).isEqualTo(checkpoints);
         assertThat(store.events()).hasSize(events);
     }

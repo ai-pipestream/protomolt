@@ -1,10 +1,19 @@
 <template>
   <div>
     <v-card class="mb-4">
-      <v-card-title class="text-subtitle-1 d-flex align-center">
-        <v-icon size="small" class="mr-2">mdi-archive-outline</v-icon>
-        Repository
+      <v-card-title class="text-subtitle-1 d-flex align-center flex-wrap ga-2">
+        <v-icon size="small">mdi-archive-outline</v-icon>
+        <span>Repository</span>
         <v-spacer />
+        <v-btn
+          size="small"
+          variant="tonal"
+          prepend-icon="mdi-shield-key-outline"
+          data-testid="open-repository-admin"
+          :to="defaultAdminRoute()"
+        >
+          Administration
+        </v-btn>
         <v-btn size="small" variant="tonal" prepend-icon="mdi-magnify" :to="{ name: 'repository-lookup' }">
           Look up a document or operation
         </v-btn>
@@ -14,7 +23,7 @@
       </v-card-text>
     </v-card>
 
-    <v-row dense>
+    <v-row density="compact">
       <v-col cols="12" md="7">
         <v-card class="mb-4">
           <v-card-title class="text-subtitle-2">Your accounts</v-card-title>
@@ -34,7 +43,21 @@
                   :subtitle="writesIn(accountId)"
                   prepend-icon="mdi-domain"
                   :data-testid="`account-${accountId}`"
-                />
+                >
+                  <template v-if="isAdminAccount(accountId)" #append>
+                    <v-btn
+                      size="x-small"
+                      variant="tonal"
+                      color="primary"
+                      prepend-icon="mdi-shield-key-outline"
+                      :to="{ name: 'repository-admin', query: { account: accountId } }"
+                      :data-testid="`account-admin-${accountId}`"
+                      @click.stop
+                    >
+                      Admin
+                    </v-btn>
+                  </template>
+                </v-list-item>
               </v-list>
               <div v-else class="text-body-2 text-medium-emphasis" data-testid="no-accounts">
                 Your session is bound to no accounts.
@@ -94,6 +117,19 @@ function writesIn(accountId: string): string {
 
 function accountRoute(accountId: string) {
   return { name: 'repository-account', params: { accountId } }
+}
+
+function isAdminAccount(accountId: string): boolean {
+  return session.value?.adminAccountIds.includes(accountId) === true
+}
+
+function defaultAdminRoute() {
+  const query: Record<string, string> = {}
+  const firstAccount = session.value?.adminAccountIds[0]
+  const firstIssuer = session.value?.adminCredentialIssuers[0]
+  if (firstAccount) query.account = firstAccount
+  if (firstIssuer) query.issuer = firstIssuer
+  return { name: 'repository-admin', query }
 }
 
 function openTyped() {

@@ -137,6 +137,7 @@ rather than restating them.
 | `delegation-watch` | Long-polls the event feed: blocks until an event appears after a cursor, then returns a bounded batch |
 | `delegation-worker-list` | Lists registered workers with identity, admission and connection state, and lease state |
 | `delegation-worker-register` | Registers this agent as a worker: opens the worker stream and sends the hello |
+| `export-delegation-work-record` | Projects a reduced fenced task transcript into a canonical signed work record (or masked disclosure record) and appends idempotently to `work-records` |
 
 ### Mesh cluster
 

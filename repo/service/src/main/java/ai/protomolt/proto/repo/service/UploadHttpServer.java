@@ -1,8 +1,5 @@
 package ai.protomolt.proto.repo.service;
 
-import ai.protomolt.proto.repo.accession.DocumentUploads;
-import ai.protomolt.proto.repo.accession.UploadHttpHandler;
-import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.authz.AuthenticatedCaller;
 import ai.protomolt.proto.authz.RequestCallerResolver;
 import ai.protomolt.proto.authz.RequestHeaders;
@@ -10,57 +7,39 @@ import ai.protomolt.proto.descriptors.ApiStability;
 import ai.protomolt.proto.descriptors.HttpRouteContract;
 import ai.protomolt.proto.descriptors.StabilityTier;
 import ai.protomolt.proto.http.connect.ConnectGateway;
+import ai.protomolt.proto.repo.accession.DocumentUploads;
+import ai.protomolt.proto.repo.accession.UploadHttpHandler;
 import ai.protomolt.proto.repo.archive.DocumentArchive;
-import ai.protomolt.proto.repo.archive.RenditionUploads;
-import ai.protomolt.proto.repo.archive.v1.EntryAddress;
-import ai.protomolt.proto.repo.archive.v1.RenditionDescriptor;
-import ai.protomolt.proto.repo.archive.v1.UploadRenditionHeader;
-import ai.protomolt.proto.repo.archive.v1.UploadRenditionRequest;
-import ai.protomolt.proto.repo.archive.v1.UploadRenditionResponse;
-import ai.protomolt.proto.repo.archive.v1.WriteAttribution;
 import ai.protomolt.proto.repo.spi.RepositoryCaller;
 
-import com.google.protobuf.ByteString;
-import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
-import io.grpc.Status;
-import io.grpc.StatusRuntimeException;
-import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * The repository host's HTTP port: the parts-based document upload route, the
- * archive rendition route and the console bundle at {@link RepositoryConsole#PATH}.
- * HTTP parsing and receipts for the two upload routes live here. The document route belongs to the parts-based
- * {@link UploadHttpHandler}, which owns its receipts, status mapping and
- * credential check. Content-Length is required. Physical keys are immutable
- * per-attempt keys; the receipt returns the committed reference, including on
- * deduplicated uploads.
+ * archive rendition route, optional extra context routes, an optional Connect gateway,
+ * and the console bundle at {@link RepositoryConsole#PATH}.
+ * The document route belongs to {@link UploadHttpHandler}, which owns its receipts,
+ * status mapping, and credential check; the archive route delegates to
+ * {@link ArchiveUploadHttpHandler}. {@code Content-Length} is required on upload routes.
+ * Physical keys are immutable per-attempt keys; the receipt returns the committed
+ * reference, including on deduplicated uploads.
  */
 @ApiStability(StabilityTier.STABLE)
 public final class UploadHttpServer implements AutoCloseable {
@@ -131,23 +110,28 @@ public final class UploadHttpServer implements AutoCloseable {
     }
 
     private static final Logger LOG = LoggerFactory.getLogger(UploadHttpServer.class);
-    private static final int STREAM_CHUNK_BYTES = 64 * 1024;
-    private static final long UPLOAD_READY_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(60);
-    /** The most of an unconsumed request body read after a response, so the client sees it. */
-    private static final long LINGER_MAX_BYTES = 64L * 1024 * 1024;
-    /** How long after a response an unconsumed request body is still read. */
-    private static final long LINGER_NANOS = TimeUnit.SECONDS.toNanos(2);
 
-    /** The parts-based document route. */
+    private record MountConfig(
+            DocumentUploads uploads,
+            DocumentArchive archive,
+            RepositoryConsole console,
+            Map<String, HttpHandler> routes,
+            ConnectGateway gateway) {
+    }
+
+    private record AuthConfig(
+            String apiToken,
+            Supplier<RepositoryCaller> callers,
+            RequestCallerResolver requestCallers,
+            Function<AuthenticatedCaller, RepositoryCaller> bindCaller) {
+    }
+
     private final HttpHandler documentUploads;
-    private final byte[] expectedToken;
-    private final Supplier<RepositoryCaller> callers;
-    private final RenditionUploads v2ArchiveUploads;
+    private final HttpHandler archiveUploads;
     private final RepositoryConsole console;
     private final Map<String, HttpHandler> routes;
     private final ConnectGateway gateway;
     private final RequestCallerResolver requestCallers;
-    private final Function<AuthenticatedCaller, RepositoryCaller> bindCaller;
 
     private HttpServer server;
     private ExecutorService executor;
@@ -226,9 +210,9 @@ public final class UploadHttpServer implements AutoCloseable {
             String apiToken, DocumentArchive archive, RepositoryConsole console,
             Map<String, HttpHandler> routes, ConnectGateway gateway,
             RequestCallerResolver requestCallers, Function<AuthenticatedCaller, RepositoryCaller> bindCaller) {
-        this(uploads, callers, apiToken, archive,
-                console, routes, requirePairedGateway(gateway, requestCallers),
-                requestCallers, bindCaller, true);
+        this(
+                new MountConfig(uploads, archive, console, routes, requirePairedGateway(gateway, requestCallers)),
+                new AuthConfig(apiToken, callers, requestCallers, bindCaller));
     }
 
     private static ConnectGateway requirePairedGateway(
@@ -254,8 +238,9 @@ public final class UploadHttpServer implements AutoCloseable {
      */
     public UploadHttpServer(DocumentUploads uploads, Supplier<RepositoryCaller> callers,
             String apiToken, DocumentArchive archive) {
-        this(uploads, callers, apiToken, archive,
-                RepositoryConsole.notConfigured(), Map.of(), null, null, null, false);
+        this(
+                new MountConfig(uploads, archive, RepositoryConsole.notConfigured(), Map.of(), null),
+                new AuthConfig(apiToken, callers, null, null));
     }
 
     /**
@@ -277,10 +262,13 @@ public final class UploadHttpServer implements AutoCloseable {
             RequestCallerResolver requestCallers,
             Function<AuthenticatedCaller, RepositoryCaller> bindCaller,
             DocumentArchive archive, RepositoryConsole console) {
-        this(uploads, null, apiToken, archive,
-                console, Map.of(), null,
-                Objects.requireNonNull(requestCallers, "requestCallers"),
-                Objects.requireNonNull(bindCaller, "bindCaller"), false);
+        this(
+                new MountConfig(uploads, archive, console, Map.of(), null),
+                new AuthConfig(
+                        apiToken,
+                        null,
+                        Objects.requireNonNull(requestCallers, "requestCallers"),
+                        Objects.requireNonNull(bindCaller, "bindCaller")));
     }
 
     /**
@@ -299,8 +287,9 @@ public final class UploadHttpServer implements AutoCloseable {
     public static UploadHttpServer withArchive(DocumentUploads uploads,
             Supplier<RepositoryCaller> callers, String apiToken,
             DocumentArchive archive, RepositoryConsole console) {
-        return new UploadHttpServer(uploads, callers, apiToken, archive,
-                console, Map.of(), null, null, null, false);
+        return new UploadHttpServer(
+                new MountConfig(uploads, archive, console, Map.of(), null),
+                new AuthConfig(apiToken, callers, null, null));
     }
 
     /**
@@ -327,43 +316,52 @@ public final class UploadHttpServer implements AutoCloseable {
             Map<String, HttpHandler> routes, ConnectGateway gateway,
             RequestCallerResolver requestCallers,
             Function<AuthenticatedCaller, RepositoryCaller> bindCaller) {
-        return new UploadHttpServer(uploads, callers, apiToken, archive,
-                console, routes, gateway, requestCallers, bindCaller, false);
+        return new UploadHttpServer(
+                new MountConfig(uploads, archive, console, routes, gateway),
+                new AuthConfig(apiToken, callers, requestCallers, bindCaller));
     }
 
-    private UploadHttpServer(DocumentUploads uploads, Supplier<RepositoryCaller> callers,
-            String apiToken, DocumentArchive v2Archive,
-            RepositoryConsole console, Map<String, HttpHandler> routes,
-            ConnectGateway gateway, RequestCallerResolver requestCallers,
-            Function<AuthenticatedCaller, RepositoryCaller> bindCaller,
-            boolean unusedDisambiguator) {
-        if (gateway != null && requestCallers == null) {
+    private UploadHttpServer(MountConfig mounts, AuthConfig auth) {
+        if (mounts.gateway() != null && auth.requestCallers() == null) {
             throw new IllegalArgumentException("a Connect gateway and its request resolver come together");
         }
-        if (requestCallers != null) {
-            Objects.requireNonNull(bindCaller, "bindCaller");
+        if (auth.requestCallers() != null) {
+            Objects.requireNonNull(auth.bindCaller(), "bindCaller");
         }
-        String token = RepositoryNetworkAuthentication.requireOperatorToken(apiToken);
-        this.documentUploads = uploads == null ? null
-                : requestCallers == null
-                        ? new UploadHttpHandler(uploads, token, Objects.requireNonNull(callers, "callers"))
-                        : new UploadHttpHandler(uploads,
-                                headers -> requestCallers.resolve(RequestHeaders.of(headers)).map(bindCaller));
-        this.expectedToken = token.getBytes(StandardCharsets.UTF_8);
-        this.callers = callers;
-        if (v2Archive == null) {
-            this.v2ArchiveUploads = null;
-        } else {
-            RenditionUploads baseUploads = new RenditionUploads(v2Archive);
-            this.v2ArchiveUploads = new RenditionUploads(
-                    v2Archive,
-                    ArchiveCallerHandoff.interceptChannel(baseUploads.channel()));
+        String token = RepositoryNetworkAuthentication.requireOperatorToken(auth.apiToken());
+        this.documentUploads = buildDocumentUploadHandler(mounts.uploads(), token, auth);
+        this.archiveUploads = buildArchiveUploadHandler(mounts.archive(), token, auth);
+        this.console = Objects.requireNonNull(mounts.console(), "console");
+        this.routes = validateExtraRoutes(mounts.routes());
+        this.gateway = mounts.gateway();
+        this.requestCallers = auth.requestCallers();
+    }
+
+    private static HttpHandler buildDocumentUploadHandler(
+            DocumentUploads uploads, String validatedToken, AuthConfig auth) {
+        if (uploads == null) {
+            return null;
         }
-        this.console = Objects.requireNonNull(console, "console");
-        this.routes = extraRoutes(routes);
-        this.gateway = gateway;
-        this.requestCallers = requestCallers;
-        this.bindCaller = bindCaller;
+        if (auth.requestCallers() == null) {
+            return new UploadHttpHandler(
+                    uploads,
+                    validatedToken,
+                    Objects.requireNonNull(auth.callers(), "callers"));
+        }
+        return new UploadHttpHandler(
+                uploads,
+                headers -> auth.requestCallers().resolve(RequestHeaders.of(headers)).map(auth.bindCaller()));
+    }
+
+    private static HttpHandler buildArchiveUploadHandler(
+            DocumentArchive archive, String validatedToken, AuthConfig auth) {
+        if (archive == null) {
+            return null;
+        }
+        ArchiveCallerAuthenticator authenticator = auth.requestCallers() != null
+                ? ArchiveCallerAuthenticator.requestResolver(auth.requestCallers(), auth.bindCaller())
+                : ArchiveCallerAuthenticator.operatorToken(validatedToken, auth.callers());
+        return new ArchiveUploadHttpHandler(archive, ARCHIVE_UPLOAD_ROUTE, authenticator);
     }
 
     /**
@@ -380,7 +378,7 @@ public final class UploadHttpServer implements AutoCloseable {
         return requestCallers;
     }
 
-    private static Map<String, HttpHandler> extraRoutes(Map<String, HttpHandler> routes) {
+    private static Map<String, HttpHandler> validateExtraRoutes(Map<String, HttpHandler> routes) {
         Objects.requireNonNull(routes, "routes");
         Map<String, HttpHandler> accepted = new LinkedHashMap<>();
         routes.forEach((path, handler) -> {
@@ -401,28 +399,6 @@ public final class UploadHttpServer implements AutoCloseable {
             accepted.put(path, handler);
         });
         return Collections.unmodifiableMap(accepted);
-    }
-
-    /**
-     * Refuses a request that does not present the configured credential. Compared in
-     * constant time, so a wrong credential costs the same as a right one and the
-     * comparison leaks nothing about how much of it matched. The refusal names the
-     * missing header and never echoes what was presented.
-     */
-    private void requireCredential(HttpExchange exchange) throws HttpError {
-        String presented = exchange.getRequestHeaders().getFirst("api_token");
-        if (presented == null) {
-            String authorization = exchange.getRequestHeaders().getFirst("Authorization");
-            if (authorization != null
-                    && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                presented = authorization.substring(7).trim();
-            }
-        }
-        if (presented == null || presented.isBlank()
-                || !MessageDigest.isEqual(presented.getBytes(StandardCharsets.UTF_8),
-                        expectedToken)) {
-            throw new HttpError(401, "missing or invalid credential 'api_token'");
-        }
     }
 
     /**
@@ -448,8 +424,8 @@ public final class UploadHttpServer implements AutoCloseable {
             if (documentUploads != null) {
                 created.createContext(DOCUMENTS_UPLOAD_ROUTE.pathTemplate(), documentUploads);
             }
-            if (v2ArchiveUploads != null) {
-                created.createContext(ARCHIVE_UPLOAD_ROUTE.pathTemplate(), this::handleArchive);
+            if (archiveUploads != null) {
+                created.createContext(ARCHIVE_UPLOAD_ROUTE.pathTemplate(), archiveUploads);
             }
             created.createContext(RepositoryConsole.PATH, console.handler());
             routes.forEach(created::createContext);
@@ -459,14 +435,17 @@ public final class UploadHttpServer implements AutoCloseable {
             created.setExecutor(pool);
             created.start();
         } catch (RuntimeException | Error e) {
-            try { close(); }
-            catch (RuntimeException | Error cleanup) { e.addSuppressed(cleanup); }
+            try {
+                close();
+            } catch (RuntimeException | Error cleanup) {
+                e.addSuppressed(cleanup);
+            }
             throw e;
         }
         int bound = created.getAddress().getPort();
         LOG.info("repository HTTP port {} serving {}{}{}{}{}", bound,
                 documentUploads != null ? UPLOAD_PATH + " " : "",
-                v2ArchiveUploads != null ? ARCHIVE_UPLOAD_PATH + " " : "",
+                archiveUploads != null ? ARCHIVE_UPLOAD_PATH + " " : "",
                 console.configured() ? RepositoryConsole.PATH : RepositoryConsole.PATH + " (not configured)",
                 routes.isEmpty() ? "" : " " + String.join(" ", routes.keySet()),
                 gateway != null ? " " + CONNECT_PATH + " (" + gateway.procedures().size() + " procedures)" : "");
@@ -487,10 +466,10 @@ public final class UploadHttpServer implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        close(java.time.Duration.ofSeconds(10));
+        close(Duration.ofSeconds(10));
     }
 
-    synchronized void close(java.time.Duration timeout) {
+    synchronized void close(Duration timeout) {
         if (server != null) {
             server.stop(1);
             server = null;
@@ -499,506 +478,13 @@ public final class UploadHttpServer implements AutoCloseable {
             gateway.close();
         }
         if (executor != null) {
-            try { ExecutorShutdown.stop(executor, timeout); }
-            catch (InterruptedException interrupted) {
+            try {
+                ExecutorShutdown.stop(executor, timeout);
+            } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("HTTP shutdown interrupted; resources retained", interrupted);
             }
             executor = null;
         }
     }
-
-    // ------------------------------------------------------------------ archive route
-
-    private record ResolvedCaller(RepositoryCaller caller, AuthenticatedCaller authenticated) {}
-
-    /**
-     * Resolves the caller for {@link #ARCHIVE_UPLOAD_PATH} using the same path as
-     * {@link #UPLOAD_PATH}: when {@code requestCallers} is wired, resolves the request
-     * headers through {@code requestCallers} and maps the authenticated principal via
-     * {@code bindCaller}; otherwise verifies the operator credential and asks
-     * {@code callers}.
-     */
-    private ResolvedCaller resolveArchiveCaller(HttpExchange exchange) {
-        if (requestCallers != null) {
-            Optional<AuthenticatedCaller> resolved;
-            try {
-                resolved = requestCallers.resolve(RequestHeaders.of(exchange.getRequestHeaders()));
-            } catch (IllegalStateException outage) {
-                throw new HttpError(503, outage.getMessage());
-            }
-            if (resolved.isEmpty()) {
-                throw new HttpError(401, "missing or invalid credential 'api_token'");
-            }
-            AuthenticatedCaller authenticated = resolved.get();
-            RepositoryCaller caller = Objects.requireNonNull(
-                    bindCaller.apply(authenticated), "caller");
-            return new ResolvedCaller(caller, authenticated);
-        }
-        requireCredential(exchange);
-        // The operator credential just matched; without a supplier it names the operator.
-        RepositoryCaller caller = callers != null
-                ? Objects.requireNonNull(callers.get(), "caller")
-                : new RepositoryCaller(Caller.operator().name(), true);
-        return new ResolvedCaller(caller, null);
-    }
-
-    private void handleArchive(HttpExchange exchange) throws IOException {
-        try {
-            ResolvedCaller resolved = resolveArchiveCaller(exchange);
-            if (!ARCHIVE_UPLOAD_ROUTE.pathTemplate().equals(exchange.getRequestURI().getPath())) {
-                throw new HttpError(404, "unknown route " + exchange.getRequestURI().getPath());
-            }
-            if (!ARCHIVE_UPLOAD_ROUTE.allowsMethod(exchange.getRequestMethod())) {
-                throw methodNotAllowed(exchange, ARCHIVE_UPLOAD_ROUTE.allowHeader());
-            }
-            archiveUpload(exchange, resolved);
-        } catch (HttpError e) {
-            writeError(exchange, e.status, e.getMessage());
-        } catch (ai.protomolt.proto.repo.spi.RepositoryException e) {
-            int status = switch (e.code()) {
-                case INVALID_ARGUMENT -> 400;
-                case NOT_FOUND -> 404;
-                case PERMISSION_DENIED -> 403;
-                case FAILED_PRECONDITION, CONFLICT -> 409;
-                default -> 502;
-            };
-            writeError(exchange, status, e.getMessage());
-        } catch (StatusRuntimeException e) {
-            // The archive flows' gRPC status vocabulary, flattened onto HTTP.
-            int status = switch (e.getStatus().getCode()) {
-                case INVALID_ARGUMENT -> 400;
-                case UNAUTHENTICATED -> 401;
-                case PERMISSION_DENIED -> 403;
-                case NOT_FOUND -> 404;
-                case ALREADY_EXISTS, FAILED_PRECONDITION, ABORTED -> 409;
-                case RESOURCE_EXHAUSTED -> 429;
-                case UNAVAILABLE -> 503;
-                default -> 502;
-            };
-            exchange.getResponseHeaders().set("Connection", "close");
-            challengeIfUnauthorized(exchange, status);
-            writeProtobuf(exchange, status, io.grpc.protobuf.StatusProto.fromThrowable(e));
-        } catch (RuntimeException | IOException e) {
-            LOG.warn("archive upload failed: {}", e.getMessage());
-            writeError(exchange, 502, "backing store failure: " + e.getMessage());
-        } finally {
-            exchange.close();
-        }
-    }
-
-    /**
-     * The archive's zero-dependency door: the body is one rendition's bytes,
-     * identity rides query parameters or headers (query wins) — {@code account_id},
-     * {@code archive}, {@code entry_id}, {@code rendition} (default {@code original}),
-     * {@code sub_key}, {@code schema_subject}, {@code module}, {@code operation_id},
-     * {@code expected_version}, {@code Content-Type}, and optional {@code X-Content-Sha256}
-     * ({@code expected_sha256}) — streamed through the same verified, content-addressed
-     * landing as the gRPC streaming door, one new entry version per upload.
-     *
-     * <p>The response is the binary protobuf {@link UploadRenditionResponse}
-     * ({@code Content-Type: application/protobuf}) with {@code X-Operation-Id} and
-     * {@code X-Replayed} response headers.
-     */
-    private void archiveUpload(HttpExchange exchange, ResolvedCaller resolved) throws IOException {
-        Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
-        String accountId = required(identity(exchange, query, "account_id", "x-account-id"),
-                "account_id");
-        String archive = required(identity(exchange, query, "archive", "x-archive"), "archive");
-        String entryId = required(identity(exchange, query, "entry_id", "x-entry-id"),
-                "entry_id");
-        String rendition = identity(exchange, query, "rendition", "x-rendition");
-        String subKey = identity(exchange, query, "sub_key", "x-sub-key");
-        String schemaSubject = identity(exchange, query, "schema_subject", "x-schema-subject");
-        String module = identity(exchange, query, "module", "x-module");
-        String operationId = identity(exchange, query, "operation_id", "x-operation-id");
-        long expectedVersion = parseExpectedVersion(
-                identity(exchange, query, "expected_version", "x-expected-version"));
-        String contentType = first(query.get("content_type"),
-                exchange.getRequestHeaders().getFirst("Content-Type"));
-        String declaredSha = identity(exchange, query, "expected_sha256", "X-Content-Sha256");
-        long contentLength = contentLength(exchange);
-        if (contentLength <= 0) {
-            throw new HttpError(411, "Content-Length must be positive for an archive upload");
-        }
-
-        EntryAddress address = EntryAddress.newBuilder()
-                .setAccountId(accountId)
-                .setArchive(archive)
-                .setEntryId(entryId)
-                .build();
-        RenditionDescriptor.Builder descriptorBuilder = RenditionDescriptor.newBuilder()
-                .setName(rendition == null ? "original" : rendition)
-                .setMediaType(contentType);
-        if (subKey != null) {
-            descriptorBuilder.setSubKey(subKey);
-        }
-        if (schemaSubject != null) {
-            descriptorBuilder.setSchemaSubject(schemaSubject);
-        }
-        RenditionDescriptor descriptor = descriptorBuilder.build();
-
-        if (identity(exchange, query, "filename", "x-filename") != null
-                || identity(exchange, query, "title", "x-title") != null
-                || identity(exchange, query, "source_uri", "x-source-uri") != null) {
-            throw new HttpError(400, "filename, title and source_uri are not supported by v2 archive upload; "
-                    + "set entry metadata through PutEntry");
-        }
-        writeProto(exchange, 200, uploadV2Archive(exchange, resolved, address, descriptor,
-                contentLength, declaredSha, module, operationId, expectedVersion));
-    }
-
-    private UploadRenditionResponse uploadV2Archive(HttpExchange exchange, ResolvedCaller resolved,
-            EntryAddress address, RenditionDescriptor descriptor, long contentLength,
-            String declaredSha, String module, String operationId, long expectedVersion) throws IOException {
-        WriteAttribution.Builder attribution = WriteAttribution.newBuilder()
-                .setActor(resolved.caller().principalName());
-        if (module != null) {
-            attribution.setModule(module);
-        }
-        UploadRenditionHeader.Builder header = UploadRenditionHeader.newBuilder()
-                .setAddress(address)
-                .setRendition(descriptor)
-                .setSizeBytes(contentLength)
-                .setExpectedVersion(expectedVersion)
-                .setWrittenBy(attribution.build());
-        if (declaredSha != null) {
-            header.setExpectedSha256(declaredSha);
-        }
-        if (operationId != null) {
-            header.setOperationId(operationId);
-        }
-
-        CompletableFuture<UploadRenditionResponse> responseFuture = new CompletableFuture<>();
-        StreamObserver<UploadRenditionResponse> responseObserver =
-                new StreamObserver<>() {
-                    private UploadRenditionResponse value;
-
-                    @Override
-                    public void onNext(UploadRenditionResponse response) {
-                        this.value = response;
-                    }
-
-                    @Override
-                    public void onError(Throwable t) {
-                        responseFuture.completeExceptionally(t);
-                    }
-
-                    @Override
-                    public void onCompleted() {
-                        if (value == null) {
-                            responseFuture.completeExceptionally(Status.INTERNAL
-                                    .withDescription("upload completed without a response")
-                                    .asRuntimeException());
-                        } else {
-                            responseFuture.complete(value);
-                        }
-                    }
-                };
-
-        UploadRenditionResponse result = ArchiveCallerHandoff.callWithCaller(
-                resolved.caller(), resolved.authenticated(), () -> {
-                    RenditionUploads.FlowControlledUpload stream =
-                            v2ArchiveUploads.uploadFlowControlled(responseObserver);
-                    InputStream body = exchange.getRequestBody();
-                    long bytesRead = 0L;
-                    try {
-                        stream.onNext(UploadRenditionRequest.newBuilder()
-                                .setHeader(header.build())
-                                .build());
-                        if (!responseFuture.isDone()
-                                && !resolved.caller().processAuthority()
-                                && resolved.caller().credentialBinding().isEmpty()) {
-                            exchange.getResponseHeaders().set("Connection", "close");
-                            StatusRuntimeException denied = Status.PERMISSION_DENIED
-                                    .withDescription("Saving requires a credential-bound caller or process authority")
-                                    .asRuntimeException();
-                            stream.onError(denied);
-                            throw denied;
-                        }
-                        byte[] buffer = new byte[STREAM_CHUNK_BYTES];
-                        while (bytesRead < contentLength && !responseFuture.isDone()) {
-                            if (!stream.awaitReady(UPLOAD_READY_TIMEOUT_NANOS)) {
-                                StatusRuntimeException timeout = Status.DEADLINE_EXCEEDED
-                                        .withDescription("timed out waiting for archive upload stream readiness")
-                                        .asRuntimeException();
-                                stream.onError(timeout);
-                                throw timeout;
-                            }
-                            // awaitReady returns for a refused or replayed header only after the
-                            // response observer has been told, so this check sees the outcome and
-                            // the read below is not entered against a client that is holding its
-                            // body back until it has the status line.
-                            if (responseFuture.isDone()) {
-                                break;
-                            }
-                            int read = body.read(buffer, 0, (int) Math.min(buffer.length, contentLength - bytesRead));
-                            if (read == -1) {
-                                break;
-                            }
-                            if (read > 0) {
-                                bytesRead += read;
-                                stream.onNext(UploadRenditionRequest.newBuilder()
-                                        .setChunk(ByteString.copyFrom(buffer, 0, read))
-                                        .build());
-                            }
-                        }
-                        if (!responseFuture.isDone()) {
-                            if (bytesRead < contentLength) {
-                                exchange.getResponseHeaders().set("Connection", "close");
-                                StatusRuntimeException truncated = Status.INVALID_ARGUMENT
-                                        .withDescription("truncated HTTP upload stream: expected "
-                                                + contentLength + " bytes, got " + bytesRead)
-                                        .asRuntimeException();
-                                stream.onError(truncated);
-                                throw new HttpError(400, truncated.getStatus().getDescription());
-                            }
-                            stream.onCompleted();
-                            body.close();
-                        } else if (bytesRead < contentLength) {
-                            // The call terminated early (for example on an immediate idempotent replay
-                            // or header-time refusal). Answer before reading the rest of the body and
-                            // close the connection; writeProtobuf reads what is left only after the answer.
-                            exchange.getResponseHeaders().set("Connection", "close");
-                        } else {
-                            body.close();
-                        }
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        exchange.getResponseHeaders().set("Connection", "close");
-                        StatusRuntimeException cancelled = Status.CANCELLED
-                                .withDescription("archive upload interrupted")
-                                .withCause(interrupted)
-                                .asRuntimeException();
-                        stream.onError(cancelled);
-                        throw cancelled;
-                    } catch (IOException ioFailure) {
-                        exchange.getResponseHeaders().set("Connection", "close");
-                        if (bytesRead < contentLength) {
-                            StatusRuntimeException truncated = Status.INVALID_ARGUMENT
-                                    .withDescription("truncated HTTP upload stream after "
-                                            + bytesRead + " of " + contentLength + " bytes: "
-                                            + ioFailure.getMessage())
-                                    .withCause(ioFailure)
-                                    .asRuntimeException();
-                            stream.onError(truncated);
-                            throw new HttpError(400, truncated.getStatus().getDescription());
-                        }
-                        stream.onError(Status.INTERNAL
-                                .withDescription("failed to read HTTP upload stream: " + ioFailure.getMessage())
-                                .withCause(ioFailure)
-                                .asRuntimeException());
-                        throw ioFailure;
-                    } catch (RuntimeException failure) {
-                        if (bytesRead < contentLength) {
-                            exchange.getResponseHeaders().set("Connection", "close");
-                        }
-                        stream.onError(failure);
-                        throw failure;
-                    }
-                    try {
-                        return responseFuture.get();
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw Status.CANCELLED
-                                .withDescription("archive upload interrupted")
-                                .withCause(interrupted)
-                                .asRuntimeException();
-                    } catch (ExecutionException failed) {
-                        Throwable cause = failed.getCause();
-                        if (cause instanceof StatusRuntimeException sre) {
-                            throw sre;
-                        }
-                        if (cause instanceof ai.protomolt.proto.repo.spi.RepositoryException re) {
-                            throw re;
-                        }
-                        if (cause instanceof HttpError httpError) {
-                            throw httpError;
-                        }
-                        if (cause instanceof IOException io) {
-                            throw io;
-                        }
-                        if (cause instanceof RuntimeException runtime) {
-                            throw runtime;
-                        }
-                        throw new IllegalStateException("archive upload failed", cause);
-                    }
-                });
-
-        return result;
-    }
-
-    private static long parseExpectedVersion(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return 0L;
-        }
-        try {
-            long parsed = Long.parseLong(raw.trim());
-            if (parsed < 0) {
-                throw new NumberFormatException("negative");
-            }
-            return parsed;
-        } catch (NumberFormatException e) {
-            throw new HttpError(400, "expected_version must be a non-negative integer (got \""
-                    + raw + "\")");
-        }
-    }
-
-    // ------------------------------------------------------------------ plumbing
-
-    /** A failure carrying its HTTP status; thrown at the decision point. */
-    private static final class HttpError extends RuntimeException {
-        private final int status;
-
-        private HttpError(int status, String message) {
-            super(message);
-            this.status = status;
-        }
-    }
-
-    /**
-     * Builds the 405 for a method the route does not declare. RFC 9110 section 15.5.6 requires
-     * the response to carry an {@code Allow} header listing the methods the route supports, so
-     * it is set on the exchange here, before the error is written.
-     */
-    private static HttpError methodNotAllowed(HttpExchange exchange, String allow) {
-        exchange.getResponseHeaders().set("Allow", allow);
-        return new HttpError(405, "method not allowed: " + exchange.getRequestMethod());
-    }
-
-    private static long contentLength(HttpExchange exchange) {
-        String header = exchange.getRequestHeaders().getFirst("Content-Length");
-        if (header == null || header.isBlank()) {
-            throw new HttpError(411, "Content-Length header is required"
-                    + " (chunked uploads are not accepted: the store streams with a known length)");
-        }
-        try {
-            long length = Long.parseLong(header.trim());
-            if (length < 0) {
-                throw new NumberFormatException("negative");
-            }
-            return length;
-        } catch (NumberFormatException e) {
-            throw new HttpError(411, "Content-Length must be a non-negative byte count (got \""
-                    + header + "\")");
-        }
-    }
-
-    /** Query parameter wins over the header; either may be absent. */
-    private static String identity(HttpExchange exchange, Map<String, String> query,
-            String queryName, String headerName) {
-        String value = query.get(queryName);
-        if (value == null || value.isBlank()) {
-            value = exchange.getRequestHeaders().getFirst(headerName);
-        }
-        return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    private static String required(String value, String name) {
-        if (value == null) {
-            throw new HttpError(400, name + " is required (query parameter or header)");
-        }
-        return value;
-    }
-
-    private static String first(String... candidates) {
-        for (String candidate : candidates) {
-            if (candidate != null && !candidate.isBlank()) {
-                return candidate.trim();
-            }
-        }
-        return "application/octet-stream";
-    }
-
-    private static Map<String, String> parseQuery(String rawQuery) {
-        Map<String, String> out = new HashMap<>();
-        if (rawQuery == null || rawQuery.isBlank()) {
-            return out;
-        }
-        int from = 0;
-        while (from <= rawQuery.length()) {
-            int amp = rawQuery.indexOf('&', from);
-            String pair = amp < 0 ? rawQuery.substring(from) : rawQuery.substring(from, amp);
-            int eq = pair.indexOf('=');
-            if (eq > 0) {
-                out.put(URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8),
-                        URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
-            }
-            if (amp < 0) {
-                break;
-            }
-            from = amp + 1;
-        }
-        return out;
-    }
-
-    private static void writeProto(HttpExchange exchange, int status, UploadRenditionResponse response)
-            throws IOException {
-        exchange.getResponseHeaders().set("X-Operation-Id", response.getOperationId());
-        exchange.getResponseHeaders().set("X-Replayed", Boolean.toString(response.getReplayed()));
-        writeProtobuf(exchange, status, response);
-    }
-
-    private static void writeProtobuf(HttpExchange exchange, int status,
-            com.google.protobuf.MessageLite response) throws IOException {
-        exchange.getResponseHeaders().set("Content-Type", "application/protobuf");
-        exchange.sendResponseHeaders(status, response.getSerializedSize());
-        try (OutputStream body = exchange.getResponseBody()) {
-            response.writeTo(body);
-            body.flush();
-            discardUnreadBody(exchange);
-        }
-    }
-
-    /**
-     * Reads and discards what the client is still sending of a body the route did not
-     * consume, after the response is on the wire and before the connection closes. The
-     * server reads at most 64 KiB of a leftover body itself; closing with more unread
-     * resets the connection under a client that is still sending, and the JDK HttpClient
-     * then fails the exchange without the response. Bounded by {@link #LINGER_MAX_BYTES}
-     * and {@link #LINGER_NANOS}, checked between reads; past either bound the connection
-     * closes as before.
-     */
-    private static void discardUnreadBody(HttpExchange exchange) {
-        byte[] buffer = new byte[STREAM_CHUNK_BYTES];
-        long deadline = System.nanoTime() + LINGER_NANOS;
-        long discarded = 0L;
-        try {
-            InputStream body = exchange.getRequestBody();
-            int read;
-            while (discarded < LINGER_MAX_BYTES && System.nanoTime() - deadline < 0
-                    && (read = body.read(buffer)) != -1) {
-                discarded += read;
-            }
-        } catch (IOException closedOrReset) {
-            // Already consumed and closed, or the client went away: nothing left to protect.
-        }
-    }
-
-    /** A 401 must carry a challenge (RFC 9110 section 15.5.2); other statuses never do. */
-    private static void challengeIfUnauthorized(HttpExchange exchange, int status) {
-        if (status == 401) {
-            exchange.getResponseHeaders().set("WWW-Authenticate", WWW_AUTHENTICATE);
-        }
-    }
-
-    private static void writeError(HttpExchange exchange, int status, String message) throws IOException {
-        // Refuse from headers without consuming an untrusted request body first.
-        exchange.getResponseHeaders().set("Connection", "close");
-        challengeIfUnauthorized(exchange, status);
-        int code = switch (status) {
-            case 400, 411 -> Status.Code.INVALID_ARGUMENT.value();
-            case 401 -> Status.Code.UNAUTHENTICATED.value();
-            case 403 -> Status.Code.PERMISSION_DENIED.value();
-            case 404 -> Status.Code.NOT_FOUND.value();
-            case 405 -> Status.Code.UNIMPLEMENTED.value();
-            case 409 -> Status.Code.FAILED_PRECONDITION.value();
-            case 429 -> Status.Code.RESOURCE_EXHAUSTED.value();
-            case 503 -> Status.Code.UNAVAILABLE.value();
-            default -> Status.Code.INTERNAL.value();
-        };
-        writeProtobuf(exchange, status, com.google.rpc.Status.newBuilder()
-                .setCode(code).setMessage(message == null ? "archive upload failed" : message).build());
-    }
-
 }

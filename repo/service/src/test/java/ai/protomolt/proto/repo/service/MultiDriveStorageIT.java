@@ -20,7 +20,6 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.*;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -31,10 +30,8 @@ import static org.assertj.core.api.Assertions.*;
 @Testcontainers
 class MultiDriveStorageIT {
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
-    @Container static final LocalStackContainer S3_A = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
-    @Container static final LocalStackContainer S3_B = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+    @Container static final LocalStackContainer S3_A = LocalStackTestImages.s3Container();
+    @Container static final LocalStackContainer S3_B = LocalStackTestImages.s3Container();
     @Container static final GenericContainer<?> VALKEY = RedisTestServers.container()
             .withCommand(RedisTestServers.server(), "--appendonly", "yes");
     private static final ByteString RAW = ByteString.copyFromUtf8("retained source bytes across drives");

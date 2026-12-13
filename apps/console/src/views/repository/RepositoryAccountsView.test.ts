@@ -71,4 +71,24 @@ describe('RepositoryAccountsView', () => {
     expect(wrapper.get('[data-testid="account-acct-b"]').text()).toContain('Read only')
     wrapper.unmount()
   })
+
+  it('surfaces Administration links prefilled with the session admin account and credential issuer', async () => {
+    const { wrapper } = await mountWith(async () =>
+      create(ConsoleSessionStatusSchema, {
+        authenticated: true,
+        principal: 'ops',
+        accountIds: ['acct-a', 'acct-b'],
+        adminAccountIds: ['acct-a'],
+        adminCredentialIssuers: ['connectors.prod'],
+      }),
+    )
+    expect(wrapper.get('[data-testid="open-repository-admin"]').attributes('href')).toBe(
+      '/repository/admin?account=acct-a&issuer=connectors.prod',
+    )
+    expect(wrapper.get('[data-testid="account-admin-acct-a"]').attributes('href')).toBe(
+      '/repository/admin?account=acct-a',
+    )
+    expect(wrapper.find('[data-testid="account-admin-acct-b"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

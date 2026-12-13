@@ -1,5 +1,6 @@
 package ai.protomolt.proto.pipeline;
 
+import ai.protomolt.proto.meta.MetadataPropagation;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
@@ -19,20 +20,20 @@ final class StreamPaths {
     }
 
     /**
-     * Resolves {@code path} against {@code type}.
-     *
-     * @return the repeated message field the path ends at
-     * @throws IllegalArgumentException naming the segment that breaks the walk
+     * Resolves {@code path} against {@code type} into the traversed sequence of
+     * {@link FieldDescriptor}s ending at the repeated message field.
      */
-    static FieldDescriptor repeatedField(Descriptor type, String path) {
+    static List<FieldDescriptor> repeatedChain(Descriptor type, String path) {
         List<String> segments = segments(path);
         Descriptor current = type;
+        List<FieldDescriptor> chain = new ArrayList<>(segments.size());
         for (int i = 0; i < segments.size(); i++) {
             FieldDescriptor field = current.findFieldByName(segments.get(i));
             if (field == null) {
                 throw new IllegalArgumentException("path '" + path + "' does not resolve: "
                         + current.getFullName() + " has no field '" + segments.get(i) + "'");
             }
+            chain.add(field);
             boolean last = i == segments.size() - 1;
             if (last) {
                 if (!field.isRepeated()) {
@@ -43,7 +44,7 @@ final class StreamPaths {
                     throw new IllegalArgumentException("path '" + path
                             + "' ends at a non-message field; streams carry messages");
                 }
-                return field;
+                return List.copyOf(chain);
             }
             if (field.isRepeated()
                     || field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
@@ -53,6 +54,16 @@ final class StreamPaths {
             current = field.getMessageType();
         }
         throw new IllegalArgumentException("path must not be empty");
+    }
+
+    /**
+     * Resolves {@code path} against {@code type}.
+     *
+     * @return the repeated message field the path ends at
+     * @throws IllegalArgumentException naming the segment that breaks the walk
+     */
+    static FieldDescriptor repeatedField(Descriptor type, String path) {
+        return repeatedChain(type, path).getLast();
     }
 
     /** The element type of the repeated message field {@code path} ends at. */
@@ -69,7 +80,9 @@ final class StreamPaths {
      * @throws IllegalArgumentException when the path does not resolve against the value's type
      */
     static List<?> repeatedValues(Message holder, String path) {
-        FieldDescriptor field = repeatedField(holder.getDescriptorForType(), path);
+        List<FieldDescriptor> chain = repeatedChain(holder.getDescriptorForType(), path);
+        FieldDescriptor field = chain.getLast();
+        MetadataPropagation.verifyFanOut(chain, field.getMessageType(), null, null);
         List<String> segments = segments(path);
         Message current = holder;
         for (int i = 0; i < segments.size() - 1; i++) {

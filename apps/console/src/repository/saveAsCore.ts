@@ -17,7 +17,6 @@ import {
   ArchiveRenditionSourceSchema,
   ConversionSpecSchema,
   DocumentPartSourceSchema,
-  ListSaveAsCapabilitiesRequestSchema,
   PublishRepositorySinkRequestSchema,
   RepositoryRevisionSourceSchema,
   SaveAsCompatibilityStatus,
@@ -25,6 +24,7 @@ import {
   SinkSourceSchema,
   type ListSaveAsCapabilitiesResponse,
   type PublishRepositorySinkRequest,
+  type SaveAsCandidateOptions,
   type SaveAsCapability,
   type SinkSource,
 } from '@/gen/ai/protomolt/proto/repo/sink/v1/repository_sink_pb'
@@ -36,6 +36,14 @@ import {
   sanitizeDisplayMetadata,
   type FormatDescriptor,
 } from './formatIcons'
+import {
+  buildOptionsAwareCapabilitiesRequest,
+  buildSaveAsCandidateOptions,
+  extractParquetColumnRemediation,
+  hasValidRemediatedParquetColumns,
+  validateRemediatedParquetColumns,
+  type SaveAsFieldIncompatibilityItem,
+} from './saveAsRemediationCore'
 import { scopesIn } from './sessionWritersCore'
 import {
   isProtoIdentifier,
@@ -52,6 +60,12 @@ import {
 } from './saveAsValidationCore'
 
 export { SaveAsInputError } from './saveAsValidationCore'
+export {
+  buildSaveAsCandidateOptions,
+  hasValidRemediatedParquetColumns,
+  validateRemediatedParquetColumns,
+  type SaveAsFieldIncompatibilityItem,
+} from './saveAsRemediationCore'
 
 export const PARQUET_OPTIONS_TYPE = 'ai.protomolt.proto.emit.parquet.v1.ParquetRendererOptions'
 export const EMPTY_OPTIONS_TYPE = 'google.protobuf.Empty'
@@ -221,8 +235,11 @@ export function buildDocumentPartSinkSource(input: DocumentPartSourceInput): Sin
   })
 }
 
-export function buildListSaveAsCapabilitiesRequest(source: SinkSource) {
-  return create(ListSaveAsCapabilitiesRequestSchema, { source })
+export function buildListSaveAsCapabilitiesRequest(
+  source: SinkSource,
+  candidateOptions: readonly SaveAsCandidateOptions[] = [],
+) {
+  return buildOptionsAwareCapabilitiesRequest(source, candidateOptions)
 }
 
 /**
@@ -256,6 +273,11 @@ export interface SaveAsCapabilityItem {
   maxInputBytes: bigint
   maxOutputBytes: bigint
   compatible: boolean
+  remediableByColumns: boolean
+  selectable: boolean
+  compatibleColumns: string[]
+  incompatibleColumns: string[]
+  fieldIncompatibilities: SaveAsFieldIncompatibilityItem[]
   incompatibilityReason: string
   format: FormatDescriptor
   optionsKind: 'parquet' | 'empty' | 'generic-default'
@@ -267,6 +289,8 @@ export interface SaveAsCapabilitiesView {
   sourceRevision: bigint
   sourceSizeBytes: bigint
   compatible: SaveAsCapabilityItem[]
+  remediable: SaveAsCapabilityItem[]
+  selectable: SaveAsCapabilityItem[]
   incompatible: SaveAsCapabilityItem[]
   hasAnyProviders: boolean
   emptyStateMessage: string | null
@@ -333,6 +357,9 @@ function mapSaveAsCapability(entry: SaveAsCapability): SaveAsCapabilityItem | nu
         ? 'empty'
         : 'generic-default'
 
+  const remediation = extractParquetColumnRemediation(entry, optionsKind, compatible)
+  const selectable = compatible || remediation.remediableByColumns
+
   return {
     key: `${cap.providerId}@${cap.providerVersion}:${cap.sourceProfile}:${mediaType}`,
     providerId,
@@ -353,6 +380,11 @@ function mapSaveAsCapability(entry: SaveAsCapability): SaveAsCapabilityItem | nu
     maxInputBytes: BigInt(cap.maxInputBytes),
     maxOutputBytes: BigInt(cap.maxOutputBytes),
     compatible,
+    remediableByColumns: remediation.remediableByColumns,
+    selectable,
+    compatibleColumns: remediation.compatibleColumns,
+    incompatibleColumns: remediation.incompatibleColumns,
+    fieldIncompatibilities: remediation.fieldIncompatibilities,
     incompatibilityReason:
       incompatibilityReason !== ''
         ? incompatibilityReason
@@ -365,11 +397,12 @@ function mapSaveAsCapability(entry: SaveAsCapability): SaveAsCapabilityItem | nu
 }
 
 /**
- * Transform a `ListSaveAsCapabilitiesResponse` into compatible and incompatible
- * provider lists, never inventing unconfigured formats when empty.
+ * Transform a `ListSaveAsCapabilitiesResponse` into compatible, option-remediable, and
+ * genuinely incompatible provider lists, never inventing unconfigured formats when empty.
  */
 export function describeSaveAsCapabilities(response: ListSaveAsCapabilitiesResponse): SaveAsCapabilitiesView {
   const compatible: SaveAsCapabilityItem[] = []
+  const remediable: SaveAsCapabilityItem[] = []
   const incompatible: SaveAsCapabilityItem[] = []
 
   for (const raw of response.capabilities) {
@@ -377,18 +410,23 @@ export function describeSaveAsCapabilities(response: ListSaveAsCapabilitiesRespo
     if (item === null) continue
     if (item.compatible) {
       compatible.push(item)
+    } else if (item.remediableByColumns) {
+      remediable.push(item)
     } else {
       incompatible.push(item)
     }
   }
 
-  const hasAnyProviders = compatible.length > 0 || incompatible.length > 0
+  const selectable = [...compatible, ...remediable]
+  const hasAnyProviders = selectable.length > 0 || incompatible.length > 0
   return {
     sourceSchemaType: sanitizeDisplayMetadata(response.sourceSchemaType, 256),
     sourceSchemaFingerprint: sanitizeDisplayMetadata(response.sourceSchemaFingerprint, 128),
     sourceRevision: response.resolvedSourceRevision,
     sourceSizeBytes: response.sourceSizeBytes,
     compatible,
+    remediable,
+    selectable,
     incompatible,
     hasAnyProviders,
     emptyStateMessage: hasAnyProviders ? null : ZERO_PROVIDERS_MESSAGE,
@@ -524,7 +562,7 @@ export function buildPublishSaveAsRequest(input: BuildPublishSaveAsInput): Publi
   if (operationId === '') {
     throw new SaveAsInputError('Operation ID: required.')
   }
-  if (!input.capability.compatible) {
+  if (!input.capability.selectable) {
     throw new SaveAsInputError('Conversion provider: selected capability is incompatible with this source.')
   }
 
@@ -557,21 +595,19 @@ export function buildPublishSaveAsRequest(input: BuildPublishSaveAsInput): Publi
   let policyId = validateOptionId(input.genericPolicyId ?? '', 'Policy ID')
 
   if (input.capability.optionsKind === 'parquet') {
-    const encoded = encodeParquetRendererOptions(
-      input.parquetOptions ?? {
-        columnsText: '',
-        maskedSensitivityClassesText: '',
-        maskStrategy: ParquetMaskStrategy.UNSPECIFIED,
-        maxOutputBytesText: '',
-        mappingId: '',
-        policyId: '',
-      },
-      input.capability.maxOutputBytes,
-    )
+    const parquetForm = input.parquetOptions ?? {
+      columnsText: '',
+      maskedSensitivityClassesText: '',
+      maskStrategy: ParquetMaskStrategy.UNSPECIFIED,
+      maxOutputBytesText: '',
+      mappingId: '',
+      policyId: '',
+    }
+    validateRemediatedParquetColumns(parquetForm.columnsText, input.capability)
+    const encoded = encodeParquetRendererOptions(parquetForm, input.capability.maxOutputBytes)
     optionsBytes = encoded.bytes
     mappingId = encoded.mappingId
     policyId = encoded.policyId
-  } else {
   }
 
   return create(PublishRepositorySinkRequestSchema, {

@@ -391,7 +391,7 @@ class JdbcWorkflowRunStoreIT {
                 WorkflowRunEventFactory.waiting(first, "review"));
         WorkflowRunRecord parked = store.get(job.jobId).orElseThrow();
         assertThat(store.completeParkedStep(job.jobId, "review",
-                "{\"name\":\"review\",\"skipped\":false,\"response\":{}}",
+                "{\"name\":\"review\",\"skipped\":false,\"responseBase64\":\"\"}",
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review")))
                 .isInstanceOf(ParkedCompletion.Completed.class);
 
@@ -547,7 +547,7 @@ class JdbcWorkflowRunStoreIT {
         WorkflowRunRecord job = insert("embed-text");
         WorkflowRunRecord claimed = store.claim("worker-1", Duration.ofMinutes(1)).orElseThrow();
         String checkpoints = "[{\"name\": \"tokenize\", \"skipped\": false,"
-                + " \"response\": {\"ids\": [\"104\"]}}]";
+                + " \"responseBase64\": \"" + completionWire("104") + "\"}]";
         store.saveCheckpoint(WorkerClaim.from(claimed), checkpoints,
                 WorkflowRunEventFactory.stepCheckpoint(claimed, "tokenize"));
 
@@ -616,7 +616,7 @@ class JdbcWorkflowRunStoreIT {
         WorkflowRunRecord job = insert("embed-text");
         WorkflowRunRecord claimed = store.claim("worker-1", Duration.ofMinutes(1)).orElseThrow();
         String prefix = "[{\"name\": \"tokenize\", \"skipped\": false,"
-                + " \"response\": {\"ids\": [\"104\"]}}]";
+                + " \"responseBase64\": \"" + completionWire("104") + "\"}]";
         store.markWaiting(WorkerClaim.from(claimed), "review", prefix,
                 WorkflowRunEventFactory.waiting(claimed, "review"));
         WorkflowRunRecord parked = store.get(job.jobId).orElseThrow();
@@ -628,7 +628,7 @@ class JdbcWorkflowRunStoreIT {
 
         // The wrong step is refused with the state.
         ParkedCompletion wrong = store.completeParkedStep(job.jobId, "embed",
-                "{\"name\": \"embed\", \"skipped\": false, \"response\": {}}",
+                "{\"name\": \"embed\", \"skipped\": false, \"responseBase64\": \"\"}",
                 WorkflowRunEventFactory.stepCheckpoint(parked, "embed"));
         assertThat(wrong).isInstanceOf(ParkedCompletion.WrongState.class);
         assertThat(((ParkedCompletion.WrongState) wrong).currentStatus()).isEqualTo("WAITING");
@@ -650,6 +650,17 @@ class JdbcWorkflowRunStoreIT {
                 WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
         assertThat(again).isInstanceOf(ParkedCompletion.AlreadyDone.class);
         assertThat(((ParkedCompletion.AlreadyDone) again).currentStatus()).isEqualTo("QUEUED");
+        assertThat(store.get(job.jobId).orElseThrow().checkpoints)
+                .isEqualTo(resumed.checkpoints);
+
+        ParkedCompletion jsonOnly = store.completeParkedStep(job.jobId, "review",
+                "{\"name\": \"review\", \"skipped\": false, \"response\": {\"notes\": \"ok\"}}",
+                WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
+        assertThat(jsonOnly).isInstanceOf(ParkedCompletion.Conflict.class);
+        ParkedCompletion nonText = store.completeParkedStep(job.jobId, "review",
+                "{\"name\": \"review\", \"skipped\": false, \"responseBase64\": 1}",
+                WorkflowRunEventFactory.stepCheckpoint(parked, "review"));
+        assertThat(nonText).isInstanceOf(ParkedCompletion.Conflict.class);
         assertThat(store.get(job.jobId).orElseThrow().checkpoints)
                 .isEqualTo(resumed.checkpoints);
     }

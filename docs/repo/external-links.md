@@ -324,12 +324,17 @@ Ordering invariants:
      inside a ledger update, which sets `purge_with_source_started_at`; a ledger
      carrying it refuses every further save with `FAILED_PRECONDITION`, so an
      operation registered concurrently is either seen by the check or refused,
-     never purged unseen. If the caller settling the last external operation holds
-     `WRITE` on the source's retained rules without repository purge-administrator
-     authority, external settlement succeeds with `ledgerPurged == false` and
-     leaves `purge_with_source_started_at` set; a purge administrator (or any
-     retry after a transient `PurgeDocument` outage) completes the repository
-     purge by replaying `handlePurge` or `reconcileOperation`.
+     never purged unseen. On a served `RepoServices` host, the coordinator's
+     private `ExternalRecordAuthority` transport authorizes that ledger erasure
+     for bound non-process-authority callers once the source is purged and
+     external deletion settles, while keeping direct user `PurgeDocument` calls
+     on the public `DocumentService` listener fail-closed. When the coordinator
+     is embedded over a custom `PurgeAuthorization` port where the settling
+     writer lacks repository purge-administrator authority, external settlement
+     succeeds with `ledgerPurged == false` and leaves `purge_with_source_started_at`
+     set; a purge administrator (or any retry after a transient `PurgeDocument`
+     outage) completes the repository purge by replaying `handlePurge` or
+     `reconcileOperation`.
 6. **Repository and account authorization**: An `ExternalLink` grants neither
    repository access nor external provider access. Every read (`getLedgerView`,
    `listActiveExternalLinks`, and pure terminal replay in `reconcileOperation`)
@@ -351,7 +356,19 @@ Ordering invariants:
    identity it forwards to `DocumentService`). Reading the source is not enough
    to publish it, as in search engines that tie indexing to write access on the
    index; a separate publish right can be added later without changing the
-   ledger.
+   ledger. `ListActiveExternalLinks` bounds the candidate ledger rows examined
+   per request (`max(64, page_size)`, up to `200`) and may return fewer than
+   `page_size` links (including zero) with a non-empty `next_page_token` until
+   the binding graph is exhausted; continuation tokens (as well as
+   `ListExternalBindings` continuation tokens) are AES-256-GCM encrypted,
+   padded to 256-byte blocks, and AAD-bound to `(account_id, graph_id,
+   graph_address_id)` so sparse or empty scans never expose unreadable source
+   coordinates or replay across scopes. Configure a shared 32-byte
+   `PROTOMOLT_EXTERNAL_CURSOR_KEY` (64 hex characters or 32-byte Base64/Base64url)
+   across replicas so tokens survive restarts and multi-instance load balancing;
+   when unset, each host instance uses an ephemeral key and tokens from an older
+   or rotated key return `INVALID_ARGUMENT` (`Expired or rotated page token;
+   restart listing from an empty page_token`).
 
 ## Canonical storage layout and avoiding circular publication updates
 
@@ -393,3 +410,46 @@ infinite re-publication loop. Storing publication state in
    binding/ledger commits, and `ExternalPublicationCoordinates.requireSourceAddress`
    refuses any call that attempts to publish an internal binding or ledger
    document as a source document.
+
+## Host gRPC surfaces and provider gateway wiring
+
+Composed repository hosts (`RepoServiceModule` with `PROTOMOLT_EXTERNAL_*`
+configured alongside the `registry` role) serve
+[external_publication_service.proto](../../repo/proto/src/main/proto/ai/protomolt/proto/repo/external/v1/external_publication_service.proto)
+(`ExternalPublicationService`) and invoke external providers over
+[external_provider_service.proto](../../repo/proto/src/main/proto/ai/protomolt/proto/repo/external/v1/external_provider_service.proto)
+(`ExternalPublicationProviderService`):
+
+- **Binding administration and ledger reads (`ExternalPublicationService`)**:
+  `SaveExternalBinding`, `RetireExternalBinding`, `GetExternalBinding`,
+  `ListExternalBindings`, `GetExternalPublicationLedger`,
+  `GetExternalPublicationOperation`, and `ListActiveExternalLinks`.
+- **Execution RPCs (`ExternalPublicationService`)**:
+  - `PublishExternalDocument`: publishes or idempotently retries an exact
+    positive `source_revision` under an active `binding_revision`, verifying
+    caller `WRITE` access on the source document over the caller-preserving
+    `DocumentService` channel.
+  - `DeleteExternalPublication`: dispatches or retries `tombstone` deletion,
+    runs `prepare_purge` while the source document still exists to copy its
+    latest live `DocumentSecurity` rules onto the ledger before
+    `DocumentService.PurgeDocument`, and runs `settle_purge` after
+    `PurgeDocument` removes the source to settle external deletion and apply
+    `RETAIN_HISTORY` or `PURGE_WITH_SOURCE`.
+  - `ReconcileExternalPublication`: queries `ExternalPublicationProviderService.QueryExternalOperationStatus`
+    without re-dispatching a mutating write, settling lost replies or
+    `ACCEPTED_ONLY` operations and optionally refreshing advisory
+    `ManagedSearchIdentity.serving_visibility` when
+    `include_serving_observation` is `true`.
+- **Outbound gRPC gateway and signed-receipt trust (`GrpcExternalProviderGateway`)**:
+  resolves endpoints from `ServiceProfileRepository`, dynamic bearer
+  `CallCredentials` and custom TLS or mutual-TLS bundles (`PROTOMOLT_PROFILE_TLS_CONFIG`)
+  through `ProfileCredentialResolver`, and enforces `OutboundChannelPolicy`
+  (`PROTOMOLT_GRPC_ALLOWED_CIDRS`) plus `ServiceProfile` `MethodPolicy`
+  deadlines and approval checks. A `MethodPolicy` deadline above the 15 s
+  gateway bound is clamped to 15 s rather than honored; only shorter
+  configured deadlines take effect. Upstream error descriptions and trailers on
+  credentialed calls pass through `UpstreamStatus` so echoed bearer tokens or
+  certificates never enter ledgers, error statuses, or logs. When
+  `PROTOMOLT_EXTERNAL_VERIFIER=signed` is configured, startup requires
+  `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` and refuses to boot or downgrade when the
+  snapshot is absent or invalid.

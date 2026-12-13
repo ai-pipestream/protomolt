@@ -54,7 +54,7 @@ class ProjectedParquetChangeSinkIT {
 
     @Container
     static final LocalStackContainer S3 = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:4.13"))
+            DockerImageName.parse("localstack/localstack:4.14"))
             .withServices("s3");
 
     private static S3Client s3;

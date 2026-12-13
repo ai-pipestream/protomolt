@@ -137,7 +137,13 @@ class WorkflowRunWorkerPostgresRecoveryIT {
         var firstCheckpoint = JSON.readTree(retry.checkpoints);
         assertThat(firstCheckpoint).hasSize(1);
         assertThat(firstCheckpoint.get(0).get("name").asText()).isEqualTo("prepare");
-        assertThat(firstCheckpoint.get(0).get("response").get("requestKey").asText())
+        assertThat(firstCheckpoint.get(0).has("response")).isFalse();
+        DynamicMessage prepared = DynamicMessage.parseFrom(
+                protos.descriptorFor("jobs/recovery/recovery.proto").orElseThrow()
+                        .findMessageTypeByName("Prepared"),
+                Base64.getDecoder().decode(
+                        firstCheckpoint.get(0).get("responseBase64").asText()));
+        assertThat(prepared.getField(prepared.getDescriptorForType().findFieldByName("request_key")))
                 .isEqualTo(key);
         assertThat(fixture.prepareCalls.get()).isEqualTo(1);
         assertThat(fixture.effectRequests.get()).isEqualTo(1);

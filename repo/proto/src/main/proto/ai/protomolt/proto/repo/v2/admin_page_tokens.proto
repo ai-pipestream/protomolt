@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.repo.v2;
+
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_outer_classname = "AdminPageTokensProto";
+option java_package = "ai.protomolt.proto.repo.v2";
+
+// Internal binary continuation token of an administrative writer grant listing,
+// bound to the queried account.
+message AdminGrantPageToken {
+  // Token format version.
+  uint32 version = 1;
+  // Exact account scope of the listing.
+  string account_id = 2;
+  // Exclusive grant ID cursor from the last returned row.
+  string after_grant_id = 3;
+}
+
+// Internal binary continuation token of an administrative writer credential
+// listing, bound to the queried issuer.
+message AdminCredentialPageToken {
+  // Token format version.
+  uint32 version = 1;
+  // Exact credential issuer scope of the listing.
+  string issuer = 2;
+  // Exclusive credential UUID cursor from the last returned row.
+  string after_credential_id = 3;
+}
+
+// Internal binary continuation token of an administrative operation outcome
+// listing, bound to the queried account and normalized outcome filter.
+message AdminOutcomePageToken {
+  // Token format version.
+  uint32 version = 1;
+  // Exact account scope of the listing.
+  string account_id = 2;
+  // Normalized outcome filter ordinal the page was computed under.
+  int32 filter = 3;
+  // Database-precision timestamp of the last returned outcome row.
+  google.protobuf.Timestamp after_recorded_at = 4;
+  // Operation ID of the last returned outcome row.
+  string after_operation_id = 5;
+}

@@ -4,8 +4,11 @@ The delegation module provides a provider-neutral bidirectional gRPC contract,
 an in-process coordinator, a worker adapter boundary, and deterministic
 transcript validation.
 
-The protobuf contract is
-[`delegation.proto`](../../transform/delegation/proto/src/main/proto/ai/protomolt/proto/delegation/v1/delegation.proto).
+The protobuf contracts are
+[`delegation.proto`](../../transform/delegation/proto/src/main/proto/ai/protomolt/proto/delegation/v1/delegation.proto),
+[`routing.proto`](../../transform/delegation/proto/src/main/proto/ai/protomolt/proto/delegation/v1/routing.proto),
+and
+[`delegation_actions.proto`](../../transform/delegation/proto/src/main/proto/ai/protomolt/proto/delegation/v1/delegation_actions.proto).
 
 The LLM does not own the gRPC stream. A worker adapter keeps the stream open,
 invokes the configured provider, turns provider activity into structured
@@ -18,7 +21,9 @@ Each worker opens one `AgentDelegationService.Delegate` stream and sends a
 
 - a stable worker identity;
 - protocol version;
-- provider and model metadata; and
+- provider and model metadata;
+- optional `profile_ids` and `ModelProfile` declarations for the models the
+  worker host can serve; and
 - bounded capability names and descriptions.
 
 The coordinator replies with an admission decision before sending work. One
@@ -409,6 +414,63 @@ durable before it becomes visible to watchers and cursors, a failed
 repository append never publishes it, and a restart restores recorded
 messages without touching task phase.
 
+## Model profiles, routing policies, and empirical scorecards
+
+`ModelProfile` and `RoutingPolicy` in `routing.proto` turn model capability,
+pricing, routing decisions, and empirical outcomes into registry-validated data:
+
+- `ModelProfile` declares `profile_id`, `provider`, `model_id`, `model_version`,
+  rated `tier_tags` and `skill_tags` validated against
+  [Work tiers and skill tags](../design/work-tags.md), `structured_output`
+  (`NONE`, `PROMPTED`, `ENFORCED`), `tool_use`, `context_window`,
+  `latency_class`, `max_turn`, `cost_input` and `cost_output` per million tokens
+  with `currency`, `provider_selected` (for provider-routed profiles such as
+  Cursor's `auto`), and an empirical `map<string, TagScorecard> score` keyed by
+  work tag.
+- `RoutingPolicy` is an ordered list of
+  `RoutingRule { id, when, action, weight, message }` entries where `action` is
+  `REQUIRE`, `EXCLUDE`, or `PREFER`, and `when` is a CEL boolean predicate over
+  two typed protobuf inputs: `offer` (`RoutingOffer`, carrying the `TaskSpec`,
+  lease duration, parsed tier/tags, and deliverable contract metadata) and
+  `profile` (`ModelProfile`). Short enum constants (`NONE`, `PROMPTED`,
+  `ENFORCED`, `FAST`, `STANDARD`, `DEEP`) are bound in the CEL environment so a
+  rule such as `!has(offer.spec.contract) || profile.structured_output == ENFORCED`
+  type-checks cleanly.
+- When a `RoutingPolicy` config document is published to the schema registry,
+  `ConfigSupport.gate` compiles every rule through the shared CEL compiler
+  against the `RoutingOffer` and `ModelProfile` descriptors and verifies a
+  `bool` return type, rejecting unknown fields or non-boolean expressions at
+  write time rather than when a task is offered.
+
+`RoutingEvaluator` runs the same deterministic algorithm on both the poster's
+policy in the coordinator and the provider host's bid policy in `agent-host`:
+
+1. enforce declared work-tag tier and skill coverage from the offer's constraint
+   header;
+2. apply every `REQUIRE` and `EXCLUDE` rule as a hard filter, recording refusal
+   `message` reasons on filtered profiles;
+3. sum `PREFER` weights across surviving profiles; and
+4. break ties deterministically on unit cost (`cost_input + cost_output`, then
+   `cost_input`, then `currency`), and finally lexicographically on
+   `profile_id`.
+
+In the coordinator, `routeOffer` (`delegation-route` / `DelegationService.RouteTask`)
+evaluates all connected workers' registered profiles against the active poster
+policy (or a per-call `RoutingPolicy` override), dispatches the `TaskOffer` with
+`selected_profile_id` and `allowed_profile_ids`, and `verifyAcceptance` checks
+the worker's `TaskAccept.profile_id` against the poster policy before accepting
+the bid.
+
+On completion or settlement, workers record `TaskSettlement` (`profile_id`,
+concrete `model_used`, `input_tokens`, and `output_tokens`) on candidate frames
+or settlement `TaskMessage` frames, and `CompletionAccepted` records the
+settled `profile_id` and `model_used`. `ProfileScorecards` projects the
+authoritative transcript idempotently onto registered `ModelProfile` entries,
+updating `accepted`, `revised`, `cancelled`, and `failed` counts, token totals,
+and wall time per work tag (`profile.score[tag]`) and syncing them to
+`ModelProfileStore` so subsequent CEL rules branch on observed outcomes across
+restarts.
+
 ## Live MCP surface
 
 `DelegationBridge` adapts one in-process coordinator to request/response
@@ -420,14 +482,15 @@ and the reducer's. When a worker's stream fails or the server restarts, the
 same registration verb opens the replacement stream, seeded from the recorded
 transcript as described under stream replacement above.
 
-`DelegationActions` registers the bridge as twelve catalog verbs, which the
+`DelegationActions` registers the bridge as fourteen catalog verbs, which the
 MCP server exposes as tools: worker registration and discovery
-(`delegation-worker-register`, `delegation-worker-list`), task offers
-(`delegation-offer`), worker responses (`delegation-accept`,
-`delegation-progress`, `delegation-checkpoint`, `delegation-candidate`),
-review and cancellation (`delegation-review`, `delegation-cancel`),
-structured messaging (`delegation-message`), event watching
-(`delegation-watch`), and transcript inspection (`delegation-transcript`).
+(`delegation-worker-register`, `delegation-worker-list`), explicit and
+policy-routed task offers (`delegation-offer`, `delegation-route`), worker
+responses (`delegation-accept`, `delegation-reject`, `delegation-progress`,
+`delegation-checkpoint`, `delegation-candidate`), review and cancellation
+(`delegation-review`, `delegation-cancel`), structured messaging
+(`delegation-message`), event watching (`delegation-watch`), and transcript
+inspection (`delegation-transcript`).
 
 Each verb takes one request message and returns one response message, both
 declared in `delegation_actions.proto` alongside the stream contract. The

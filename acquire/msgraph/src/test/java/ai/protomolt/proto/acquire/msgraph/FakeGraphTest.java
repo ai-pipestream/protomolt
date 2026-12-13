@@ -24,8 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The whole client stack against a fake Graph on a local JDK server: both token flows,
  * bearer propagation, file round trips including list-item metadata, the async
  * schema-registration handshake, external item PUT, throttling honored, and error mapping.
- * Every request the fake sees must carry the bearer token — a request without one fails the
- * test, not just the call.
+ * Graph API routes require a bearer token. Operation monitors must receive none.
  */
 class FakeGraphTest {
 
@@ -113,8 +112,12 @@ class FakeGraphTest {
             }
         });
         server.createContext("/v1.0/external/connections", exchange -> {
-            requireBearer(exchange);
             String path = exchange.getRequestURI().getPath();
+            if (path.contains("/operations/")) {
+                assertThat(exchange.getRequestHeaders().getFirst("authorization")).isNull();
+            } else {
+                requireBearer(exchange);
+            }
             String method = exchange.getRequestMethod();
             if (path.endsWith("/schema") && method.equals("POST")) {
                 exchange.getResponseHeaders().set("Location",
@@ -166,7 +169,7 @@ class FakeGraphTest {
 
     private static void requireBearer(HttpExchange exchange) {
         assertThat(exchange.getRequestHeaders().getFirst("authorization"))
-                .as("every Graph request carries the bearer")
+                .as("Graph API requests carry the bearer")
                 .isNotNull()
                 .startsWith("Bearer ");
     }
@@ -177,14 +180,15 @@ class FakeGraphTest {
     }
 
     private static GraphClient client(String token) {
-        return new GraphClient(base + "/v1.0", () -> token);
+        return new GraphClient(base + "/v1.0", () -> token, FakeGraphSupport.loopbackHttp());
     }
 
     // --------------------------------------------------------------------- the tests
 
     @Test
     void clientCredentialsFlowIssuesAnAppToken() throws Exception {
-        GraphAuth auth = new GraphAuth(new GraphAuth.Config(base, "tenant-1", "app-1", "s3cret"));
+        GraphAuth auth = new GraphAuth(new GraphAuth.Config(base, "tenant-1", "app-1", "s3cret"),
+                FakeGraphSupport.loopbackHttp());
         GraphAuth.Token token = auth.clientCredentials();
         assertThat(token.accessToken()).isEqualTo("app-token");
         assertThat(token.refreshToken()).isNull();
@@ -193,7 +197,8 @@ class FakeGraphTest {
 
     @Test
     void deviceCodeFlowPromptsThenPollsToAToken() throws Exception {
-        GraphAuth auth = new GraphAuth(new GraphAuth.Config(base, "tenant-1", "app-1", null));
+        GraphAuth auth = new GraphAuth(new GraphAuth.Config(base, "tenant-1", "app-1", null),
+                FakeGraphSupport.loopbackHttp());
         StringBuilder prompted = new StringBuilder();
         GraphAuth.Token token = auth.deviceCode("User.Read",
                 prompt -> prompted.append(prompt.userCode()));

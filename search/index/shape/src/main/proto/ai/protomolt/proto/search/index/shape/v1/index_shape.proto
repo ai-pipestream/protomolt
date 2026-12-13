@@ -1,0 +1,380 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.search.index.shape.v1;
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.search.index.shape";
+option java_outer_classname = "IndexShapeProto";
+option (ai.protomolt.proto.meta.v1.file_stability) = {
+  level: STABILITY_LEVEL_STABLE
+  since: "0.1.0"
+};
+
+import "ai/protomolt/proto/index/hints/v1/indexing_hints.proto";
+import "ai/protomolt/proto/meta/v1/propagation.proto";
+import "ai/protomolt/proto/meta/v1/stability.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+import "google/protobuf/struct.proto";
+
+// Kind of collection carved by an IndexSplitRule.
+enum IndexSplitKind {
+  // Infer REPEATED versus MAP from the resolved protobuf FieldDescriptor.
+  INDEX_SPLIT_KIND_UNSPECIFIED = 0;
+  // Carve elements of an ordinary repeated field in field order.
+  INDEX_SPLIT_KIND_REPEATED = 1;
+  // Carve entries of a protobuf map<K, V> field in canonical map-key order.
+  INDEX_SPLIT_KIND_MAP = 2;
+}
+
+// Runtime behavior when a split collection or map is empty on a source message.
+enum IndexEmptySplitBehavior {
+  // Defaults to INDEX_EMPTY_SPLIT_BEHAVIOR_OMIT.
+  INDEX_EMPTY_SPLIT_BEHAVIOR_UNSPECIFIED = 0;
+  // Emit zero child index documents when the repeated field or map is empty.
+  INDEX_EMPTY_SPLIT_BEHAVIOR_OMIT = 1;
+  // Reject projection fail-closed when the repeated field or map is empty.
+  INDEX_EMPTY_SPLIT_BEHAVIOR_REJECT = 2;
+}
+
+// How IndexShape resolves target sensitivity when an IndexShapeField omits an
+// explicit sensitivity attribute.
+enum IndexSensitivityMode {
+  // Defaults to INDEX_SENSITIVITY_MODE_STRICT_MATCH.
+  INDEX_SENSITIVITY_MODE_UNSPECIFIED = 0;
+  // Require every field reading classified inputs to declare an explicit
+  // sensitivity at least as restrictive as the input lattice ceiling.
+  INDEX_SENSITIVITY_MODE_STRICT_MATCH = 1;
+  // Automatically inherit the lattice-joined sensitivity ceiling of all
+  // contributing source fields when the field omits an explicit sensitivity.
+  INDEX_SENSITIVITY_MODE_INHERIT = 2;
+}
+
+// Value provenance for an IndexShape field or derived identifier.
+message IndexValueSource {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "index_value_source.required"
+    message: "exactly one value source arm must be set"
+    expression: "has(this.field_path) || has(this.cel) || has(this.literal)"
+  };
+
+  // Exactly one provenance arm: a protobuf field path, a type-checked CEL
+  // expression, or a constant literal value.
+  oneof source {
+    option (buf.validate.oneof).required = true;
+
+    // Dotted protobuf path resolved against the root source message or a
+    // split binding (for example "title", "item.sku", "attr.key",
+    // "attr.value.label").
+    string field_path = 1 [
+      (ai.protomolt.proto.validate.v1.field).string = {
+        min_len: 1
+        max_len: 256
+      },
+      (buf.validate.field).string = {
+        min_len: 1
+        max_len: 256
+      }
+    ];
+
+    // CEL expression evaluated against bound scope variables ("source" plus
+    // active split bindings) and statically type-checked at compile time.
+    string cel = 2 [
+      (ai.protomolt.proto.validate.v1.field).string = {
+        min_len: 1
+        max_len: 4096
+      },
+      (buf.validate.field).string = {
+        min_len: 1
+        max_len: 4096
+      }
+    ];
+
+    // Constant value independent of the source message.
+    google.protobuf.Value literal = 3;
+  }
+}
+
+// One-to-many split rule carving a repeated field or map<K, V> into child
+// index documents. Multiple split rules chain outer-to-inner.
+message IndexSplitRule {
+  // Dotted field path on "source" or an enclosing split binding naming the
+  // repeated field or map<K, V> field to carve.
+  string path = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  ];
+
+  // Identifier bound into the path and CEL scope for each carved element or
+  // map entry. Repeated splits bind "<binding>" and "<binding>_index"; map
+  // splits bind "<binding>_key", "<binding>_value", and path prefixes
+  // "<binding>.key" and "<binding>.value".
+  string binding = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 64
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*$"
+        not_in: ["source"]
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 64
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*$"
+        not_in: ["source"]
+      }
+    }
+  ];
+
+  // Expected collection kind; UNSPECIFIED infers REPEATED or MAP from the
+  // resolved FieldDescriptor.
+  IndexSplitKind kind = 3 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+
+  // Behavior when a source message has zero elements or entries at path.
+  IndexEmptySplitBehavior on_empty = 4 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+
+  // Optional custom sub-record key expression evaluated per carved element or
+  // entry. When unset, uses the 0-based ordinal for REPEATED splits and the
+  // canonical formatted map key for MAP splits.
+  IndexValueSource sub_id = 5;
+}
+
+// One field projected onto each emitted index document.
+message IndexShapeField {
+  // Name written to the search engine document; must be unique within the
+  // shape and must not collide with reserved lineage fields.
+  string name = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 200
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 200
+      }
+    }
+  ];
+
+  // Optional engine-agnostic indexing hint. When omitted or UNSPECIFIED, the
+  // index field kind is inferred from the resolved value type.
+  ai.protomolt.proto.index.hints.v1.FieldIndexHint hint = 2;
+
+  // Value source populating this index field.
+  IndexValueSource value = 3 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+
+  // Whether this index field carries a multi-valued list per emitted record.
+  bool repeated = 4;
+
+  // Explicit sensitivity classification declared on this projected index field.
+  string sensitivity = 5 [
+    (ai.protomolt.proto.validate.v1.field).string.max_len = 64,
+    (buf.validate.field).string.max_len = 64
+  ];
+
+  // Optional explicit propagation class expectation for this field.
+  ai.protomolt.proto.meta.v1.PropagationClass propagation = 6 [
+    (ai.protomolt.proto.validate.v1.field).enum = {
+      defined_only: true
+      not_in: [4]
+    },
+    (buf.validate.field).enum = {
+      defined_only: true
+      not_in: [4]
+    }
+  ];
+
+  // Explicitly authorizes rebinding a CONTEXTUAL source field into this index
+  // shape field.
+  bool allow_contextual_rebind = 7;
+}
+
+// Metadata propagation governance applied when compiling and projecting an
+// IndexShape.
+message IndexMetadataPolicy {
+  // How target field sensitivity is verified or inherited.
+  IndexSensitivityMode sensitivity_mode = 1 [
+    (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true
+  ];
+
+  // Optional allow-list of non-empty sensitivity classes permitted in the
+  // target index. Any field resolving to a sensitivity outside this set fails
+  // compilation.
+  repeated string allowed_sensitivities = 2 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    }
+  ];
+
+  // Optional custom sensitivity lattice ordering from least to most
+  // restrictive.
+  repeated string sensitivity_order = 3 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
+      max_items: 32
+      unique: true
+      items: {
+        string: {
+          min_len: 1
+          max_len: 64
+        }
+      }
+    }
+  ];
+}
+
+// Declarative one-to-many document projection and map-carving specification
+// producing typed index records for a target search index or mapping subject.
+message IndexShape {
+  // Stable identifier for this shape, embedded into derived child document IDs
+  // and lineage records.
+  string shape_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 128
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+      }
+    }
+  ];
+
+  // Target search index or served mapping subject name.
+  string target_index = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 200
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 200
+      }
+    }
+  ];
+
+  // Fully-qualified protobuf message name of the root source document.
+  string source_type = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        max_len: 256
+        pattern: "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"
+      }
+    }
+  ];
+
+  // Value source resolving the non-blank parent document identity from the
+  // root source message.
+  IndexValueSource parent_id = 4 [
+    (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true
+  ];
+
+  // Zero or more chained split rules carving repeated elements and map<K, V>
+  // entries into individual child index documents.
+  repeated IndexSplitRule splits = 5 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 8,
+    (buf.validate.field).repeated.max_items = 8
+  ];
+
+  // Optional boolean CEL predicate evaluated per candidate record; records
+  // evaluating to false are omitted.
+  string filter_cel = 6 [
+    (ai.protomolt.proto.validate.v1.field).string.max_len = 4096,
+    (buf.validate.field).string.max_len = 4096
+  ];
+
+  // Projected index field definitions (at least one required).
+  repeated IndexShapeField fields = 7 [
+    (ai.protomolt.proto.validate.v1.field).repeated = {
+      min_items: 1
+      max_items: 256
+    },
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 256
+    }
+  ];
+
+  // Metadata propagation policy governing sensitivity, contextual rebinding,
+  // and prohibited source fields.
+  IndexMetadataPolicy metadata_policy = 8;
+}

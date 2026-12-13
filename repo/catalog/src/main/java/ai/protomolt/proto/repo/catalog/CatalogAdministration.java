@@ -37,6 +37,51 @@ public interface CatalogAdministration {
     List<Grant> listGrants(String accountId, Optional<String> afterGrantId, int limit);
 
     /**
+     * Permanently revokes a writer grant owned by {@code accountId} and returns its verified
+     * stored snapshot. A grant absent from {@code accountId} (including one owned by another
+     * account) is left untouched and returns {@link Optional#empty()}.
+     *
+     * @param accountId account that owns the grant
+     * @param grantId identifier of the grant to revoke
+     * @return the revoked grant snapshot, or empty when {@code accountId} holds no such grant
+     * @throws CatalogDataLoss if the stored grant snapshot fails decoding, digest or identity checks
+     *
+     * <p>The default fallback for non-{@code PostgresCatalog} implementations is best-effort
+     * and non-atomic: it scans with {@link #listGrants} and revokes through the unscoped
+     * {@code Catalog.revokeGrant}, so concurrent or cross-account changes can interleave with
+     * the scan. Prefer an explicit account-scoped per-implementation override.
+     */
+    default Optional<Grant> revokeGrant(String accountId, String grantId) {
+        if (this instanceof PostgresCatalog postgres) {
+            return PostgresCatalogAdminQueries.revokeGrant(postgres, accountId, grantId);
+        }
+        if (!(this instanceof Catalog catalog)) {
+            throw new UnsupportedOperationException("Account-scoped grant revocation requires a Catalog");
+        }
+        Optional<String> cursor = Optional.empty();
+        while (true) {
+            List<Grant> page = listGrants(accountId, cursor, MAX_ADMIN_PAGE_SIZE);
+            for (Grant entry : page) {
+                String currentId = entry.grant().getGrantId();
+                int cmp = CatalogRecords.compareUtf8(currentId, grantId);
+                if (cmp == 0) {
+                    if (!entry.revoked()) {
+                        catalog.revokeGrant(grantId);
+                    }
+                    return Optional.of(new Grant(entry.grant(), entry.snapshot(), entry.snapshotSha256(), true));
+                }
+                if (cmp > 0) {
+                    return Optional.empty();
+                }
+            }
+            if (page.size() < MAX_ADMIN_PAGE_SIZE) {
+                return Optional.empty();
+            }
+            cursor = Optional.of(page.getLast().grant().getGrantId());
+        }
+    }
+
+    /**
      * Lists credential authority rows for an issuer in unsigned 128-bit UUID order.
      *
      * @param issuer issuer of the credentials

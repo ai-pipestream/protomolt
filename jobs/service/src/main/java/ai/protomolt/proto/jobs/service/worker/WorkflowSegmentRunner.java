@@ -226,7 +226,7 @@ final class WorkflowSegmentRunner {
             ObjectNode entry = array.addObject();
             entry.put("name", checkpoint.name());
             entry.put("skipped", checkpoint.skipped());
-            WorkflowCheckpointCodec.writeResponse(entry, checkpoint, context);
+            WorkflowCheckpointCodec.writeResponse(entry, checkpoint);
         }
         return array.toString();
     }

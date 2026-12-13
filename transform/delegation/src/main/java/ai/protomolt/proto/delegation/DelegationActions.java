@@ -24,6 +24,7 @@ public final class DelegationActions {
                 .register(new DelegationWorkerRegisterAction(bridge))
                 .register(new DelegationWorkerListAction(bridge))
                 .register(new DelegationOfferAction(bridge))
+                .register(new DelegationRouteAction(bridge))
                 .register(new DelegationAcceptAction(bridge))
                 .register(new DelegationRejectAction(bridge))
                 .register(new DelegationProgressAction(bridge))
