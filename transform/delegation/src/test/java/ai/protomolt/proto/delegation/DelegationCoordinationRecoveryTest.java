@@ -436,6 +436,160 @@ class DelegationCoordinationRecoveryTest {
     }
 
     @Test
+    void aReofferEvaluatesTheRoutingOverrideTheTaskWasRoutedUnder() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            registerWithProfiles(bridge);
+            TaskOffer original = bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30),
+                    null, requireEnforced()).offer();
+            assertThat(original.getAllowedProfileIdsList()).containsExactly("enforced");
+            bridge.accept(WORKER, TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            TaskOffer reoffer = latestOffer(coordinator);
+            assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getAllowedProfileIdsList()).containsExactly("enforced");
+            assertThat(reoffer.getSelectedProfileId()).isEqualTo("enforced");
+            assertThatThrownBy(() -> bridge.accept(WORKER, TASK, 2, "prompted"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("not among the offer's allowed profiles");
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void aReofferEvaluatesTheRoutingOverrideForTheNextAttempt() {
+        MutableClock clock = new MutableClock(START);
+        RoutingPolicy promptedOnlyFirst = RoutingPolicy.newBuilder()
+                .setPolicyId("prompted-only-first")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("no-prompted-retry")
+                        .setWhen("offer.attempt > 1 && profile.profile_id == 'prompted'")
+                        .setAction(RoutingAction.ROUTING_ACTION_EXCLUDE)
+                        .setMessage("a retry needs enforced output")
+                        .build())
+                .build();
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            registerWithProfiles(bridge);
+            TaskOffer original = bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30),
+                    null, promptedOnlyFirst).offer();
+            assertThat(original.getAllowedProfileIdsList())
+                    .containsExactlyInAnyOrder("enforced", "prompted");
+            bridge.accept(WORKER, TASK, 1, original.getSelectedProfileId());
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            TaskOffer reoffer = latestOffer(coordinator);
+            assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getAllowedProfileIdsList()).containsExactly("enforced");
+            assertThat(reoffer.getSelectedProfileId()).isEqualTo("enforced");
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void aReofferTheRoutingOverrideRefusesForTheNextAttemptLeavesTheTaskExpired() {
+        MutableClock clock = new MutableClock(START);
+        RoutingPolicy firstAttemptOnly = RoutingPolicy.newBuilder()
+                .setPolicyId("first-attempt-only")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("no-retry")
+                        .setWhen("offer.attempt > 1")
+                        .setAction(RoutingAction.ROUTING_ACTION_EXCLUDE)
+                        .setMessage("the poster allows one attempt")
+                        .build())
+                .build();
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            registerWithProfiles(bridge);
+            TaskOffer original = bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30),
+                    null, firstAttemptOnly).offer();
+            bridge.accept(WORKER, TASK, 1, original.getSelectedProfileId());
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+            int offers = offerCount(coordinator);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(1);
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void restartReoffersUnderTheRoutingOverrideTheTaskWasRoutedUnder() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            registerWithProfiles(bridge);
+            bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30), null,
+                    requireEnforced());
+            bridge.accept(WORKER, TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+        }
+
+        clock.advance(Duration.ofSeconds(31));
+        var reloaded = new InMemoryTranscriptRepository();
+        reloaded.save(Transcript.parseFrom(repository.load().orElseThrow().toByteArray()));
+        try (var restored = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, reloaded);
+             var bridge = new DelegationBridge(restored)) {
+            registerWithProfiles(bridge);
+
+            TaskOffer reoffer = latestOffer(restored);
+            assertThat(reoffer.getAttempt()).isEqualTo(2);
+            assertThat(reoffer.getResumeFrom().getResumeToken()).isEqualTo("resume-token");
+            assertThat(reoffer.getAllowedProfileIdsList()).containsExactly("enforced");
+            assertThat(reoffer.getSelectedProfileId()).isEqualTo("enforced");
+            assertThat(restored.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void anAttemptWhoseCheckpointRepeatsItsResumePointStaysExpired() {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            register(bridge);
+            bridge.offer(WORKER, TASK, spec("tests"), Duration.ofSeconds(30), null);
+            bridge.accept(WORKER, TASK, 1);
+            bridge.checkpoint(WORKER, TASK, 1, "same-token", "saved", null);
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+            assertThat(latestOffer(coordinator).getAttempt()).isEqualTo(2);
+            bridge.accept(WORKER, TASK, 2);
+            bridge.checkpoint(WORKER, TASK, 2, "same-token", "saved again", null);
+            int offers = offerCount(coordinator);
+
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            try (WorkerPipe returned = new WorkerPipe(coordinator)) {
+                returned.hello();
+            }
+            assertThat(offerCount(coordinator)).isEqualTo(offers);
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
     void aNewAttemptMustSatisfyItsChangedScopeAndAnAcceptedTaskCannotBeReoffered() {
         var firstScope = spec("old-tests").toBuilder()
                 .clearAllowedScope().addAllowedScope("old/**").build();
@@ -498,6 +652,46 @@ class DelegationCoordinationRecoveryTest {
                 .setWorkerId(WORKER).setProtocolVersion(1).setProvider("fixture")
                 .addCapabilities(WorkerCapability.newBuilder().setName("structured-delegation"))
                 .build());
+    }
+
+    private static void registerWithProfiles(DelegationBridge bridge) {
+        bridge.registerWorker(WorkerHello.newBuilder()
+                .setWorkerId(WORKER).setProtocolVersion(1).setProvider("fixture")
+                .setModel("fixture-1")
+                .addCapabilities(WorkerCapability.newBuilder().setName("structured-delegation"))
+                .addProfiles(profile("enforced", StructuredOutput.STRUCTURED_OUTPUT_ENFORCED))
+                .addProfiles(profile("prompted", StructuredOutput.STRUCTURED_OUTPUT_PROMPTED))
+                .build());
+    }
+
+    private static ModelProfile profile(String profileId, StructuredOutput structuredOutput) {
+        return ModelProfile.newBuilder()
+                .setProfileId(profileId)
+                .setProvider("fixture")
+                .setModelId("fixture-1")
+                .addTierTags("tier-1")
+                .addSkillTags("java-gradle")
+                .setStructuredOutput(structuredOutput)
+                .setToolUse(true)
+                .setContextWindow(8_000)
+                .setLatencyClass(LatencyClass.LATENCY_CLASS_STANDARD)
+                .setMaxTurn(com.google.protobuf.Duration.newBuilder().setSeconds(60).build())
+                .setCostInput(1.0)
+                .setCostOutput(1.0)
+                .setCurrency("USD")
+                .build();
+    }
+
+    private static RoutingPolicy requireEnforced() {
+        return RoutingPolicy.newBuilder()
+                .setPolicyId("enforced-only")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("require-enforced")
+                        .setWhen("profile.structured_output == ENFORCED")
+                        .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
+                        .setMessage("the poster needs enforced output")
+                        .build())
+                .build();
     }
 
     /**
