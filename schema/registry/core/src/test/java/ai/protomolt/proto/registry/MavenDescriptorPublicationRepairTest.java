@@ -292,6 +292,24 @@ class MavenDescriptorPublicationRepairTest {
     }
 
     @Test
+    void anAttributedVersionElementFailsBeforeAnythingIsWritten() throws Exception {
+        MavenCoordinate coord = new MavenCoordinate("com.example", "attributed-meta", "1.1.0");
+        Path dir = tempDir.resolve("attributed-meta");
+        Path metadata = dir.resolve(coord.metadataRelativePath());
+        Files.createDirectories(metadata.getParent());
+        Files.writeString(metadata, "<metadata><versioning><versions>"
+                + "<version xml:space=\"preserve\">1.0.0</version></versions></versioning></metadata>");
+
+        assertThatThrownBy(() -> MavenDescriptorPublisher.builder().build()
+                .publishToDirectory(dir, artifact(coord, "attributed/v1/item.proto")))
+                .isInstanceOf(RegistryStoreException.class)
+                .hasMessageContaining("cannot be kept");
+        assertThat(dir.resolve(coord.jarRelativePath())).doesNotExist();
+        assertThat(dir.resolve(coord.pomRelativePath())).doesNotExist();
+        assertThat(Files.readString(metadata)).contains("xml:space");
+    }
+
+    @Test
     void anExplicitPromotionIteratesItsSubjectsInSortedOrder() {
         ScopedSchemaRegistryStore.ScopePromotionRequest request =
                 ScopedSchemaRegistryStore.ScopePromotionRequest.selectedSubjects(

@@ -16,13 +16,13 @@ import java.util.TreeSet;
  * {@code LATEST} or {@code RELEASE} across repositories.</p>
  *
  * <p>An existing file is read without regex. A {@code <version>} this class cannot read back
- * exactly (an entity, a character outside Maven's version alphabet) fails the publication instead
- * of being dropped from the rewritten file.</p>
+ * exactly (an attribute, an entity, or a character outside Maven's version alphabet) fails the
+ * publication instead of being dropped from the rewritten file. {@code <versions>} and
+ * {@code <versioning>} are different elements and are left alone.</p>
  */
 final class MavenMetadataXml {
 
     private static final String DETERMINISTIC_LAST_UPDATED = "20200101000000";
-    private static final String OPEN_VERSION = "<version>";
     private static final String CLOSE_VERSION = "</version>";
 
     private MavenMetadataXml() {
@@ -78,11 +78,25 @@ final class MavenMetadataXml {
         }
         int cursor = 0;
         while (true) {
-            int open = xml.indexOf(OPEN_VERSION, cursor);
+            int open = xml.indexOf("<version", cursor);
             if (open < 0) {
                 return versions;
             }
-            int contentStart = open + OPEN_VERSION.length();
+            int afterName = open + "<version".length();
+            if (afterName >= xml.length()) {
+                throw unreadable(coordinate, "an unterminated <version element");
+            }
+            char next = xml.charAt(afterName);
+            if (next != '>') {
+                // <versions> and <versioning> share the prefix. Any other continuation
+                // is an attribute or an empty element, which this rewrite would drop.
+                if (isAsciiLetter(next)) {
+                    cursor = afterName;
+                    continue;
+                }
+                throw unreadable(coordinate, "a <version element this reader does not recognize");
+            }
+            int contentStart = afterName + 1;
             int close = xml.indexOf(CLOSE_VERSION, contentStart);
             if (close < 0) {
                 throw unreadable(coordinate, "an unterminated <version> element");
@@ -101,6 +115,10 @@ final class MavenMetadataXml {
                 "maven-metadata.xml for " + coordinate.groupId() + ":" + coordinate.artifactId()
                         + " holds " + what + ", which cannot be kept when the file is rewritten;"
                         + " fix the file before publishing " + coordinate.toCanonicalString());
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
 
     private static boolean isSafeVersionToken(String candidate) {
