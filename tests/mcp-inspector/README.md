@@ -63,6 +63,10 @@ streamable HTTP (`protomolt-serve --api-token ... --access-policy ...`):
 correct baseline (`MCP_BREAK=none`) must pass, and each break must fail:
 an unsupported protocol version, `"jsonrpc": "1.0"`, a response id the client
 never sent, and a tool whose `inputSchema` is not an object schema.
+The self-test checks the Inspector result for each defect. For a malformed
+envelope or mismatched ID, the fixture records its flushed initialize reply
+in the temporary directory for that invocation. A timeout without that
+reply, or a child process exiting before it responds, fails the self-test.
 
 ## Not covered here
 

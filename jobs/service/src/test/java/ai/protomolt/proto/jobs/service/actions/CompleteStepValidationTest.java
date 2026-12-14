@@ -187,6 +187,31 @@ class CompleteStepValidationTest {
     }
 
     @Test
+    void completeStepRequestsThatParseToTheSameProtobufWireAreOneCompletion() throws Exception {
+        String jobId = parkOnReview();
+        ObjectNode first = envelope("{\"jobId\":\"" + jobId
+                + "\",\"stepName\":\"review\",\"response\":{\"notes\":\"ship it\",\"review_count\":\"0\"}}");
+        assertThat(dispatch(completeStep, first).path("ok").asBoolean()).isTrue();
+        int events = store.events().size();
+        String checkpoints = store.get(UUID.fromString(jobId)).orElseThrow().checkpoints;
+        assertThat(checkpoints).contains("responseBase64");
+        assertThat(checkpoints).doesNotContain("review_count");
+
+        // Different JSON field order and omitted default still parse to the same wire.
+        ObjectNode sameWire = envelope("{\"jobId\":\"" + jobId
+                + "\",\"stepName\":\"review\",\"response\":{\"review_count\":0,\"notes\":\"ship it\"}}");
+        assertThat(dispatch(new CompleteStepAction(store), sameWire).path("ok").asBoolean()).isTrue();
+        assertThat(store.events()).hasSize(events);
+        assertThat(store.get(UUID.fromString(jobId)).orElseThrow().checkpoints).isEqualTo(checkpoints);
+
+        ObjectNode conflict = envelope("{\"jobId\":\"" + jobId
+                + "\",\"stepName\":\"review\",\"response\":{\"notes\":\"different answer\"}}");
+        ObjectNode refused = dispatch(new CompleteStepAction(store), conflict);
+        assertThat(refused.path("ok").asBoolean()).isFalse();
+        assertThat(refused.path("error").asText()).contains("conflict");
+    }
+
+    @Test
     void anIdenticalRetryMatchesWhenParsedProtobufWireMatches() throws Exception {
         String jobId = parkOnReview();
         ObjectNode first = envelope("{\"jobId\":\"" + jobId
