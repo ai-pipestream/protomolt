@@ -106,15 +106,41 @@ class WorkflowCheckpointCodecTest {
                 "empty-step", false, emptyResponseEntry, stepOutput);
         assertThat(restoredDefault.skipped()).isFalse();
         assertThat(restoredDefault.response()).isEqualTo(defaultInstance);
+    }
 
+    @Test void refusesACheckpointThatHasOnlyAJsonResponse() throws Exception {
+        Descriptor stepOutput = buildStepOutputDescriptor();
+        ObjectNode jsonOnly = MAPPER.createObjectNode();
+        jsonOnly.put("name", "enrich");
+        jsonOnly.put("skipped", false);
+        jsonOnly.putObject("response").put("unsignedSeq", "42");
+
+        assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
+                        "enrich", false, jsonOnly, stepOutput))
+                .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
+                .hasMessageContaining("missing responseBase64");
+
+        ObjectNode nullWire = MAPPER.createObjectNode();
+        nullWire.put("name", "enrich");
+        nullWire.put("skipped", false);
+        nullWire.putNull(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD);
+        assertThatThrownBy(() -> WorkflowCheckpointCodec.readCheckpoint(
+                        "enrich", false, nullWire, stepOutput))
+                .isInstanceOf(WorkflowCheckpointCodec.CorruptCheckpointException.class)
+                .hasMessageContaining("responseBase64 is null");
+    }
+
+    @Test void skippedCheckpointsDoNotRequireResponseBytes() throws Exception {
+        Descriptor stepOutput = buildStepOutputDescriptor();
         ObjectNode skippedEntry = MAPPER.createObjectNode();
         skippedEntry.put("name", "skipped-step");
         skippedEntry.put("skipped", true);
+        skippedEntry.putObject("response").put("unsignedSeq", "42");
         WorkflowCheckpointCodec.writeResponse(
                 skippedEntry,
                 new WorkflowRunner.Checkpoint("skipped-step", true, null));
         assertThat(skippedEntry.has(WorkflowCheckpointCodec.RESPONSE_BASE64_FIELD)).isFalse();
-        assertThat(skippedEntry.has("response")).isFalse();
+        assertThat(skippedEntry.has("response")).isTrue();
 
         WorkflowRunner.Checkpoint skipped = WorkflowCheckpointCodec.readCheckpoint(
                 "skipped-step", true, skippedEntry, stepOutput);

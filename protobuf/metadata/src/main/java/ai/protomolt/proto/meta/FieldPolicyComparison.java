@@ -425,19 +425,36 @@ final class FieldPolicyComparison {
     }
 
     private static String checkFloatingConflict(FloatingConstraints src, FloatingConstraints dst) {
-        OptionalDouble srcMin = src.gte().isPresent() ? src.gte() : src.gt();
-        OptionalDouble dstMin = dst.gte().isPresent() ? dst.gte() : dst.gt();
-        OptionalDouble srcMax = src.lte().isPresent() ? src.lte() : src.lt();
-        OptionalDouble dstMax = dst.lte().isPresent() ? dst.lte() : dst.lt();
-        if (srcMin.isPresent() && dstMin.isPresent()
-                && Double.compare(dstMin.getAsDouble(), srcMin.getAsDouble()) < 0) {
-            return "target floating lower bound (" + dstMin.getAsDouble()
-                    + ") weakens source (" + srcMin.getAsDouble() + ")";
+        String lowerConflict = checkFloatingBound(src.gt(), src.gte(), dst.gt(), dst.gte(), true);
+        if (lowerConflict != null) {
+            return lowerConflict;
         }
-        if (srcMax.isPresent() && dstMax.isPresent()
-                && Double.compare(dstMax.getAsDouble(), srcMax.getAsDouble()) > 0) {
-            return "target floating upper bound (" + dstMax.getAsDouble()
-                    + ") weakens source (" + srcMax.getAsDouble() + ")";
+        return checkFloatingBound(src.lt(), src.lte(), dst.lt(), dst.lte(), false);
+    }
+
+    private static String checkFloatingBound(
+            OptionalDouble srcStrict, OptionalDouble srcInclusive,
+            OptionalDouble dstStrict, OptionalDouble dstInclusive, boolean lower) {
+        OptionalDouble source = srcStrict.isPresent() ? srcStrict : srcInclusive;
+        OptionalDouble target = dstStrict.isPresent() ? dstStrict : dstInclusive;
+        if (source.isEmpty() || target.isEmpty()) {
+            return null;
+        }
+        double sourceValue = source.getAsDouble();
+        double targetValue = target.getAsDouble();
+        String side = lower ? "lower" : "upper";
+        // Range validation treats the two signed zeros as the same endpoint.
+        if (targetValue == sourceValue) {
+            if (srcStrict.isPresent() && dstStrict.isEmpty()) {
+                return "target inclusive floating " + side + " bound (" + targetValue
+                        + ") weakens source strict bound (" + sourceValue + ")";
+            }
+            return null;
+        }
+        int order = Double.compare(targetValue, sourceValue);
+        if (lower ? order < 0 : order > 0) {
+            return "target floating " + side + " bound (" + targetValue
+                    + ") weakens source (" + sourceValue + ")";
         }
         return null;
     }
