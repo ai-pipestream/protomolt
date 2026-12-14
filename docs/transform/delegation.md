@@ -64,13 +64,30 @@ checkpoint.
 
 When a lease expires, the coordinator re-offers the task to the same worker
 from the attempt's latest checkpoint, once that worker's stream is up. It does
-so only when that checkpoint's resume token differs from the one the attempt
-resumed from; an attempt that recorded no checkpoint, or only repeated its
-resume point, stays expired. The re-offer is routed again for the new attempt
-under the policy the task was routed under: a per-call `RoutingPolicy`
-override is recorded on the offer as `routing_policy` and evaluated again,
-otherwise the coordinator policy applies. When the policy admits none of the
-worker's profiles for the new attempt, the task stays expired.
+so only when that checkpoint's resume token is new for the task: no earlier
+attempt reported it, so it was never a resume point either. An attempt that
+recorded no checkpoint, or whose latest token an earlier attempt already
+reported, stays expired, and the coordinator logs the second case at INFO. A
+worker that cycles between tokens therefore gets one re-offer per new token.
+Attempts are numbered 1 to 1024: an expiry on attempt 1024 leaves the task
+expired with a WARNING naming the limit, and the worker's next hello still
+succeeds. The re-offer is routed again for the new attempt under the policy
+the task was routed under: a per-call `RoutingPolicy` override is recorded on
+the offer as `routing_policy` and evaluated again, otherwise the coordinator
+policy applies. A routed task is re-offered only to profiles the worker's
+hello registers by id or inline; a worker that returns with the same provider
+and model but no profiles leaves the task expired. When the policy admits
+none of the worker's profiles for the new attempt, the task stays expired
+with a WARNING, and the worker's next hello tries again.
+
+Each expired task is decided on its own, so one task that stays expired
+neither fails the worker's hello nor holds back its other expired tasks. A
+failure other than these refusals is a coordinator fault and is not hidden. An
+explicit `expireLeases` call throws it, and a worker's hello that hits it
+fails with it. On the expiry timer, which has no caller, the coordinator logs
+it at ERROR with the exception and fences transcript publication, so every
+later call fails with it as the cause. What the transcript recorded before the
+failure stays as recorded.
 
 The lease covers the worker's obligation and ends with its completion
 candidate: a submitted candidate waits for review without a deadline, however

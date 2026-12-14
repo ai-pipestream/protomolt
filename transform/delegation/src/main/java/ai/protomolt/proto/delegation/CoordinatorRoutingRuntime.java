@@ -135,8 +135,28 @@ final class CoordinatorRoutingRuntime {
         return Optional.ofNullable(currentProjection().settlementsByTask().get(taskId));
     }
 
+    /**
+     * The worker's profiles: those its hello registers by id or inline, or, when it
+     * registers none, every known profile matching the hello's provider and model.
+     */
     List<ModelProfile> workerProfiles(Session session) {
         Map<String, ModelProfile> live = currentProjection().profiles();
+        Map<String, ModelProfile> resolved = registeredProfiles(session, live);
+        if (resolved.isEmpty()
+                && !session.hello.getProvider().isEmpty()
+                && !session.hello.getModel().isEmpty()) {
+            for (ModelProfile candidate : live.values()) {
+                if (session.hello.getProvider().equals(candidate.getProvider())
+                        && session.hello.getModel().equals(candidate.getModelId())) {
+                    resolved.put(candidate.getProfileId(), candidate);
+                }
+            }
+        }
+        return List.copyOf(resolved.values());
+    }
+
+    private static Map<String, ModelProfile> registeredProfiles(Session session,
+            Map<String, ModelProfile> live) {
         Map<String, ModelProfile> resolved = new LinkedHashMap<>();
         for (String id : session.hello.getProfileIdsList()) {
             ModelProfile found = live.get(id);
@@ -149,17 +169,7 @@ final class CoordinatorRoutingRuntime {
             resolved.putIfAbsent(inline.getProfileId(),
                     authoritative != null ? authoritative : inline);
         }
-        if (resolved.isEmpty()
-                && !session.hello.getProvider().isEmpty()
-                && !session.hello.getModel().isEmpty()) {
-            for (ModelProfile candidate : live.values()) {
-                if (session.hello.getProvider().equals(candidate.getProvider())
-                        && session.hello.getModel().equals(candidate.getModelId())) {
-                    resolved.put(candidate.getProfileId(), candidate);
-                }
-            }
-        }
-        return List.copyOf(resolved.values());
+        return resolved;
     }
 
     List<String> evaluateAllowedProfilesForWorker(Session session, TaskSpec spec,
@@ -179,14 +189,19 @@ final class CoordinatorRoutingRuntime {
     }
 
     /**
-     * Evaluates one worker's registered profiles for a new attempt under the given policy,
-     * or under the poster policy when it is null. Returns null when the worker registered
-     * no profiles, so no policy applies to it. Does not throw on a refusal: the caller
-     * reads an empty {@code eligible} list.
+     * Evaluates one worker's profiles for a new attempt under the given policy, or under
+     * the poster policy when it is null. With {@code registeredOnly}, only the profiles
+     * the hello registers by id or inline count, not a provider and model match. Returns
+     * null when no profile counts, so no policy applies to the worker. Does not throw on
+     * a refusal: the caller reads an empty {@code eligible} list.
      */
     RoutingEvaluator.Evaluation evaluateWorker(Session session, TaskSpec spec,
-            Duration leaseDuration, int attempt, RoutingPolicies.CompiledPolicy policy) {
-        List<ModelProfile> available = workerProfiles(session);
+            Duration leaseDuration, int attempt, RoutingPolicies.CompiledPolicy policy,
+            boolean registeredOnly) {
+        List<ModelProfile> available = registeredOnly
+                ? List.copyOf(registeredProfiles(session, currentProjection().profiles())
+                        .values())
+                : workerProfiles(session);
         if (available.isEmpty()) {
             return null;
         }

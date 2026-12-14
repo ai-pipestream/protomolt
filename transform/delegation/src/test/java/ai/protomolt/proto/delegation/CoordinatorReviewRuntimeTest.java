@@ -401,6 +401,9 @@ class CoordinatorReviewRuntimeTest {
                 int attempt, DelegateResponse.Builder payload, Runnable afterPersist) { }
         @Override public void applyReview(DelegationCoordinatorState.TaskRuntime task,
                 CandidateReviewer.ReviewDecision decision, String invocationId) { }
+        @Override public void fencePublication(Throwable cause) {
+            throw new AssertionError("review runtime fenced publication", cause);
+        }
     }
 
     private static CompletionCandidate candidate(WorkerRunner.WorkerTask task) {

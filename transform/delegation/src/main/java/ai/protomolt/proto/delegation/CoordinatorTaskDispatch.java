@@ -10,12 +10,9 @@ import ai.protomolt.proto.delegation.contract.RoutingEvaluator;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.Cancellation;
-import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
-import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
-import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
@@ -223,86 +220,131 @@ final class CoordinatorTaskDispatch {
     }
 
     /**
-     * Offers an expired task's next attempt to the same worker, resuming from the latest
-     * checkpoint the expired attempt recorded, under the routing the task was offered
-     * under: the poster's per-call policy recorded on the offer, otherwise the coordinator
-     * policy, evaluated again for the next attempt. A routed task gets the worker's
-     * top-ranked profile again. The attempt stays expired when it recorded no checkpoint,
-     * when its latest checkpoint repeats the point it resumed from, when the worker's
-     * stream is down, or when the policy admits none of the worker's profiles for the next
-     * attempt; each of these refusals is logged with its reason. Any other failure
-     * propagates. Callers hold the coordinator monitor.
+     * Re-offers a task whose lease just expired, from the latest checkpoint the expired
+     * attempt recorded. Logs why when the task stays expired for good: the attempt's
+     * latest resume token was reported by an earlier attempt of the task (no new
+     * progress, INFO), or the next attempt would pass
+     * {@link DelegationValidation#MAX_ATTEMPT} (WARNING). An attempt that recorded no
+     * checkpoint stays expired without a log line. Otherwise see {@link #reoffer}.
+     * Callers hold the coordinator monitor.
      */
     void reofferExpiredAttempt(TaskRuntime task) {
         if (task.phase != DelegationReducer.Phase.EXPIRED) {
             return;
         }
+        CheckpointReference resume = newProgress(task, true);
+        if (resume != null) {
+            reoffer(task, resume);
+        }
+    }
+
+    /**
+     * Re-offers each of one worker's expired attempts that recorded new progress, when the
+     * worker's stream comes up. A task that stays expired for good is skipped without
+     * another log line: its reason was logged when its lease expired. Each task is decided
+     * on its own, so one task's expected refusal neither fails the worker's session nor
+     * holds back its other tasks. Callers hold the coordinator monitor.
+     */
+    void reofferExpiredAttempts(Session session) {
+        List<PendingReoffer> pending = new ArrayList<>();
+        for (TaskRuntime task : publication.state().tasks.values()) {
+            if (session.workerId.equals(task.workerId)
+                    && task.phase == DelegationReducer.Phase.EXPIRED) {
+                CheckpointReference resume = newProgress(task, false);
+                if (resume != null) {
+                    pending.add(new PendingReoffer(task, resume));
+                }
+            }
+        }
+        for (PendingReoffer reoffer : pending) {
+            reoffer(reoffer.task(), reoffer.resume());
+        }
+    }
+
+    private record PendingReoffer(TaskRuntime task, CheckpointReference resume) {
+    }
+
+    /**
+     * The expired attempt's latest checkpoint when it is new progress the task may be
+     * re-offered from, otherwise null. Reads the checkpoint index, never the transcript.
+     */
+    private CheckpointReference newProgress(TaskRuntime task, boolean log) {
+        CheckpointIndex checkpoints = publication.state().checkpoints;
+        CheckpointReference latest = checkpoints.latest(task.taskId, task.attempt);
+        if (latest == null) {
+            return null;
+        }
+        if (checkpoints.reportedBefore(task.taskId, latest)) {
+            if (log) {
+                LOG.log(System.Logger.Level.INFO, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": its latest resume token " + latest.getResumeToken()
+                        + " was already reported by an earlier attempt, so it made no new"
+                        + " progress to resume from");
+            }
+            return null;
+        }
+        if (task.attempt >= DelegationValidation.MAX_ATTEMPT) {
+            if (log) {
+                LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": a re-offer would pass the attempt limit of "
+                        + DelegationValidation.MAX_ATTEMPT);
+            }
+            return null;
+        }
+        return latest;
+    }
+
+    /**
+     * Offers an expired task's next attempt to the same worker, resuming from
+     * {@code resume}, under the routing the task was offered under: the poster's per-call
+     * policy recorded on the offer, otherwise the coordinator policy, evaluated again for
+     * the next attempt. A routed task gets the worker's top-ranked profile again, and only
+     * from profiles the worker registers in its hello by id or inline; a match by provider
+     * and model alone does not count. The task stays expired, with a WARNING, when the
+     * policy admits none of the worker's profiles for the next attempt or a routed task's
+     * worker registers no profile, and silently while the worker's stream is down: its
+     * next hello tries again. Any other failure propagates. Callers hold the coordinator
+     * monitor.
+     */
+    private void reoffer(TaskRuntime task, CheckpointReference resume) {
         DelegationCoordinatorState state = publication.state();
         Session session = state.sessions.get(task.workerId);
         if (session == null || !session.admitted || !session.connected) {
             return;
         }
-        CheckpointReference resume = latestCheckpoint(state, task);
-        if (resume == null) {
-            return;
-        }
-        TaskOffer expired = task.offer;
-        if (expired.hasResumeFrom()
-                && expired.getResumeFrom().getResumeToken().equals(resume.getResumeToken())) {
-            LOG.log(System.Logger.Level.INFO,
-                    "Task {0} stays expired after attempt {1}: its latest checkpoint repeats "
-                            + "the resume point of attempt {2}",
-                    task.taskId, task.attempt, expired.getResumeFrom().getAttempt());
-            return;
-        }
         state.requireOpen();
+        TaskOffer expired = task.offer;
         TaskSpec spec = expired.getSpec();
         Duration lease = Duration.ofSeconds(expired.getLeaseDuration().getSeconds(),
                 expired.getLeaseDuration().getNanos());
         int attempt = task.attempt + 1;
+        boolean routed = !expired.getSelectedProfileId().isEmpty();
         RoutingPolicy recorded = expired.hasRoutingPolicy() ? expired.getRoutingPolicy() : null;
         RoutingEvaluator.Evaluation evaluation = routing.evaluateWorker(session, spec, lease,
-                attempt, recorded == null ? null : RoutingPolicies.compile(recorded));
+                attempt, recorded == null ? null : RoutingPolicies.compile(recorded), routed);
         ProfileSelection selection = ProfileSelection.NONE;
         if (evaluation != null) {
             if (evaluation.eligible().isEmpty()) {
-                LOG.log(System.Logger.Level.WARNING,
-                        "Task {0} stays expired after attempt {1}: the routing policy admits "
-                                + "no profile of worker {2} for attempt {3}: {4}",
-                        task.taskId, task.attempt, task.workerId, attempt,
-                        evaluation.refusalSummary());
+                LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": the routing policy admits no profile of worker " + task.workerId
+                        + " for attempt " + attempt + ": " + evaluation.refusalSummary());
                 return;
             }
-            String selected = expired.getSelectedProfileId().isEmpty()
-                    ? "" : evaluation.winner().orElseThrow().getProfileId();
+            String selected = routed ? evaluation.winner().orElseThrow().getProfileId() : "";
             selection = new ProfileSelection(selected, evaluation.allowedProfileIds());
-        } else if (!expired.getSelectedProfileId().isEmpty()) {
-            LOG.log(System.Logger.Level.WARNING,
-                    "Task {0} stays expired after attempt {1}: it was routed to a profile, "
-                            + "and worker {2} now registers no profile to route attempt {3} to",
-                    task.taskId, task.attempt, task.workerId, attempt);
+        } else if (routed) {
+            LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                    + " stays expired after attempt " + task.attempt
+                    + ": it was routed to a profile, and worker " + task.workerId
+                    + " now registers no profile to route attempt " + attempt + " to");
             return;
         }
         commitOffer(new OfferTarget(session, task.workerId, task.taskId, task, attempt),
                 new OfferTerms(spec, lease, resume, "", null, recorded),
                 selection);
-    }
-
-    /**
-     * Re-offers each of one worker's expired attempts that recorded a checkpoint.
-     * Callers hold the coordinator monitor.
-     */
-    void reofferExpiredAttempts(Session session) {
-        List<TaskRuntime> expired = new ArrayList<>();
-        for (TaskRuntime task : publication.state().tasks.values()) {
-            if (session.workerId.equals(task.workerId)
-                    && task.phase == DelegationReducer.Phase.EXPIRED) {
-                expired.add(task);
-            }
-        }
-        for (TaskRuntime task : expired) {
-            reofferExpiredAttempt(task);
-        }
     }
 
     /** Sends a non-transitioning task message from the coordinator to an admitted worker. */
@@ -450,40 +492,6 @@ final class CoordinatorTaskDispatch {
         leaseSchedule.scheduleExpiry(target.taskId(), target.attempt(),
                 task.leaseGeneration, expiry);
         return offer;
-    }
-
-    /**
-     * The last checkpoint the task's current attempt recorded, or null when it recorded
-     * none. Every recorded entry passed the reducer, so an attempt's checkpoint sequences
-     * only advance and each sequence has one token.
-     */
-    private static CheckpointReference latestCheckpoint(DelegationCoordinatorState state,
-            TaskRuntime task) {
-        Checkpoint latest = null;
-        for (TranscriptEntry entry : state.entries) {
-            if (entry.getLane() != Lane.LANE_WORKER || !entry.hasWorkerFrame()) {
-                continue;
-            }
-            DelegateRequest frame = entry.getWorkerFrame();
-            if (!frame.hasCheckpoint() || !frame.getTaskId().equals(task.taskId)) {
-                continue;
-            }
-            Checkpoint checkpoint = frame.getCheckpoint();
-            if (checkpoint.getAttempt() != task.attempt) {
-                continue;
-            }
-            if (latest == null || checkpoint.getCheckpointSeq() > latest.getCheckpointSeq()) {
-                latest = checkpoint;
-            }
-        }
-        if (latest == null) {
-            return null;
-        }
-        return CheckpointReference.newBuilder()
-                .setAttempt(latest.getAttempt())
-                .setCheckpointSeq(latest.getCheckpointSeq())
-                .setResumeToken(latest.getResumeToken())
-                .build();
     }
 
     private static TranscriptEntry findFirstOffer(DelegationCoordinatorState state,

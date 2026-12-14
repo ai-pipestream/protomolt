@@ -39,10 +39,14 @@ final class DelegationCoordinatorState {
     final Map<String, ByteString> workerFrames = new HashMap<>();
     final List<TranscriptEntry> entries = new ArrayList<>();
     final List<InProcessDelegationCoordinator.Event> events = new ArrayList<>();
+    /** The recorded checkpoints by task, kept in step with {@link #entries}. */
+    final CheckpointIndex checkpoints = new CheckpointIndex();
     UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
     boolean publicationFailed;
+    /** Why publication was fenced, when it is; the cause every later call carries. */
+    Throwable publicationFailure;
 
     /**
      * Monotonic version of {@link #entries}, bumped by every {@link #record} call. Readers
@@ -61,6 +65,7 @@ final class DelegationCoordinatorState {
      */
     void record(TranscriptEntry entry) {
         entries.add(entry);
+        checkpoints.record(entry);
         transcriptVersion++;
         events.add(new InProcessDelegationCoordinator.Event(++cursor, entry));
     }
@@ -71,7 +76,8 @@ final class DelegationCoordinatorState {
             throw new IllegalStateException("coordinator is closed");
         }
         if (publicationFailed) {
-            throw new IllegalStateException("transcript publication is unavailable");
+            throw new IllegalStateException("transcript publication is unavailable",
+                    publicationFailure);
         }
     }
 

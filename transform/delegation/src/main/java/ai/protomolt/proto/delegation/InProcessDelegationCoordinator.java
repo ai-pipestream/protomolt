@@ -87,6 +87,11 @@ public final class InProcessDelegationCoordinator
                 String invocationId) {
             reviewSettlement.applyReview(task, decision, invocationId);
         }
+
+        @Override
+        public void fencePublication(Throwable cause) {
+            publication.fencePublication(cause);
+        }
     };
     private final CoordinatorPublication publication;
     private final CoordinatorRoutingRuntime routing;
@@ -475,7 +480,10 @@ public final class InProcessDelegationCoordinator
      * Expires every live lease whose declared expiry is at or before {@code now}. The
      * lease clock covers the worker's obligation only: a submitted candidate waits for
      * its review without a deadline, so a task in the candidate phase never expires
-     * here, and a revision request re-arms the lease when it hands the task back.
+     * here, and a revision request re-arms the lease when it hands the task back. An
+     * expired attempt whose latest checkpoint is new progress for the task is re-offered
+     * from it, as {@code docs/transform/delegation.md} describes; a failure other than an
+     * expected refusal is thrown here.
      */
     public int expireLeases(Instant now) {
         Objects.requireNonNull(now, "now");

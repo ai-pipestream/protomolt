@@ -18,11 +18,18 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * The coordinator's lease clock: renewals, re-arming after a revision request, expiry
- * timers, and deadline sweeps. An expired attempt that recorded a checkpoint past the point
- * it resumed from is re-offered from that checkpoint, under the task's routing, while the
- * worker's stream is up; an attempt with no new checkpoint stays expired. The lease clock covers the worker's obligation only: a submitted candidate waits
- * for its review without a deadline, so a task in the candidate phase never expires here,
- * and a revision request re-arms the lease when it hands the task back.
+ * timers, and deadline sweeps. Each expiry hands the task to
+ * {@link CoordinatorTaskDispatch#reofferExpiredAttempt}, which re-offers it only when the
+ * attempt recorded a resume token the task never reported before; see that method for
+ * every case that leaves the task expired. The lease clock covers the worker's obligation
+ * only: a submitted candidate waits for its review without a deadline, so a task in the
+ * candidate phase never expires here, and a revision request re-arms the lease when it
+ * hands the task back.
+ *
+ * <p>An expiry timer has no caller to report to. When its expiry or re-offer fails, the
+ * timer logs the failure with its exception and fences publication with it as the cause,
+ * so every later coordinator call fails with that cause; what the transcript had already
+ * recorded stays as it was.
  *
  * <p>The single lock is preserved: the mutating methods are called with the
  * coordinator's {@code lock} (passed to the constructor) already held, and the expiry
@@ -31,6 +38,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * due, never how a frame becomes durable.
  */
 final class CoordinatorLeaseSchedule {
+
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
 
     private final ReentrantLock lock;
     private final DelegationCoordinatorState state;
@@ -122,9 +132,10 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Emits the lease-expired frame for one task and settles its attempt, then re-offers
-     * the task when that attempt recorded a checkpoint. On return the task is either
-     * expired or offered on its next attempt. Callers hold the coordinator monitor.
+     * Emits the lease-expired frame for one task and settles its attempt, then lets the
+     * dispatch re-offer it. On return the task is either expired or offered on its next
+     * attempt. A failure other than an expected refusal propagates. Callers hold the
+     * coordinator monitor.
      */
     void expire(TaskRuntime task, String reason) {
         LeaseExpired expired = LeaseExpired.newBuilder()
@@ -142,7 +153,7 @@ final class CoordinatorLeaseSchedule {
     /**
      * Re-arms expiry timers for one session's restored leases: a lease that elapsed while
      * the coordinator was offline expires immediately; a live one gets its timer back.
-     * Then re-offers the worker's expired attempts that recorded a checkpoint.
+     * Then re-offers the worker's expired attempts that recorded new progress.
      * Callers hold the coordinator monitor.
      */
     void resumeRestoredLeases(Session session) {
@@ -167,6 +178,7 @@ final class CoordinatorLeaseSchedule {
      * Arms the expiry timer for one lease generation: a runtime task sleeps until the
      * expiry and expires the lease only when the task is still on that attempt, that
      * generation, and still leased. The generation counter makes a stale timer a no-op.
+     * A failed expiry is logged and fences publication with its cause.
      */
     void scheduleExpiry(String taskId, int attempt, long generation, Instant expiry) {
         if (!scheduleLeaseExpiries) return;
@@ -180,11 +192,12 @@ final class CoordinatorLeaseSchedule {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(taskId);
-                    if (!state.closed && task != null && task.attempt == attempt
+                    if (!state.closed && !state.publicationFailed && task != null
+                            && task.attempt == attempt
                             && task.leaseGeneration == generation
                             && !task.expiry.isAfter(clock.instant())
                             && task.phase == DelegationReducer.Phase.LEASED) {
-                        expire(task, "lease deadline elapsed");
+                        expireOnTimer(task);
                     }
                 } finally {
                     lock.unlock();
@@ -193,5 +206,17 @@ final class CoordinatorLeaseSchedule {
                 Thread.currentThread().interrupt();
             }
         });
+    }
+
+    private void expireOnTimer(TaskRuntime task) {
+        try {
+            expire(task, "lease deadline elapsed");
+        } catch (RuntimeException | Error failure) {
+            LOG.log(System.Logger.Level.ERROR,
+                    "Lease expiry timer failed for task " + task.taskId + " attempt "
+                            + task.attempt + "; transcript publication is now fenced",
+                    failure);
+            frames.fencePublication(failure);
+        }
     }
 }

@@ -145,10 +145,10 @@ final class CoordinatorPublication {
         try {
             transcripts.save(candidate);
         } catch (RuntimeException uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             throw uncertain;
         }
         for (TranscriptEntry entry : batch) {
@@ -203,8 +203,16 @@ final class CoordinatorPublication {
         }
     }
 
-    private void fencePublication() {
-        state.publicationFailed = true;
+    /**
+     * Permanently fences publication on this coordinator instance, keeping the first cause
+     * so every later call fails with it, and wakes blocked watchers. Callers hold the
+     * monitor.
+     */
+    void fencePublication(Throwable cause) {
+        if (!state.publicationFailed) {
+            state.publicationFailed = true;
+            state.publicationFailure = cause;
+        }
         eventAvailable.signalAll();
     }
 
