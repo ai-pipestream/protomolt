@@ -26,9 +26,9 @@ import java.util.Objects;
  * descriptor-set export produced from the registered schema.</p>
  *
  * <p>HTTP requests use configurable timeouts (defaults: 10s connect, 30s per request), so an
- * unresponsive endpoint cannot hang startup forever. The source owns its {@link HttpClient};
- * call {@link #close()} when done with an HTTP-backed instance (a no-op for classpath-backed
- * instances).</p>
+ * unresponsive endpoint cannot hang startup forever. Each request opens its own connection
+ * through {@link OutboundHttpClient} under the outbound policy, so the source holds no
+ * connection between requests and {@link #close()} releases nothing.</p>
  */
 public final class ConfluentDescriptorSource implements DescriptorLoader, AutoCloseable {
 
