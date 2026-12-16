@@ -89,7 +89,7 @@ while :; do
     rm -f "$runs_file"
     exit 1
   fi
-  if ! evaluate_required_checks "$(cat "$runs_file")" "$contexts"; then
+  if ! evaluate_required_checks "$(cat "$runs_file")" "$contexts" "$pr_number" "$head"; then
     rm -f "$runs_file"
     exit 1
   fi
