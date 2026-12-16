@@ -18,6 +18,8 @@ import java.util.Map;
  */
 final class CelResultValues {
 
+    private static final int NANOS_PER_SECOND = 1_000_000_000;
+
     private CelResultValues() {
     }
 
@@ -36,7 +38,7 @@ final class CelResultValues {
                     .build();
         }
         if (value instanceof java.time.Duration duration) {
-            return Duration.newBuilder().setSeconds(duration.getSeconds()).setNanos(duration.getNano()).build();
+            return duration(duration);
         }
         if (value instanceof List<?> list) {
             List<Object> converted = new ArrayList<>(list.size());
@@ -51,5 +53,22 @@ final class CelResultValues {
             return converted;
         }
         return value;
+    }
+
+    /**
+     * The protobuf form of a duration. Protobuf gives seconds and nanos one sign, where a
+     * negative {@link java.time.Duration} floors its seconds and keeps its nanos positive.
+     *
+     * @param duration the duration
+     * @return the protobuf duration
+     */
+    private static Duration duration(java.time.Duration duration) {
+        long seconds = duration.getSeconds();
+        int nanos = duration.getNano();
+        if (seconds < 0 && nanos > 0) {
+            seconds += 1;
+            nanos -= NANOS_PER_SECOND;
+        }
+        return Duration.newBuilder().setSeconds(seconds).setNanos(nanos).build();
     }
 }
