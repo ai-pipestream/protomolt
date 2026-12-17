@@ -1,6 +1,9 @@
 package ai.protomolt.proto.schema.confluent;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
@@ -14,9 +17,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -70,11 +70,11 @@ import java.util.Objects;
  * {@code google/protobuf/*.proto} imports resolve without being registered as references:
  * Wire bundles {@code any, descriptor, duration, empty, struct, timestamp, wrappers}
  * and the compiler supplies {@code field_mask}; the built descriptors for those files come from
- * protobuf-java's runtime. Like {@link ConfluentDescriptorSource}, the loader talks anonymous
- * HTTP (no auth) via {@link HttpClient}. HTTP timeouts are configurable via
- * {@link #ConfluentSchemaRegistryLoader(URI, Duration, Duration)} (defaults: 10s connect,
- * 30s per request), so an unresponsive registry cannot hang startup forever. The loader owns
- * its {@link HttpClient}; call {@link #close()} when done with it.</p>
+ * protobuf-java's runtime. Like {@link ConfluentDescriptorSource}, the loader routes anonymous
+ * HTTP (no auth) through {@link OutboundHttpClient} enforcing {@link OutboundChannelPolicy}.
+ * HTTP timeouts are configurable via {@link #ConfluentSchemaRegistryLoader(URI, Duration, Duration)}
+ * (defaults: 10s connect, 30s per request), so an unresponsive registry cannot hang startup
+ * forever. Call {@link #close()} when done with it.</p>
  */
 public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, AutoCloseable {
 
@@ -93,8 +93,7 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
     public static final Duration LOOKUP_CACHE_TTL = Duration.ofSeconds(30);
 
     private final URI baseUrl;
-    private final HttpClient client;
-    private final Duration requestTimeout;
+    private final ConfluentHttpTransport transport;
     private final ObjectMapper json = new ObjectMapper();
     private final ProtoSourceCompiler compiler = new ProtoSourceCompiler();
 
@@ -126,30 +125,43 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
     }
 
     /**
-     * Creates a loader for the given registry base URL, e.g. {@code http://localhost:8081} or
-     * {@code http://localhost:8080/apis/ccompat/v7} (no trailing slash required), with default
-     * timeouts ({@link #DEFAULT_CONNECT_TIMEOUT} / {@link #DEFAULT_REQUEST_TIMEOUT}).
-     *
-     * @param baseUrl base URL of the Confluent-compatible registry
+     * Creates a loader for the given registry base URL with default timeouts and
+     * {@link OutboundChannelPolicy#defaults()}.
      */
     public ConfluentSchemaRegistryLoader(URI baseUrl) {
-        this(baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT);
+        this(baseUrl, OutboundChannelPolicy.defaults());
+    }
+
+    /** Creates a loader for the given registry base URL enforcing {@code outboundPolicy}. */
+    public ConfluentSchemaRegistryLoader(URI baseUrl, OutboundChannelPolicy outboundPolicy) {
+        this(ConfluentHttpTransport.create(
+                baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, false,
+                Objects.requireNonNull(outboundPolicy, "outboundPolicy")));
     }
 
     /**
-     * Creates a loader with explicit HTTP timeouts.
-     *
-     * @param baseUrl base URL of the Confluent-compatible registry
-     * @param connectTimeout TCP connect timeout for the underlying {@link HttpClient}
-     * @param requestTimeout per-request timeout applied to every registry call
+     * Creates a loader with explicit HTTP timeouts and {@link OutboundChannelPolicy#defaults()}.
      */
     public ConfluentSchemaRegistryLoader(URI baseUrl, Duration connectTimeout, Duration requestTimeout) {
-        String url = Objects.requireNonNull(baseUrl, "baseUrl").toString();
-        this.baseUrl = URI.create(url.endsWith("/") ? url.substring(0, url.length() - 1) : url);
-        this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Objects.requireNonNull(connectTimeout, "connectTimeout"))
-                .build();
+        this(baseUrl, connectTimeout, requestTimeout, OutboundChannelPolicy.defaults());
+    }
+
+    /** Creates a loader with explicit HTTP timeouts and {@code outboundPolicy}. */
+    public ConfluentSchemaRegistryLoader(URI baseUrl, Duration connectTimeout,
+                                         Duration requestTimeout, OutboundChannelPolicy outboundPolicy) {
+        this(ConfluentHttpTransport.create(
+                baseUrl, connectTimeout, requestTimeout, true,
+                Objects.requireNonNull(outboundPolicy, "outboundPolicy")));
+    }
+
+    ConfluentSchemaRegistryLoader(URI baseUrl, OutboundHttpClient httpClient) {
+        this(new ConfluentHttpTransport(
+                baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, false, httpClient));
+    }
+
+    private ConfluentSchemaRegistryLoader(ConfluentHttpTransport transport) {
+        this.transport = Objects.requireNonNull(transport, "transport");
+        this.baseUrl = transport.baseUrl();
     }
 
     @Override
@@ -174,6 +186,10 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
                 }
                 skipped++;
                 LOG.warn("Skipping subject {}: {}", subject, e.getMessage());
+            } catch (OutboundChannelPolicyException e) {
+                throw new DescriptorLoadException(
+                        "Outbound policy refused registry request while loading subject "
+                                + subject + ": " + e.getMessage(), e);
             } catch (IOException e) {
                 // Connection refused / timed out: the registry is unhealthy, not the schema.
                 throw new DescriptorLoadException(
@@ -187,7 +203,7 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
         lastSkippedSubjects = skipped;
         if (skipped > 0) {
             LOG.warn("Skipped {} of {} subjects while loading descriptors from {}",
-                    skipped, subjects.size(), baseUrl);
+                    skipped, subjects.size(), transport.safeBaseUrl());
         }
         List<FileDescriptor> result = List.copyOf(descriptors);
         lookupCache = new CachedDescriptors(result, System.nanoTime() + LOOKUP_CACHE_TTL.toNanos());
@@ -235,25 +251,18 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
         lookupCache = null;
     }
 
-    /** Closes the underlying {@link HttpClient}. */
+    /** Closes resources held by this loader. */
     @Override
     public void close() {
-        client.close();
     }
 
     @Override
     public boolean isAvailable() {
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/subjects"))
-                    .timeout(Duration.ofSeconds(5))
-                    .header("Accept", SCHEMA_REGISTRY_ACCEPT)
-                    .GET()
-                    .build();
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
-        } catch (IOException e) {
-            return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            OutboundHttpClient.Response response = transport.sendProbe(
+                    "/subjects", Map.of("Accept", SCHEMA_REGISTRY_ACCEPT), Duration.ofSeconds(5));
+            return response.statusCode() == 200;
+        } catch (OutboundChannelPolicyException | IOException e) {
             return false;
         }
     }
@@ -282,9 +291,9 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
         JsonNode node;
         try {
             node = getJson("/subjects");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new DescriptorLoadException("Interrupted while listing subjects", e);
+        } catch (OutboundChannelPolicyException e) {
+            throw new DescriptorLoadException(
+                    "Outbound policy refused registry subjects listing: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new DescriptorLoadException("Failed to list registry subjects", e);
         }
@@ -447,39 +456,23 @@ public final class ConfluentSchemaRegistryLoader implements DescriptorLoader, Au
                 return java.util.OptionalInt.empty();
             }
             throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new DescriptorLoadException("Interrupted while looking up subject " + subject, e);
+        } catch (OutboundChannelPolicyException e) {
+            throw new DescriptorLoadException(
+                    "Outbound policy refused registry lookup for subject " + subject + ": "
+                            + e.getMessage(), e);
         } catch (IOException e) {
             throw new DescriptorLoadException("Could not look up subject " + subject + ": "
                     + e.getMessage(), e);
         }
     }
 
-    private JsonNode getJson(String path) throws IOException, InterruptedException, DescriptorLoadException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .timeout(requestTimeout)
-                .header("Accept", SCHEMA_REGISTRY_ACCEPT)
-                .GET()
-                .build();
-        HttpResponse<String> response;
-        try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (IOException first) {
-            // The registry's Jetty side closes idle connections after 30 seconds while the JDK
-            // client pools them for much longer; a GET after a quiet spell can ride a connection
-            // the server has already closed. Reads are idempotent, so retry once on a fresh one.
-            try {
-                response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            } catch (IOException second) {
-                second.addSuppressed(first);
-                throw second;
-            }
-        }
+    private JsonNode getJson(String path) throws IOException, DescriptorLoadException {
+        OutboundHttpClient.Response response = transport.sendIdempotent(
+                "GET", path, Map.of("Accept", SCHEMA_REGISTRY_ACCEPT), new byte[0]);
         if (response.statusCode() / 100 != 2) {
             throw new RegistryHttpException(response.statusCode(), path);
         }
-        return json.readTree(response.body());
+        return json.readTree(response.bodyUtf8());
     }
 
     private static String encode(String subject) {

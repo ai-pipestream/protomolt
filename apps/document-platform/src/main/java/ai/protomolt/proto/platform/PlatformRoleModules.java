@@ -6,6 +6,7 @@ import ai.protomolt.proto.authz.AccountBindingResolver;
 import ai.protomolt.proto.composer.Composer;
 import ai.protomolt.proto.composer.ServiceModule;
 import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.workspace.ProfileTlsConfigs;
 import ai.protomolt.proto.grpc.workspace.ProfileTlsResolver;
 import ai.protomolt.proto.intake.service.IntakeModule;
@@ -69,9 +70,18 @@ final class PlatformRoleModules {
                 externalProfiles);
     }
 
+    /** Resolves the shared outbound channel and HTTP policy from node environment settings. */
+    static OutboundChannelPolicy outboundPolicy(DocumentPlatformConfig config) {
+        return OutboundAllowedCidrs.policy(
+                config.environment().get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                OutboundAllowedCidrs.ENVIRONMENT_VARIABLE);
+    }
+
     /** Builds the git-backed schema registry module when the {@code registry} role is mounted. */
     static RegistryModule registryModule(
-            DocumentPlatformConfig config, PlatformSecurity security) {
+            DocumentPlatformConfig config,
+            PlatformSecurity security,
+            OutboundChannelPolicy outboundPolicy) {
         if (!config.mounts(RegistryModule.ROLE)) {
             return null;
         }
@@ -80,7 +90,8 @@ final class PlatformRoleModules {
                 SchemaRegistryServerConfig.defaults()
                         .withPort(config.registryPort())
                         .withApiToken(security.apiToken()),
-                security.callerResolver());
+                security.callerResolver(),
+                outboundPolicy);
     }
 
     /**
@@ -138,7 +149,8 @@ final class PlatformRoleModules {
      * operator topology, so the worker enforces {@link OutboundAllowedCidrs}
      * on remote targets while co-mounted in-process roles bypass network dial.
      */
-    static JobsModule jobsModule(DocumentPlatformConfig config) {
+    static JobsModule jobsModule(
+            DocumentPlatformConfig config, OutboundChannelPolicy outboundPolicy) {
         if (!config.mounts(JobsModule.ROLE)) {
             return null;
         }
@@ -157,9 +169,7 @@ final class PlatformRoleModules {
         return new JobsModule(
                 config.jobs(),
                 runsConfig,
-                OutboundAllowedCidrs.policy(
-                        config.environment().get(OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
-                        OutboundAllowedCidrs.ENVIRONMENT_VARIABLE),
+                outboundPolicy,
                 null);
     }
 

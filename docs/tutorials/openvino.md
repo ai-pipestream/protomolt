@@ -83,7 +83,9 @@ var store  = GitSchemaRegistryStore.builder().repositoryDir(Path.of("/srv/schema
 var server = new SchemaRegistryServer(SchemaRegistryServerConfig.defaults(), store,
         ActionCatalog.defaults(ActionContext.create()));
 server.start();
-new ConfluentSchemaPublisher(URI.create("http://localhost:8081"))
+// The outbound policy refuses loopback unless allowed; this registry runs on this machine.
+new ConfluentSchemaPublisher(URI.create("http://localhost:8081"),
+        OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "tutorial"))
         .publish(gatherer.gather(), PublishOptions.defaults())
         .throwIfFailed();
 ```

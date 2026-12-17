@@ -58,6 +58,7 @@ class KafkaConfigSourceIT {
                     "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     private static final String TOPIC = "protomolt-config";
+    private static final String LOOPBACK_REGISTRY_CIDRS = "127.0.0.0/8,::1/128";
     private static final String THROTTLE = """
             syntax = "proto3";
             package configit.v1;
@@ -139,7 +140,20 @@ class KafkaConfigSourceIT {
                 ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
                 ProtoMoltSerdeConfig.MESSAGE_TYPE, "configit.v1.Throttle",
                 ProtoMoltSerdeConfig.USE_SCHEMA_ID, schemaId,
-                ProtoMoltSerdeConfig.VALIDATE_ON_WRITE, validateOnWrite);
+                ProtoMoltSerdeConfig.VALIDATE_ON_WRITE, validateOnWrite,
+                ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, LOOPBACK_REGISTRY_CIDRS);
+    }
+
+    /**
+     * The source's configuration. The test registry listens on loopback, which the serde's
+     * outbound policy refuses unless a CIDR admits it, so the fixture admits loopback.
+     */
+    static KafkaConfigSource.Config sourceConfig() {
+        return new KafkaConfigSource.Config(
+                BROKER.getBootstrapServers(), TOPIC, registryUrl,
+                Map.of(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
+                        ProtoMoltSerdeConfig.MESSAGE_TYPE, "configit.v1.Throttle",
+                        ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, LOOPBACK_REGISTRY_CIDRS));
     }
 
     static void produce(String subject, Message document, boolean validateOnWrite) {
@@ -172,10 +186,7 @@ class KafkaConfigSourceIT {
 
         produce("parse-throttle", throttleOf(25, "steady"), true);
 
-        KafkaConfigSource.Config config = new KafkaConfigSource.Config(
-                BROKER.getBootstrapServers(), TOPIC, registryUrl,
-                Map.of(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
-                        ProtoMoltSerdeConfig.MESSAGE_TYPE, "configit.v1.Throttle"));
+        KafkaConfigSource.Config config = sourceConfig();
         try (DistributedConfig consumer = DistributedConfig.over(
                 new KafkaConfigSource(config))) {
             DistributedConfig.Subscription<DynamicMessage> subscription =
@@ -233,10 +244,7 @@ class KafkaConfigSourceIT {
             producer.send(record);
             producer.flush();
         }
-        KafkaConfigSource.Config config = new KafkaConfigSource.Config(
-                BROKER.getBootstrapServers(), TOPIC, registryUrl,
-                Map.of(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
-                        ProtoMoltSerdeConfig.MESSAGE_TYPE, "configit.v1.Throttle"));
+        KafkaConfigSource.Config config = sourceConfig();
         try (KafkaConfigSource source = new KafkaConfigSource(config)) {
             assertThatThrownBy(() -> source.fetch("mismatched"))
                     .hasMessageContaining("does not derive from subject");
@@ -245,12 +253,22 @@ class KafkaConfigSourceIT {
 
     @Test
     void anUnknownSubjectIsEmptinessAndAMissingTopicRefusesLoudly() {
+        KafkaConfigSource.Config config = sourceConfig();
+        try (KafkaConfigSource source = new KafkaConfigSource(config)) {
+            assertThat(source.fetch("no-such-subject")).isEmpty();
+        }
+    }
+
+    @Test
+    void aLoopbackRegistryTheOutboundPolicyDoesNotAdmitRefusesAtConstruction() {
         KafkaConfigSource.Config config = new KafkaConfigSource.Config(
                 BROKER.getBootstrapServers(), TOPIC, registryUrl,
                 Map.of(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64,
                         ProtoMoltSerdeConfig.MESSAGE_TYPE, "configit.v1.Throttle"));
-        try (KafkaConfigSource source = new KafkaConfigSource(config)) {
-            assertThat(source.fetch("no-such-subject")).isEmpty();
-        }
+        assertThatThrownBy(() -> new KafkaConfigSource(config).close())
+                .isInstanceOf(org.apache.kafka.common.config.ConfigException.class)
+                .hasMessageContaining(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL)
+                .hasMessageContaining("loopback")
+                .hasMessageContaining(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
     }
 }

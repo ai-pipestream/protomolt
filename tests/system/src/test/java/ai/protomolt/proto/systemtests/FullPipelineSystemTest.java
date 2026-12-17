@@ -1,6 +1,8 @@
 package ai.protomolt.proto.systemtests;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.acquire.gather.GatheringDescriptorLoader;
 import ai.protomolt.proto.acquire.gather.git.GitProtoGatherer;
 import ai.protomolt.proto.search.index.opensearch.OpenSearchMappingGenerator;
@@ -83,6 +85,9 @@ import static org.assertj.core.groups.Tuple.tuple;
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class FullPipelineSystemTest {
+
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
 
     private static final String COMMON_PATH = "shop/v1/common.proto";
     private static final String CUSTOMER_PATH = "shop/v1/customer.proto";
@@ -218,6 +223,9 @@ class FullPipelineSystemTest {
                 .repo(teamRepoUrl)
                 .ref("main")
                 .cacheDir(work.resolve("git-cache"))
+                .outboundPolicy(OutboundChannelPolicy.builder()
+                        .allowScheme("file")
+                        .build())
                 .build();
 
         gathered = gatherer.gather();
@@ -260,7 +268,7 @@ class FullPipelineSystemTest {
     @Test
     @Order(4)
     void step4_publisherRegistersTheGatheredSetAndEveryFileIsCreated() throws Exception {
-        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base)) {
+        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base, LOOPBACK_POLICY)) {
             PublishResult result = publisher.publish(gathered, PublishOptions.defaults());
             result.throwIfFailed();
 
@@ -281,7 +289,7 @@ class FullPipelineSystemTest {
     @Order(5)
     void step5_loadedSchemaDrivesTranscodingValidationJsonSchemaAndIndexMappings()
             throws Exception {
-        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base)) {
+        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base, LOOPBACK_POLICY)) {
             assertThat(loader.loadDescriptors()).hasSize(3);
             assertThat(loader.lastSkippedSubjectCount()).isZero();
 
@@ -370,7 +378,7 @@ class FullPipelineSystemTest {
         ProtoSourceSet regathered = gatherer.gather();
         assertThat(regathered.get(ORDER_PATH).orElseThrow().content()).contains("int64 id = 1;");
 
-        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base)) {
+        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base, LOOPBACK_POLICY)) {
             PublishResult result = publisher.publish(regathered, PublishOptions.defaults());
 
             assertThat(result.outcomes())
@@ -389,7 +397,7 @@ class FullPipelineSystemTest {
 
         // The gate held the line: no v2 was written and the registry still serves v1.
         assertThat(store.versions(ORDER_PATH)).containsExactly(1);
-        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base)) {
+        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base, LOOPBACK_POLICY)) {
             FieldDescriptor id = loader.loadDescriptor("shop.v1.Order")
                     .findMessageTypeByName("Order").findFieldByName("id");
             assertThat(id.getType()).isEqualTo(FieldDescriptor.Type.STRING);
@@ -403,7 +411,7 @@ class FullPipelineSystemTest {
         commitAll("revert breaking change, add note field");
 
         ProtoSourceSet regathered = gatherer.gather();
-        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base)) {
+        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(base, LOOPBACK_POLICY)) {
             PublishResult result = publisher.publish(regathered, PublishOptions.defaults());
             result.throwIfFailed();
 
@@ -420,7 +428,7 @@ class FullPipelineSystemTest {
         assertThat(store.versions(ORDER_PATH)).containsExactly(1, 2);
 
         // A fresh registry client sees the evolved schema...
-        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base)) {
+        try (ConfluentSchemaRegistryLoader loader = new ConfluentSchemaRegistryLoader(base, LOOPBACK_POLICY)) {
             Descriptor order = loader.loadDescriptor("shop.v1.Order")
                     .findMessageTypeByName("Order");
             assertThat(order.findFieldByName("note")).isNotNull();
