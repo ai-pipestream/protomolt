@@ -5,6 +5,7 @@ package ai.protomolt.proto.search.v1;
 import "ai/protomolt/proto/repo/v1/address.proto";
 import "ai/protomolt/proto/repo/semantic/v1/semantic.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
 option java_multiple_files = true;
@@ -224,6 +225,16 @@ message ChunkEvidence {
     message: "derived text and a source field path cannot identify the same chunk"
     expression: "!has(this.derived_text_id) || !has(this.source_field_path)"
   };
+  option (buf.validate.message).cel = {
+    id: "chunk_evidence.segmentation_identity"
+    message: "a segmentation digest or derived-text identifier requires a segmentation identifier"
+    expression: "has(this.segmentation_id) || (!has(this.segmentation_digest) && !has(this.derived_text_id))"
+  };
+  option (buf.validate.message).cel = {
+    id: "chunk_evidence.text_origin"
+    message: "derived text and a source field path cannot identify the same chunk"
+    expression: "!has(this.derived_text_id) || !has(this.source_field_path)"
+  };
 
   // Inclusive start offset (in offset_unit) within the exact text identified
   // by source_text_binding. Must be >= 0.
@@ -248,7 +259,18 @@ message ChunkEvidence {
   // against that field. Absent for computed callbacks, derived-text
   // segmentations and fields the indexed read did not carry; never infer it
   // from source_field, and never blank when present.
-  optional string source_field_path = 6;
+  optional string source_field_path = 6 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.source_field_path.nonblank"
+      message: "source_field_path must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.source_field_path.nonblank"
+      message: "source_field_path must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
   // Chunker or segmentation provenance; required for index-time chunking
   // policies (carrying strategy, strategy version, and full policy digest),
   // and preserved verbatim when recorded on a retained Segmentation.
@@ -261,12 +283,18 @@ message ChunkEvidence {
       id: "chunk_evidence.source_uri.nonblank"
       message: "source_uri must not be blank"
       expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.source_uri.nonblank"
+      message: "source_uri must not be blank"
+      expression: "this.trim() != ''"
     }
   ];
   // Exact positive repository revision (> 0) from which the indexed document
   // was read; absent when indexing an unversioned in-memory message.
   optional int64 revision = 9 [
-    (ai.protomolt.proto.validate.v1.field).int64 = {gt: 0}
+    (ai.protomolt.proto.validate.v1.field).int64 = {gt: 0},
+    (buf.validate.field).int64 = {gt: 0}
   ];
   // Retained schema identity or version for the indexed source (for example
   // the retained fragment descriptor SHA-256 from RevisionValidation); absent
@@ -276,12 +304,23 @@ message ChunkEvidence {
       id: "chunk_evidence.schema_version.nonblank"
       message: "schema_version must not be blank"
       expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.schema_version.nonblank"
+      message: "schema_version must not be blank"
+      expression: "this.trim() != ''"
     }
   ];
   // Repository call number of the indexed document when indexed from an
   // authorized repository read; absent for unaddressed messages.
   ai.protomolt.proto.repo.v1.NodeAddress address = 11 [
     (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.address.complete"
+      message: "address requires all four non-blank coordinates"
+      expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != ''"
+                  " && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+    },
+    (buf.validate.field).cel = {
       id: "chunk_evidence.address.complete"
       message: "address requires all four non-blank coordinates"
       expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != ''"
@@ -296,18 +335,29 @@ message ChunkEvidence {
       id: "chunk_evidence.segmentation_id.nonblank"
       message: "segmentation_id must not be blank"
       expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.segmentation_id.nonblank"
+      message: "segmentation_id must not be blank"
+      expression: "this.trim() != ''"
     }
   ];
   // Content digest (SHA-256 hex) of the retained Segmentation when recorded;
   // absent for index-time chunk-lane projections.
   optional string segmentation_digest = 13 [
-    (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true}
+    (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true},
+    (buf.validate.field).string = {pattern: "^[0-9a-f]{64}$"}
   ];
   // Derived-text identifier (DerivedText.derivation_id) when the chunk was cut
   // from TextSource.derived rather than a document field_path; mutually
   // exclusive with source_field_path, and never blank when present.
   optional string derived_text_id = 14 [
     (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.derived_text_id.nonblank"
+      message: "derived_text_id must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
       id: "chunk_evidence.derived_text_id.nonblank"
       message: "derived_text_id must not be blank"
       expression: "this.trim() != ''"

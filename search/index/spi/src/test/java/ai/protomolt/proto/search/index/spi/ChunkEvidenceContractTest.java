@@ -9,11 +9,14 @@ import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
+import ai.protomolt.proto.validate.protovalidate.ProtovalidateRuleSource;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ChunkEvidenceContractTest {
     private static final ProtoValidator VALIDATOR = ProtoValidator.create();
+    private static final ProtoValidator PROTOVALIDATE_VALIDATOR = ProtoValidator.forMessageType(
+            ChunkEvidence.getDescriptor(), List.of(new ProtovalidateRuleSource()));
     private static final NodeAddress ADDRESS = NodeAddress.newBuilder()
             .setDocId("document")
             .setAccountId("account")
@@ -87,6 +90,46 @@ class ChunkEvidenceContractTest {
         var twoOrigins = ChunkEvidence.newBuilder().setSegmentationId("s")
                 .setDerivedTextId("derivation").setSourceFieldPath("body").build();
         assertThat(VALIDATOR.validate(twoOrigins).violations())
+                .extracting(ValidationResult.Violation::ruleId)
+                .contains("chunk_evidence.text_origin");
+    }
+
+    @Test
+    void protovalidateEnforcesChunkEvidenceProvenanceAndSegmentationRules() {
+        for (var blank : List.of("", " \t")) {
+            var evidence = ChunkEvidence.newBuilder()
+                    .setSourceFieldPath(blank)
+                    .setSourceUri(blank)
+                    .setSchemaVersion(blank)
+                    .setSegmentationId(blank)
+                    .setDerivedTextId(blank)
+                    .build();
+            assertThat(PROTOVALIDATE_VALIDATOR.validate(evidence).violations())
+                    .extracting(ValidationResult.Violation::path)
+                    .contains("source_field_path", "source_uri", "schema_version",
+                            "segmentation_id", "derived_text_id");
+        }
+        assertThat(PROTOVALIDATE_VALIDATOR.validate(ChunkEvidence.newBuilder()
+                        .setRevision(0).build()).violations())
+                .extracting(ValidationResult.Violation::path)
+                .contains("revision");
+        assertThat(PROTOVALIDATE_VALIDATOR.validate(ChunkEvidence.newBuilder()
+                        .setSegmentationId("s").setSegmentationDigest("not-a-digest").build()).violations())
+                .extracting(ValidationResult.Violation::path)
+                .contains("segmentation_digest");
+        assertThat(PROTOVALIDATE_VALIDATOR.validate(ChunkEvidence.newBuilder()
+                        .setAddress(NodeAddress.newBuilder().setDocId("document")).build()).violations())
+                .extracting(ValidationResult.Violation::path)
+                .contains("address");
+        assertThat(PROTOVALIDATE_VALIDATOR.validate(ChunkEvidence.newBuilder()
+                        .setDerivedTextId("derivation").build()).violations())
+                .extracting(ValidationResult.Violation::ruleId)
+                .contains("chunk_evidence.segmentation_identity");
+        assertThat(PROTOVALIDATE_VALIDATOR.validate(ChunkEvidence.newBuilder()
+                        .setSegmentationId("s")
+                        .setDerivedTextId("derivation")
+                        .setSourceFieldPath("body")
+                        .build()).violations())
                 .extracting(ValidationResult.Violation::ruleId)
                 .contains("chunk_evidence.text_origin");
     }
