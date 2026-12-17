@@ -234,7 +234,7 @@ class AgentTurnTest {
                 + "\"revision\":1,\"summary\":\"report ready\","
                 + "\"evidence\":[{\"checkName\":\"report-written\","
                 + "\"verdict\":\"CHECK_VERDICT_PASSED\",\"ranAt\":\"2026-09-04T08:00:00Z\"}],"
-                + "\"commits\":[{\"repository\":\"git.rokkon.com/x/y\","
+                + "\"commits\":[{\"repository\":\"git.example.test/x/y\","
                 + "\"commit\":\"b185c5996b3868377b92682a65661e3f66769316\"}]"
                 + (result == null ? "" : ",\"result\":" + result) + "}}}]}";
     }

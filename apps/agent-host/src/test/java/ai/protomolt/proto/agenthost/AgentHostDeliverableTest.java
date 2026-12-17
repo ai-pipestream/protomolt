@@ -155,7 +155,7 @@ class AgentHostDeliverableTest {
                                 .put("verdict", "CHECK_VERDICT_PASSED")
                                 .put("ranAt", "2026-09-04T08:00:00Z");
                         candidate.putArray("commits").addObject()
-                                .put("repository", "git.rokkon.com/x/y")
+                                .put("repository", "git.example.test/x/y")
                                 .put("commit", "b185c5996b3868377b92682a65661e3f66769316");
                         ObjectNode result = candidate.putObject("result");
                         result.put("@type", DeliverableFixture.TYPE_URL);

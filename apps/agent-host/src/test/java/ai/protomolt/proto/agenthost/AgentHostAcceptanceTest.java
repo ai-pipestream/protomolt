@@ -441,7 +441,7 @@ class AgentHostAcceptanceTest {
                         .put("ranAt", "2026-08-12T00:00:00Z")
                         .put("detail", "focused tests pass");
                 candidate.putArray("commits").addObject()
-                        .put("repository", "git.rokkon.com/ai-pipestream/protomolt")
+                        .put("repository", "git.example.test/ai-pipestream/protomolt")
                         .put("commit", "a".repeat(40))
                         .put("subject", "agent host acceptance fixture");
                 workerSide.callTool("delegation-candidate", MAPPER.createObjectNode()
@@ -627,7 +627,7 @@ class AgentHostAcceptanceTest {
                         .put("ranAt", "2026-08-12T00:00:00Z")
                         .put("detail", "focused tests pass");
                 candidate.putArray("commits").addObject()
-                        .put("repository", "git.rokkon.com/ai-pipestream/protomolt")
+                        .put("repository", "git.example.test/ai-pipestream/protomolt")
                         .put("commit", "a".repeat(40))
                         .put("subject", "agent host acceptance fixture");
                 commands.add(command("delegation-candidate", MAPPER.createObjectNode()

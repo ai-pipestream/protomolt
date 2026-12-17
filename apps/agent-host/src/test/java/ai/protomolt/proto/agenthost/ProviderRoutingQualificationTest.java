@@ -409,7 +409,7 @@ class ProviderRoutingQualificationTest {
                         .put("verdict", "CHECK_VERDICT_PASSED")
                         .put("ranAt", "2026-12-08T12:00:00Z");
                 cand.putArray("commits").addObject()
-                        .put("repository", "git.rokkon.com/ai-pipestream/protomolt")
+                        .put("repository", "git.example.test/ai-pipestream/protomolt")
                         .put("commit", "b185c5996b3868377b92682a65661e3f66769316");
                 if (frame.path("offer").path("spec").has("contract")) {
                     cand.putObject("result")
