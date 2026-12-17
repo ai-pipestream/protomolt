@@ -103,7 +103,7 @@ public final class RendererRegistry {
      * @param failure refusal reported by {@link #check}
      * @param cancellation cooperative cancellation check
      * @return structured incompatibility and option-remediation assessment
-     * @throws RenderFailure with {@link RenderFailure.Kind#CANCELLED} if cancelled
+     * @throws RenderFailure if the assessment is cancelled or cannot be completed
      */
     public RendererProvider.IncompatibilityAssessment assessIncompatibility(
             String id,
@@ -126,13 +126,9 @@ public final class RendererRegistry {
                     entry.provider().assessIncompatibility(input, options, failure, cancellation);
             cancellation.check();
             return assessment != null ? assessment : RendererProvider.IncompatibilityAssessment.NONE;
-        } catch (RenderFailure assessFailure) {
-            if (assessFailure.kind() == RenderFailure.Kind.CANCELLED) {
-                throw assessFailure;
-            }
-            return RendererProvider.IncompatibilityAssessment.NONE;
         } catch (RuntimeException unexpected) {
-            return RendererProvider.IncompatibilityAssessment.NONE;
+            throw new RenderFailure(RenderFailure.Kind.FAILED,
+                    "Renderer incompatibility assessment failed: " + id, unexpected);
         }
     }
 

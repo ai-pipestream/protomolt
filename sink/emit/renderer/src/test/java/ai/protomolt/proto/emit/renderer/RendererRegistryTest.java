@@ -175,6 +175,36 @@ class RendererRegistryTest {
         assertThatThrownBy(() -> registry(provider).render("test.echo", Empty.getDefaultInstance(), Empty.getDefaultInstance(), ALLOW, ACTIVE)).hasCause(cause);
     }
 
+    @Test void incompatibilityAssessmentFailuresPropagateInsteadOfBecomingEmptyAssessments() {
+        RenderFailure originalRefusal = new RenderFailure(RenderFailure.Kind.UNSUPPORTED, "unsupported input");
+        RenderFailure assessmentFailure = new RenderFailure(
+                RenderFailure.Kind.UNAVAILABLE, "assessment backend unavailable");
+        RendererProvider refusingAssessment = new Echo() {
+            @Override public IncompatibilityAssessment assessIncompatibility(
+                    Message input, Message options, RenderFailure failure, Cancellation cancellation)
+                    throws RenderFailure {
+                throw assessmentFailure;
+            }
+        };
+        assertThatThrownBy(() -> registry(refusingAssessment).assessIncompatibility(
+                "test.echo", Empty.getDefaultInstance(), Empty.getDefaultInstance(), originalRefusal, ACTIVE))
+                .isSameAs(assessmentFailure);
+
+        IllegalStateException unexpected = new IllegalStateException("assessment failed unexpectedly");
+        RendererProvider brokenAssessment = new Echo() {
+            @Override public IncompatibilityAssessment assessIncompatibility(
+                    Message input, Message options, RenderFailure failure, Cancellation cancellation) {
+                throw unexpected;
+            }
+        };
+        assertThatThrownBy(() -> registry(brokenAssessment).assessIncompatibility(
+                "test.echo", Empty.getDefaultInstance(), Empty.getDefaultInstance(), originalRefusal, ACTIVE))
+                .isInstanceOfSatisfying(RenderFailure.class, failure -> {
+                    assertThat(failure.kind()).isEqualTo(RenderFailure.Kind.FAILED);
+                    assertThat(failure).hasCause(unexpected);
+                });
+    }
+
     @Test void rendersEmptyExactBudgetAndMultiChunkPayloadsWithoutCoalescingCopy() throws Exception {
         var emptyProvider = new Echo() {
             @Override public void render(Message i, Message o, OutputStream out, Cancellation c) {}

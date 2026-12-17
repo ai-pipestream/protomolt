@@ -36,7 +36,7 @@ public interface RendererProvider {
      * @param failure refusal thrown by {@link #check}
      * @param cancellation cooperative cancellation check
      * @return structured field-incompatibility and option-remediation assessment
-     * @throws RenderFailure with {@link RenderFailure.Kind#CANCELLED} if cancelled
+     * @throws RenderFailure if the assessment is cancelled or cannot be completed
      */
     default IncompatibilityAssessment assessIncompatibility(
             Message input, Message evaluatedOptions, RenderFailure failure, Cancellation cancellation)
