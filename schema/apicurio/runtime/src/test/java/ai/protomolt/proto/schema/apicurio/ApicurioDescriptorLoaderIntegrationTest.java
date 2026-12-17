@@ -1,5 +1,9 @@
 package ai.protomolt.proto.schema.apicurio;
 
+import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -291,12 +295,26 @@ class ApicurioDescriptorLoaderIntegrationTest {
         return sb.toString();
     }
 
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
     private ApicurioDescriptorLoader loaderFor(String group) {
         return ApicurioDescriptorLoader.builder()
                 .registryUrl(registryUrl)
                 .groupId(group)
-                .registryClient(registryClient)
+                .outboundPolicy(LOOPBACK_POLICY)
                 .build();
+    }
+
+    @Test
+    void defaultOutboundPolicyRefusesLoopbackContainerWithoutCidrAllowance() {
+        ApicurioDescriptorLoader unallowed = ApicurioDescriptorLoader.builder()
+                .registryUrl(registryUrl)
+                .groupId(groupId)
+                .build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(unallowed::loadDescriptors)
+                .isInstanceOf(DescriptorLoadException.class)
+                .hasCauseInstanceOf(OutboundChannelPolicyException.class);
     }
 
     @Test

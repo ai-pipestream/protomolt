@@ -75,10 +75,14 @@ group, then a dotted `group/artifact` split, then the `default` group.
 var loader = ApicurioDescriptorLoader.builder()
     .registryUrl("http://localhost:8080/apis/registry/v3")
     .groupId("default")
-    .registryClient(client)
+    // The shared outbound policy refuses loopback and private addresses unless allowed.
+    .outboundPolicy(OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "example"))
     .build();
 registry.addLoader(loader);
 ```
+
+A prebuilt `RegistryClient` passed to `registryClient(...)` is used as it is and
+does not go through the outbound policy.
 
 Registry artifact references (protos importing other registered artifacts)
 are resolved recursively with cycle protection. An artifact whose references
@@ -89,6 +93,8 @@ Under Quarkus, the loader is wired from configuration:
 ```properties
 protomolt.apicurio.enabled=true
 protomolt.apicurio.registry-url=http://localhost:8080/apis/registry/v3
+# The registry is on loopback, which the outbound policy refuses unless allowed:
+protomolt.apicurio.allowed-cidrs=127.0.0.0/8,::1/128
 protomolt.apicurio.group-id=default
 protomolt.apicurio.auto-load-on-startup=false
 ```
