@@ -82,13 +82,39 @@ echo "Required checks:"
 printf '%s\n' "$contexts" | sed 's/^/  /'
 deadline=$(( $(date +%s) + wait_minutes * 60 ))
 while :; do
+  # filter=latest keeps one completed attempt per name and omits a queued
+  # rerun, so the gate would see the previous success and move main. Read
+  # every page before deciding.
   runs_file=$(mktemp)
-  runs_status=$(gh_http "$runs_file" GET "/commits/${head}/check-runs?per_page=100")
-  if [ "$runs_status" != 200 ]; then
-    echo "::error::Cannot read check runs for ${short} (HTTP ${runs_status}). GitHub main was not moved; pull request #${pr_number} stays open." >&2
-    rm -f "$runs_file"
-    exit 1
-  fi
+  combined='{"check_runs":[]}'
+  page=1
+  while :; do
+    page_file=$(mktemp)
+    runs_status=$(gh_http "$page_file" GET "/commits/${head}/check-runs?per_page=100&filter=all&page=${page}")
+    if [ "$runs_status" != 200 ]; then
+      echo "::error::Cannot read check runs for ${short} (HTTP ${runs_status}). GitHub main was not moved; pull request #${pr_number} stays open." >&2
+      rm -f "$runs_file" "$page_file"
+      exit 1
+    fi
+    if ! jq -e '.check_runs | type == "array"' "$page_file" >/dev/null; then
+      echo "::error::GitHub check-runs page ${page} for ${short} has no check_runs array. GitHub main was not moved." >&2
+      rm -f "$runs_file" "$page_file"
+      exit 1
+    fi
+    count=$(jq '.check_runs | length' "$page_file")
+    combined=$(jq -s '{check_runs: (.[0].check_runs + .[1].check_runs)}' <(printf '%s\n' "$combined") "$page_file")
+    rm -f "$page_file"
+    if [ "$count" -lt 100 ]; then
+      break
+    fi
+    page=$((page + 1))
+    if [ "$page" -gt 10 ]; then
+      echo "::error::GitHub returned more than 1000 check runs for ${short}. GitHub main was not moved." >&2
+      rm -f "$runs_file"
+      exit 1
+    fi
+  done
+  printf '%s\n' "$combined" > "$runs_file"
   if ! evaluate_required_checks "$(cat "$runs_file")" "$contexts" "$pr_number" "$head"; then
     rm -f "$runs_file"
     exit 1

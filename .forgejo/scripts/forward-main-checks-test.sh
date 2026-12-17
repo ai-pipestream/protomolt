@@ -177,6 +177,7 @@ grep -q 'require_github_main_ancestor' "$script"
 grep -q 'refs/heads/main' "$script"
 grep -q 'required_contexts' "$script"
 grep -q 'evaluate_required_checks' "$script"
+grep -q 'filter=all' "$script"
 if grep -n '|| true' "$script" "$helper"; then
   echo "FAIL a forward script ignores a command failure" >&2
   failures=$((failures + 1))
