@@ -64,15 +64,16 @@ JSON/REST, OpenAPI, Swagger UI, MCP, a task console and a git-backed registry:
 docker run -p 8080:8080 -p 8081:8081 -p 9090:9090 pipestreamai/protomolt-serve --demo --grpc-allowed-cidrs 127.0.0.0/8,::1/128
 ```
 
-That Hub image is a Docker Hardened Image
-(`dhi.io/eclipse-temurin:25-debian13`, Debian 13 JRE, non-root uid 65532).
+That Hub image uses the Docker Hardened Image Eclipse Temurin 25 Debian 13 JRE
+and runs as non-root uid 65532.
 `--demo` needs a writable `/tmp` for the seeded registry; do not add
 `--read-only` unless you mount a volume or tmpfs there.
 `--grpc-allowed-cidrs` lets outbound gRPC reach loopback, where the demo
 workflow's services answer; without it the server refuses outbound calls to
 loopback, private, link-local and other special-use addresses
 ([outbound policy](docs/operations/grpc-channel-policy.md)). The NAS /
-Portainer coordinator keeps pulling `ghcr.io/ai-pipestream/protomolt-serve`.
+Portainer coordinator's image source is documented with
+[its deployment](deploy/portainer/README.md).
 
 What you get, all from `apps/serve`
 (`apps/serve/src/main/java/ai/protomolt/proto/serve/ProtoMoltServe.java`):
@@ -183,11 +184,7 @@ JAVA_HOME=<graalvm-home> ./gradlew :protomolt-cli:nativeCompile
 apps/cli/build/native/nativeCompile/protomolt-cli list
 ```
 
-Releases publish a multi-arch container (linux/amd64 and linux/arm64), built on a matching runner for each architecture and joined by a manifest:
-
-```shell
-docker run --rm ghcr.io/ai-pipestream/protomolt-cli list
-```
+Releases publish a multi-arch container (linux/amd64 and linux/arm64), built on a matching runner for each architecture and joined by a manifest. The image reference and invocation are in [Running in Docker](docs/apps/docker.md#the-published-images).
 
 The `generate-stubs` generators are one bundled WebAssembly module. In a native image it runs on Chicory's interpreter. `apps/serve` runs on the JVM.
 
