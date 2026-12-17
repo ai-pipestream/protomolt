@@ -82,7 +82,7 @@ class SerdeConfluentInteropIntegrationTest {
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     private static final String EVENT_TYPE = "ai.protomolt.proto.repo.v1.DocumentEvent";
     /**

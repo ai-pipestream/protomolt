@@ -177,7 +177,7 @@ class RepoServiceEndToEndEval {
     static final RedpandaContainer REDPANDA = new RedpandaContainer(
             DockerImageName.parse(System.getProperty(
                     "protomolt.test.redpanda.image",
-                    "docker.redpanda.com/redpandadata/redpanda:v26.3.1")));
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")));
 
     private static final String OPERATOR = "eval-operator-token-" + UUID.randomUUID();
     private static final String READER_CREDENTIAL = "eval-reader-credential-" + UUID.randomUUID();

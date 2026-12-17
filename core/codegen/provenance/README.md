@@ -33,8 +33,9 @@ script therefore applies `pin-generator-inputs.patch` to the checked-out
 protobuf4j tree before building. The patch is reviewed against the exact
 source commit above; if it stops applying, the pins must be re-derived in the
 open, not worked around. The patch moves Protocol Buffers and the grpc-java
-plugin to the versions the repository runtime uses (protobuf-java 4.36.2, grpc
-1.85.1; the recipe's own version files name v34.1 and v1.79.0), moves the WASI
+plugin to v36.2 and v1.85.1 respectively. These pins identify the embedded
+compiler independently of the Java runtime versions in the Gradle catalog.
+The patch also moves the WASI
 SDK and Binaryen to their current releases with the two recipe changes described
 under "Toolchain changes for WASI SDK 34" below, and otherwise changes only
 which exact bytes may be built from:

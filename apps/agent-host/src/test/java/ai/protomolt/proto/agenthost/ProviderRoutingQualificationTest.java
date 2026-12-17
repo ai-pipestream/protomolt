@@ -78,6 +78,7 @@ class ProviderRoutingQualificationTest {
 
         Path openAiWorkspace = Files.createDirectory(temporary.resolve("openai-ws"));
         Path openAiState = temporary.resolve("state/openai-host.json");
+        Path sidecar = openAiState.resolveSibling("openai-host.json.routing.json");
         Path cursorWorkspace = Files.createDirectory(temporary.resolve("cursor-ws"));
         Path cursorState = temporary.resolve("state/cursor-host.json");
 
@@ -183,6 +184,7 @@ class ProviderRoutingQualificationTest {
                         .hasMessageContaining("QUAL_OPENAI_TOKEN")
                         .hasMessageNotContaining(OPENAI_SECRET);
                 assertThat(openAiWorker.state().cursor()).isZero();
+                assertThat(routingState(sidecar).taskTokens()).isEmpty();
 
                 // Simulate transient HTTP 503 failure: cursor remains 0.
                 openAiEnv.put("QUAL_OPENAI_TOKEN", OPENAI_SECRET);
@@ -192,12 +194,19 @@ class ProviderRoutingQualificationTest {
                         .hasMessageContaining("503")
                         .hasMessageNotContaining(OPENAI_SECRET);
                 assertThat(openAiWorker.state().cursor()).isZero();
+                assertThat(routingState(sidecar).taskTokens()).isEmpty();
 
                 // Restore 200 OK: OpenAI host switches to gpt-5-strict, accepts with
                 // profileId=openai-strict-enforced, and submits a valid typed deliverable!
                 openAiHttpStatus.set(200);
                 assertThat(openAiWorker.pollOnce()).isTrue();
                 assertThat(openAiRequestedModels).contains("gpt-5-strict");
+                var live = routingState(sidecar);
+                assertThat(live.selectedProfiles())
+                        .containsOnlyKeys(TASK_CONTRACT)
+                        .containsEntry(TASK_CONTRACT, "openai-strict-enforced");
+                assertThat(live.taskTokens()).containsOnlyKeys(TASK_CONTRACT);
+                assertThat(live.taskTokens().get(TASK_CONTRACT)).containsExactly(280L, 110L);
                 reviewAccept(coordinator, TASK_CONTRACT, 1, 1);
 
                 // 2. Non-contract task: Cursor 'auto' wins via PREFER weight (4.0), executes on
@@ -246,10 +255,19 @@ class ProviderRoutingQualificationTest {
                         .isEqualTo("openai-cheap-prompted");
                 assertThat(openAiWorkerRestarted.pollOnce()).isTrue();
                 assertThat(openAiRequestedModels).contains("glimmer-fast-7b");
+                // The acceptance and next offer share a turn. Its usage cannot be split.
+                var mixed = routingState(sidecar);
+                assertThat(mixed.selectedProfiles())
+                        .containsOnlyKeys(TASK_SHIFTED)
+                        .containsEntry(TASK_SHIFTED, "openai-cheap-prompted");
+                assertThat(mixed.taskTokens()).isEmpty();
                 reviewAccept(coordinator, TASK_SHIFTED, 1, 1);
                 // Drain the terminal acceptance event for TASK_SHIFTED before testing a
                 // standalone host-refused batch.
                 assertThat(openAiWorkerRestarted.pollOnce()).isTrue();
+                var closed = routingState(sidecar);
+                assertThat(closed.selectedProfiles()).isEmpty();
+                assertThat(closed.taskTokens()).isEmpty();
 
                 // 4. Host bid policy refusal: explicitly offering a tier-3 task to openai-worker
                 // triggers the host's EXCLUDE rule ("openai host refuses tier-3 production tasks")
@@ -275,6 +293,10 @@ class ProviderRoutingQualificationTest {
                         .contains("openai host refuses tier-3 production tasks");
             }
         }
+    }
+
+    private static HostBidRouter.PersistedRouting routingState(Path sidecar) throws IOException {
+        return MAPPER.readValue(sidecar.toFile(), HostBidRouter.PersistedRouting.class);
     }
 
     private AgentHost openOpenAiHost(URI mcpEndpoint, Path workspace, Path statePath,

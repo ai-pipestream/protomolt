@@ -131,3 +131,22 @@ under the same target validation and channel lease. Secret values are kept out o
 logs. Custom factories remain a compatibility seam and are not
 automatically bounded; migrate them to the policy-aware factory when outbound traffic is in
 scope.
+
+## Confluence and Microsoft Graph
+
+By default, `ConfluenceClient`, `GraphClient` and `GraphAuth` build an
+`OutboundHttpClient` with `OutboundAllowedCidrs.policyFromEnvironment()`.
+Set `PROTOMOLT_GRPC_ALLOWED_CIDRS` in the connector process to admit a
+special-use address, including one returned by DNS. Hosts can instead pass
+an `OutboundHttpClient` with their own policy. The default request and
+response limits are 4 MiB each, including attachments, file transfers,
+OAuth responses and operation monitors.
+
+Allowing an address does not authorize sending credentials to it. Confluence
+Basic authentication stays on the tenant origin, including pagination and
+attachment downloads. Graph bearer tokens stay on the configured Graph
+origin. Both clients reject cross-origin page links, comparing scheme, host
+and effective port. Entra forms go only to the configured authority. These
+clients do not follow HTTP redirects. Graph polls async operation locations
+without a bearer token, even on the Graph origin, and applies the same
+outbound policy to each poll.

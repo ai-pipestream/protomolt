@@ -19,6 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,13 +46,16 @@ final class HostBidRouter {
     }
 
     record BatchRoutingPlan(ArrayNode promptEvents, List<Long> promptCursors,
-                            Map<Long, AgentTurn.Command> autoRejectedByCursor) {
+                            Map<Long, AgentTurn.Command> autoRejectedByCursor,
+                            ModelProfile activeProfile) {
     }
 
     private final HostRoutingConfig config;
     private final Path sidecarPath;
     private final Map<String, String> selectedProfiles = new LinkedHashMap<>();
     private final Map<String, AgentProvider.Usage> accumulatedUsage = new LinkedHashMap<>();
+    // A failed sidecar write must be retried even when replay removes no further entries.
+    private boolean routingDirty;
 
     HostBidRouter(HostRoutingConfig config, Path statePath) {
         this.config = Objects.requireNonNull(config, "config");
@@ -96,27 +101,43 @@ final class HostBidRouter {
         }
     }
 
-    BatchRoutingPlan planBatch(AgentRole role, ArrayNode relevantEvents,
-                               AgentProvider provider) {
+    /**
+     * Plans one provider turn per executing profile for a watch batch. A batch can carry
+     * offers for several tasks with different winning profiles, or an offer plus traffic
+     * for a task already running on another profile; running all of that through a single
+     * {@code selectProfile} would execute some tasks' work on another profile's model
+     * while stamping their own {@code profileId} on the accept. Grouping keeps the model
+     * that does the work and the profile recorded for it on the same task.
+     *
+     * @return one turn plan per distinct executing profile, in first-appearance order.
+     *         Events that name no executing profile ride with the first turn. The batch's
+     *         auto-rejections travel with the first turn so they are emitted exactly once.
+     */
+    List<BatchRoutingPlan> planBatch(AgentRole role, ArrayNode relevantEvents,
+                                     AgentProvider provider) {
         ArrayNode promptEvents = MAPPER.createArrayNode();
         List<Long> promptCursors = new ArrayList<>();
         Map<Long, AgentTurn.Command> autoRejected = new LinkedHashMap<>();
-        if (role != AgentRole.WORKER || !config.hasProfiles()) {
+        if (role != AgentRole.WORKER) {
             for (JsonNode event : relevantEvents) {
                 promptEvents.add(event);
                 promptCursors.add(event.path("cursor").asLong());
             }
-            return new BatchRoutingPlan(promptEvents, promptCursors, autoRejected);
+            return List.of(new BatchRoutingPlan(promptEvents, promptCursors, autoRejected,
+                    null));
         }
-        List<ModelProfile> hostProfiles = servableProfiles(provider.name());
-        ModelProfile offerProfile = null;
-        ModelProfile continuingProfile = null;
-        boolean dirty = false;
+        // Workers without bid profiles still accumulate usage and must clear it on close.
+        List<ModelProfile> hostProfiles = config.hasProfiles()
+                ? servableProfiles(provider.name()) : List.of();
+        record IncludedEvent(JsonNode event, long cursor, String profileId) {
+        }
+        List<IncludedEvent> included = new ArrayList<>();
+        Map<Long, String> terminalOwnerByCursor = new LinkedHashMap<>();
         for (JsonNode event : relevantEvents) {
             long cursor = event.path("cursor").asLong();
             String taskId = event.path("taskId").asText("");
             JsonNode frame = event.path("entry").path("coordinatorFrame");
-            if (frame.has("offer")) {
+            if (config.hasProfiles() && frame.has("offer")) {
                 TaskOffer offer = parseOffer(taskId, frame.path("offer"));
                 List<ModelProfile> candidates = filterByOfferAllowed(hostProfiles, offer);
                 RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
@@ -135,33 +156,80 @@ final class HostBidRouter {
                     continue;
                 }
                 selectedProfiles.put(taskId, winner.get().getProfileId());
-                dirty = true;
-                if (offerProfile == null) {
-                    offerProfile = winner.get();
-                }
+                routingDirty = true;
+                included.add(new IncludedEvent(event, cursor, winner.get().getProfileId()));
             } else if (!taskId.isEmpty()) {
-                if (frame.has("accepted") || frame.has("cancellation") || frame.has("expired")) {
-                    selectedProfiles.remove(taskId);
-                    accumulatedUsage.remove(taskId);
-                    dirty = true;
+                if (isTerminalFrame(frame)) {
+                    String owner = selectedProfiles.remove(taskId);
+                    terminalOwnerByCursor.put(cursor, owner);
+                    AgentProvider.Usage removed = accumulatedUsage.remove(taskId);
+                    routingDirty |= owner != null || removed != null;
+                    included.add(new IncludedEvent(event, cursor, null));
                 } else {
-                    String savedId = selectedProfiles.get(taskId);
-                    if (savedId != null && continuingProfile == null) {
-                        continuingProfile = config.profilesById().get(savedId);
-                    }
+                    included.add(new IncludedEvent(event, cursor, selectedProfiles.get(taskId)));
                 }
+            } else {
+                included.add(new IncludedEvent(event, cursor, null));
             }
-            promptEvents.add(event);
-            promptCursors.add(cursor);
         }
-        if (dirty) {
+        if (routingDirty) {
             saveSidecar();
+            routingDirty = false;
         }
-        ModelProfile activeForPrompt = offerProfile != null ? offerProfile : continuingProfile;
-        if (activeForPrompt != null) {
-            provider.selectProfile(activeForPrompt);
+        Map<String, ModelProfile> byId = config.profilesById();
+        LinkedHashMap<String, List<IncludedEvent>> groups = new LinkedHashMap<>();
+        List<IncludedEvent> ungrouped = new ArrayList<>();
+        for (IncludedEvent in : included) {
+            if (in.profileId() == null || !byId.containsKey(in.profileId())) {
+                ungrouped.add(in);
+                continue;
+            }
+            groups.computeIfAbsent(in.profileId(), key -> new ArrayList<>()).add(in);
         }
-        return new BatchRoutingPlan(promptEvents, promptCursors, autoRejected);
+        // A terminal frame belongs with its task's earlier events when that task's
+        // profile runs a turn in this batch. Leaving it ungrouped shows another
+        // profile's model a foreign close-out while hiding it from the owning
+        // profile's turn. Terminals with no turn of their own still ride the first.
+        for (Iterator<IncludedEvent> it = ungrouped.iterator(); it.hasNext();) {
+            IncludedEvent in = it.next();
+            List<IncludedEvent> ownerGroup = terminalOwnerByCursor.containsKey(in.cursor())
+                    ? groups.get(terminalOwnerByCursor.get(in.cursor())) : null;
+            if (ownerGroup != null) {
+                ownerGroup.add(in);
+                it.remove();
+            }
+        }
+        List<BatchRoutingPlan> turns = new ArrayList<>();
+        List<Map.Entry<String, List<IncludedEvent>>> ordered =
+                new ArrayList<>(groups.entrySet());
+        for (int index = 0; index < ordered.size(); index++) {
+            List<IncludedEvent> pairs = new ArrayList<>(ordered.get(index).getValue());
+            Map<Long, AgentTurn.Command> rejects = new LinkedHashMap<>();
+            if (index == 0) {
+                pairs.addAll(ungrouped);
+                rejects = autoRejected;
+            }
+            // handledEventCursors must be strictly increasing within each turn.
+            pairs.sort(Comparator.comparingLong(IncludedEvent::cursor));
+            ArrayNode turnEvents = MAPPER.createArrayNode();
+            List<Long> turnCursors = new ArrayList<>();
+            for (IncludedEvent pair : pairs) {
+                turnEvents.add(pair.event());
+                turnCursors.add(pair.cursor());
+            }
+            turns.add(new BatchRoutingPlan(turnEvents, turnCursors, rejects,
+                    byId.get(ordered.get(index).getKey())));
+        }
+        if (turns.isEmpty()) {
+            ArrayNode turnEvents = MAPPER.createArrayNode();
+            List<Long> turnCursors = new ArrayList<>();
+            for (IncludedEvent pair : ungrouped) {
+                turnEvents.add(pair.event());
+                turnCursors.add(pair.cursor());
+            }
+            turns.add(new BatchRoutingPlan(turnEvents, turnCursors, autoRejected, null));
+        }
+        return List.copyOf(turns);
     }
 
     void recordTurnUsage(ArrayNode promptEvents, AgentProvider.Usage before,
@@ -174,23 +242,39 @@ final class HostBidRouter {
         if (deltaInput == 0L && deltaOutput == 0L) {
             return;
         }
-        Set<String> tasksInTurn = new LinkedHashSet<>();
+        String taskId = null;
         for (JsonNode event : promptEvents) {
-            String taskId = event.path("taskId").asText("");
-            if (!taskId.isEmpty()) {
-                tasksInTurn.add(taskId);
+            String id = event.path("taskId").asText("");
+            if (id.isEmpty()) {
+                continue;
             }
+            if (taskId != null && !taskId.equals(id)) {
+                // A provider reports one total, with no breakdown across tasks.
+                return;
+            }
+            JsonNode frame = event.path("entry").path("coordinatorFrame");
+            if (isTerminalFrame(frame)) {
+                return;
+            }
+            // A settlement reply can arrive after acceptance and even after restart.
+            // A routed worker has no live attempt to charge once its binding is gone.
+            if (frame.has("taskMessage") && config.hasProfiles()
+                    && !selectedProfiles.containsKey(id)) {
+                return;
+            }
+            taskId = id;
         }
-        // A provider call reports one measured total. A turn that names several tasks
-        // does not say how that total splits, so those tokens stay unattributed.
-        if (tasksInTurn.size() != 1) {
+        if (taskId == null) {
             return;
         }
-        String taskId = tasksInTurn.iterator().next();
         AgentProvider.Usage prev = accumulatedUsage.getOrDefault(
                 taskId, new AgentProvider.Usage(0, 0));
         accumulatedUsage.put(taskId, prev.plus(deltaInput, deltaOutput));
         saveSidecar();
+    }
+
+    private static boolean isTerminalFrame(JsonNode frame) {
+        return frame.has("accepted") || frame.has("cancellation") || frame.has("expired");
     }
 
     List<AgentTurn.Command> assembleAndEnrich(

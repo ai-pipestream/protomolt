@@ -29,7 +29,7 @@ class ConfluenceClientTest {
         fake = FakeConfluenceServer.start();
         // No politeness gap in tests.
         client = new ConfluenceClient(fake.baseUrl(), "bot@protomolt.ai", "token-123",
-                Duration.ZERO);
+                Duration.ZERO, FakeConfluenceServer.loopbackHttp());
     }
 
     @AfterEach

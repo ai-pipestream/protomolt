@@ -207,13 +207,13 @@ strings, so a renamed role renames them with it.
 
 | Role | Mounted by | Port | Surface |
 |---|---|---|---|
-| `repo` | `repo/service` `RepoServiceModule` | 9090 gRPC, 8080 HTTP | `DocumentService`, `DriveService`, health, reflection; on HTTP `POST /v1/documents:upload`, `POST /v1/archive:upload` when the archive is wired, `/console` from `DOCUMENT_PLATFORM_CONSOLE_DIR`, and the console's Connect calls at `/connect` (the `ConsoleProcedures` of `DocumentService`, `DriveService` and `ArchiveService`, binary protobuf). `DOCUMENT_PLATFORM_HTTP_PORT=0` or `off` unbinds every HTTP route, the gateway included |
+| `repo` | `repo/service` `RepoServiceModule` | 9090 gRPC, 8080 HTTP | gRPC serves the repository services, health and reflection. The binary protobuf gateway at `/connect` exposes only the procedures in [`ConsoleProcedures.ALL`](repo/service/src/main/java/ai/protomolt/proto/repo/service/ConsoleProcedures.java) from `DocumentService`, `DriveService`, `ArchiveService`, `ArchiveMutationService`, `RepositorySinkService` and `RepositoryAdminService`. HTTP also serves `POST /v1/documents:upload`, `POST /v1/archive:upload` when the archive is wired, and `/console` from `DOCUMENT_PLATFORM_CONSOLE_DIR`. Setting `DOCUMENT_PLATFORM_HTTP_PORT` to `0` or `off` disables all HTTP routes, including the gateway. |
 | `intake` | `intake/service` `IntakeModule` | 9092 gRPC | `IntakeService`, API-key authenticated, plus the optional HTTP upload lane |
 | `parse` | `parse/service` `ParseModule` | 9093 gRPC | `ParseCoordinatorService` |
 | `parse-text` | `parse/text` `TextParserModule` | in-process | `ParserPluginService`, the reference parser |
 | `search` | `search/service` `SearchServiceModule` | 9094 gRPC | `SearchService`, `SearchIndexService` |
 | `metric` | `metric/lucene` `MetricServiceModule` | 9095 gRPC | `MetricService` |
-| `registry` | `schema/registry/service` `RegistryModule` | 8081 HTTP | Confluent subjects protocol plus `/protomolt/actions` |
+| `registry` | `schema/registry/git/service` `RegistryModule` | 8081 HTTP | Confluent subjects protocol plus `/protomolt/actions` |
 | `jobs` | `jobs/service` `JobsModule` | in-process plus Kafka and Postgres | The durable workflow worker and outbox relay; the five job verbs |
 | `playground` | `parse/playground` `PlaygroundModule` | 8095 HTTP | The streaming parser playground |
 | `search-console` | `search/console` `SearchConsoleModule` | 8096 HTTP | The search console |
