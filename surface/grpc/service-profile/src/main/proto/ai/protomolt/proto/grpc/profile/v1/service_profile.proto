@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package ai.protomolt.proto.grpc.profile.v1;
 
+import "buf/validate/validate.proto";
 import "google/protobuf/duration.proto";
 
 option java_multiple_files = true;
@@ -67,7 +68,15 @@ message SchemaSource {
   // fingerprint per fully-qualified gRPC service name declared in the descriptor set, with
   // source_code_info stripped and closure files sorted by name. Profiles without entries must
   // be refreshed via service-refresh before dispatching pipeline steps.
-  map<string, string> service_closure_fingerprints = 5;
+  map<string, string> service_closure_fingerprints = 5 [(buf.validate.field).map = {
+    max_pairs: 1024
+    keys: {string: {
+      min_len: 1
+      max_len: 512
+      pattern: "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+    }}
+    values: {string: {pattern: "^[0-9a-f]{64}$"}}
+  }];
 }
 
 // Descriptor acquisition mechanism.

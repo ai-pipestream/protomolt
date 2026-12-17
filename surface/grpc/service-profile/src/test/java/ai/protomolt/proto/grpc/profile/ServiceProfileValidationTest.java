@@ -8,10 +8,13 @@ import ai.protomolt.proto.grpc.profile.v1.SchemaSource;
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
 import ai.protomolt.proto.grpc.profile.v1.Transport;
+import ai.protomolt.proto.validate.ProtoValidator;
+import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Duration;
 import org.junit.jupiter.api.Test;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ServiceProfileValidationTest {
@@ -190,6 +193,36 @@ class ServiceProfileValidationTest {
         assertThatThrownBy(() -> ServiceProfileValidation.validate(unknown))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("operation must be recognized");
+    }
+
+    @Test
+    void protovalidateEnforcesServiceClosureFingerprintRules() {
+        String validHash = "a".repeat(64);
+        SchemaSource valid = SchemaSource.newBuilder()
+                .putServiceClosureFingerprints("orders.v1.OrderService", validHash)
+                .build();
+        assertThat(ProtoValidator.create().validate(valid).valid()).isTrue();
+
+        assertProtovalidateViolation(SchemaSource.newBuilder()
+                        .putServiceClosureFingerprints("orders/v1/OrderService", validHash).build(),
+                "string.pattern");
+        assertProtovalidateViolation(SchemaSource.newBuilder()
+                        .putServiceClosureFingerprints("orders.v1.OrderService", "A".repeat(64)).build(),
+                "string.pattern");
+
+        SchemaSource.Builder oversized = SchemaSource.newBuilder();
+        for (int i = 0; i <= 1_024; i++) {
+            oversized.putServiceClosureFingerprints("orders.v1.OrderService" + i, validHash);
+        }
+        assertProtovalidateViolation(oversized.build(), "map.max_pairs");
+    }
+
+    private static void assertProtovalidateViolation(SchemaSource source, String ruleId) {
+        ValidationResult result = ProtoValidator.create().validate(source);
+        assertThat(result.valid()).isFalse();
+        assertThat(result.violations()).anyMatch(violation ->
+                violation.path().startsWith("service_closure_fingerprints")
+                        && violation.ruleId().equals(ruleId));
     }
 
     @Test

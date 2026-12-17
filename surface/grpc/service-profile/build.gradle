@@ -10,6 +10,9 @@ dependencies {
     // Validation delegates name, fingerprint, and host checks to the shared
     // linear-scan parsers instead of hand-rolled regexes.
     implementation project(':protomolt-formats')
+    // Service-closure identity rules are available to consumers through the
+    // portable Buf validation annotations on the generated descriptors.
+    api project(':protomolt-protobuf-validation-protovalidate')
 }
 
 protobuf {
