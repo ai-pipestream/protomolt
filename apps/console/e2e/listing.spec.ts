@@ -4,6 +4,8 @@ import { choose, listedDocuments } from './consoleKit'
 // corpus-alpha as the analyst sees it: every live document the analyst may read. The restricted
 // ledger (auditor only) never lists, and the withdrawn photo lists only with tombstones shown.
 const LIVE = [
+  'reports/annual-2025',
+  'scans/contract-0042',
   'annual-report-2025',
   'charter',
   'product-sheet',
@@ -60,9 +62,11 @@ test('a datasource filter and a title sort narrow and order the list', async ({ 
   await choose(page, 'sort-field', 'Title')
   await page.getByTestId('apply-query').click()
   await expect.poll(() => listedDocuments(page)).toEqual([
+    'reports/annual-2025',
     'annual-report-2025',
     'anthologie',
     'budget-q1',
+    'scans/contract-0042',
     'product-sheet',
     'charter',
     'service-manual',
