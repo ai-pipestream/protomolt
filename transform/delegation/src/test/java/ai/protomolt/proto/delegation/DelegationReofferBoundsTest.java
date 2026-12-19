@@ -288,6 +288,59 @@ class DelegationReofferBoundsTest {
         }
     }
 
+    @Test
+    void anOverrideStandsInForTheCoordinatorPolicyWhenTheWorkerAccepts() {
+        try (var coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     new MutableClock(START));
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(profiledHello());
+            coordinator.setRoutingPolicy(excludeEnforced());
+            bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30), null,
+                    requireEnforced());
+
+            bridge.accept(WORKER, TASK, 1, "enforced");
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.LEASED);
+        }
+    }
+
+    @Test
+    void aReofferUnderAnOverrideCanBeAcceptedAfterTheCoordinatorPolicyChanges() {
+        try (var coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     new MutableClock(START));
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(profiledHello());
+            bridge.routeOffer(TASK, spec("tests"), Duration.ofSeconds(30), null,
+                    requireEnforced());
+            bridge.accept(WORKER, TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+            coordinator.setRoutingPolicy(excludeEnforced());
+            assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(1);
+            assertThat(latestOffer(coordinator).getSelectedProfileId()).isEqualTo("enforced");
+
+            bridge.accept(WORKER, TASK, 2, "enforced");
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.LEASED);
+            assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    private static RoutingPolicy excludeEnforced() {
+        return RoutingPolicy.newBuilder()
+                .setPolicyId("no-enforced")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("exclude-enforced")
+                        .setWhen("profile.structured_output == ENFORCED")
+                        .setAction(RoutingAction.ROUTING_ACTION_EXCLUDE)
+                        .setMessage("the coordinator policy excludes enforced output"))
+                .build();
+    }
+
     private static void routeUnderAttemptBoundRule(DelegationBridge bridge, Duration lease) {
         bridge.routeOffer(TASK, spec("tests"), lease, null, RoutingPolicy.newBuilder()
                 .setPolicyId("attempt-bound")
