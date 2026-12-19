@@ -240,7 +240,7 @@ class MavenDescriptorPublicationRepairTest {
     void everySnapshotSpellingMavenRecognizesIsRefused() {
         for (String snapshot : List.of(
                 "1.0-SNAPSHOT", "1.0.SNAPSHOT", "1.0SNAPSHOT", "1.0-snapshot",
-                "1.0-20240101.120000-1", "2.3.4-20991231.235959-17")) {
+                "20240101.120000-1", "1.0-20240101.120000-1", "2.3.4-20991231.235959-17")) {
             assertThatThrownBy(() -> new MavenCoordinate("com.example", "snap", snapshot))
                     .as(snapshot)
                     .isInstanceOf(IllegalArgumentException.class)

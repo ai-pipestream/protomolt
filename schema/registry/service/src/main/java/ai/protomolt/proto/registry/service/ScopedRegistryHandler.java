@@ -455,15 +455,25 @@ final class ScopedRegistryHandler {
             http.writeError(exchange, 400, 400, "Promotion request body must be a JSON object");
             return null;
         }
+        for (String pin : Set.of("expectedScopeCommit", "expectedTargetCommit")) {
+            if (body.has(pin) && !body.get(pin).isTextual()) {
+                http.writeError(exchange, 400, 400, pin + " must be a commit string");
+                return null;
+            }
+        }
         Set<String> subjects = new LinkedHashSet<>();
         JsonNode subjectsNode = body.get("subjects");
-        if (subjectsNode != null && !subjectsNode.isNull()) {
+        if (subjectsNode != null) {
             if (!subjectsNode.isArray()) {
                 http.writeError(exchange, 400, 400, "'subjects' must be a JSON string array");
                 return null;
             }
             for (JsonNode s : subjectsNode) {
-                subjects.add(s.asText(""));
+                if (!s.isTextual()) {
+                    http.writeError(exchange, 400, 400, "'subjects' must be a JSON string array");
+                    return null;
+                }
+                subjects.add(s.textValue());
             }
         }
         try {

@@ -148,7 +148,7 @@ public record MavenCoordinate(
     /**
      * Maven Resolver's snapshot rule: a version ending in {@code SNAPSHOT} in any case
      * ({@code 1.0-SNAPSHOT}, {@code 1.0.SNAPSHOT}, {@code 1.0SNAPSHOT}), or the timestamped form
-     * {@code <base>-yyyyMMdd.HHmmss-<build>}, whose base version is {@code <base>-SNAPSHOT}.
+     * {@code yyyyMMdd.HHmmss-<build>} with an optional {@code <base>-} prefix.
      */
     static boolean isSnapshot(String version) {
         if (version.toLowerCase(Locale.ROOT).endsWith("snapshot")) {
@@ -159,9 +159,8 @@ public record MavenCoordinate(
             return false;
         }
         int stampDash = version.lastIndexOf('-', buildDash - 1);
-        // yyyyMMdd.HHmmss is 15 characters, and the base before it must not be empty.
-        return stampDash > 0
-                && buildDash - stampDash - 1 == 15
+        // With no prefix, stampDash is -1 and the timestamp starts at index zero.
+        return buildDash - stampDash - 1 == 15
                 && allDigits(version, stampDash + 1, stampDash + 9)
                 && version.charAt(stampDash + 9) == '.'
                 && allDigits(version, stampDash + 10, buildDash);

@@ -286,6 +286,17 @@ class ScopedRegistryAndMavenEndpointTest {
         assertThat(sendJson("POST", "/protomolt/maven/publish", "{}", TEAM_A_TOKEN)
                 .statusCode()).isEqualTo(403);
 
+        var scopeBefore = store.scopeInfo("team-a").orElseThrow();
+        var subjectsBefore = store.subjects();
+        for (String invalid : Set.of(
+                "{\"expectedScopeCommit\":{}}", "{\"expectedTargetCommit\":[]}",
+                "{\"expectedScopeCommit\":null}", "{\"subjects\":null}", "{\"subjects\":[7]}")) {
+            assertThat(sendJson("POST", "/protomolt/scopes/team-a/promote", invalid, RELEASE_TOKEN)
+                    .statusCode()).as(invalid).isEqualTo(400);
+            assertThat(store.scopeInfo("team-a").orElseThrow()).isEqualTo(scopeBefore);
+            assertThat(store.subjects()).isEqualTo(subjectsBefore);
+        }
+
         // 5. release-bot promotes ONLY invoiceSub from team-a to main
         String promoteReq = JSON.createObjectNode()
                 .set("subjects", JSON.createArrayNode().add(invoiceSub))
