@@ -58,6 +58,7 @@
         <v-tab value="metadata" data-testid="tab-metadata">Metadata</v-tab>
         <v-tab value="validation" data-testid="tab-validation">Validation</v-tab>
         <v-tab value="links" data-testid="tab-links">Links</v-tab>
+        <v-tab value="external" data-testid="tab-external">External publications</v-tab>
         <v-tab value="history" data-testid="tab-history">History</v-tab>
         <v-tab v-if="compare !== null" value="compare" data-testid="tab-compare">Compare</v-tab>
         <v-tab value="files" data-testid="tab-files">Files</v-tab>
@@ -113,6 +114,15 @@
           <DocumentLinks :address="address!" :revision="pinned!" :tombstone="manifest.tombstone" />
         </v-window-item>
 
+        <v-window-item value="external">
+          <DocumentExternalPublications
+            :address="address!"
+            :revision="pinned!"
+            :is-pinned-route="requested !== null"
+            @open-revision="openRevision"
+          />
+        </v-window-item>
+
         <v-window-item value="history">
           <RevisionHistory :address="address!" :shown-revision="pinned" @open="openRevision" @compare="openCompare" />
         </v-window-item>
@@ -156,6 +166,7 @@ import { create } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
 import BlobFiles from '@/components/repository/BlobFiles.vue'
 import DeleteDocumentDialog from '@/components/repository/DeleteDocumentDialog.vue'
+import DocumentExternalPublications from '@/components/repository/DocumentExternalPublications.vue'
 import DocumentLinks from '@/components/repository/DocumentLinks.vue'
 import DocumentParts from '@/components/repository/DocumentParts.vue'
 import DocumentValidation from '@/components/repository/DocumentValidation.vue'

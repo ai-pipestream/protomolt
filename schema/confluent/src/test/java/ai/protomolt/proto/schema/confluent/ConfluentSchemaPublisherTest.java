@@ -1,5 +1,7 @@
 package ai.protomolt.proto.schema.confluent;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
 import ai.protomolt.proto.sources.publish.PublishResult;
@@ -27,7 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -93,8 +95,10 @@ class ConfluentSchemaPublisherTest {
         registry = new StubRegistry();
         server.createContext("/", registry::handle);
         server.start();
+        OutboundChannelPolicy loopbackPolicy =
+                OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
         publisher = new ConfluentSchemaPublisher(
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), loopbackPolicy);
     }
 
     @AfterEach
@@ -334,15 +338,15 @@ class ConfluentSchemaPublisherTest {
     // ---------------------------------------------------------------- stale connections
 
     @Test
-    void truncatedResponseIsRetriedOnceAndThePublishSucceeds() throws Exception {
-        // The registry's Jetty side closes idle connections under the JDK client's pool
-        // timeout, and the next request dies mid-read. Simulate that class of failure: the
-        // first response declares more bytes than it sends, so the client sees EOF mid-body;
-        // the publisher must retry once on a fresh connection and carry on.
-        AtomicBoolean truncateNext = new AtomicBoolean(true);
+    void aTruncatedRegistryPostIsNotReplayedBecauseTheRegistryMayHaveCommittedIt() throws Exception {
+        // The first response declares more bytes than it sends, so the client sees EOF mid-body
+        // after the registry received the POST. A register POST may already be committed, so
+        // the publisher must fail rather than send it again.
+        AtomicInteger seen = new AtomicInteger();
         server.removeContext("/");
         server.createContext("/", exchange -> {
-            if (truncateNext.compareAndSet(true, false)) {
+            if (seen.getAndIncrement() == 0) {
+                exchange.getRequestBody().readAllBytes();
                 exchange.sendResponseHeaders(200, 1000);
                 exchange.getResponseBody().write('{');
                 exchange.close();
@@ -352,10 +356,11 @@ class ConfluentSchemaPublisherTest {
         });
         ProtoSourceSet set = ProtoSourceSet.builder().add(CORE_PATH, CORE_PROTO, "test").build();
 
-        PublishResult result = publisher.publish(set, PublishOptions.defaults());
-
-        assertThat(truncateNext.get()).isFalse();
-        assertThat(result.outcomes()).extracting(FileOutcome::action).containsExactly(Action.CREATED);
+        assertThatThrownBy(() -> publisher.publish(set, PublishOptions.defaults()))
+                .isInstanceOf(SchemaPublishException.class)
+                .hasMessageContaining("Registry I/O failure");
+        assertThat(seen.get()).isEqualTo(1);
+        assertThat(registry.requests).isEmpty();
     }
 
     private static final class StubRegistry {

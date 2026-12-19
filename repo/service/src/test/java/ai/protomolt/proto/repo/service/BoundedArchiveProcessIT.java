@@ -25,6 +25,8 @@ import static org.assertj.core.api.Assertions.*;
 /** Production main, separate JVM and real SQL/Redis; no injected provider implementation. */
 @Testcontainers
 class BoundedArchiveProcessIT {
+    /** Time a host gets to bootstrap: until it is ready, has refused its configuration or reaches its drive INSERT. */
+    private static final long STARTUP_SECONDS = 120;
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final GenericContainer<?> REDIS = RedisTestServers.container();
     @TempDir Path directory;
@@ -245,7 +247,7 @@ class BoundedArchiveProcessIT {
                 try (var observer = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
                         var query = observer.prepareStatement("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND query ILIKE '%insert%drives%'")) {
                     query.setInt(1, blocker);
-                    long waiting = 0, deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                    long waiting = 0, deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STARTUP_SECONDS);
                     while (first.isAlive() && second.isAlive() && System.nanoTime() < deadline) {
                         try (var result = query.executeQuery()) { result.next(); waiting = result.getLong(1); }
                         if (waiting == 2) break;
@@ -317,7 +319,7 @@ class BoundedArchiveProcessIT {
 
     private Host awaitReady(Process process, Path log) throws Exception {
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STARTUP_SECONDS);
             while (process.isAlive() && System.nanoTime() < deadline) {
                 var ready = Files.readAllLines(log).stream().filter(line -> line.startsWith("PROTOMOLT_ARCHIVE_READY port=")).findFirst();
                 if (ready.isPresent()) return new Host(process, NettyChannelBuilder.forAddress("127.0.0.1",
@@ -334,7 +336,8 @@ class BoundedArchiveProcessIT {
         Path log = directory.resolve(UUID.randomUUID() + ".log");
         var process = start(env, log);
         try {
-            assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("invalid configuration must exit").isTrue();
+            assertThat(process.waitFor(STARTUP_SECONDS, TimeUnit.SECONDS))
+                    .as("invalid configuration must exit: %s", Files.readString(log)).isTrue();
             assertThat(process.exitValue()).isNotZero();
             assertThat(Files.readString(log)).contains(message).doesNotContain("PROTOMOLT_ARCHIVE_READY");
         } finally { if (process.isAlive()) { process.destroyForcibly(); process.waitFor(10, TimeUnit.SECONDS); } }

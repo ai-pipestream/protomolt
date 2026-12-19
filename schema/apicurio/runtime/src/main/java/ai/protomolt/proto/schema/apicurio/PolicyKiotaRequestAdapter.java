@@ -1,0 +1,354 @@
+package ai.protomolt.proto.schema.apicurio;
+
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
+import com.microsoft.kiota.ApiException;
+import com.microsoft.kiota.ApiExceptionBuilder;
+import com.microsoft.kiota.RequestAdapter;
+import com.microsoft.kiota.RequestInformation;
+import com.microsoft.kiota.ResponseHeaders;
+import com.microsoft.kiota.serialization.Parsable;
+import com.microsoft.kiota.serialization.ParsableFactory;
+import com.microsoft.kiota.serialization.ParseNode;
+import com.microsoft.kiota.serialization.ParseNodeFactory;
+import com.microsoft.kiota.serialization.ParseNodeFactoryRegistry;
+import com.microsoft.kiota.serialization.SerializationWriterFactory;
+import com.microsoft.kiota.serialization.SerializationWriterFactoryRegistry;
+import com.microsoft.kiota.serialization.ValuedEnumParser;
+import com.microsoft.kiota.store.BackingStoreFactory;
+import com.microsoft.kiota.store.BackingStoreFactorySingleton;
+import io.apicurio.registry.rest.client.RegistryClient;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Package-private Kiota {@link RequestAdapter} routing Apicurio Registry v3 SDK traffic through
+ * {@link OutboundHttpClient} so every request honors the shared outbound channel policy.
+ */
+final class PolicyKiotaRequestAdapter implements RequestAdapter {
+
+    private static final String V3_API_SUFFIX = "/apis/registry/v3";
+    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+
+    private final OutboundHttpClient httpClient;
+    private final ParseNodeFactory parseNodeFactory;
+    private final SerializationWriterFactory serializationWriterFactory;
+    private volatile String baseUrl;
+
+    PolicyKiotaRequestAdapter(String registryUrl, OutboundHttpClient httpClient) {
+        this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
+        this.parseNodeFactory = ParseNodeFactoryRegistry.defaultInstance;
+        this.serializationWriterFactory = SerializationWriterFactoryRegistry.defaultInstance;
+        this.baseUrl = normalizeBaseUrl(registryUrl);
+    }
+
+    static RegistryClient createClient(String registryUrl, OutboundHttpClient httpClient) {
+        return new RegistryClient(new PolicyKiotaRequestAdapter(registryUrl, httpClient));
+    }
+
+    static String normalizeBaseUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            throw new IllegalArgumentException("Registry URL is required");
+        }
+        String trimmed = rawUrl.strip();
+        while (trimmed.endsWith("/") && !trimmed.endsWith("://")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                && !lower.endsWith(V3_API_SUFFIX)) {
+            return trimmed + V3_API_SUFFIX;
+        }
+        return trimmed;
+    }
+
+    static OutboundChannelPolicyException findPolicyCause(Throwable error) {
+        for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+            if (cur instanceof OutboundChannelPolicyException policyEx) {
+                return policyEx;
+            }
+            for (Throwable sup : cur.getSuppressed()) {
+                if (sup instanceof OutboundChannelPolicyException supPolicy) {
+                    return supPolicy;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public void enableBackingStore(BackingStoreFactory backingStoreFactory) {
+        if (backingStoreFactory != null) {
+            BackingStoreFactorySingleton.instance = backingStoreFactory;
+        }
+    }
+
+    @Override
+    public SerializationWriterFactory getSerializationWriterFactory() {
+        return serializationWriterFactory;
+    }
+
+    @Override
+    public void setBaseUrl(String baseUrl) {
+        this.baseUrl = normalizeBaseUrl(baseUrl);
+    }
+
+    @Override
+    public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T> T convertToNativeRequest(RequestInformation requestInfo) {
+        return (T) toOutboundRequest(requestInfo);
+    }
+
+    @Override
+    public <ModelType extends Parsable> ModelType send(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            ParsableFactory<ModelType> factory) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (factory == null || isEmptyPayload(response)) {
+            return null;
+        }
+        return rootParseNode(response).getObjectValue(factory);
+    }
+
+    @Override
+    public <ModelType extends Parsable> List<ModelType> sendCollection(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            ParsableFactory<ModelType> factory) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (factory == null || isEmptyPayload(response)) {
+            return null;
+        }
+        return rootParseNode(response).getCollectionOfObjectValues(factory);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <ModelType> ModelType sendPrimitive(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            Class<ModelType> targetClass) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (targetClass == null || targetClass == Void.class) {
+            return null;
+        }
+        if (targetClass == InputStream.class) {
+            if (response.statusCode() == 204) {
+                return null;
+            }
+            return (ModelType) new ByteArrayInputStream(response.body());
+        }
+        if (isEmptyPayload(response)) {
+            return null;
+        }
+        if (targetClass == byte[].class) {
+            return (ModelType) response.body();
+        }
+        return readPrimitive(rootParseNode(response), targetClass);
+    }
+
+    @Override
+    public <ModelType> List<ModelType> sendPrimitiveCollection(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            Class<ModelType> targetClass) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (targetClass == null || isEmptyPayload(response)) {
+            return null;
+        }
+        return rootParseNode(response).getCollectionOfPrimitiveValues(targetClass);
+    }
+
+    @Override
+    public <ModelType extends Enum<ModelType>> ModelType sendEnum(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            ValuedEnumParser<ModelType> enumParser) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (enumParser == null || isEmptyPayload(response)) {
+            return null;
+        }
+        return rootParseNode(response).getEnumValue(enumParser);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <ModelType extends Enum<ModelType>> List<ModelType> sendEnumCollection(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings,
+            ValuedEnumParser<ModelType> enumParser) {
+        OutboundHttpClient.Response response = execute(requestInfo, errorMappings);
+        if (enumParser == null || isEmptyPayload(response)) {
+            return null;
+        }
+        EnumSet<ModelType> set = rootParseNode(response).getEnumSetValue(enumParser);
+        return set == null ? List.of() : List.copyOf(set);
+    }
+
+    private OutboundHttpClient.Response execute(
+            RequestInformation requestInfo,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings) {
+        OutboundHttpClient.Request outbound = toOutboundRequest(requestInfo);
+        OutboundHttpClient.Response response;
+        try {
+            response = httpClient.execute(outbound);
+        } catch (OutboundChannelPolicyException policyEx) {
+            throw policyEx;
+        } catch (IOException e) {
+            throw new RuntimeException(
+                    "Apicurio Registry I/O failure for "
+                            + OutboundHttpClient.sanitizeUriText(outbound.uri().toString()),
+                    e);
+        }
+        if (response.statusCode() >= 400) {
+            throw toApiException(response, errorMappings);
+        }
+        return response;
+    }
+
+    private OutboundHttpClient.Request toOutboundRequest(RequestInformation requestInfo) {
+        Objects.requireNonNull(requestInfo, "requestInfo");
+        if (baseUrl != null && !requestInfo.pathParameters.containsKey("baseurl")) {
+            requestInfo.pathParameters.put("baseurl", baseUrl);
+        }
+        URI uri;
+        try {
+            uri = requestInfo.getUri();
+        } catch (URISyntaxException e) {
+            throw new OutboundChannelPolicyException(
+                    "outbound Apicurio URI is malformed: "
+                            + OutboundHttpClient.sanitizeUriText(String.valueOf(baseUrl)));
+        }
+        String method = requestInfo.httpMethod == null ? "GET" : requestInfo.httpMethod.name();
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> entry : requestInfo.headers.entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                headers.put(entry.getKey(), List.copyOf(entry.getValue()));
+            }
+        }
+        byte[] body;
+        if (requestInfo.content == null) {
+            body = new byte[0];
+        } else {
+            try {
+                body = requestInfo.content.readAllBytes();
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to serialize Apicurio request content", e);
+            }
+        }
+        return OutboundHttpClient.Request.builder(method, uri)
+                .headers(headers)
+                .body(body)
+                .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+                .defaultTimeout(DEFAULT_REQUEST_TIMEOUT)
+                .followRedirects(true)
+                .build();
+    }
+
+    private static boolean isEmptyPayload(OutboundHttpClient.Response response) {
+        return response.statusCode() == 204 || response.body().length == 0;
+    }
+
+    private ParseNode rootParseNode(OutboundHttpClient.Response response) {
+        String rawType = response.firstHeader("Content-Type");
+        String contentType = cleanContentType(rawType == null ? "application/json" : rawType);
+        return parseNodeFactory.getParseNode(contentType, new ByteArrayInputStream(response.body()));
+    }
+
+    private static String cleanContentType(String raw) {
+        int semi = raw.indexOf(';');
+        String mediaType = (semi >= 0 ? raw.substring(0, semi) : raw).strip().toLowerCase(Locale.ROOT);
+        if (mediaType.endsWith("+json")) {
+            return "application/json";
+        }
+        return mediaType.isEmpty() ? "application/json" : mediaType;
+    }
+
+    private ApiException toApiException(
+            OutboundHttpClient.Response response,
+            HashMap<String, ParsableFactory<? extends Parsable>> errorMappings) {
+        int status = response.statusCode();
+        ResponseHeaders headers = new ResponseHeaders();
+        for (Map.Entry<String, List<String>> entry : response.headers().entrySet()) {
+            for (String value : entry.getValue()) {
+                headers.add(entry.getKey(), value);
+            }
+        }
+        ParsableFactory<? extends Parsable> factory = selectErrorFactory(status, errorMappings);
+        if (factory != null && response.body().length > 0) {
+            try {
+                Parsable parsed = rootParseNode(response).getObjectValue(factory);
+                if (parsed instanceof ApiException) {
+                    return new ApiExceptionBuilder(() -> parsed)
+                            .withResponseStatusCode(status)
+                            .withResponseHeaders(headers)
+                            .build();
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to a plain status-bearing ApiException when the error body is non-JSON.
+            }
+        }
+        return new ApiExceptionBuilder()
+                .withMessage("Apicurio Registry returned HTTP " + status)
+                .withResponseStatusCode(status)
+                .withResponseHeaders(headers)
+                .build();
+    }
+
+    private static ParsableFactory<? extends Parsable> selectErrorFactory(
+            int status, HashMap<String, ParsableFactory<? extends Parsable>> errorMappings) {
+        if (errorMappings == null || errorMappings.isEmpty()) {
+            return null;
+        }
+        String exact = Integer.toString(status);
+        if (errorMappings.containsKey(exact)) {
+            return errorMappings.get(exact);
+        }
+        String wildcardClass = (status / 100) + "XX";
+        if (errorMappings.containsKey(wildcardClass)) {
+            return errorMappings.get(wildcardClass);
+        }
+        return errorMappings.get("XXX");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T readPrimitive(ParseNode node, Class<T> target) {
+        if (target == Boolean.class) return (T) node.getBooleanValue();
+        if (target == Short.class) return (T) node.getShortValue();
+        if (target == Byte.class) return (T) node.getByteValue();
+        if (target == Integer.class) return (T) node.getIntegerValue();
+        if (target == Long.class) return (T) node.getLongValue();
+        if (target == Float.class) return (T) node.getFloatValue();
+        if (target == Double.class) return (T) node.getDoubleValue();
+        if (target == String.class) return (T) node.getStringValue();
+        if (target == UUID.class) return (T) node.getUUIDValue();
+        if (target == OffsetDateTime.class) return (T) node.getOffsetDateTimeValue();
+        if (target == LocalDate.class) return (T) node.getLocalDateValue();
+        if (target == LocalTime.class) return (T) node.getLocalTimeValue();
+        throw new IllegalArgumentException("Unsupported Kiota primitive target: " + target.getName());
+    }
+}

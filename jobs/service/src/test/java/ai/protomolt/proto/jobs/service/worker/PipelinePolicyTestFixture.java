@@ -63,7 +63,7 @@ import javax.net.ssl.SSLSession;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Shared schema, PKI, gRPC service, and pipeline builders for {@link PipelineOutboundPolicyTest}.
+ * Shared schema, PKI, gRPC service, and pipeline builders for durable pipeline policy tests.
  */
 final class PipelinePolicyTestFixture {
 
@@ -198,6 +198,17 @@ final class PipelinePolicyTestFixture {
                 null, "workflow-run-events", null, null);
     }
 
+    static SchemaSource echoSchemaSource(CompiledSchema schema) {
+        return SchemaSource.newBuilder()
+                .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
+                .setSourceRef("policy_echo.proto")
+                .setDescriptorFingerprint(schema.descriptorFingerprint())
+                .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
+                .putServiceClosureFingerprints(
+                        ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
+                .build();
+    }
+
     static void saveDefaultServiceProfile(FileSystemServiceProfileRepository repository,
                                           CompiledSchema schema,
                                           int plainPort,
@@ -205,14 +216,7 @@ final class PipelinePolicyTestFixture {
                                           int tlsPort) throws Exception {
         repository.save(ServiceProfile.newBuilder()
                 .setName(PROFILE_NAME)
-                .setSchemaSource(SchemaSource.newBuilder()
-                        .setKind(SourceKind.SOURCE_KIND_ARTIFACT)
-                        .setSourceRef("policy_echo.proto")
-                        .setDescriptorFingerprint(schema.descriptorFingerprint())
-                        .setDescriptorArtifactRef("sha256:" + schema.descriptorFingerprint())
-                        .putServiceClosureFingerprints(
-                                ECHO_SERVICE_FQN, echoServiceClosureFingerprint(schema))
-                        .build())
+                .setSchemaSource(echoSchemaSource(schema))
                 .addEndpoints(ServiceEndpoint.newBuilder()
                         .setName("plain")
                         .setHost("127.0.0.1")

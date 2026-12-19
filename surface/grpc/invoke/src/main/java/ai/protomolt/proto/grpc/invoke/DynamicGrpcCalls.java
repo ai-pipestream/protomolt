@@ -1,10 +1,12 @@
 package ai.protomolt.proto.grpc.invoke;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.Context;
+import io.grpc.KnownLength;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
@@ -237,7 +239,7 @@ public final class DynamicGrpcCalls {
         return new MethodDescriptor.Marshaller<>() {
             @Override
             public InputStream stream(DynamicMessage value) {
-                return value.toByteString().newInput();
+                return new KnownLengthStream(value.toByteString());
             }
 
             @Override
@@ -249,5 +251,28 @@ public final class DynamicGrpcCalls {
                 }
             }
         };
+    }
+
+    private static final class KnownLengthStream extends InputStream implements KnownLength {
+        private final InputStream delegate;
+
+        private KnownLengthStream(ByteString bytes) {
+            this.delegate = bytes.newInput();
+        }
+
+        @Override
+        public int read() throws IOException {
+            return delegate.read();
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            return delegate.read(b, off, len);
+        }
+
+        @Override
+        public int available() throws IOException {
+            return delegate.available();
+        }
     }
 }

@@ -16,6 +16,8 @@ import java.util.Objects;
  *
  * <p>Each rule sees the progressive state of the builder (later filters/selectors
  * observe earlier writes). Candidate lists try rules in order until one applies.
+ * Selector results that are CEL bytes, timestamps or durations are set as
+ * {@code ByteString}, {@code Timestamp} and {@code Duration} values.
  */
 public final class CelProtoMapper {
     private final ProtoFieldMapper fieldMapper;
@@ -98,7 +100,7 @@ public final class CelProtoMapper {
         }
         if (rule.selectorExpression() != null && !rule.selectorExpression().isBlank()) {
             Object value = evaluator.evaluateValue(rule.selectorExpression(), bindings);
-            fieldMapper.setValue(target, rule.targetPath(), value);
+            fieldMapper.setValue(target, rule.targetPath(), CelResultValues.toProtobuf(value));
             return true;
         }
         if (!rule.textRuleFallback().isEmpty()) {

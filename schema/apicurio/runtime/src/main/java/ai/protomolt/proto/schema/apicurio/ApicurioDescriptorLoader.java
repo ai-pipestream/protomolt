@@ -1,10 +1,11 @@
 package ai.protomolt.proto.schema.apicurio;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.microsoft.kiota.ApiException;
-import io.apicurio.registry.client.RegistryClientFactory;
-import io.apicurio.registry.client.common.RegistryClientOptions;
 import io.apicurio.registry.resolver.SchemaParser;
 import io.apicurio.registry.rest.client.RegistryClient;
 import io.apicurio.registry.rest.client.models.ArtifactReference;
@@ -105,6 +106,15 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
                             cache.put(artifactId, fd);
                         }
                     } catch (Exception e) {
+                        OutboundChannelPolicyException policyEx =
+                                PolicyKiotaRequestAdapter.findPolicyCause(e);
+                        if (policyEx != null) {
+                            throw new DescriptorLoadException(
+                                    "Outbound policy refused Apicurio artifact request for "
+                                            + artifactGroup + "/" + artifactId + ": "
+                                            + policyEx.getMessage(),
+                                    policyEx);
+                        }
                         LOG.warn("Failed to load descriptor for artifact {}/{}: {}",
                                 artifactGroup, artifactId, e.getMessage());
                     }
@@ -118,7 +128,15 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
                     break;
                 }
             }
+        } catch (DescriptorLoadException e) {
+            throw e;
         } catch (Exception e) {
+            OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
+            if (policyEx != null) {
+                throw new DescriptorLoadException(
+                        "Outbound policy refused Apicurio search request: " + policyEx.getMessage(),
+                        policyEx);
+            }
             throw new DescriptorLoadException("Failed to search Apicurio for PROTOBUF artifacts", e);
         }
 
@@ -203,6 +221,13 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
         } catch (ApicurioReferenceResolver.ArtifactNotFoundException e) {
             return null;
         } catch (IllegalStateException e) {
+            OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
+            if (policyEx != null) {
+                throw new DescriptorLoadException(
+                        "Outbound policy refused Apicurio reference request for artifact "
+                                + gid + "/" + aid + ": " + policyEx.getMessage(),
+                        policyEx);
+            }
             // Reference resolution failed on an existing artifact. A registry outage while
             // fetching a reference must still surface; a genuinely missing reference degrades
             // to "cannot provide this descriptor".
@@ -221,6 +246,13 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
             throw new DescriptorLoadException("Apicurio registry request failed for artifact "
                     + gid + "/" + aid + " (HTTP " + e.getResponseStatusCode() + ")", e);
         } catch (Exception e) {
+            OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
+            if (policyEx != null) {
+                throw new DescriptorLoadException(
+                        "Outbound policy refused Apicurio request for artifact "
+                                + gid + "/" + aid + ": " + policyEx.getMessage(),
+                        policyEx);
+            }
             throw new DescriptorLoadException(
                     "Failed to load descriptor for artifact " + gid + "/" + aid, e);
         }
@@ -300,6 +332,8 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
         private String groupId = "default";
         private RegistryClient registryClient;
         private boolean registryClientSet;
+        private OutboundChannelPolicy outboundPolicy = OutboundChannelPolicy.defaults();
+        private OutboundHttpClient outboundHttpClient;
 
         public Builder registryUrl(String registryUrl) {
             this.registryUrl = registryUrl;
@@ -311,10 +345,22 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
             return this;
         }
 
+        /** Sets the shared outbound policy enforced when creating an HTTP client from {@code registryUrl}. */
+        public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
+            this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        Builder outboundHttpClient(OutboundHttpClient outboundHttpClient) {
+            this.outboundHttpClient = Objects.requireNonNull(outboundHttpClient, "outboundHttpClient");
+            return this;
+        }
+
         /**
          * Supplies a pre-built client. Passing {@code null} explicitly opts out of client
          * creation and yields an unavailable loader; leaving the client unset lets
-         * {@link #build()} construct one from {@link #registryUrl(String)}.
+         * {@link #build()} construct one from {@link #registryUrl(String)} enforcing
+         * {@link #outboundPolicy(OutboundChannelPolicy)}.
          */
         public Builder registryClient(RegistryClient registryClient) {
             this.registryClient = registryClient;
@@ -331,9 +377,13 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
             }
             RegistryClient client = registryClient;
             if (client == null && !registryClientSet) {
-                client = RegistryClientFactory.create(RegistryClientOptions.create(registryUrl));
+                OutboundHttpClient http = outboundHttpClient != null
+                        ? outboundHttpClient
+                        : new OutboundHttpClient(outboundPolicy);
+                client = PolicyKiotaRequestAdapter.createClient(registryUrl, http);
             }
-            return new ApicurioDescriptorLoader(registryUrl, groupId, client);
+            return new ApicurioDescriptorLoader(
+                    OutboundHttpClient.sanitizeUriText(registryUrl), groupId, client);
         }
     }
 }

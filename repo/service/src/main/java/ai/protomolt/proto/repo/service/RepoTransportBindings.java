@@ -300,7 +300,7 @@ final class RepoTransportBindings {
                 .toList();
         ConnectGateway gateway = new ConnectGateway(
                 definitions,
-                ConsoleProcedures.ALL,
+                ConsoleProcedures.mountedIn(definitions),
                 resolved,
                 new ConnectLimits(CONNECT_MESSAGE_BYTES, CONNECT_MESSAGE_BYTES));
         UploadHttpServer http;

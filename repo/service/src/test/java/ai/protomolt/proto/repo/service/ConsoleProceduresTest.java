@@ -3,18 +3,23 @@ package ai.protomolt.proto.repo.service;
 import ai.protomolt.proto.repo.admin.v1.RepositoryAdminServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveServiceGrpc;
 import ai.protomolt.proto.repo.archive.v1.ArchiveMutationServiceGrpc;
+import ai.protomolt.proto.repo.external.v1.ExternalPublicationServiceGrpc;
 import ai.protomolt.proto.repo.sink.v1.RepositorySinkServiceGrpc;
 import ai.protomolt.proto.repo.v1.DriveServiceGrpc;
 import ai.protomolt.proto.repo.v2.DocumentServiceGrpc;
 import io.grpc.MethodDescriptor;
+import io.grpc.ServerServiceDefinition;
 import io.grpc.ServiceDescriptor;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Pins the procedures the console reaches through the Connect gateway. A change to the list
@@ -60,7 +65,9 @@ class ConsoleProceduresTest {
                 "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RotateWriterCredential",
                 "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/RevokeWriterCredential",
                 "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/ListRecentOperationOutcomes",
-                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/GetOutboxSummary");
+                "ai.protomolt.proto.repo.admin.v1.RepositoryAdminService/GetOutboxSummary",
+                "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/ListExternalBindings",
+                "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/GetExternalPublicationLedger");
     }
 
     @Test
@@ -70,7 +77,8 @@ class ConsoleProceduresTest {
                 DriveServiceGrpc.getServiceDescriptor(), ArchiveServiceGrpc.getServiceDescriptor(),
                 ArchiveMutationServiceGrpc.getServiceDescriptor(),
                 RepositorySinkServiceGrpc.getServiceDescriptor(),
-                RepositoryAdminServiceGrpc.getServiceDescriptor())) {
+                RepositoryAdminServiceGrpc.getServiceDescriptor(),
+                ExternalPublicationServiceGrpc.getServiceDescriptor())) {
             for (MethodDescriptor<?, ?> method : service.getMethods()) {
                 types.put(method.getFullMethodName(), method.getType());
             }
@@ -79,5 +87,35 @@ class ConsoleProceduresTest {
             assertThat(types.get(procedure)).as(procedure)
                     .isIn(MethodDescriptor.MethodType.UNARY, MethodDescriptor.MethodType.SERVER_STREAMING);
         }
+    }
+
+    @Test
+    void mountedInOmitsOptionalExternalPublicationOnlyWhenUnmountedAndKeepsRequiredProcedures() {
+        List<ServerServiceDefinition> required = List.of(
+                new DocumentServiceGrpc.DocumentServiceImplBase() {}.bindService(),
+                new DriveServiceGrpc.DriveServiceImplBase() {}.bindService(),
+                new ArchiveServiceGrpc.ArchiveServiceImplBase() {}.bindService(),
+                new ArchiveMutationServiceGrpc.ArchiveMutationServiceImplBase() {}.bindService(),
+                new RepositorySinkServiceGrpc.RepositorySinkServiceImplBase() {}.bindService(),
+                new RepositoryAdminServiceGrpc.RepositoryAdminServiceImplBase() {}.bindService());
+
+        Set<String> withoutExternal = ConsoleProcedures.mountedIn(required);
+        assertThat(withoutExternal)
+                .doesNotContain(
+                        "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/ListExternalBindings",
+                        "ai.protomolt.proto.repo.external.v1.ExternalPublicationService/GetExternalPublicationLedger")
+                .hasSize(ConsoleProcedures.ALL.size() - 2);
+
+        var withExternal = new ArrayList<>(required);
+        withExternal.add(
+                new ExternalPublicationServiceGrpc.ExternalPublicationServiceImplBase() {}.bindService());
+        assertThat(ConsoleProcedures.mountedIn(withExternal)).isEqualTo(ConsoleProcedures.ALL);
+    }
+
+    @Test
+    void mountedInFailsFastWhenARequiredServiceIsNotMounted() {
+        assertThatThrownBy(() -> ConsoleProcedures.mountedIn(List.of()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("required console procedure is not mounted");
     }
 }

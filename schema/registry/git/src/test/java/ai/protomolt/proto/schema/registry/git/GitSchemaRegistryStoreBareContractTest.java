@@ -1,5 +1,6 @@
 package ai.protomolt.proto.schema.registry.git;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.registry.SchemaRegistryStoreContractTest;
 
@@ -132,7 +133,9 @@ class GitSchemaRegistryStoreBareContractTest extends SchemaRegistryStoreContract
         Path localDir = tempDir.resolve("bare-local");
         try (GitSchemaRegistryStore local = GitSchemaRegistryStore.builder()
                 .repositoryDir(localDir).bareInit(true).build()) {
-            RegistryFederation federation = RegistryFederation.over(local);
+            RegistryFederation federation = RegistryFederation.over(
+                    local,
+                    OutboundChannelPolicy.builder().allowScheme("file").build());
             federation.addRemote("upstream", remoteDir.toUri().toString());
 
             RegistryFederation.SyncReport report = federation.sync("upstream");
