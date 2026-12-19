@@ -9,6 +9,7 @@ import ai.protomolt.proto.repo.accession.RepositoryCorpus;
 import ai.protomolt.proto.repo.accession.SyntheticBytes;
 import ai.protomolt.proto.repo.archive.v1.CreateArchiveRequest;
 import ai.protomolt.proto.repo.archive.v1.GetEntryRequest;
+import ai.protomolt.proto.repo.archive.v1.ListEntriesRequest;
 import ai.protomolt.proto.repo.archive.v1.ListVersionsRequest;
 import ai.protomolt.proto.repo.archive.v1.RenditionContent;
 import ai.protomolt.proto.repo.catalog.CatalogRecords;
@@ -19,6 +20,7 @@ import ai.protomolt.proto.repo.spi.RepositoryCaller;
 import ai.protomolt.proto.repo.v1.Document;
 import ai.protomolt.proto.repo.v1.GetDriveRequest;
 import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.repo.v1.Principal;
 import ai.protomolt.proto.repo.v1.OwnershipContext;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.repo.v2.DocumentPart;
@@ -132,6 +134,16 @@ class CorpusSeederIT {
         assertThat(replaced.getSummariesList()).extracting(summary -> summary.getVersion()).containsExactly(2L);
         assertThat(archives.getEntry(operator, GetEntryRequest.newBuilder().setAddress(invoice).build()).getRenditionsList())
                 .extracting(content -> content.getRendition().getName()).containsExactlyInAnyOrder("original", "ocr");
+        var analyst = new RepositoryCaller("analyst", false, java.util.Set.of("corpus-alpha"),
+                java.util.Set.of(Principal.newBuilder().setIdentityType("user-principal-name")
+                        .setIdentity(RepositoryCorpus.ANALYST_UPN).build()));
+        var analystEntries = archives.listEntries(analyst, ListEntriesRequest.newBuilder()
+                .setAccountId("corpus-alpha").setArchive("docs").setLimit(10).build());
+        assertThat(analystEntries.getEntriesList()).hasSize(2);
+        assertThat(archives.getEntry(analyst, GetEntryRequest.newBuilder().setAddress(report).build())
+                .getManifest().getVersion()).isEqualTo(2);
+        assertThat(archives.listVersions(analyst, ListVersionsRequest.newBuilder().setAddress(report).setLimit(10).build())
+                .getSummariesList()).extracting(summary -> summary.getVersion()).containsExactlyInAnyOrder(1L, 2L);
 
         // A document the corpus did not create, in a corpus account, refuses the next run by name.
         var gamma = RepositoryCorpus.ACCOUNTS.get(2);
