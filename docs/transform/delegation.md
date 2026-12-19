@@ -77,8 +77,9 @@ the offer as `routing_policy` and evaluated again, otherwise the coordinator
 policy applies. A routed task is re-offered only to profiles the worker's
 hello registers by id or inline; a worker that returns with the same provider
 and model but no profiles leaves the task expired. When the policy admits
-none of the worker's profiles for the new attempt, the task stays expired
-with a WARNING, and the worker's next hello tries again.
+none of the worker's profiles for the new attempt, or one of its rules cannot
+be evaluated for it (a division by zero, say), the task stays expired with a
+WARNING, and the worker's next hello tries again.
 
 Each expired task is decided on its own, so one task that stays expired
 neither fails the worker's hello nor holds back its other expired tasks. A

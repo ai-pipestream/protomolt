@@ -8,6 +8,7 @@ import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.delegation.contract.RoutingEvaluator;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
+import ai.protomolt.proto.delegation.contract.RoutingRuleException;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -303,10 +304,10 @@ final class CoordinatorTaskDispatch {
      * the next attempt. A routed task gets the worker's top-ranked profile again, and only
      * from profiles the worker registers in its hello by id or inline; a match by provider
      * and model alone does not count. The task stays expired, with a WARNING, when the
-     * policy admits none of the worker's profiles for the next attempt or a routed task's
-     * worker registers no profile, and silently while the worker's stream is down: its
-     * next hello tries again. Any other failure propagates. Callers hold the coordinator
-     * monitor.
+     * policy admits none of the worker's profiles for the next attempt, one of its rules
+     * cannot be evaluated for that attempt, or a routed task's worker registers no profile,
+     * and silently while the worker's stream is down: its next hello tries again. Any other
+     * failure propagates. Callers hold the coordinator monitor.
      */
     private void reoffer(TaskRuntime task, CheckpointReference resume) {
         DelegationCoordinatorState state = publication.state();
@@ -322,8 +323,17 @@ final class CoordinatorTaskDispatch {
         int attempt = task.attempt + 1;
         boolean routed = !expired.getSelectedProfileId().isEmpty();
         RoutingPolicy recorded = expired.hasRoutingPolicy() ? expired.getRoutingPolicy() : null;
-        RoutingEvaluator.Evaluation evaluation = routing.evaluateWorker(session, spec, lease,
-                attempt, recorded == null ? null : RoutingPolicies.compile(recorded), routed);
+        RoutingEvaluator.Evaluation evaluation;
+        try {
+            evaluation = routing.evaluateWorker(session, spec, lease, attempt,
+                    recorded == null ? null : RoutingPolicies.compile(recorded), routed);
+        } catch (RoutingRuleException ruleFailure) {
+            LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                    + " stays expired after attempt " + task.attempt
+                    + ": a routing rule could not be evaluated for attempt " + attempt,
+                    ruleFailure);
+            return;
+        }
         ProfileSelection selection = ProfileSelection.NONE;
         if (evaluation != null) {
             if (evaluation.eligible().isEmpty()) {

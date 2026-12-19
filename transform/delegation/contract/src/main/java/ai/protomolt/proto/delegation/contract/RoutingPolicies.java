@@ -163,7 +163,7 @@ public final class RoutingPolicies {
             try {
                 evaluated = program.eval(bindings);
             } catch (CelEvaluationException e) {
-                throw new IllegalStateException(
+                throw new RoutingRuleException(
                         "routing rule '" + id + "' evaluation failed: " + e.getMessage(), e);
             }
             if (evaluated instanceof Boolean verdict) {
