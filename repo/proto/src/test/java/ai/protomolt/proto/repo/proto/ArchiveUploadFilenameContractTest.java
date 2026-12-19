@@ -30,9 +30,8 @@ class ArchiveUploadFilenameContractTest {
 
     @Test
     void pinsUploadHeaderClosureIncludingFilenameAndItsHouseRule() {
-        // The closure includes archive_service.proto, including DeleteEntryRequest's
-        // optional expected_version guard added by #742; filename rules are unchanged.
+        // The closure includes archive_service.proto, including PutEntryRequest.security.
         assertThat(DescriptorFingerprints.fingerprintOf(UploadRenditionHeader.getDescriptor()))
-                .isEqualTo("64be438a84dccc95cd6e12a5cb4085d089c7378df409e187e128582a4efff2ef");
+                .isEqualTo("445ff02bde95c3e2ff0ab65e20b9fe3f1d7f0ba3466826c1e862de829b939062");
     }
 }
