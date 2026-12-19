@@ -1,5 +1,7 @@
 package ai.protomolt.proto.delegation;
 
+import ai.protomolt.proto.actions.ActionCatalog;
+import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
@@ -8,6 +10,7 @@ import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
 import ai.protomolt.proto.delegation.v1.LatencyClass;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RecordCheckpointRequest;
 import ai.protomolt.proto.delegation.v1.RoutingAction;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.RoutingRule;
@@ -90,6 +93,36 @@ class CoordinatorCheckpointReofferAndConflictTest {
             assertThat(expiredState.attempt()).isEqualTo(1);
             assertThat(expiredState.phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
             assertThat(coordinator.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void expiryAllowsOnlyReplayOfACommittedCheckpointBeforeTheTimerFires() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        String taskId = UUID.randomUUID().toString();
+        try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                CandidateReviewer.manual(), clock, new InMemoryTranscriptRepository(), false);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, taskId, reofferingSpec("checkpoint deadline", false),
+                    Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, taskId, 1);
+            var actions = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            var saved = RecordCheckpointRequest.newBuilder()
+                    .setWorkerId(WORKER_A).setTaskId(taskId).setAttempt(1)
+                    .setResumeToken("in-time").setIdempotencyKey("saved").build();
+            var response = actions.execute("delegation-checkpoint", saved);
+            var committed = coordinator.transcript();
+
+            clock.advance(Duration.ofSeconds(30));
+            assertThat(actions.execute("delegation-checkpoint", saved)).isEqualTo(response);
+            assertThatThrownBy(() -> bridge.checkpoint(WORKER_A, taskId, 1, "late", "", null))
+                    .hasMessageContaining("expired");
+            assertThat(coordinator.transcript()).isEqualTo(committed);
+            coordinator.expireLeases(clock.instant());
+            bridge.registerWorker(hello(WORKER_A));
+            assertThat(latestOffer(coordinator.transcript(), taskId).getResumeFrom().getResumeToken())
+                    .isEqualTo("in-time");
         }
     }
 

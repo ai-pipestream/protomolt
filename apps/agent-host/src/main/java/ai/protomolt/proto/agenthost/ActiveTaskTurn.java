@@ -98,16 +98,25 @@ final class ActiveTaskTurn implements AutoCloseable {
         return closingReason;
     }
 
+    /** The first event stays fixed when the host replays a turn with a longer feed batch.
+     * A repair starts another execution with its own sequence numbers. */
+    AgentProvider.TurnContext context(long firstCursor, boolean repair) {
+        String execution = firstCursor + (repair ? ":repair" : ":initial");
+        return new AgentProvider.TurnContext(
+                attempt.taskId(), attempt.attempt(), attempt.allowedPaths(), List.of(), false,
+                attempt.resumeFrom(), frame -> progress(execution, frame), frame -> checkpoint(execution, frame));
+    }
+
     /** Publishes, or holds, one progress frame the provider streamed. */
-    void progress(WorkspaceTaskProgress progress) {
-        ObjectNode arguments = base("progress", progress.getProgressSeq())
+    private void progress(String execution, WorkspaceTaskProgress progress) {
+        ObjectNode arguments = base(execution, "progress", progress.getProgressSeq())
                 .put("message", progress.getMessage());
         submit(new AgentTurn.Command("delegation-progress", arguments));
     }
 
     /** Publishes, or holds, one checkpoint the provider streamed. */
-    void checkpoint(WorkspaceTaskCheckpoint checkpoint) {
-        ObjectNode arguments = base("checkpoint", checkpoint.getCheckpointSeq())
+    private void checkpoint(String execution, WorkspaceTaskCheckpoint checkpoint) {
+        ObjectNode arguments = base(execution, "checkpoint", checkpoint.getCheckpointSeq())
                 .put("resumeToken", checkpoint.getResumeToken());
         if (!checkpoint.getNote().isEmpty()) {
             arguments.put("note", checkpoint.getNote());
@@ -163,13 +172,13 @@ final class ActiveTaskTurn implements AutoCloseable {
         publisher.close();
     }
 
-    private ObjectNode base(String kind, int seq) {
+    private ObjectNode base(String execution, String kind, int seq) {
         return MAPPER.createObjectNode()
                 .put("workerId", workerId)
                 .put("taskId", attempt.taskId())
                 .put("attempt", attempt.attempt())
                 .put("idempotencyKey", "sidecar:" + attempt.taskId() + ":" + attempt.attempt()
-                        + ":" + kind + ":" + seq);
+                        + ":" + execution + ":" + kind + ":" + seq);
     }
 
     private void submit(AgentTurn.Command command) {

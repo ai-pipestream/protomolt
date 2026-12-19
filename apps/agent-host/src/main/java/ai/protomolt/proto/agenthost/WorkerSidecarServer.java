@@ -438,11 +438,16 @@ public final class WorkerSidecarServer implements AutoCloseable {
             execution.workerThread.set(Thread.currentThread());
             WorkspaceTaskResult result = null;
             String failure = null;
+            Error executorError = null;
             try {
                 if (!execution.cancelled.get()) {
                     result = executor.execute(request, emitter, execution.cancelled);
                 }
             } catch (Exception e) {
+                failure = "execution-failed";
+            } catch (Error error) {
+                // Release the attempt and notify the caller before propagating the executor failure.
+                executorError = error;
                 failure = "execution-failed";
             } finally {
                 execution.workerThread.set(null);
@@ -462,6 +467,9 @@ public final class WorkerSidecarServer implements AutoCloseable {
             }
             if (failure != null) {
                 finishWithException(request, observer, execution, failure);
+                if (executorError != null) {
+                    throw executorError;
+                }
             } else {
                 finishWithResult(request, observer, execution, result);
             }

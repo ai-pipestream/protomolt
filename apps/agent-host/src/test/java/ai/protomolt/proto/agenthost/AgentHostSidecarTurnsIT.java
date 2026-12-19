@@ -66,6 +66,8 @@ class AgentHostSidecarTurnsIT {
                 case "resume" -> {
                     if (requests.size() == 1) {
                         // The first reply is malformed, so the host repairs it on the same attempt.
+                        emitter.checkpoint(WorkspaceTaskCheckpoint.newBuilder()
+                                .setCheckpointSeq(1).setResumeToken("before-repair").build());
                         return WorkspaceTaskResult.newBuilder().setResponseText("invalid reply").build();
                     }
                     emitter.progress(1, "resuming attempt " + req.getAttempt());
@@ -79,7 +81,9 @@ class AgentHostSidecarTurnsIT {
                             + resumedTaskId + "\",\"attempt\":2}}");
                 }
                 case "live" -> {
-                    emitter.progress(2, "live progress");
+                    emitter.progress(1, "live progress");
+                    emitter.checkpoint(WorkspaceTaskCheckpoint.newBuilder()
+                            .setCheckpointSeq(1).setResumeToken("live-checkpoint").build());
                     // Return only once the coordinator has recorded the progress, which proves
                     // it was published while the turn was still running.
                     if (!liveProgressSeen.await(60, TimeUnit.SECONDS)) {
@@ -162,7 +166,8 @@ class AgentHostSidecarTurnsIT {
                 assertThat(resumed.getResumeFrom().getAttempt()).isEqualTo(1);
                 assertThat(resumed.getResumeFrom().getResumeToken()).isEqualTo("cp-attempt-1");
                 assertThat(workerFrames(coord, resumedTaskId, 2)).containsExactly(
-                        "accept", "progress:resuming attempt 2", "checkpoint:sidecar-attempt2-cp");
+                        "accept", "checkpoint:before-repair", "progress:resuming attempt 2",
+                        "checkpoint:sidecar-attempt2-cp");
 
                 // 2. A message for the running task carries no offer and no attempt. The turn
                 //    still runs for attempt 2, read from the transcript, and its progress is
@@ -178,6 +183,9 @@ class AgentHostSidecarTurnsIT {
                 awaitWorkerProgress(coord, beforeMessage, resumedTaskId, "live progress");
                 liveProgressSeen.countDown();
                 assertThat(livePoll.get(60, TimeUnit.SECONDS)).isTrue();
+                assertThat(workerFrames(coord, resumedTaskId, 2)).containsExactly(
+                        "accept", "checkpoint:before-repair", "progress:resuming attempt 2",
+                        "checkpoint:sidecar-attempt2-cp", "progress:live progress", "checkpoint:live-checkpoint");
                 ExecuteWorkspaceTaskRequest live = requests.get(2);
                 assertThat(live.getTaskId()).isEqualTo(resumedTaskId);
                 assertThat(live.getAttempt()).isEqualTo(2);

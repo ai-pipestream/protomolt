@@ -146,13 +146,15 @@ final class CoordinatorWorkerSessions {
             }
             return false;
         }
-        // The timer can wake late. Check a new acceptance or candidate against the
+        // The timer can wake late. Check new lease-bound frames against the
         // current clock while holding the same lock that publishes the frame.
         // A committed identical retry returned above must remain replayable.
         TaskRuntime task = state.tasks.get(frame.getTaskId());
         if (task != null && !task.expiry.isAfter(publication.clock().instant())
                 && ((frame.hasAccept() && task.phase == DelegationReducer.Phase.OFFERED
                         && frame.getAccept().getAttempt() == task.attempt)
+                    || (frame.hasCheckpoint() && task.phase == DelegationReducer.Phase.LEASED
+                        && frame.getCheckpoint().getAttempt() == task.attempt)
                     || (frame.hasCompletion() && task.phase == DelegationReducer.Phase.LEASED
                         && frame.getCompletion().getAttempt() == task.attempt))) {
             throw new IllegalArgumentException("task lease has expired");

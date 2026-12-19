@@ -279,7 +279,9 @@ A sidecar turn always runs for exactly one task attempt:
   offer that names another attempt, fails the batch rather than guess.
 - Progress and checkpoints the sidecar streams are published as
   `delegation-progress` and `delegation-checkpoint`, with idempotency keys
-  `sidecar:<task>:<attempt>:<kind>:<seq>`. For an attempt this worker already
+  `sidecar:<task>:<attempt>:<first-cursor>:<initial-or-repair>:<kind>:<seq>`.
+  Each execution can restart its sequence at one. Replaying the same event
+  and prompt phase reuses its publication keys. For an attempt this worker already
   accepted they are published while the turn runs. For an attempt the turn is
   still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the

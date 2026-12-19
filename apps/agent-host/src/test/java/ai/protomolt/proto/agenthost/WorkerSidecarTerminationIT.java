@@ -194,6 +194,32 @@ class WorkerSidecarTerminationIT {
     }
 
     @Test
+    void executorErrorReapsTheChildBeforeCleanupAndReleasesTheAttempt() throws Exception {
+        String taskId = UUID.randomUUID().toString();
+        Process child = new ProcessBuilder("sleep", "90").start();
+        try {
+            AtomicBoolean aliveAtCleanup = new AtomicBoolean(true);
+            onCleanup.set(() -> aliveAtCleanup.set(child.isAlive()));
+            executor.set((req, emitter, cancelled) -> {
+                emitter.ownProcess(child);
+                throw new AssertionError("executor invariant failed");
+            });
+            var failed = client.executeTask(request(taskId, "fail", GENEROUS), event -> { });
+            assertThat(failed.getFailed().getCode()).isEqualTo("execution-failed");
+            assertThat(aliveAtCleanup).isFalse();
+            assertThat(cleaned).containsExactly(taskId);
+            assertThat(deadlines.armedCount()).isZero();
+
+            executor.set((req, emitter, cancelled) -> WorkspaceTaskResult.newBuilder().setResponseText("ok").build());
+            assertThat(client.executeTask(request(taskId, "retry", GENEROUS), event -> { })
+                    .getCompleted().getResponseText()).isEqualTo("ok");
+            assertThat(cleaned).containsExactly(taskId, taskId);
+        } finally {
+            child.destroyForcibly().waitFor();
+        }
+    }
+
+    @Test
     void aNormalReturnIsCleanedUpBeforeItsResultSoTheAttemptCanRunAgainAtOnce() {
         executor.set((req, emitter, cancelled) ->
                 WorkspaceTaskResult.newBuilder().setResponseText("ok").build());

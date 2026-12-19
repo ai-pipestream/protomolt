@@ -363,14 +363,10 @@ final class AgentHost implements AutoCloseable {
                 reportSkipped(attempt, active.closingReason());
                 return;
             }
-            AgentProvider.TurnContext context = new AgentProvider.TurnContext(
-                    attempt.taskId(), attempt.attempt(), attempt.allowedPaths(), List.of(), false,
-                    attempt.resumeFrom(), active::progress, active::checkpoint);
             AgentProvider.Usage usageBefore = provider.usage().orElse(null);
             AgentTurn turn;
             try {
-                turn = prompt(eventsPacket(taskPlan.promptEvents()), taskPlan.promptCursors(),
-                        context);
+                turn = prompt(eventsPacket(taskPlan.promptEvents()), taskPlan.promptCursors(), active);
             } catch (TurnCancelledException cancelled) {
                 if (!active.closedByCoordinator()) {
                     throw cancelled;
@@ -523,20 +519,20 @@ final class AgentHost implements AutoCloseable {
         return Collections.unmodifiableMap(new LinkedHashMap<>(contracts));
     }
 
-    private String promptProvider(String prompt, AgentProvider.TurnContext context) {
-        if (context != null) {
-            provider.prepareTurn(context);
+    private String promptProvider(String prompt, ActiveTaskTurn active, List<Long> cursors, boolean repair) {
+        if (active != null) {
+            provider.prepareTurn(active.context(cursors.getFirst(), repair));
         }
         return provider.prompt(prompt);
     }
 
     private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors,
-                             AgentProvider.TurnContext context) {
+                             ActiveTaskTurn active) {
         String prompt = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, null);
         AgentHostException firstFailure;
         try {
-            String response = promptProvider(prompt, context);
+            String response = promptProvider(prompt, active, expectedCursors, false);
             syncProviderSession();
             return parseTurn(response, packet, expectedCursors);
         } catch (TurnCancelledException cancelled) {
@@ -548,7 +544,7 @@ final class AgentHost implements AutoCloseable {
         }
         String repair = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, firstFailure.getMessage());
-        String response = promptProvider(repair, context);
+        String response = promptProvider(repair, active, expectedCursors, true);
         syncProviderSession();
         return parseTurn(response, packet, expectedCursors);
     }
