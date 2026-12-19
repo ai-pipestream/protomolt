@@ -96,9 +96,9 @@ read/admission reservations and limits. Complete fragment buffers and the Jena
 candidate model remain in memory; this is not a large-document streaming claim.
 The artifact reader returns buffered bytes and must enforce its own read limits
 before allocation; this reader's reservations cover their subsequent lifetime.
-Kafka consumption/checkpoints, revision-zero purge fencing, remote jena-grpc,
-backfill and end-user query authorization remain open under #776. The separate
-Turtle byte-conversion fix is tracked by #770/#791.
+Provider capability contracts live in `sink/graph-spi`, and live Outbox/Kafka
+consumption, revision-zero purge fencing, and high-water-mark backfill live in
+`sink/graph-worker`.
 
 The tests use genuine admission-generated retained artifacts and actual Jena
 transactions, covering both parts, repeated equal tags, opaque/typed separation,
@@ -195,20 +195,56 @@ image qualification is claimed. Jena is optional and is not wired into repo-serv
 The tests use real in-memory Jena transactions; a commit failure is injected only
 after graph and guard mutations, leaving actual abort/rollback to Jena.
 
-Remaining integration work: authenticated retained reads and artifact verification,
-account allowlists, a feed required at activation, durable event IDs/partition
-checkpoints committed with graph mutations, revision-zero purge handling, consistent
-backfill/high-water replay, disk-provider restart/crash tests, and query authorization
-before joins/aggregates/inference with revocation handling despite projection lag.
-The repository relay's delivery state is not a consumer checkpoint. No listener,
-Kafka worker, end-user query API or ACL enforcement is delivered here.
+### Jena TDB2, PB_RDF gRPC transport, and dataset-restricted SPARQL
+
+Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sink/graph-spi`:
+
+- `JenaGraphProvider`: wraps an abortable transactional Jena `Dataset`, supporting both
+  `DatasetFactory.createTxnMem()` and persistent disk-backed TDB2 (`openTdb2(Path, GraphProviderCapabilities)`).
+  Explicitly created empty named graphs are recorded in an internal ledger graph so TDB2
+  distinguishes empty named graphs from absent named graphs across disk restarts.
+- `JenaGrpcDatasetService` and `GrpcGraphProvider`: wire-compatible server and client over
+  `org.apache.jena.grpc.v1.RdfDatasetService` and `PB_RDF` messages (`StreamRdf`, `WriteRdf`,
+  `ExecuteQuery`, `ExecuteUpdate`, `Transaction`).
+  `QUERY_RESULT_FORM_JSON` is rejected; `SELECT` streams `RDF_VarTuple` and `RDF_DataTuple`
+  batches, including the variable header on zero-row results. Remote `repository-publication`
+  runs guard checks, view replacements, revision-zero purge fences, and feed checkpoints
+  inside one `Transaction` stream.
+- Caller scope on the gRPC service: `ExecuteQuery` and `StreamRdf` see only the graphs the
+  `SparqlVisibilityResolver` permits for the call. `StreamRdf` needs a named target graph or a
+  quad pattern with a bound, permitted graph; a whole-dataset read, the default graph and the
+  control graph are refused with `PERMISSION_DENIED`, before and after a revocation.
+  `WriteRdf`, `ExecuteUpdate`, `Transaction`, `ApplyPatch`, `SubscribePatches` and any call
+  inside a remote transaction are reserved for the trusted projector that
+  `GraphControlPlaneAuthorizer` recognizes, usually from a principal an authenticating
+  interceptor put in the gRPC `Context`. The constructors without an authorizer refuse every
+  such call.
+- A remote transaction holds the dataset's single writer, so it has an idle lease (30 seconds
+  by default, set per service). A transaction with no call running for longer than the lease
+  is aborted and its stream ends with `ABORTED`. A failed commit is aborted and ended on the
+  transaction thread, and a failed abort is reported as an error, never acknowledged.
+- Patch feed: the provider does not declare `GRAPH_CAPABILITY_PATCH_FEED`, refuses a
+  capability declaration that includes it, and answers `SubscribePatches` and `ApplyPatch`
+  with `UNIMPLEMENTED`. The earlier feed published uncommitted rows, missed deletes and could
+  interleave writers; #1308 tracks a commit-ordered replacement.
+- Operation identity: each publication, tombstone and purge records what its operation id
+  wrote in the control graph, in the same transaction. Reusing an id for a different write
+  fails with `FAILED_PRECONDITION`; a replay under another id reports the id that wrote it.
+- `SparqlDatasetAuthorizer`: parses queries with Apache Jena's `QueryFactory` and `Algebra`
+  compiler (zero regex), overrides query `FROM` and `FROM NAMED` with protocol dataset
+  restrictions, rejects unauthorized named graphs and unapproved `SERVICE` federation with
+  `PERMISSION_DENIED` before execution, never exposes the union of all named graphs as the
+  default graph to a scoped caller, and applies ACL revocations on the next request.
+
+`:protomolt-repo-service` remains completely independent of Jena.
 
 ## Verification
 
-Run the projector and converter checks and inspect the repository runtime dependencies.
+Run the SPI, projector, TDB2/Netty conformance, and live Kafka worker checks and inspect
+repository runtime boundaries:
 
 ```bash
-flock /work/.gradle-krick.lock ./gradlew :protomolt-graph:test :protomolt-graph:javadoc checkZeroRegex checkTestNaming :bom:checkBomCompleteness :bom:checkConsumerCatalog --max-workers=2
-flock /work/.gradle-krick.lock ./gradlew :protomolt-skos:test --rerun --max-workers=2
+flock /work/.gradle-krick.lock ./gradlew :protomolt-graph-spi:check :protomolt-graph:check :protomolt-graph-worker:check --rerun-tasks --max-workers=2
+flock /work/.gradle-krick.lock ./gradlew checkZeroRegex checkTestNaming :bom:checkBomCompleteness :bom:checkConsumerCatalog --max-workers=2
 flock /work/.gradle-krick.lock ./gradlew :protomolt-repo-service:dependencies --configuration runtimeClasspath --max-workers=2
 ```
