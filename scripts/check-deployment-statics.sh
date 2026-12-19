@@ -667,18 +667,23 @@ def apicurio_gap(versions, gradle, compose, fixtures):
         # copy elsewhere cannot stand in for the one that is used.
         return any(not rest.startswith(expected) for rest in code.split(repository + ":")[1:])
 
+    def compact(source):
+        # Layout and line wraps do not change what the code says.
+        return "".join(uncommented(source).split())
+
     injected = '${libs.versions.apicurio.image.get()}"'
-    code = " ".join(uncommented(gradle).split())
-    if (code.count(name) != 1 or f"""systemProperty '{name}', "{repository}:{injected}""" not in code
-            or stray(code, injected)):
+    code = compact(gradle)
+    spellings = (f"""systemProperty{paren}{q}{name}{q},"{repository}:{injected}"""
+                 for paren in ("", "(") for q in ("'", '"'))
+    if code.count(name) != 1 or not any(s in code for s in spellings) or stray(code, injected):
         return f"build.gradle must set '{name}' once, to the apicurio-image catalog version"
     pins = [line.strip() for line in compose.splitlines()
             if repository in line and not line.strip().startswith("#")]
     if not pins or any(pin != f"image: {image}" for pin in pins):
         return f"every Apicurio registry in Compose must use {image}"
-    default = f'System.getProperty("{name}", "{image}")'
+    default = f'System.getProperty("{name}","{image}")'
     for path, text in fixtures.items():
-        code = " ".join(uncommented(text).split())
+        code = compact(text)
         if default not in code or stray(code, f'{tag}"'):
             return f"{path} must default to {image} and name no other registry image"
     return None
@@ -695,42 +700,48 @@ gap = apicurio_gap(versions, gradle, compose, fixtures)
 if gap:
     raise SystemExit(gap)
 
-# Negative self-tests: each kind of drift must be refused.
+# Self-tests on small inputs, so they do not depend on how the tree is laid out.
+name = "protomolt.test.apicurio.image"
+pinned = "apicurio/apicurio-registry:1.0.0"
+stale = "apicurio/apicurio-registry:0.0.0"
+keyed = '"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"'
+sdk = keyed.replace("apicurio.image.get", "apicurio.get")
+assign = f"systemProperty '{name}', {keyed}\n"
+call = f'System.getProperty("{name}", "{pinned}");\n'
+old_call = call.replace(pinned, stale)
+good = {"versions": {"apicurio-image": "1.0.0"}, "gradle": assign,
+        "compose": f"    image: {pinned}\n", "fixtures": {"Fixture.java": call}}
+
+def check(**change):
+    return apicurio_gap(**{**good, **change})
+
+for label, change in (
+    ("the plain spelling", {}),
+    ("a parenthesized assignment", {"gradle": f'systemProperty("{name}", {keyed})\n'}),
+    ("a wrapped default", {"fixtures": {"Fixture.java": call.replace("(", "(\n    ").replace(", ", ",\n    ")}}),
+):
+    if check(**change) is not None:
+        raise SystemExit(f"self-test refused {label}")
+for label, change in (
+    ("build.gradle reading the SDK key", {"gradle": assign.replace(keyed, sdk)}),
+    ("a second Gradle assignment", {"gradle": assign + f'systemProperty "{name}", "other"\n'}),
+    ("a renamed system property", {"gradle": assign.replace(name, name + ".other")}),
+    ("a Gradle pin kept in a comment", {"gradle": assign.replace(keyed, f'"{stale}" // {keyed}')}),
+    ("a second Compose pin", {"compose": good["compose"] + f"    image: {stale}\n"}),
+    ("a stale default", {"fixtures": {"Fixture.java": old_call}}),
+    ("a default in a block comment", {"fixtures": {"Fixture.java": f"/*\n{call}*/\n{old_call}"}}),
+    ("a default in a trailing comment", {"fixtures": {"Fixture.java": old_call.rstrip() + " // " + call}}),
+    ("a default in an unused field", {"fixtures": {"Fixture.java": old_call + "String UNUSED = " + call}}),
+):
+    if check(**change) is None:
+        raise SystemExit(f"self-test accepted {label}")
 try:
-    apicurio_gap({"apicurio": versions["apicurio-image"]}, gradle, compose, fixtures)
+    check(versions={"apicurio": "1.0.0"})
 except KeyError as missing:
     if missing.args != ("apicurio-image",):
         raise
 else:
-    raise SystemExit("negative fixture accepted a catalog without apicurio-image")
-tag = versions["apicurio-image"]
-sdk_keyed = gradle.replace("libs.versions.apicurio.image.get()", "libs.versions.apicurio.get()")
-assignment = 'systemProperty "protomolt.test.apicurio.image", "other"\n'
-second_assignment = gradle + assignment
-renamed = gradle.replace("'protomolt.test.apicurio.image'", "'protomolt.test.apicurio.other'")
-first_default = f'System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:{versions["apicurio-image"]}")'
-commented = fixtures[next(iter(fixtures))].replace(first_default, f"/*\n{first_default}\n*/")
-second_pin = compose + "    image: apicurio/apicurio-registry:0.0.0\n"
-first = next(iter(fixtures))
-stale = fixtures[first].replace(f':{tag}")', f':0.0.0"); // "apicurio/apicurio-registry:{tag}"')
-decoy_gradle = gradle.replace('"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"',
-    '"apicurio/apicurio-registry:0.0.0" // "apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"')
-zero_default = first_default.replace(f':{tag}"', ':0.0.0"')
-trailing = fixtures[first].replace(first_default, f"{zero_default} // {first_default}")
-unused = fixtures[first].replace(first_default, f"{zero_default};\n    String UNUSED = {first_default}")
-for label, changed, arguments in (
-    ("a Gradle image kept in a trailing comment", decoy_gradle != gradle, (decoy_gradle, compose, fixtures)),
-    ("a default kept in a trailing comment", trailing != fixtures[first], (gradle, compose, {**fixtures, first: trailing})),
-    ("a default kept in an unused field", unused != fixtures[first], (gradle, compose, {**fixtures, first: unused})),
-    ("build.gradle reading the SDK key", sdk_keyed != gradle, (sdk_keyed, compose, fixtures)),
-    ("a second Gradle assignment", True, (second_assignment, compose, fixtures)),
-    ("a renamed system property", renamed != gradle, (renamed, compose, fixtures)),
-    ("a default inside a block comment", commented != fixtures[first], (gradle, compose, {**fixtures, first: commented})),
-    ("a second Compose pin", second_pin != compose, (gradle, second_pin, fixtures)),
-    ("a stale fixture default", stale != fixtures[first], (gradle, compose, {**fixtures, first: stale})),
-):
-    if not changed or apicurio_gap(versions, *arguments) is None:
-        raise SystemExit(f"negative fixture accepted {label}")
+    raise SystemExit("self-test accepted a catalog without apicurio-image")
 PYEOF
 
 say "environment variables documented"
