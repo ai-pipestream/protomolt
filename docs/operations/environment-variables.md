@@ -265,7 +265,7 @@ both.
 | `DOCUMENT_PLATFORM_METRICS_GRPC_PORT` | `9095` | integer |
 | `DOCUMENT_PLATFORM_METRICS_LAKE_DIR` | `/data/metrics-lake` | path; ignored when the Iceberg catalog family is set |
 | `DOCUMENT_PLATFORM_CONFIG_REFRESH_SECONDS` | unset = config lane off | integer |
-| `DOCUMENT_PLATFORM_CONFIG_URL` | unset | registry config source URL; mutually exclusive with the config Kafka family |
+| `DOCUMENT_PLATFORM_CONFIG_URL` | unset | Mutually exclusive with the config Kafka family. For HTTP pulls set `PROTOMOLT_GRPC_ALLOWED_CIDRS` to admit the co-mounted registry (`127.0.0.1/32`) or the private registry subnet. Redirects are refused. |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_BOOTSTRAP_SERVERS` | unset | text |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_TOPIC` | `protomolt-config` | topic name |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_SCHEMA_REGISTRY_URL` | required with the config Kafka bootstrap | URL |
@@ -316,7 +316,7 @@ naming the variable on a malformed value.
 | Variable | Default | Accepted |
 |---|---|---|
 | `PROTOMOLT_GATHER_CACHE` | `~/.cache/protomolt/gather/git` | path |
-| `PROTOMOLT_CONFIG_URL` | unset = config lane off | registry config source URL |
+| `PROTOMOLT_CONFIG_URL` | unset = config lane off | Registry config source URL. Set `PROTOMOLT_GRPC_ALLOWED_CIDRS` to admit loopback (for example `127.0.0.1/32`) or the private subnet of a Compose registry. Use the final URL since config pulls refuse redirects. |
 | `PROTOMOLT_CONFIG_REFRESH_SECONDS` | `0` (off) | integer |
 | `PROTOMOLT_JOBS_JDBC` | unset = jobs lane off | JDBC URL |
 | `PROTOMOLT_JOBS_USER` | unset | text |
