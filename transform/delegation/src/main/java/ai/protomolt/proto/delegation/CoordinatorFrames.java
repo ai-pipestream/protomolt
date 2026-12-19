@@ -27,4 +27,11 @@ interface CoordinatorFrames {
     /** Applies an external review decision to its identified completion candidate. */
     void applyReview(DelegationCoordinatorState.TaskRuntime task, ReviewDecision decision,
                      String invocationId);
+
+    /**
+     * Stops publication on this coordinator for good after a failure no caller can
+     * receive, such as one on an expiry timer: every later call fails with
+     * {@code cause}.
+     */
+    void fencePublication(Throwable cause);
 }

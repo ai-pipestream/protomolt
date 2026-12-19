@@ -57,6 +57,9 @@ public final class DelegationValidation {
     /** The sender/recipient identity that names the coordinator in a task message. */
     public static final String COORDINATOR = "coordinator";
 
+    /** Highest attempt number an offer may carry; attempts run 1..{@value}. */
+    public static final int MAX_ATTEMPT = ValidationChecks.MAX_ATTEMPT;
+
     /** Maximum serialized size of one frame. */
     public static final int MAX_FRAME_BYTES = 1024 * 1024;
 
@@ -294,6 +297,9 @@ public final class DelegationValidation {
         }
         RoutingValidation.validateOfferProfiles(
                 offer.getSelectedProfileId(), offer.getAllowedProfileIdsList());
+        if (offer.hasRoutingPolicy()) {
+            RoutingValidation.validate(offer.getRoutingPolicy());
+        }
     }
 
     /** Validates a task spec: objective, scope, constraints, checks, and context. */

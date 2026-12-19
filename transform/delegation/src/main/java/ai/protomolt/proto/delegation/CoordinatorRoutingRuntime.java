@@ -135,8 +135,28 @@ final class CoordinatorRoutingRuntime {
         return Optional.ofNullable(currentProjection().settlementsByTask().get(taskId));
     }
 
+    /**
+     * The worker's profiles: those its hello registers by id or inline, or, when it
+     * registers none, every known profile matching the hello's provider and model.
+     */
     List<ModelProfile> workerProfiles(Session session) {
         Map<String, ModelProfile> live = currentProjection().profiles();
+        Map<String, ModelProfile> resolved = registeredProfiles(session, live);
+        if (resolved.isEmpty()
+                && !session.hello.getProvider().isEmpty()
+                && !session.hello.getModel().isEmpty()) {
+            for (ModelProfile candidate : live.values()) {
+                if (session.hello.getProvider().equals(candidate.getProvider())
+                        && session.hello.getModel().equals(candidate.getModelId())) {
+                    resolved.put(candidate.getProfileId(), candidate);
+                }
+            }
+        }
+        return List.copyOf(resolved.values());
+    }
+
+    private static Map<String, ModelProfile> registeredProfiles(Session session,
+            Map<String, ModelProfile> live) {
         Map<String, ModelProfile> resolved = new LinkedHashMap<>();
         for (String id : session.hello.getProfileIdsList()) {
             ModelProfile found = live.get(id);
@@ -149,17 +169,7 @@ final class CoordinatorRoutingRuntime {
             resolved.putIfAbsent(inline.getProfileId(),
                     authoritative != null ? authoritative : inline);
         }
-        if (resolved.isEmpty()
-                && !session.hello.getProvider().isEmpty()
-                && !session.hello.getModel().isEmpty()) {
-            for (ModelProfile candidate : live.values()) {
-                if (session.hello.getProvider().equals(candidate.getProvider())
-                        && session.hello.getModel().equals(candidate.getModelId())) {
-                    resolved.put(candidate.getProfileId(), candidate);
-                }
-            }
-        }
-        return List.copyOf(resolved.values());
+        return resolved;
     }
 
     List<String> evaluateAllowedProfilesForWorker(Session session, TaskSpec spec,
@@ -176,6 +186,27 @@ final class CoordinatorRoutingRuntime {
                     + session.workerId + "': " + eval.refusalSummary());
         }
         return eval.allowedProfileIds();
+    }
+
+    /**
+     * Evaluates one worker's profiles for a new attempt under the given policy, or under
+     * the poster policy when it is null. With {@code registeredOnly}, only the profiles
+     * the hello registers by id or inline count, not a provider and model match. Returns
+     * null when no profile counts, so no policy applies to the worker. Does not throw on
+     * a refusal: the caller reads an empty {@code eligible} list.
+     */
+    RoutingEvaluator.Evaluation evaluateWorker(Session session, TaskSpec spec,
+            Duration leaseDuration, int attempt, RoutingPolicies.CompiledPolicy policy,
+            boolean registeredOnly) {
+        List<ModelProfile> available = registeredOnly
+                ? List.copyOf(registeredProfiles(session, currentProjection().profiles())
+                        .values())
+                : workerProfiles(session);
+        if (available.isEmpty()) {
+            return null;
+        }
+        return RoutingEvaluator.evaluate(policy != null ? policy : posterPolicy,
+                RoutingOffers.fromSpec(spec, leaseDuration, attempt), available);
     }
 
     SelectedTarget selectWorkerAndProfile(TaskSpec spec, Duration leaseDuration, int attempt,
@@ -222,6 +253,11 @@ final class CoordinatorRoutingRuntime {
                 winner.workerAllowedProfileIds());
     }
 
+    /**
+     * Checks a worker's acceptance against the policy its offer was made under: the per-call
+     * policy recorded on the offer, otherwise the coordinator policy. Throws when the bid is
+     * not one the offer allows, the worker does not register it, or that policy refuses it.
+     */
     void verifyAcceptance(Session session, TaskRuntime task, TaskAccept accept) {
         String bidProfileId = accept.getProfileId();
         List<String> offerAllowed = task.offer.getAllowedProfileIdsList();
@@ -234,7 +270,9 @@ final class CoordinatorRoutingRuntime {
             throw new IllegalArgumentException(
                     "acceptance must name one of the offer's allowed profiles " + offerAllowed);
         }
-        boolean mustCheckPolicy = !posterPolicy.rules().isEmpty() || !bidProfileId.isEmpty();
+        RoutingPolicies.CompiledPolicy activePolicy = task.offer.hasRoutingPolicy()
+                ? RoutingPolicies.compile(task.offer.getRoutingPolicy()) : posterPolicy;
+        boolean mustCheckPolicy = !activePolicy.rules().isEmpty() || !bidProfileId.isEmpty();
         if (!mustCheckPolicy) {
             return;
         }
@@ -250,7 +288,7 @@ final class CoordinatorRoutingRuntime {
         }
         RoutingOffer routingOffer = RoutingOffers.fromOffer(task.offer);
         RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
-                posterPolicy, routingOffer, available);
+                activePolicy, routingOffer, available);
         if (!bidProfileId.isEmpty()) {
             if (!eval.allows(bidProfileId)) {
                 throw new IllegalArgumentException("poster routing policy rejected profile '"

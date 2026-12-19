@@ -6,7 +6,9 @@ import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.InitialOffer
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.RoutedOffer;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.contract.DeliverableContracts;
+import ai.protomolt.proto.delegation.contract.RoutingEvaluator;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
+import ai.protomolt.proto.delegation.contract.RoutingRuleException;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -42,6 +44,8 @@ import java.util.function.Supplier;
  */
 final class CoordinatorTaskDispatch {
 
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
     private static final int MAX_WORKER_ID_LENGTH = 128;
     private static final int CANONICAL_UUID_LENGTH = 36;
 
@@ -83,7 +87,7 @@ final class CoordinatorTaskDispatch {
 
     private record OfferTerms(TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, String startBindingSha256,
-            Predicate<TaskOffer> matchesStartBinding) {
+            Predicate<TaskOffer> matchesStartBinding, RoutingPolicy routingPolicy) {
     }
 
     private record ProfileSelection(String selectedProfileId, List<String> allowedProfileIds) {
@@ -116,7 +120,7 @@ final class CoordinatorTaskDispatch {
                     session, offeredSpec, leaseDuration, attempt);
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, existing, attempt),
-                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, "", null),
+                    new OfferTerms(offeredSpec, leaseDuration, resumeFrom, "", null, null),
                     new ProfileSelection("", allowedProfiles));
         } finally {
             publication.lock().unlock();
@@ -147,7 +151,7 @@ final class CoordinatorTaskDispatch {
                     new OfferTarget(selected.session(), selected.workerId(),
                             request.taskId(), existing, attempt),
                     new OfferTerms(offeredSpec, request.leaseDuration(),
-                            request.resumeFrom(), "", null),
+                            request.resumeFrom(), "", null, request.policyOverride()),
                     new ProfileSelection(
                             selected.selectedProfileId(), selected.allowedProfileIds()));
             return new RoutedOffer(selected.workerId(), selected.selectedProfileId(), emitted);
@@ -209,11 +213,148 @@ final class CoordinatorTaskDispatch {
             return commitOffer(
                     new OfferTarget(session, workerId, taskId, null, 1),
                     new OfferTerms(rendered, initial.leaseDuration(), null,
-                            initial.startBindingSha256(), matchesCommitted),
+                            initial.startBindingSha256(), matchesCommitted, null),
                     ProfileSelection.NONE);
         } finally {
             publication.lock().unlock();
         }
+    }
+
+    /**
+     * Re-offers a task whose lease just expired, from the latest checkpoint the expired
+     * attempt recorded. Logs why when the task stays expired for good: the attempt's
+     * latest resume token was reported by an earlier attempt of the task (no new
+     * progress, INFO), or the next attempt would pass
+     * {@link DelegationValidation#MAX_ATTEMPT} (WARNING). An attempt that recorded no
+     * checkpoint stays expired without a log line. Otherwise see {@link #reoffer}.
+     * Callers hold the coordinator monitor.
+     */
+    void reofferExpiredAttempt(TaskRuntime task) {
+        if (task.phase != DelegationReducer.Phase.EXPIRED) {
+            return;
+        }
+        CheckpointReference resume = newProgress(task, true);
+        if (resume != null) {
+            reoffer(task, resume);
+        }
+    }
+
+    /**
+     * Re-offers each of one worker's expired attempts that recorded new progress, when the
+     * worker's stream comes up. A task that stays expired for good is skipped without
+     * another log line: its reason was logged when its lease expired. Each task is decided
+     * on its own, so one task's expected refusal neither fails the worker's session nor
+     * holds back its other tasks. Callers hold the coordinator monitor.
+     */
+    void reofferExpiredAttempts(Session session) {
+        List<PendingReoffer> pending = new ArrayList<>();
+        for (TaskRuntime task : publication.state().tasks.values()) {
+            if (session.workerId.equals(task.workerId)
+                    && task.phase == DelegationReducer.Phase.EXPIRED) {
+                CheckpointReference resume = newProgress(task, false);
+                if (resume != null) {
+                    pending.add(new PendingReoffer(task, resume));
+                }
+            }
+        }
+        for (PendingReoffer reoffer : pending) {
+            reoffer(reoffer.task(), reoffer.resume());
+        }
+    }
+
+    private record PendingReoffer(TaskRuntime task, CheckpointReference resume) {
+    }
+
+    /**
+     * The expired attempt's latest checkpoint when it is new progress the task may be
+     * re-offered from, otherwise null. Reads the checkpoint index, never the transcript.
+     */
+    private CheckpointReference newProgress(TaskRuntime task, boolean log) {
+        CheckpointIndex checkpoints = publication.state().checkpoints;
+        CheckpointReference latest = checkpoints.latest(task.taskId, task.attempt);
+        if (latest == null) {
+            return null;
+        }
+        if (checkpoints.reportedBefore(task.taskId, latest)) {
+            if (log) {
+                LOG.log(System.Logger.Level.INFO, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": its latest resume token " + latest.getResumeToken()
+                        + " was already reported by an earlier attempt, so it made no new"
+                        + " progress to resume from");
+            }
+            return null;
+        }
+        if (task.attempt >= DelegationValidation.MAX_ATTEMPT) {
+            if (log) {
+                LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": a re-offer would pass the attempt limit of "
+                        + DelegationValidation.MAX_ATTEMPT);
+            }
+            return null;
+        }
+        return latest;
+    }
+
+    /**
+     * Offers an expired task's next attempt to the same worker, resuming from
+     * {@code resume}, under the routing the task was offered under: the poster's per-call
+     * policy recorded on the offer, otherwise the coordinator policy, evaluated again for
+     * the next attempt. A routed task gets the worker's top-ranked profile again, and only
+     * from profiles the worker registers in its hello by id or inline; a match by provider
+     * and model alone does not count. The task stays expired, with a WARNING, when the
+     * policy admits none of the worker's profiles for the next attempt, one of its rules
+     * cannot be evaluated for that attempt, or a routed task's worker registers no profile,
+     * and silently while the worker's stream is down: its next hello tries again. Any other
+     * failure propagates. Callers hold the coordinator monitor.
+     */
+    private void reoffer(TaskRuntime task, CheckpointReference resume) {
+        DelegationCoordinatorState state = publication.state();
+        Session session = state.sessions.get(task.workerId);
+        if (session == null || !session.admitted || !session.connected) {
+            return;
+        }
+        state.requireOpen();
+        TaskOffer expired = task.offer;
+        TaskSpec spec = expired.getSpec();
+        Duration lease = Duration.ofSeconds(expired.getLeaseDuration().getSeconds(),
+                expired.getLeaseDuration().getNanos());
+        int attempt = task.attempt + 1;
+        boolean routed = !expired.getSelectedProfileId().isEmpty();
+        RoutingPolicy recorded = expired.hasRoutingPolicy() ? expired.getRoutingPolicy() : null;
+        RoutingEvaluator.Evaluation evaluation;
+        try {
+            evaluation = routing.evaluateWorker(session, spec, lease, attempt,
+                    recorded == null ? null : RoutingPolicies.compile(recorded), routed);
+        } catch (RoutingRuleException ruleFailure) {
+            LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                    + " stays expired after attempt " + task.attempt
+                    + ": a routing rule could not be evaluated for attempt " + attempt,
+                    ruleFailure);
+            return;
+        }
+        ProfileSelection selection = ProfileSelection.NONE;
+        if (evaluation != null) {
+            if (evaluation.eligible().isEmpty()) {
+                LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                        + " stays expired after attempt " + task.attempt
+                        + ": the routing policy admits no profile of worker " + task.workerId
+                        + " for attempt " + attempt + ": " + evaluation.refusalSummary());
+                return;
+            }
+            String selected = routed ? evaluation.winner().orElseThrow().getProfileId() : "";
+            selection = new ProfileSelection(selected, evaluation.allowedProfileIds());
+        } else if (routed) {
+            LOG.log(System.Logger.Level.WARNING, "Task " + task.taskId
+                    + " stays expired after attempt " + task.attempt
+                    + ": it was routed to a profile, and worker " + task.workerId
+                    + " now registers no profile to route attempt " + attempt + " to");
+            return;
+        }
+        commitOffer(new OfferTarget(session, task.workerId, task.taskId, task, attempt),
+                new OfferTerms(spec, lease, resume, "", null, recorded),
+                selection);
     }
 
     /** Sends a non-transitioning task message from the coordinator to an admitted worker. */
@@ -334,6 +475,9 @@ final class CoordinatorTaskDispatch {
         }
         if (!selection.allowedProfileIds().isEmpty()) {
             offerBuilder.addAllAllowedProfileIds(selection.allowedProfileIds());
+        }
+        if (terms.routingPolicy() != null) {
+            offerBuilder.setRoutingPolicy(terms.routingPolicy());
         }
         TaskOffer offer = offerBuilder.build();
         DelegationValidation.validate(offer);
