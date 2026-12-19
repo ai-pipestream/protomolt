@@ -16,6 +16,12 @@ import ai.protomolt.proto.delegation.v1.CheckVerdict;
 import ai.protomolt.proto.delegation.v1.CommitReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.LatencyClass;
+import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RoutingAction;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
+import ai.protomolt.proto.delegation.v1.RoutingRule;
+import ai.protomolt.proto.delegation.v1.StructuredOutput;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
@@ -360,6 +366,86 @@ class DelegationDisclosureAndHygieneReceiptTest {
                         WorkRecords.sha256Hex(REPORT_ARTIFACT), REPORT_ARTIFACT,
                         WorkRecords.sha256Hex(extTranscriptBytes), extTranscriptBytes));
         assertThat(extVerified.verified()).as(extVerified.checks().toString()).isTrue();
+    }
+
+    @Test
+    void internalDisclosureRemovesTheRoutingPolicyRecordedOnAnOffer() throws Exception {
+        InMemoryTranscriptRepository repository = new InMemoryTranscriptRepository();
+        try (var coordinator = new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                Clock.fixed(T0, ZoneOffset.UTC), repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(WorkerHello.newBuilder()
+                    .setWorkerId(WORKER)
+                    .setProtocolVersion(1)
+                    .setProvider("codex")
+                    .setModel("codex-model")
+                    .addCapabilities(WorkerCapability.newBuilder().setName("audit"))
+                    .addProfiles(ModelProfile.newBuilder()
+                            .setProfileId("enforced")
+                            .setProvider("codex")
+                            .setModelId("codex-model")
+                            .addTierTags("tier-1")
+                            .addSkillTags("java-gradle")
+                            .setCostInput(1.0)
+                            .setCostOutput(1.0)
+                            .setStructuredOutput(StructuredOutput.STRUCTURED_OUTPUT_ENFORCED)
+                            .setContextWindow(8_000)
+                            .setLatencyClass(LatencyClass.LATENCY_CLASS_STANDARD)
+                            .setMaxTurn(com.google.protobuf.Duration.newBuilder().setSeconds(60))
+                            .setCurrency("USD"))
+                    .build());
+            bridge.routeOffer(TASK_ID, TaskSpec.newBuilder()
+                            .setObjective("Audit the endpoints")
+                            .addRequiredChecks(AcceptanceCheck.newBuilder().setName("audit-check"))
+                            .build(),
+                    Duration.ofMinutes(10), null, RoutingPolicy.newBuilder()
+                            .setPolicyId("hidden-policy-id")
+                            .addRules(RoutingRule.newBuilder()
+                                    .setId("hidden-rule-id")
+                                    .setWhen("profile.context_window > 4321")
+                                    .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
+                                    .setMessage("hidden rule message"))
+                            .build());
+            bridge.accept(WORKER, TASK_ID, 1, "enforced");
+            coordinator.cancel(TASK_ID, "no longer needed");
+        }
+        DelegationReceiptPipeline pipeline = new DelegationReceiptPipeline(
+                repository, ISSUER, signer(), new InMemoryWorkRecordLogSink());
+        ExportDelegationWorkRecordResponse original = pipeline.export(
+                ExportDelegationWorkRecordRequest.newBuilder().setTaskId(TASK_ID).build());
+        assertThat(recordedPolicies(original)).containsExactly("hidden-policy-id");
+
+        ExportDelegationWorkRecordResponse disclosed = pipeline.export(
+                ExportDelegationWorkRecordRequest.newBuilder()
+                        .setTaskId(TASK_ID)
+                        .setRecordId("record-" + TASK_ID + "-external")
+                        .setDiscloseOf(original.getManifestDigest())
+                        .addMaskClasses("internal")
+                        .build());
+
+        assertThat(recordedPolicies(disclosed)).isEmpty();
+        byte[] transcriptBytes = Base64.getDecoder().decode(disclosed.getTranscriptBase64());
+        assertThat(new String(transcriptBytes, StandardCharsets.UTF_8))
+                .doesNotContain("hidden-policy-id", "hidden-rule-id", "hidden rule message",
+                        "4321");
+        assertThat(disclosed.getMaskedPathsList())
+                .anyMatch(path -> path.endsWith(".coordinator_frame.offer.routing_policy"));
+        ExternalVerifier.Result verified = ExternalVerifier.verify(
+                Base64.getDecoder().decode(disclosed.getRecordBase64()),
+                trust().toByteArray(),
+                Map.of(WorkRecords.sha256Hex(transcriptBytes), transcriptBytes));
+        assertThat(verified.verified()).as(verified.checks().toString()).isTrue();
+    }
+
+    private static List<String> recordedPolicies(ExportDelegationWorkRecordResponse exported)
+            throws Exception {
+        return Transcript.parseFrom(Base64.getDecoder().decode(exported.getTranscriptBase64()))
+                .getEntriesList().stream()
+                .filter(entry -> entry.getCoordinatorFrame().getOffer().hasRoutingPolicy())
+                .map(entry -> entry.getCoordinatorFrame().getOffer().getRoutingPolicy()
+                        .getPolicyId())
+                .toList();
     }
 
     @Test
