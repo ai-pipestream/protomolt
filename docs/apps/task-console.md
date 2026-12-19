@@ -346,6 +346,9 @@ An accepted lease without a candidate can receive guidance, expire, or be
 cancelled with a reason through `POST /api/tasks/{id}/cancel`. A candidate waits
 for the reviewer. A rejected, blocked, failed, cancelled, or expired task can
 be offered again using its `taskId`; the coordinator assigns the next attempt.
+A worker whose lease expired after a checkpoint with new progress is offered
+the next attempt automatically, at once or when it reconnects, so only a task
+that stays expired needs this (see [delegation](../transform/delegation.md)).
 An optional `resumeFrom` names a recorded checkpoint's attempt, sequence, and
 token. The browser lets the operator edit objective, scopes, checks, and the
 deliverable contract while retaining existing constraints and context. An

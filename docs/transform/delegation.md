@@ -74,13 +74,15 @@ expired with a WARNING naming the limit, and the worker's next hello still
 succeeds. The re-offer is routed again for the new attempt under the policy
 the task was routed under: a per-call `RoutingPolicy` override is recorded on
 the offer as `routing_policy` and evaluated again, otherwise the coordinator
-policy applies. The worker's acceptance is checked under that same policy.
-A routed task is re-offered only to profiles the worker's
-hello registers by id or inline; a worker that returns with the same provider
-and model but no profiles leaves the task expired. When the policy admits
-none of the worker's profiles for the new attempt, or one of its rules cannot
-be evaluated for it (a division by zero, say), the task stays expired with a
-WARNING, and the worker's next hello tries again.
+policy applies. The worker's acceptance is checked under the override when the
+offer records one, otherwise under the coordinator policy in force when the
+worker accepts. A disclosure that masks `internal` removes `routing_policy`. A
+routed task is re-offered only to profiles the worker's hello registers by id
+or inline; a worker that returns with the same provider and model but no
+profiles leaves the task expired. When the policy admits none of the worker's
+profiles for the new attempt, or one of its rules cannot be evaluated for it
+(a division by zero, say), the task stays expired with a WARNING, and the
+worker's next hello tries again.
 
 Each expired task is decided on its own, so one task that stays expired
 neither fails the worker's hello nor holds back its other expired tasks. A

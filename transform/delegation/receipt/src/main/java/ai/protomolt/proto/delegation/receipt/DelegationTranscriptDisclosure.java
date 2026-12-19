@@ -226,6 +226,10 @@ final class DelegationTranscriptDisclosure {
                     offerOut.setResumeFrom(resume.toBuilder().setResumeToken(MASKED_PROSE_TOKEN));
                     maskedPaths.add(prefix + ".offer.resume_from.resume_token");
                 }
+                if (offer.hasRoutingPolicy()) {
+                    offerOut.clearRoutingPolicy();
+                    maskedPaths.add(prefix + ".offer.routing_policy");
+                }
                 out.setOffer(offerOut);
             }
             case REVISION_REQUESTED -> {
