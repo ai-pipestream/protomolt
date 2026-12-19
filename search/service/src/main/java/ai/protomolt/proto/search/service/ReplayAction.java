@@ -118,16 +118,19 @@ public final class ReplayAction implements ProtoAction {
         String accountId = request.getAccountId();
         String graphAddressId = request.getGraphAddressId();
         Set<String> indexedBefore = null;
+        Set<ai.protomolt.proto.repo.v1.NodeAddress> indexedAddressesBefore = null;
         if (prune) {
             // Captured before the listing pages: a document indexed while
             // the replay runs is never a prune candidate. Also refuses an
             // unknown subject before anything resubmits.
             indexedBefore = index.indexedDocIds(mappingSubject);
+            indexedAddressesBefore = index.indexedAddresses(mappingSubject);
         }
         String replayId = request.getReplayId();
 
         ReplayDocumentsResponse.Builder output = ReplayDocumentsResponse.newBuilder();
         Set<String> listed = new LinkedHashSet<>();
+        Set<ai.protomolt.proto.repo.v1.NodeAddress> listedAddresses = new LinkedHashSet<>();
         int submitted = 0;
         String pageToken = "";
         do {
@@ -141,6 +144,7 @@ public final class ReplayAction implements ProtoAction {
             ListDocumentsResponse listing = lister.list(page.build());
             for (DocumentSummary document : listing.getDocumentsList()) {
                 listed.add(document.getAddress().getDocId());
+                listedAddresses.add(document.getAddress());
                 ObjectNode workflowInput = MAPPER.createObjectNode();
                 workflowInput.set("address", addressJson(document.getAddress()));
                 workflowInput.put("mappingSubject", mappingSubject);
@@ -167,8 +171,16 @@ public final class ReplayAction implements ProtoAction {
         } while (!pageToken.isEmpty());
         output.setSubmitted(submitted);
         if (prune) {
+            Set<String> addressedDocIds = new LinkedHashSet<>();
+            for (ai.protomolt.proto.repo.v1.NodeAddress address : indexedAddressesBefore) {
+                addressedDocIds.add(address.getDocId());
+                if (!listedAddresses.contains(address)) {
+                    index.delete(mappingSubject, address);
+                    output.addPrunedDocIds(address.getDocId());
+                }
+            }
             for (String docId : indexedBefore) {
-                if (!listed.contains(docId)) {
+                if (!listed.contains(docId) && !addressedDocIds.contains(docId)) {
                     index.delete(mappingSubject, docId);
                     output.addPrunedDocIds(docId);
                 }

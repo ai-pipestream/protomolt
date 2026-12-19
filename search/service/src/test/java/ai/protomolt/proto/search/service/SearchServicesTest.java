@@ -386,6 +386,57 @@ class SearchServicesTest {
     }
 
     @Test
+    void deletingOneAddressLeavesTheOtherSourceWithTheSameDocId() {
+        DOCUMENTS.put("shared", Document.newBuilder()
+                .setDocId("shared")
+                .setSearchMetadata(SearchMetadata.newBuilder()
+                        .setTitle("Shared identity")
+                        .setBody("The kestrel carries the cargo manifest north."))
+                .build());
+        NodeAddress first = NodeAddress.newBuilder().setDocId("shared")
+                .setGraphAddressId("source-a").setAccountId("acct").setGraphId("intake:acct")
+                .build();
+        NodeAddress second = first.toBuilder().setGraphAddressId("source-b").build();
+        indexStub.indexDocument(IndexDocumentRequest.newBuilder()
+                .setAddress(first).setMappingSubject(RepoDocumentMapping.SUBJECT).build());
+        indexStub.indexDocument(IndexDocumentRequest.newBuilder()
+                .setAddress(second).setMappingSubject(RepoDocumentMapping.SUBJECT).build());
+
+        SearchResponse both = searchStub.search(
+                query(SearchLane.SEARCH_LANE_LEXICAL, "kestrel").setK(10).build());
+        assertThat(both.getHitsList()).extracting(SearchHit::getAddress)
+                .containsExactlyInAnyOrder(first, second);
+
+        indexStub.deleteDocument(DeleteDocumentRequest.newBuilder()
+                .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                .setDocId("shared")
+                .setAddress(first)
+                .build());
+        SearchResponse remaining = searchStub.search(
+                query(SearchLane.SEARCH_LANE_LEXICAL, "kestrel").setK(10).build());
+        assertThat(remaining.getHitsList()).extracting(SearchHit::getAddress)
+                .containsExactly(second);
+        indexStub.deleteDocument(DeleteDocumentRequest.newBuilder()
+                .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                .setDocId("shared")
+                .setAddress(second)
+                .build());
+    }
+
+    @Test
+    void deletingWithAnIncompleteAddressIsRefused() {
+        assertThatThrownBy(() -> indexStub.deleteDocument(DeleteDocumentRequest.newBuilder()
+                .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                .setDocId("shared")
+                .setAddress(NodeAddress.newBuilder().setDocId("shared").build())
+                .build()))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+                    assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+                    assertThat(e.getStatus().getDescription()).contains("address");
+                });
+    }
+
+    @Test
     void aBlankQueryIsRefused() {
         assertThatThrownBy(() -> searchStub.search(
                 query(SearchLane.SEARCH_LANE_LEXICAL, "   ").build()))

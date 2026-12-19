@@ -73,10 +73,19 @@ final class SearchHitDecoding {
                                 ByteBuffer.wrap(bytes.bytes, bytes.offset, bytes.length))));
                 continue;
             }
+            if (field.name().equals(LuceneSearchStore.BLOCK_ID_FIELD)
+                    || field.name().equals(LuceneSearchStore.ADDRESS_FIELD)) {
+                continue;
+            }
             StoredValue value = StoredHintDecoding.storedValue(hints.get(field.name()), field);
             if (value != null) {
                 hit.putStored(field.name(), value);
             }
+        }
+        var addressBytes = doc.getBinaryValue(LuceneSearchStore.ADDRESS_FIELD);
+        if (addressBytes != null) {
+            hit.setAddress(ai.protomolt.proto.repo.v1.NodeAddress.parseFrom(
+                    java.nio.ByteBuffer.wrap(addressBytes.bytes, addressBytes.offset, addressBytes.length)));
         }
         String docId = doc.get(docIdField);
         String chunkId = doc.get(LuceneSearchStore.CHUNK_ID_FIELD);

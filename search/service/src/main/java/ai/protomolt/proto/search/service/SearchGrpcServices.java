@@ -152,8 +152,14 @@ final class SearchGrpcServices {
                 if (request.getMappingSubject().isBlank()) {
                     throw new IllegalArgumentException("mapping_subject is required");
                 }
-                int chunksDeleted =
-                        store.delete(request.getMappingSubject(), request.getDocId());
+                if (request.hasAddress()
+                        && !request.getAddress().getDocId().equals(request.getDocId())) {
+                    throw new IllegalArgumentException(
+                            "address.doc_id must equal doc_id");
+                }
+                int chunksDeleted = request.hasAddress()
+                        ? store.delete(request.getMappingSubject(), request.getAddress())
+                        : store.delete(request.getMappingSubject(), request.getDocId());
                 observer.onNext(DeleteDocumentResponse.newBuilder()
                         .setDocId(request.getDocId())
                         .setChunksDeleted(chunksDeleted)

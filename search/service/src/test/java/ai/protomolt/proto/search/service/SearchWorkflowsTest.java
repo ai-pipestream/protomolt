@@ -63,7 +63,8 @@ class SearchWorkflowsTest {
                 .isEqualTo("ai.protomolt.proto.search.v1.SearchIndexService/DeleteDocument");
         assertThat(rules(unindex)).containsExactly(
                 "mapping_subject = input.mapping_subject",
-                "doc_id = input.address.doc_id");
+                "doc_id = input.address.doc_id",
+                "address = input.address");
 
         assertThat(workflow.path("output").path("type").asText())
                 .isEqualTo("ai.protomolt.proto.search.v1.DeleteDocumentResponse");

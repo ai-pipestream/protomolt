@@ -254,6 +254,7 @@ final class ChunkEvidenceProjection {
             return "";
         }
         String digest = lane.policy().digest().substring(0, POLICY_DIGEST_PREFIX_LENGTH);
+        String blockId = LuceneSearchStore.blockId(write.provenance(), docId);
         for (PolicyDerivation.DerivedChunk derivedChunk : derived) {
             Chunk chunk = derivedChunk.chunk();
             Document child = new Document();
@@ -262,6 +263,7 @@ final class ChunkEvidenceProjection {
                     docId + "#" + digest + "#" + chunk.ordinal(),
                     Field.Store.YES));
             child.add(new StringField(served.docIdField(), docId, Field.Store.YES));
+            LuceneSearchStore.stampBlockIdentity(child, blockId, write.provenance());
             child.add(new StoredField(
                     STORED_FIELD,
                     forChunk(sourceEvidence, chunk, text).toByteArray()));

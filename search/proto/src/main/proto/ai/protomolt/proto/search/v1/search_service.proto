@@ -84,8 +84,9 @@ message ParseAndIndexRequest {
 // Asks the service to remove one document from a mapping subject's index:
 // the parent and every chunk child, whatever policy digest they were
 // derived under. The request keys on the indexed identity directly rather
-// than an address because the repository copy is typically already gone —
-// that is why the delete is being called.
+// than requiring the repository copy to still exist. When address is set,
+// only that repository source's block is removed, so two sources that share
+// a doc_id stay independent.
 message DeleteDocumentRequest {
   // The mapping subject to delete from. Required; the service refuses unknown
   // subjects by name rather than assuming a default.
@@ -102,6 +103,18 @@ message DeleteDocumentRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {min_len: 1, max_len: 200}
+    }
+  ];
+  // Full repository address of the indexed source. When set, delete removes
+  // only that source's block. When unset, delete removes the unique live
+  // block for doc_id and refuses if more than one address shares that id.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      cel: {
+        id: "delete_document.address.complete"
+        message: "address requires non-blank account_id, graph_id, graph_address_id, and doc_id"
+        expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != '' && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+      }
     }
   ];
 }
@@ -393,6 +406,17 @@ message SearchHit {
   // Reranker score; absent unless a reranker actually ran (distinct from a
   // measured zero).
   optional double rerank_score = 7;
+  // Repository address of the indexed source when the document was indexed
+  // from a complete NodeAddress; absent for unaddressed in-memory documents.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      cel: {
+        id: "search_hit.address.complete"
+        message: "address requires non-blank account_id, graph_id, graph_address_id, and doc_id"
+        expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != '' && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+      }
+    }
+  ];
 }
 
 // Hits, best first.

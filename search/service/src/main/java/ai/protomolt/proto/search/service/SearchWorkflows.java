@@ -166,7 +166,8 @@ public final class SearchWorkflows {
         unindex.put("deadlineMs", deadlineMs);
         unindex.putArray("rules")
                 .add("mapping_subject = input.mapping_subject")
-                .add("doc_id = input.address.doc_id");
+                .add("doc_id = input.address.doc_id")
+                .add("address = input.address");
         ObjectNode output = workflow.putObject("output");
         output.put("type", "ai.protomolt.proto.search.v1.DeleteDocumentResponse");
         output.putArray("rules")

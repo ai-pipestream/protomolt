@@ -112,7 +112,12 @@ class ChunkEvidenceTest {
             assertThat(reopened.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR)))
                     .allSatisfy(hit -> assertEvidence(hit, BODY));
             String replacement = "Replacement needle 🚀 text survives.";
-            reopened.index(SUBJECT, document(replacement));
+            reopened.index(SUBJECT, document(replacement),
+                    ai.protomolt.proto.search.index.spi.ChunkProvenance.repository(
+                            NodeAddress.newBuilder().setDocId("evidence")
+                                    .setGraphAddressId("ds").setAccountId("acct").setGraphId("g")
+                                    .build(),
+                            1L, null));
             var hits = reopened.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR));
             assertThat(hits).hasSize(1);
             assertEvidence(hits.getFirst(), replacement);

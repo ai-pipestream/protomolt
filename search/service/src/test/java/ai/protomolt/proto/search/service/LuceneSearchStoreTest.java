@@ -12,7 +12,9 @@ import ai.protomolt.proto.search.index.spi.IndexMappingFactory;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.v1.SearchHit;
 import ai.protomolt.proto.search.v1.SearchLane;
 import ai.protomolt.proto.search.v1.SearchRequest;
@@ -310,6 +312,60 @@ class LuceneSearchStoreTest {
             // However the replaces interleaved, exactly one block survives.
             assertThat(hits).hasSize(1);
             assertThat(hits.getFirst().getDocId()).isEqualTo("doc-c");
+        }
+    }
+
+    @Test
+    void twoAddressesSharingADocIdSurviveReindexAndDeleteOfOne() {
+        NodeAddress first = NodeAddress.newBuilder()
+                .setDocId("shared")
+                .setGraphAddressId("source-a")
+                .setAccountId("acct")
+                .setGraphId("intake:acct")
+                .build();
+        NodeAddress second = first.toBuilder().setGraphAddressId("source-b").build();
+        try (LuceneSearchStore store = new LuceneSearchStore(work, Map.of(
+                RepoDocumentMapping.SUBJECT,
+                RepoDocumentMapping.served(policyNaming(SearchTestProvider.PROVIDER_ID))),
+                null, false, RepoDocumentMapping.laneVectorization())) {
+            store.index(RepoDocumentMapping.SUBJECT,
+                    document("shared", "The evergreen anchor stays in source A."),
+                    ChunkProvenance.repository(first, 1L, "schema-a"));
+            store.index(RepoDocumentMapping.SUBJECT,
+                    document("shared", "The evergreen anchor stays in source B."),
+                    ChunkProvenance.repository(second, 1L, "schema-b"));
+            store.index(RepoDocumentMapping.SUBJECT,
+                    document("shared", "The evergreen anchor stays in source A, revised."),
+                    ChunkProvenance.repository(first, 2L, "schema-a"));
+
+            assertThat(store.indexedAddresses(RepoDocumentMapping.SUBJECT))
+                    .containsExactlyInAnyOrder(first, second);
+
+            List<SearchHit> hits = store.search(RepoDocumentMapping.SUBJECT,
+                    SearchRequest.newBuilder()
+                            .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                            .setQuery("evergreen anchor")
+                            .setK(10)
+                            .setLane(SearchLane.SEARCH_LANE_LEXICAL)
+                            .build());
+            assertThat(hits).extracting(SearchHit::getAddress)
+                    .containsExactlyInAnyOrder(first, second);
+
+            assertThatThrownBy(() -> store.delete(RepoDocumentMapping.SUBJECT, "shared"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("more than one repository address");
+
+            store.delete(RepoDocumentMapping.SUBJECT, first);
+            assertThat(store.indexedAddresses(RepoDocumentMapping.SUBJECT))
+                    .containsExactly(second);
+            List<SearchHit> remaining = store.search(RepoDocumentMapping.SUBJECT,
+                    SearchRequest.newBuilder()
+                            .setMappingSubject(RepoDocumentMapping.SUBJECT)
+                            .setQuery("evergreen anchor")
+                            .setK(10)
+                            .setLane(SearchLane.SEARCH_LANE_LEXICAL)
+                            .build());
+            assertThat(remaining).extracting(SearchHit::getAddress).containsExactly(second);
         }
     }
 }
