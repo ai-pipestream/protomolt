@@ -66,10 +66,10 @@ parameters, or private key material:
    and secret-bearing query parameter names or values (including percent-encoded
    variants such as `%74%6F%6B%65%6E`, `access_token`, `api_key`, `sig`,
    `X-Amz-Signature`, `Bearer `, and PEM headers) without regular expressions.
-3. Console rendering (`safeExternalLinkHref` in
+3. Console rendering (`safeExternalHref` in
    [linksCore.ts](../../apps/console/src/repository/linksCore.ts)) re-validates
-   `display_url` before emitting an anchor `href`, rendering unsafe values as
-   non-navigable text.
+   `display_url` before emitting an anchor `href`, refusing unsafe or
+   credential-bearing values without rendering an anchor.
 4. Keys the caller supplies, operation IDs and purge IDs, are checked the same
    way and refused with `INVALID_ARGUMENT`.
 5. An operation's intent is checked the same way before it is first saved:
@@ -453,3 +453,28 @@ configured alongside the `registry` role) serve
   `PROTOMOLT_EXTERNAL_VERIFIER=signed` is configured, startup requires
   `PROTOMOLT_EXTERNAL_TRUST_SNAPSHOT` and refuses to boot or downgrade when the
   snapshot is absent or invalid.
+
+## Console document view
+
+When `ExternalPublicationService` is mounted on a repository host,
+`ConsoleProcedures` exposes `ListExternalBindings` and
+`GetExternalPublicationLedger` on `/connect` alongside gRPC. Every other
+`ExternalPublicationService` method, including the binding mutations and the
+publish, delete and reconcile executions, stays gRPC only. On a host without `PROTOMOLT_EXTERNAL_*`, `/connect`
+answers `UNIMPLEMENTED` for those procedures and the console's External
+publications tab (`?tab=external` on `/console/repository/document`) reports
+that external publications are not enabled on the host.
+
+When enabled, `DocumentExternalPublications.vue` and
+`externalLinksViewCore.ts` use `externalLinkRows` from
+[linksCore.ts](../../apps/console/src/repository/linksCore.ts) to group current
+and historical `ExternalLink` projections by binding, preserve rotated binding
+snapshots alongside current binding headers, display guarded `display_url`
+links with `rel="noopener noreferrer"`, keep unsettled or failed operations
+distinct from confirmed projections, and offer one-click revision navigation
+between each projection's locked `source_revision` and the document's current
+revision. On a pinned route the tab reads the current head itself; a failed
+read is shown as an error, and only `NOT_FOUND` (a deleted document) is shown
+as having no current revision. On an unpinned route "current" is the revision
+the document view loaded, so a projection locked to a later revision is
+labelled as newer than the loaded revision, with a prompt to reload.
