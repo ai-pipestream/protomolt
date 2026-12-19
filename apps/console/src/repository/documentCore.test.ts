@@ -68,6 +68,7 @@ describe('call numbers and revisions', () => {
     expect(parseDocumentTab('')).toBeNull()
     expect(parseDocumentTab('validation')).toBe('validation')
     expect(parseDocumentTab('links')).toBe('links')
+    expect(parseDocumentTab('external')).toBe('external')
     expect(parseDocumentTab('files')).toBe('files')
     expect(parseDocumentTab('unknown')).toBeNull()
   })
