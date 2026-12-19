@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Verifies {@link ArtifactEvidenceVerifier} and {@link RepositoryEvidenceVerifier} accept valid
@@ -40,6 +41,26 @@ class EvidenceVerifiersTest {
     private static final String TASK_ID = UUID.randomUUID().toString();
     private static final String WORKER = "verifier-worker";
     private static final String CHECK_NAME = "evidence-check";
+
+    @Test
+    void storeOutagesPropagateWithoutReturningARevisionRequest() throws Exception {
+        var outage = new EvidenceAccessException(EvidenceAccessException.Reason.UNAVAILABLE, "offline");
+        var candidate = context(candidateWithDummyArtifact());
+        var artifacts = new ArtifactEvidenceVerifier(digest -> { throw outage; });
+        assertThatThrownBy(() -> artifacts.review(candidate)).isSameAs(outage);
+        var claim = new RepositoryEvidenceVerifier.DocumentClaim(
+                DocumentKey.of("acct-1", "graph-1", "doc-42", 3L),
+                List.of(new PartExpectation("core", "a".repeat(64), 15L)), CHECK_NAME);
+        var repository = RepositoryEvidenceVerifier.expecting(key -> { throw outage; }, List.of(claim));
+        assertThatThrownBy(() -> repository.review(candidate)).isSameAs(outage);
+    }
+
+    @Test
+    void optionalArtifactsStillRequireSomethingToVerify() {
+        var verifier = new ArtifactEvidenceVerifier(digest -> { throw new AssertionError(); }, false);
+        assertThat(verifier.review(context(CompletionCandidate.newBuilder()
+                .setAttempt(1).setRevision(1).build()))).isInstanceOf(ReviewDecision.Revise.class);
+    }
 
     @Test
     void artifactVerifierAcceptsValidBytesAndDeniesMissingTamperedOrUnauthorized(@TempDir Path dir)

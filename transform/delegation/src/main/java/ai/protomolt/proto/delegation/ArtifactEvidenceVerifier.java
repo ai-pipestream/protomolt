@@ -51,7 +51,7 @@ public final class ArtifactEvidenceVerifier implements CandidateReviewer {
 
         CompletionCandidate candidate = context.candidate();
         List<ArtifactCheck> checks = collectArtifacts(candidate);
-        if (requireAtLeastOneArtifact && checks.isEmpty()) {
+        if (checks.isEmpty() && (requireAtLeastOneArtifact || !context.spec().hasContract())) {
             failures.add("candidate carries no artifact references to verify");
             addAllRequiredChecks(context, failedChecks);
         }
@@ -90,6 +90,9 @@ public final class ArtifactEvidenceVerifier implements CandidateReviewer {
         try {
             loaded = store.fetchArtifact(digest);
         } catch (EvidenceAccessException e) {
+            if (e.reason() == EvidenceAccessException.Reason.UNAVAILABLE) {
+                throw e;
+            }
             return "artifact " + shortDigest + " denied (" + e.reason() + "): " + e.getMessage();
         }
         if (loaded.isEmpty()) {

@@ -129,6 +129,14 @@ class RepositoryEvidenceAndConflictIT {
 
         DocumentServiceGrpc.DocumentServiceBlockingStub stub = startServer(service);
         RepositoryServiceEvidenceStore evidenceStore = new RepositoryServiceEvidenceStore(stub);
+        assertThatThrownBy(() -> evidenceStore.fetchDocument(
+                RepositoryEvidenceStore.DocumentKey.of("acct-1", "graph-it", "offline", 1L)))
+                .isInstanceOfSatisfying(EvidenceAccessException.class, failure -> {
+                    assertThat(failure.reason()).isEqualTo(EvidenceAccessException.Reason.UNAVAILABLE);
+                    assertThat(failure.getMessage()).doesNotContain("internal-host");
+                    assertThat(Status.fromThrowable(failure.getCause()).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+                });
+
 
         RepositoryEvidenceStore.StoredDocument doc = evidenceStore.fetchDocument(
                 RepositoryEvidenceStore.DocumentKey.of("acct-it", "graph-it", "doc-1", 2L));
@@ -297,6 +305,10 @@ class RepositoryEvidenceAndConflictIT {
         @Override
         public void getManifest(GetManifestRequest request,
                                 StreamObserver<GetManifestResponse> observer) {
+            if (request.getAddress().getDocId().equals("offline")) {
+                observer.onError(Status.UNAVAILABLE.withDescription("internal-host").asRuntimeException());
+                return;
+            }
             if (Boolean.TRUE.equals(denied.get(request.getAddress()))) {
                 observer.onError(Status.PERMISSION_DENIED
                         .withDescription("secret-bearer-must-not-leak")

@@ -12,7 +12,6 @@ import ai.protomolt.proto.repo.v2.PartManifestEntry;
 import ai.protomolt.proto.repo.v2.PartSelector;
 import ai.protomolt.proto.repo.v2.PartState;
 import ai.protomolt.proto.repo.v2.RevisionSelector;
-import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 
 import java.time.Duration;
@@ -74,7 +73,7 @@ public final class RepositoryServiceEvidenceStore implements RepositoryEvidenceS
                     .withDeadlineAfter(rpcTimeout.toNanos(), TimeUnit.NANOSECONDS)
                     .getManifest(request);
         } catch (StatusRuntimeException e) {
-            throw mapStatus(e.getStatus().getCode());
+            throw mapStatus(e);
         }
         if (!response.hasManifest()) {
             throw new EvidenceAccessException(Reason.CORRUPT,
@@ -117,18 +116,18 @@ public final class RepositoryServiceEvidenceStore implements RepositoryEvidenceS
         };
     }
 
-    private static EvidenceAccessException mapStatus(Status.Code code) {
-        return switch (code) {
+    private static EvidenceAccessException mapStatus(StatusRuntimeException cause) {
+        return switch (cause.getStatus().getCode()) {
             case NOT_FOUND -> new EvidenceAccessException(
-                    Reason.NOT_FOUND, "referenced repository document revision was not found");
+                    Reason.NOT_FOUND, "referenced repository document revision was not found", cause);
             case PERMISSION_DENIED, UNAUTHENTICATED -> new EvidenceAccessException(
-                    Reason.UNAUTHORIZED, "access to referenced repository document was denied");
+                    Reason.UNAUTHORIZED, "access to referenced repository document was denied", cause);
             case FAILED_PRECONDITION -> new EvidenceAccessException(
-                    Reason.WRONG_REVISION, "referenced repository document revision mismatch");
+                    Reason.WRONG_REVISION, "referenced repository document revision mismatch", cause);
             case DATA_LOSS -> new EvidenceAccessException(
-                    Reason.CORRUPT, "referenced repository document failed integrity checks");
+                    Reason.CORRUPT, "referenced repository document failed integrity checks", cause);
             default -> new EvidenceAccessException(
-                    Reason.UNAVAILABLE, "repository evidence store is temporarily unavailable");
+                    Reason.UNAVAILABLE, "repository evidence store is temporarily unavailable", cause);
         };
     }
 }

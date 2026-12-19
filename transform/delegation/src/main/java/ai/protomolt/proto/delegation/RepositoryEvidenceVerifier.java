@@ -88,6 +88,9 @@ public final class RepositoryEvidenceVerifier implements CandidateReviewer {
         try {
             stored = store.fetchDocument(key);
         } catch (EvidenceAccessException e) {
+            if (e.reason() == EvidenceAccessException.Reason.UNAVAILABLE) {
+                throw e;
+            }
             failures.add("document '" + key.docId() + "' rev " + key.expectedRevision()
                     + " denied (" + e.reason() + "): " + e.getMessage());
             recordFailedCheck(context, claim, failedChecks);
