@@ -341,8 +341,11 @@ describe('RepositoryDocumentView external publications', () => {
       registerDocumentsAtHead(routes, 4n)
       routes.service(ExternalPublicationService, {
         listExternalBindings: () =>
-          create(ListExternalBindingsResponseSchema, { bindings: [readable, denied] }),
+          create(ListExternalBindingsResponseSchema, { bindings: [readable, denied, bindingFixture('no-ledger')] }),
         getExternalPublicationLedger(request) {
+          if (request.bindingId === 'no-ledger') {
+            throw new ConnectError('ledger absent', Code.NotFound)
+          }
           if (request.bindingId === 'search-denied') {
             throw new ConnectError('READ denied on ledger', Code.PermissionDenied)
           }
@@ -360,6 +363,10 @@ describe('RepositoryDocumentView external publications', () => {
     const alertText = wrapper.get('[data-testid="rpc-failure"]').text()
     expect(alertText).toContain('PERMISSION_DENIED')
     expect(alertText).toContain('READ denied on ledger')
+    const unlinked = wrapper.get('[data-testid="unlinked-bindings-note"]').text()
+    expect(unlinked).toContain('no-ledger')
+    expect(unlinked).not.toContain('search-denied')
+    expect(wrapper.find('[data-testid="external-projection-counts"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

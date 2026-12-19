@@ -15,7 +15,7 @@
         <v-card-title class="text-subtitle-2 d-flex align-center flex-wrap ga-2">
           <v-icon size="small">mdi-export-variant</v-icon>
           <span>External publications</span>
-          <v-chip v-if="loaded" size="x-small" variant="tonal" data-testid="external-projection-counts">
+          <v-chip v-if="complete" size="x-small" variant="tonal" data-testid="external-projection-counts">
             {{ view.activeProjectionCount }} active · {{ view.totalProjectionCount }} total across {{ view.groups.length }} binding{{ view.groups.length === 1 ? '' : 's' }}
           </v-chip>
           <v-chip size="x-small" variant="outlined" class="text-mono text-caption" data-testid="external-viewed-revision">
@@ -60,14 +60,14 @@
             class="mt-2"
           />
           <div
-            v-if="loaded && !loading && !bindingsFailure && rawBindings.length === 0 && rawLedgers.size === 0"
+            v-if="complete && rawBindings.length === 0 && rawLedgers.size === 0"
             class="text-body-2 text-medium-emphasis mt-3"
             data-testid="external-publications-no-bindings"
           >
             No external-system bindings are configured for account <span class="text-mono">{{ address.accountId }}</span>.
           </div>
           <div
-            v-else-if="loaded && !loading && !bindingsFailure && view.groups.length === 0 && ledgerFailures.length === 0"
+            v-else-if="complete && view.groups.length === 0"
             class="text-body-2 text-medium-emphasis mt-3"
             data-testid="external-publications-empty"
           >
@@ -332,6 +332,7 @@ const loaded = ref(false)
 const unconfigured = ref(false)
 const bindingsFailure = ref<RpcFailure | null>(null)
 const ledgerFailures = shallowRef<{ bindingId: string; failure: RpcFailure }[]>([])
+const complete = computed(() => loaded.value && !bindingsFailure.value && ledgerFailures.value.length === 0)
 const rawBindings = shallowRef<ExternalSystemBinding[]>([])
 const rawLedgers = shallowRef<Map<string, GetExternalPublicationLedgerResponse>>(new Map())
 const headRevision = ref<bigint | null>(null)
@@ -477,7 +478,9 @@ async function loadBindingsAndLedgers() {
   )
   if (signal.aborted) return
   failures.sort((a, b) => a.bindingId.localeCompare(b.bindingId))
-  rawBindings.value = bindings
+  // Only a missing ledger confirms absence. A failed read leaves publication state unknown.
+  const failedIds = new Set(failures.map(({ bindingId }) => bindingId))
+  rawBindings.value = bindings.filter(binding => !failedIds.has(binding.bindingId))
   rawLedgers.value = ledgers
   ledgerFailures.value = failures
   loaded.value = true
