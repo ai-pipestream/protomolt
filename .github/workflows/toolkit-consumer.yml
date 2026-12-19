@@ -24,14 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Public snapshots are published manually. This consumer revision is
-      # verified against the currently published API (snapshot source fd068852).
+      # verified against the currently published API (snapshot source af63955562ab).
       # Update this pin after publishing incompatible API changes and verifying
       # the corresponding consumer. candidate-consumer always tests this PR.
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
           path: published-toolkit
-          ref: 95387ac1d7fd31d12ecdaa355af88a3d1867a8a3
+          ref: af63955562abde6dc11f50c658cebd2a0a700b0f
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

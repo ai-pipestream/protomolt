@@ -126,7 +126,7 @@ class FormatFunctionTest {
                 .doesNotHaveDuplicates();
         // One declaration family per format function name, including the member-call helpers.
         // format() itself is the strings extension's, so it is not counted here.
-        assertThat(ValidationCelFunctions.declarations()).hasSize(9);
-        assertThat(ValidationCelFunctions.bindings()).hasSize(14);
+        assertThat(ValidationCelFunctions.declarations()).hasSize(10);
+        assertThat(ValidationCelFunctions.bindings()).hasSize(15);
     }
 }

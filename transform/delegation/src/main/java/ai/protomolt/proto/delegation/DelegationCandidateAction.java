@@ -61,6 +61,22 @@ final class DelegationCandidateAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         SubmitCandidateRequest request = CatalogContract.as(
                 input, SubmitCandidateRequest.getDefaultInstance(), name());
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                committed -> {
+                    committedFrame(committed, entry -> entry.getWorkerFrame().hasCompletion(),
+                            "completion");
+                    return SubmitCandidateResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setAttempt(request.getCandidate().getAttempt())
+                            .setRevision(request.getCandidate().getRevision())
+                            .build();
+                },
+                () -> executeSubmit(request));
+    }
+
+    private SubmitCandidateResponse executeSubmit(SubmitCandidateRequest request)
+            throws ActionException {
         CompletionCandidate candidate = request.getCandidate();
         TaskSettlement settlement = null;
         if (!request.getModelUsed().isEmpty()

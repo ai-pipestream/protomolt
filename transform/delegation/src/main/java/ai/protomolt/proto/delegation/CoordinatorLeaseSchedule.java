@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /**
  * The coordinator's lease clock: renewals, re-arming after a revision request, expiry
@@ -35,6 +36,7 @@ final class CoordinatorLeaseSchedule {
     private final boolean scheduleLeaseExpiries;
     private final ExecutorService runtimeTasks;
     private final CoordinatorFrames frames;
+    private Consumer<TaskRuntime> onLeaseExpired = task -> { };
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             boolean scheduleLeaseExpiries, ExecutorService runtimeTasks,
@@ -45,6 +47,11 @@ final class CoordinatorLeaseSchedule {
         this.scheduleLeaseExpiries = scheduleLeaseExpiries;
         this.runtimeTasks = Objects.requireNonNull(runtimeTasks, "runtimeTasks");
         this.frames = Objects.requireNonNull(frames, "frames");
+    }
+
+    /** Registers a callback run under the coordinator lock immediately after a lease expires. */
+    void onLeaseExpired(Consumer<TaskRuntime> listener) {
+        this.onLeaseExpired = Objects.requireNonNull(listener, "listener");
     }
 
     /**
@@ -121,6 +128,7 @@ final class CoordinatorLeaseSchedule {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
                 });
+        onLeaseExpired.accept(task);
     }
 
     /**

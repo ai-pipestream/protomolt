@@ -2,14 +2,17 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.UnknownFieldSet;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Instant;
@@ -39,6 +42,12 @@ final class DelegationCoordinatorState {
     final Map<String, ByteString> workerFrames = new HashMap<>();
     final List<TranscriptEntry> entries = new ArrayList<>();
     final List<InProcessDelegationCoordinator.Event> events = new ArrayList<>();
+    /**
+     * The committed entries of each keyed catalog request, by {@link #bindingKey}. Built from
+     * {@link TranscriptEntry#getRequestBinding()} as entries are recorded, so a restored
+     * coordinator answers a retried request from the same transcript that committed it.
+     */
+    final Map<String, BoundCommit> boundCommits = new HashMap<>();
     UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
@@ -63,6 +72,70 @@ final class DelegationCoordinatorState {
         entries.add(entry);
         transcriptVersion++;
         events.add(new InProcessDelegationCoordinator.Event(++cursor, entry));
+        if (entry.hasRequestBinding()) {
+            RequestBinding binding = entry.getRequestBinding();
+            boundCommits.computeIfAbsent(bindingKey(binding),
+                    ignored -> new BoundCommit(binding, new ArrayList<>())).entries().add(entry);
+        }
+    }
+
+    /** The lookup key of a request binding: operation, scope and caller key, NUL separated. */
+    static String bindingKey(RequestBinding binding) {
+        return binding.getOperation() + "\0" + binding.getScope() + "\0"
+                + binding.getIdempotencyKey();
+    }
+
+    /**
+     * Replaces this projection with {@code rebuilt}, a projection replayed from the
+     * authoritative transcript, keeping every live worker stream that the transcript still
+     * admits. A kept stream keeps its own {@link Session} object, because the stream's request
+     * observer checks that it is still the worker's current session; the rebuilt placeholder
+     * contributes its coordinator sequences. A live stream the transcript does not admit is
+     * ended with {@code UNAVAILABLE} so its worker reconnects and is admitted again.
+     *
+     * @return the live sessions carried across, so the caller can re-arm their leases
+     */
+    List<Session> adoptReloaded(DelegationCoordinatorState rebuilt) {
+        List<Session> carried = new ArrayList<>();
+        for (Session live : sessions.values()) {
+            if (!live.connected) {
+                continue;
+            }
+            Session restored = rebuilt.sessions.get(live.workerId);
+            if (restored != null && restored.admitted && live.admitted) {
+                restored.coordinatorSequences.forEach((scope, seq) ->
+                        live.coordinatorSequences.merge(scope, seq, Math::max));
+                rebuilt.sessions.put(live.workerId, live);
+                carried.add(live);
+                continue;
+            }
+            live.connected = false;
+            try {
+                live.responses.onError(Status.UNAVAILABLE
+                        .withDescription("the coordinator reloaded its transcript, which does not"
+                                + " admit this stream; reconnect to be admitted again")
+                        .asRuntimeException());
+            } catch (RuntimeException alreadyClosed) {
+                // The stream is gone either way; the worker reconnects to continue.
+            }
+        }
+        sessions.clear();
+        sessions.putAll(rebuilt.sessions);
+        tasks.clear();
+        tasks.putAll(rebuilt.tasks);
+        workerFrames.clear();
+        workerFrames.putAll(rebuilt.workerFrames);
+        entries.clear();
+        entries.addAll(rebuilt.entries);
+        events.clear();
+        events.addAll(rebuilt.events);
+        boundCommits.clear();
+        boundCommits.putAll(rebuilt.boundCommits);
+        transcriptUnknownFields = rebuilt.transcriptUnknownFields;
+        cursor = rebuilt.cursor;
+        transcriptVersion++;
+        publicationFailed = false;
+        return carried;
     }
 
     /** Fails when the coordinator is closed or its transcript publication has failed. */
@@ -119,6 +192,10 @@ final class DelegationCoordinatorState {
         return task;
     }
 
+    /** The binding of one keyed catalog request and the entries its commit recorded. */
+    record BoundCommit(RequestBinding binding, List<TranscriptEntry> entries) {
+    }
+
     /** One worker stream's registration and sender-side coordinator sequence state. */
     static final class Session {
         final String workerId;
@@ -161,6 +238,7 @@ final class DelegationCoordinatorState {
         Instant expiry;
         long leaseGeneration;
         CompletionCandidate candidate;
+        CheckpointReference latestCheckpoint;
         String acceptedProfileId = "";
         String latestModelUsed = "";
 

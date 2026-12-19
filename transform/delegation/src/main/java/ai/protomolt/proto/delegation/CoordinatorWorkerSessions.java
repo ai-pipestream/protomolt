@@ -8,6 +8,8 @@ import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReviewBindings;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
@@ -39,17 +41,20 @@ final class CoordinatorWorkerSessions {
     private final CoordinatorReviewRuntime reviewRuntime;
     private final CoordinatorLeaseSchedule leaseSchedule;
     private final CoordinatorRoutingRuntime routing;
+    private final CoordinatorCheckpointReoffer checkpointReoffer;
 
     CoordinatorWorkerSessions(AdmissionPolicy admissionPolicy,
             CoordinatorPublication publication,
             CoordinatorReviewRuntime reviewRuntime,
             CoordinatorLeaseSchedule leaseSchedule,
-            CoordinatorRoutingRuntime routing) {
+            CoordinatorRoutingRuntime routing,
+            CoordinatorCheckpointReoffer checkpointReoffer) {
         this.admissionPolicy = Objects.requireNonNull(admissionPolicy, "admissionPolicy");
         this.publication = Objects.requireNonNull(publication, "publication");
         this.reviewRuntime = Objects.requireNonNull(reviewRuntime, "reviewRuntime");
         this.leaseSchedule = Objects.requireNonNull(leaseSchedule, "leaseSchedule");
         this.routing = Objects.requireNonNull(routing, "routing");
+        this.checkpointReoffer = Objects.requireNonNull(checkpointReoffer, "checkpointReoffer");
     }
 
     /** Opens a worker request observer, optionally refusing replacement of a live session. */
@@ -141,13 +146,15 @@ final class CoordinatorWorkerSessions {
             }
             return false;
         }
-        // The timer can wake late. Check a new acceptance or candidate against the
+        // The timer can wake late. Check new lease-bound frames against the
         // current clock while holding the same lock that publishes the frame.
         // A committed identical retry returned above must remain replayable.
         TaskRuntime task = state.tasks.get(frame.getTaskId());
         if (task != null && !task.expiry.isAfter(publication.clock().instant())
                 && ((frame.hasAccept() && task.phase == DelegationReducer.Phase.OFFERED
                         && frame.getAccept().getAttempt() == task.attempt)
+                    || (frame.hasCheckpoint() && task.phase == DelegationReducer.Phase.LEASED
+                        && frame.getCheckpoint().getAttempt() == task.attempt)
                     || (frame.hasCompletion() && task.phase == DelegationReducer.Phase.LEASED
                         && frame.getCompletion().getAttempt() == task.attempt))) {
             throw new IllegalArgumentException("task lease has expired");
@@ -207,6 +214,9 @@ final class CoordinatorWorkerSessions {
                     .setAdmission(session.pendingAdmission));
             session.pendingAdmission = null;
             leaseSchedule.resumeRestoredLeases(session);
+            if (session.admitted) {
+                checkpointReoffer.reofferPendingForConnectedWorker(session);
+            }
             return null;
         }
         if (!session.admitted) {
@@ -237,8 +247,18 @@ final class CoordinatorWorkerSessions {
                 task.leaseGeneration++;
             }
             case HEARTBEAT -> leaseSchedule.renew(task);
-            case PROGRESS, CHECKPOINT -> {
+            case PROGRESS -> {
                 // The transcript and event feed carry the full update.
+            }
+            case CHECKPOINT -> {
+                Checkpoint cp = frame.getCheckpoint();
+                if (cp.getAttempt() == task.attempt) {
+                    task.latestCheckpoint = CheckpointReference.newBuilder()
+                            .setAttempt(cp.getAttempt())
+                            .setCheckpointSeq(cp.getCheckpointSeq())
+                            .setResumeToken(cp.getResumeToken())
+                            .build();
+                }
             }
             case BLOCKED -> {
                 task.phase = DelegationReducer.Phase.BLOCKED;

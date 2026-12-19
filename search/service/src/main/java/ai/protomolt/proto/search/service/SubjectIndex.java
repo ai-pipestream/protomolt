@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.service;
 
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import java.util.Set;
 
 /**
@@ -27,4 +28,27 @@ public interface SubjectIndex {
      *         no chunks or was never indexed
      */
     int delete(String subjectName, String docId);
+
+    /**
+     * The complete repository addresses currently indexed under a subject.
+     * Unaddressed in-memory documents are omitted.
+     *
+     * @param subjectName the mapping subject
+     * @return the indexed addresses, deleted-but-unmerged blocks excluded
+     */
+    default Set<NodeAddress> indexedAddresses(String subjectName) {
+        return Set.of();
+    }
+
+    /**
+     * Removes one addressed source's block from a subject's index. The default
+     * implementation deletes by {@code address.doc_id}.
+     *
+     * @param subjectName the mapping subject
+     * @param address the repository address to remove
+     * @return the number of chunk children removed
+     */
+    default int delete(String subjectName, NodeAddress address) {
+        return delete(subjectName, address.getDocId());
+    }
 }
