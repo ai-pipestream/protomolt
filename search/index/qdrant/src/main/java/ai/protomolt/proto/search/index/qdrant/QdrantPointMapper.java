@@ -293,6 +293,16 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.US_ASCII));
     }
 
+    /**
+     * Identifies a segment from its document, segmentation, and segment ids.
+     * Callers that know the repository address use
+     * {@link #pointUuid(NodeAddress, String, String, String)}.
+     */
+    public static UUID pointUuid(String docId, String resultId, String chunkId) {
+        return UUID.nameUUIDFromBytes(("qdrant|" + docId + "|" + resultId + "|" + chunkId)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
     /** Qdrant vector name for an embedding model id: {@code [^A-Za-z0-9_-]} &rarr; {@code _}. */
     public static String vectorName(String model) {
         int len = model.length();

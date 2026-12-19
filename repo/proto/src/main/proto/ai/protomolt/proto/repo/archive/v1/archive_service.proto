@@ -7,6 +7,7 @@ import "ai/protomolt/proto/asset/v1/classification.proto";
 import "ai/protomolt/proto/asset/v1/format.proto";
 import "ai/protomolt/proto/repo/archive/v1/archive.proto";
 import "ai/protomolt/proto/repo/archive/v1/entry.proto";
+import "ai/protomolt/proto/repo/v1/security.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -180,6 +181,20 @@ message PutEntryRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       string: {min_len: 1, max_len: 200}
       ignore_if_zero: true
+    }
+  ];
+  // ACL stamped on this save's CORE document. Absent leaves the current
+  // entry ACL in place, or lets the process-authority handoff stamp the
+  // internal step writer on a first put. Present writes these rules on
+  // this version, so a fixture or operator can grant a reader without a
+  // later CORE save.
+  ai.protomolt.proto.repo.v1.DocumentSecurity security = 13 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      cel: {
+        id: "put_entry.security.permissions"
+        message: "security.permissions must name at least one identity when security is set"
+        expression: "this.permissions.size() > 0"
+      }
     }
   ];
   // Extensible key-value labels; replaces the entry's map when non-empty.

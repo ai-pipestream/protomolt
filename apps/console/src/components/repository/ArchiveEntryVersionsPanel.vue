@@ -17,8 +17,8 @@
           <tr v-for="v in versions" :key="v.version.toString()" :data-testid="`version-${v.version}`">
             <td class="text-mono">{{ v.version }}</td>
             <td class="text-mono text-caption">{{ v.createdAt ?? '' }}</td>
-            <td>{{ v.renditions }}</td>
-            <td>{{ byteSize(v.totalBytes) }}</td>
+            <td>{{ v.renditions ?? '—' }}</td>
+            <td>{{ v.totalBytes === null ? '—' : byteSize(v.totalBytes) }}</td>
             <td class="d-flex align-center ga-1">
               <template v-if="v.version !== pinned">
                 <v-btn size="x-small" variant="tonal" :data-testid="`open-version-${v.version}`" @click="emit('openVersion', v.version)">

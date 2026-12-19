@@ -270,6 +270,24 @@ public final class RepositoryCorpus {
     }
 
     /**
+     * ACL written with each seeded archive entry: the same open document
+     * grants, plus the internal step writer used by process-authority puts.
+     */
+    public static DocumentSecurity seededArchiveSecurity(String accountId) {
+        return DocumentSecurity.newBuilder()
+                .addPermissions(AccountScripts.rule("service", readerIdentity(accountId), Access.ACCESS_READ))
+                .addPermissions(AccountScripts.rule("service", readerIdentity(accountId), Access.ACCESS_WRITE))
+                .addPermissions(AccountScripts.rule("service", PARSER_MODULE, Access.ACCESS_READ))
+                .addPermissions(AccountScripts.rule("service", PARSER_MODULE, Access.ACCESS_WRITE))
+                .addPermissions(AccountScripts.rule("service", CHUNKER_MODULE, Access.ACCESS_READ))
+                .addPermissions(AccountScripts.rule("service", CHUNKER_MODULE, Access.ACCESS_WRITE))
+                .addPermissions(AccountScripts.rule("user-principal-name", ANALYST_UPN, Access.ACCESS_READ))
+                .addPermissions(AccountScripts.rule("service", "internal-step-writer", Access.ACCESS_READ))
+                .addPermissions(AccountScripts.rule("service", "internal-step-writer", Access.ACCESS_WRITE))
+                .build();
+    }
+
+    /**
      * SHA-256 over the deterministic encoding of every request in load order,
      * with each streamed blob's digest and length in place of its bytes.
      */

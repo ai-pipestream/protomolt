@@ -44,7 +44,10 @@ public final class ArchiveCorpusLoader {
                 archives.createArchive(caller, CreateArchiveRequest.newBuilder().setArchive(archive).build());
             }
             for (var entry : script.entries()) {
-                var response = archives.putEntry(caller, entry);
+                var secured = entry.toBuilder()
+                        .setSecurity(RepositoryCorpus.seededArchiveSecurity(archive.getAccountId()))
+                        .build();
+                var response = archives.putEntry(caller, secured);
                 written.add(new Written(archive.getAccountId(), archive.getName(), entry.getAddress().getEntryId(), response));
             }
         }
