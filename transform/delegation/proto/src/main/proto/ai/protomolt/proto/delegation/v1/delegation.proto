@@ -473,16 +473,15 @@ message TaskSpec {
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The typed deliverable the task must produce. Absent means the task is
-  // judged on its acceptance checks alone, exactly as before contracts
-  // existed; present means the completion candidate must carry a
-  // CompletionCandidate.result of the named type and that message must
-  // satisfy every rule its own descriptor set declares.
+  // judged on its acceptance checks alone; present means the completion
+  // candidate must carry a CompletionCandidate.result of the named type
+  // and that message must satisfy every rule its own descriptor set
+  // declares.
   DeliverableContract contract = 7 [
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Opt-in automatic re-offer of an attempt that expires after recording a
-  // checkpoint. Absent means an expired attempt waits for an explicit offer,
-  // which is also how every task offered before this field existed behaves.
+  // checkpoint. Absent means an expired attempt waits for an explicit offer.
   AutoReofferPolicy auto_reoffer = 8 [
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];

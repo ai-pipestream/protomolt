@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Supervises one running task-scoped turn on the worker's coordinator session.
@@ -51,6 +52,7 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final List<AgentTurn.Command> held = new ArrayList<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
+    private final AtomicReference<AgentHostException> publicationFailure = new AtomicReference<>();
     private volatile String closingReason = "";
 
     private ActiveTaskTurn(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
@@ -157,19 +159,23 @@ final class ActiveTaskTurn implements AutoCloseable {
             }
         }
         if (!placed) {
-            System.err.println("agent-host: task " + attempt.taskId() + " attempt "
+            throw new AgentHostException("task " + attempt.taskId() + " attempt "
                     + attempt.attempt() + " streamed " + frames.size() + " progress or checkpoint"
                     + " frame(s), but the turn did not accept the attempt, so there is no lease to"
-                    + " record them on; they are not published");
+                    + " record them on");
         }
         return List.copyOf(out);
     }
 
-    /** Stops the watcher and waits until every live publication has finished. */
+    /** Stops the watcher, waits until every live publication has finished, and surfaces a refusal. */
     @Override
     public void close() {
         stopped.countDown();
         publisher.close();
+        AgentHostException failure = publicationFailure.get();
+        if (failure != null) {
+            throw failure;
+        }
     }
 
     private ObjectNode base(String execution, String kind, int seq) {
@@ -192,9 +198,10 @@ final class ActiveTaskTurn implements AutoCloseable {
             try {
                 mcp.callTool(command.tool(), command.arguments());
             } catch (AgentHostException refused) {
-                System.err.println("agent-host: " + command.tool() + " for task "
-                        + attempt.taskId() + " attempt " + attempt.attempt()
-                        + " was not recorded: " + refused.getMessage());
+                publicationFailure.compareAndSet(null, new AgentHostException(
+                        command.tool() + " for task " + attempt.taskId() + " attempt "
+                                + attempt.attempt() + " was not recorded: " + refused.getMessage(),
+                        refused));
             }
         });
     }
