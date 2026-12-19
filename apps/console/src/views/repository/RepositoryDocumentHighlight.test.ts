@@ -404,6 +404,7 @@ describe('RepositoryDocumentView bound source-span highlighting', () => {
     ['hlSha256 missing', ['hlSha256'], {}, 'The link carries hlUtf8Len without hlSha256; a source-text binding needs both.'],
     ['hlUtf8Len missing', ['hlUtf8Len'], {}, 'The link carries hlSha256 without hlUtf8Len; a source-text binding needs both.'],
     ['hlRevision not a number', [], { hlRevision: 'abc' }, 'hlRevision "abc" is not a positive revision number.'],
+    ['hlRevision empty', [], { hlRevision: '' }, 'hlRevision must have exactly one non-empty value.'],
   ])('refuses a deep link with %s instead of highlighting unverified text', async (_label, drop, extra, message) => {
     const { wrapper } = await mountRepositoryView(
       RepositoryDocumentView,

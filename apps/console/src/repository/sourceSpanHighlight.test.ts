@@ -239,6 +239,18 @@ describe('sourceSpanQuery helpers', () => {
     expect(stripped).toEqual({ account: 'acct-a' })
   })
 
+  it('distinguishes an omitted revision from malformed or out-of-range pins', () => {
+    const link = { hlStart: '0', hlEnd: '4', hlUnit: 'OFFSET_UNIT_UTF8_BYTE', hlSha256: 'a'.repeat(64), hlUtf8Len: '4' }
+    expect(parseHighlightQuery(link)?.error).toBeNull()
+    expect(parseHighlightQuery({ ...link, hlRevision: '9223372036854775807' })?.boundRevision)
+      .toBe(9223372036854775807n)
+    for (const hlRevision of [null, '', '   ', ['2', '3'], '9223372036854775808']) {
+      const parsed = parseHighlightQuery({ ...link, hlRevision })
+      expect(parsed?.error).toContain('hlRevision')
+      expect(parsed?.boundRevision).toBeNull()
+    }
+  })
+
   it('reports an incomplete binding pair or an invalid hlRevision as a link error, not as absent', () => {
     const base = { hlStart: '0', hlEnd: '40', hlUnit: 'OFFSET_UNIT_UTF16_CODE_UNIT', hlPath: 'search_metadata.body' }
     expect(parseHighlightQuery({ ...base, hlUtf8Len: '40', hlRevision: '3' })?.error).toBe(

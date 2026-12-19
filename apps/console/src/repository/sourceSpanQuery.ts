@@ -94,14 +94,14 @@ export function buildHighlightQuery(input: HighlightLinkInput): Record<string, s
   return query
 }
 
-/** Parses a positive decimal revision without a regex; anything else is null. */
+/** A repository revision must fit the positive range of a protobuf int64. */
 function parsePositiveRevision(raw: string): bigint | null {
   if (raw.length === 0) return null
   for (const ch of raw) {
     if (ch < '0' || ch > '9') return null
   }
   const parsed = BigInt(raw)
-  return parsed > 0n ? parsed : null
+  return parsed > 0n && parsed <= 9223372036854775807n ? parsed : null
 }
 
 function singleString(raw: unknown): string {
@@ -125,7 +125,9 @@ export function parseHighlightQuery(query: Record<string, unknown>): ParsedHighl
     )
   }
   let boundRevision: bigint | null = null
-  if (hlRevRaw !== '') {
+  if (query.hlRevision !== undefined && hlRevRaw === '') {
+    errors.push('hlRevision must have exactly one non-empty value.')
+  } else if (hlRevRaw !== '') {
     boundRevision = parsePositiveRevision(hlRevRaw)
     if (boundRevision === null) {
       errors.push(`hlRevision "${hlRevRaw}" is not a positive revision number.`)

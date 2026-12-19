@@ -164,7 +164,7 @@ export function useDocumentSourceHighlight(input: DocumentSourceHighlightInput) 
     const qh = input.queryHighlight.value
 
     if (!addr || rev === null || !manifest || !validation || manifest.tombstone) return
-    if (!seg && !qh) return
+    if (qh?.error || (!seg && !qh)) return
     if (qh && qh.boundRevision !== null && qh.boundRevision !== rev) {
       // Fail closed on mismatched revision without reading bytes from the shown revision.
       return
