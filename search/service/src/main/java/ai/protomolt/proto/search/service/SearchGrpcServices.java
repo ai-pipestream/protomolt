@@ -75,7 +75,9 @@ final class SearchGrpcServices {
                 if (!request.hasAddress()) {
                     throw new IllegalArgumentException("address is required");
                 }
-                Document document = fetcher.fetch(request.getAddress());
+                DocumentFetcher.FetchedDocument fetched =
+                        fetcher.fetchWithProvenance(request.getAddress());
+                Document document = fetched.document();
                 if (documentGate != null) {
                     ai.protomolt.proto.validate.ValidationResult verdict =
                             documentGate.validate(document);
@@ -123,7 +125,7 @@ final class SearchGrpcServices {
                     }
                 }
                 LuceneSearchStore.IndexResult result =
-                        store.index(request.getMappingSubject(), document);
+                        store.index(request.getMappingSubject(), document, fetched.provenance());
                 observer.onNext(response
                         .setDocId(result.docId())
                         .setChunksIndexed(result.chunksIndexed())
@@ -150,8 +152,14 @@ final class SearchGrpcServices {
                 if (request.getMappingSubject().isBlank()) {
                     throw new IllegalArgumentException("mapping_subject is required");
                 }
-                int chunksDeleted =
-                        store.delete(request.getMappingSubject(), request.getDocId());
+                if (request.hasAddress()
+                        && !request.getAddress().getDocId().equals(request.getDocId())) {
+                    throw new IllegalArgumentException(
+                            "address.doc_id must equal doc_id");
+                }
+                int chunksDeleted = request.hasAddress()
+                        ? store.delete(request.getMappingSubject(), request.getAddress())
+                        : store.delete(request.getMappingSubject(), request.getDocId());
                 observer.onNext(DeleteDocumentResponse.newBuilder()
                         .setDocId(request.getDocId())
                         .setChunksDeleted(chunksDeleted)

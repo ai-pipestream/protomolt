@@ -1,6 +1,8 @@
 package ai.protomolt.proto.search.index.qdrant;
 
 import ai.protomolt.proto.search.index.spi.AnyIndexing;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexerContext;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
@@ -16,6 +18,7 @@ import ai.protomolt.proto.repo.semantic.v1.SegmentVector;
 import ai.protomolt.proto.repo.semantic.v1.Segmentation;
 import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Message;
@@ -35,10 +38,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -56,9 +61,8 @@ import java.util.UUID;
  * (every other character becomes {@code _}). Colliding vector names on the same segmentation
  * or across distinct model ids are rejected with a {@link MappingException}.
  *
- * <p>Point ids are deterministic (platform tenet): UUIDv5-style
- * {@link UUID#nameUUIDFromBytes} over {@code "qdrant|<doc_id>|<segmentation_id>|<segment_id>"},
- * so re-indexing the same document upserts the same points instead of duplicating them.
+ * <p>Point ids are deterministic UUIDs scoped to the repository address,
+ * document, segmentation and segment. Re-indexing one source replaces only its points.
  *
  * <p>Payload: every non-VECTOR, non-skip field of the {@link IndexMapping} whose value is
  * payload-representable (scalars, enums as names, lists of those, Timestamps as ISO-8601
@@ -119,7 +123,32 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
      */
     @Override
     public List<PointStruct> map(Message message, IndexMapping mapping) throws MappingException {
+        return mapWithProvenance(message, mapping, ChunkProvenance.NONE);
+    }
+
+    /**
+     * Maps {@code document} to one {@link PointStruct} per embedded semantic
+     * segment, attaching optional repository {@code provenance} to each point's
+     * serialized {@code _protomolt_chunk_evidence}.
+     *
+     * @param document source repository document
+     * @param mapping index mapping for shared payload fields and optional vector hint
+     * @param provenance optional repository provenance
+     * @return projected Qdrant points in document order
+     * @throws MappingException when validation, mapping, or evidence checks fail
+     */
+    public List<PointStruct> map(
+            Document document, IndexMapping mapping, ChunkProvenance provenance)
+            throws MappingException {
+        return mapWithProvenance(
+                Objects.requireNonNull(document, "document"), mapping, provenance);
+    }
+
+    private List<PointStruct> mapWithProvenance(
+            Message message, IndexMapping mapping, ChunkProvenance provenance)
+            throws MappingException {
         Objects.requireNonNull(mapping, "mapping");
+        ChunkEvidences.requireUnreserved(mapping);
         // Validation on write: declared rules are enforced before anything is indexed,
         // matching the Kafka serde and ProtobufIndexer gates.
         ValidationResult.validate(message).throwIfInvalid();
@@ -135,6 +164,7 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         List<EmbeddingSet> allEmbeddingSets = document.getSearchMetadata().getEmbeddingSetsList();
         Map<String, String> modelByVectorName = new LinkedHashMap<>();
         Map<String, Distance> distanceByVectorName = new LinkedHashMap<>();
+        Set<String> usedChunkIds = new LinkedHashSet<>();
         for (Segmentation segmentation : document.getSearchMetadata().getSegmentationsList()) {
             List<EmbeddingSet> matchingSets = matchingEmbeddingSets(
                     segmentation, allEmbeddingSets, vectorHint,
@@ -170,18 +200,34 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
                 payload.put("doc_id", stringValue(document.getDocId()));
                 payload.put("result_id", stringValue(segmentation.getSegmentationId()));
                 payload.put("segmentation_id", stringValue(segmentation.getSegmentationId()));
+                String chunkId;
+                try {
+                    chunkId = ChunkEvidences.uniqueChunkId(
+                            document.getDocId(), segmentation, segment, usedChunkIds);
+                } catch (IllegalArgumentException duplicate) {
+                    throw new MappingException(duplicate.getMessage(),
+                            "search_metadata.segmentations.segments.segment_id");
+                }
+                // The cross-engine SearchHit.chunk_id; chunk_id/segment_id below stay the bare
+                // segment id for payload filters that already use them.
+                payload.put(ChunkEvidences.CHUNK_ID_FIELD, stringValue(chunkId));
                 payload.put("chunk_id", stringValue(segment.getSegmentId()));
                 payload.put("segment_id", stringValue(segment.getSegmentId()));
                 payload.put("chunk_number", Value.newBuilder()
                         .setIntegerValue(segment.getOrdinal()).build());
                 payload.put("chunk_text", stringValue(segment.getText()));
+                var evidence = ChunkEvidences.fromSegment(
+                        new ChunkEvidences.SegmentSource(
+                                document, segmentation, segment, expanded, fieldMapper),
+                        provenance);
+                payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(ChunkEvidences.encodeBase64(evidence)));
                 ListValue.Builder modelList = ListValue.newBuilder();
                 models.forEach(model -> modelList.addValues(stringValue(model)));
                 payload.put("models", Value.newBuilder().setListValue(modelList).build());
                 PointStruct point = PointStruct.newBuilder()
                         .setId(PointId.newBuilder().setUuid(
-                                pointUuid(document.getDocId(), segmentation.getSegmentationId(),
-                                        segment.getSegmentId()).toString()))
+                                pointUuid(evidence.getAddress(), document.getDocId(),
+                                        segmentation.getSegmentationId(), segment.getSegmentId()).toString()))
                         .setVectors(Vectors.newBuilder().setVectors(namedVectors))
                         .putAllPayload(payload)
                         .build();
@@ -241,10 +287,10 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         return matchingSets;
     }
 
-    /** The deterministic point id for one (document, segmentation, segment) triple. */
-    public static UUID pointUuid(String docId, String resultId, String chunkId) {
-        return UUID.nameUUIDFromBytes(("qdrant|" + docId + "|" + resultId + "|" + chunkId)
-                .getBytes(StandardCharsets.UTF_8));
+    /** Identifies a segment within its source, independently of its embedding models. */
+    public static UUID pointUuid(NodeAddress address, String docId, String segmentationId, String segmentId) {
+        String key = ChunkEvidences.storageKey(address, docId, segmentationId, segmentId);
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.US_ASCII));
     }
 
     /** Qdrant vector name for an embedding model id: {@code [^A-Za-z0-9_-]} &rarr; {@code _}. */

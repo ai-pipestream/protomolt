@@ -1,6 +1,7 @@
 package ai.protomolt.proto.search.index.qdrant;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
@@ -16,6 +17,7 @@ import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.semantic.v1.TextSource;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
@@ -25,11 +27,9 @@ import qdrant.Common.PointId;
 import qdrant.JsonWithInt.Value;
 import qdrant.Points.PointStruct;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -147,7 +147,8 @@ class QdrantPointMapperTest {
 
         PointStruct first = points.get(0);
         assertThat(first.getId()).isEqualTo(PointId.newBuilder()
-                .setUuid(QdrantPointMapper.pointUuid("doc-1", "rs-1", "c-1").toString())
+                .setUuid(QdrantPointMapper.pointUuid(
+                        NodeAddress.getDefaultInstance(), "doc-1", "rs-1", "c-1").toString())
                 .build());
 
         // Both models ride the same point as named vectors, sanitized.
@@ -163,6 +164,8 @@ class QdrantPointMapperTest {
         assertThat(payload.get("doc_id").getStringValue()).isEqualTo("doc-1");
         assertThat(payload.get("result_id").getStringValue()).isEqualTo("rs-1");
         assertThat(payload.get("segmentation_id").getStringValue()).isEqualTo("rs-1");
+        assertThat(payload.get(ChunkEvidences.CHUNK_ID_FIELD).getStringValue())
+                .isEqualTo("doc-1#e3b0c44298fc#0");
         assertThat(payload.get("chunk_id").getStringValue()).isEqualTo("c-1");
         assertThat(payload.get("segment_id").getStringValue()).isEqualTo("c-1");
         assertThat(payload.get("chunk_number").getIntegerValue()).isZero();
@@ -179,6 +182,59 @@ class QdrantPointMapperTest {
                 .containsOnlyKeys(MINILM_VECTOR);
         assertThat(points.get(1).getPayloadMap().get("chunk_text").getStringValue())
                 .isEqualTo("the second chunk");
+    }
+
+    @Test
+    void chunkIdsFollowTheCrossEngineContractAndStayUniqueWhenSegmentIdsRepeat() throws Exception {
+        String otherDigest = "a".repeat(64);
+        Segmentation second = Segmentation.newBuilder()
+                .setSegmentationId("rs-2")
+                .setContentDigest(otherDigest)
+                .setKind(SegmentationKind.SEGMENTATION_KIND_SENTENCE)
+                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                .setSource(TextSource.newBuilder()
+                        .setFieldPath("search_metadata.body")
+                        .setBinding(SourceTextBinding.newBuilder()
+                                .setResolvedTextSha256(DIGEST)
+                                .setUtf8Length(53)))
+                // Same segment id as the first segmentation's first segment.
+                .addSegments(Segment.newBuilder()
+                        .setSegmentId("c-1").setOrdinal(0).setText("the first chunk")
+                        .setStart(0).setEnd(15))
+                .build();
+        // A third segmentation with the first one's digest: its canonical id collides.
+        Segmentation sameDigest = second.toBuilder()
+                .setSegmentationId("rs-3").setContentDigest(DIGEST).build();
+        Document base = document();
+        Document doc = base.toBuilder()
+                .setSearchMetadata(base.getSearchMetadata().toBuilder()
+                        .addSegmentations(second)
+                        .addSegmentations(sameDigest)
+                        .addEmbeddingSets(EmbeddingSet.newBuilder()
+                                .setEmbeddingSetId("es-2").setSegmentationId("rs-2")
+                                .setSegmentationDigest(otherDigest).setModel(MINILM)
+                                .setDimensions(2).setSimilarity(Similarity.SIMILARITY_COSINE)
+                                .addVectors(segmentVector("c-1", 0.5f, 0.5f)))
+                        .addEmbeddingSets(EmbeddingSet.newBuilder()
+                                .setEmbeddingSetId("es-3").setSegmentationId("rs-3")
+                                .setSegmentationDigest(DIGEST).setModel(MINILM)
+                                .setDimensions(2).setSimilarity(Similarity.SIMILARITY_COSINE)
+                                .addVectors(segmentVector("c-1", 0.7f, 0.3f))))
+                .build();
+
+        List<String> chunkIds = mapper.map(doc, mapping()).stream()
+                .map(point -> point.getPayloadMap().get(ChunkEvidences.CHUNK_ID_FIELD).getStringValue())
+                .toList();
+
+        // The same ids OpenSearch and Solr derive through ChunkEvidences.chunkId, never the bare
+        // segment id, and the colliding third segmentation falls back to docId#segmentation#segment.
+        assertThat(chunkIds).containsExactly(
+                ChunkEvidences.chunkId("doc-1", doc.getSearchMetadata().getSegmentations(0),
+                        doc.getSearchMetadata().getSegmentations(0).getSegments(0)),
+                "doc-1#e3b0c44298fc#1",
+                "doc-1#" + otherDigest.substring(0, 12) + "#0",
+                "doc-1#rs-3#c-1");
+        assertThat(chunkIds).doesNotHaveDuplicates();
     }
 
     @Test
@@ -232,9 +288,9 @@ class QdrantPointMapperTest {
     void pointIdsAreDeterministic() throws Exception {
         assertThat(mapper.map(document(), mapping()))
                 .isEqualTo(mapper.map(document(), mapping()));
-        assertThat(QdrantPointMapper.pointUuid("doc-1", "rs-1", "c-1"))
-                .isEqualTo(UUID.nameUUIDFromBytes("qdrant|doc-1|rs-1|c-1"
-                        .getBytes(StandardCharsets.UTF_8)));
+        var unaddressed = NodeAddress.getDefaultInstance();
+        assertThat(QdrantPointMapper.pointUuid(unaddressed, "a|b", "c", "d"))
+                .isNotEqualTo(QdrantPointMapper.pointUuid(unaddressed, "a", "b|c", "d"));
     }
 
     @Test

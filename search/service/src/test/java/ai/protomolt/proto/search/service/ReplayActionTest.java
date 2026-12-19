@@ -72,11 +72,18 @@ class ReplayActionTest {
 
         final String subject;
         final Set<String> ids = new LinkedHashSet<>();
+        final Set<NodeAddress> addresses = new LinkedHashSet<>();
         final List<String> deleted = new ArrayList<>();
+        final List<NodeAddress> deletedAddresses = new ArrayList<>();
 
         FakeIndex(String subject, String... initial) {
             this.subject = subject;
             ids.addAll(List.of(initial));
+        }
+
+        void add(NodeAddress address) {
+            ids.add(address.getDocId());
+            addresses.add(address);
         }
 
         @Override
@@ -86,10 +93,27 @@ class ReplayActionTest {
         }
 
         @Override
+        public Set<NodeAddress> indexedAddresses(String subjectName) {
+            check(subjectName);
+            return new LinkedHashSet<>(addresses);
+        }
+
+        @Override
         public int delete(String subjectName, String docId) {
             check(subjectName);
             ids.remove(docId);
             deleted.add(docId);
+            return 0;
+        }
+
+        @Override
+        public int delete(String subjectName, NodeAddress address) {
+            check(subjectName);
+            addresses.remove(address);
+            if (addresses.stream().noneMatch(live -> live.getDocId().equals(address.getDocId()))) {
+                ids.remove(address.getDocId());
+            }
+            deletedAddresses.add(address);
             return 0;
         }
 
@@ -289,6 +313,33 @@ class ReplayActionTest {
         assertThat(output.path("prunedDocIds").get(0).asText()).isEqualTo("doc-stale");
         assertThat(index.deleted).containsExactly("doc-stale");
         assertThat(index.ids).containsExactly("doc-1");
+    }
+
+    @Test
+    void pruneRemovesOnlyTheMissingAddressWhenTwoSourcesShareADocId() throws Exception {
+        NodeAddress first = document("shared").getAddress();
+        NodeAddress second = first.toBuilder().setGraphAddressId("source-b").build();
+        FakeIndex index = new FakeIndex(RepoDocumentMapping.SUBJECT);
+        index.add(first);
+        index.add(second);
+        ReplayAction action = new ReplayAction(request -> ListDocumentsResponse.newBuilder()
+                .addDocuments(DocumentSummary.newBuilder()
+                        .setAddress(second)
+                        .setRevision(1))
+                .build(), new RecordingSubmit(), index);
+
+        ObjectNode input = MAPPER.createObjectNode();
+        input.put("workflowName", "parse-and-index");
+        input.put("mappingSubject", RepoDocumentMapping.SUBJECT);
+        input.put("accountId", "acct");
+        input.put("prune", true);
+        ObjectNode output = dispatch(action, input);
+
+        assertThat(output.path("pruned").asInt()).isEqualTo(1);
+        assertThat(output.path("prunedDocIds").get(0).asText()).isEqualTo("shared");
+        assertThat(index.deletedAddresses).containsExactly(first);
+        assertThat(index.addresses).containsExactly(second);
+        assertThat(index.deleted).isEmpty();
     }
 
     @Test

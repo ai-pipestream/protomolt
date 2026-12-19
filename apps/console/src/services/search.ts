@@ -35,11 +35,52 @@ export interface StoredValue {
   bytesValue?: string
 }
 
+export interface SearchNodeAddress {
+  docId?: string
+  graphAddressId?: string
+  accountId?: string
+  graphId?: string
+}
+
+export interface SearchSourceTextBinding {
+  resolvedTextSha256: string
+  utf8Length: string | number
+}
+
+export interface SearchLineage {
+  producerId?: string
+  producerVersion?: string
+  configId?: string
+  derivedFromSegmentationIds?: string[]
+  derivedFromEmbeddingSets?: Array<{ segmentationId?: string; embeddingSetId?: string }>
+  createdAt?: string
+}
+
+export interface SearchChunkEvidence {
+  startOffset: string | number
+  endOffset: string | number
+  offsetUnit: string | number
+  sourceField?: string
+  sourceFieldPath?: string
+  sourceTextBinding?: SearchSourceTextBinding
+  lineage?: SearchLineage
+  sourceUri?: string
+  revision?: string | number
+  schemaVersion?: string
+  address?: SearchNodeAddress
+  segmentationId?: string
+  segmentationDigest?: string
+  derivedTextId?: string
+}
+
 export interface SearchHit {
   docId: string
   chunkId?: string
   score?: number
   stored?: Record<string, StoredValue>
+  chunkEvidence?: SearchChunkEvidence
+  engineScore?: number
+  rerankScore?: number
 }
 
 /** The registered profile exposing the search contract, or null when none does. */

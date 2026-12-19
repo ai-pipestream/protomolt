@@ -68,6 +68,11 @@ export function routerForTests(): Router {
         name: 'services',
         component: { template: '<div />' },
       },
+      {
+        path: '/repository/document',
+        name: 'repository-document',
+        component: { template: '<div />' },
+      },
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
     ],
   })

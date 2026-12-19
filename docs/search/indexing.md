@@ -360,3 +360,50 @@ ordered this result. A ranking score outside its finite float range fails the
 projection. Fields 6 and 7 in the original, unmerged #1046 draft used the
 protobuf float wire type. Regenerate clients built from that draft before
 exchanging these fields with this version.
+
+### Cross-engine chunk retrieval evidence
+
+Retained `Segmentation` and `EmbeddingSet` records project into chunk entries
+across OpenSearch, Solr, and Qdrant through shared `ChunkEvidences` and
+`DocumentSegmentChunks` helpers in `protomolt-search-index-spi`:
+
+- **OpenSearch**: `OpenSearchMappingGenerator.generateChunkMappings` adds
+  non-indexed binary `_protomolt_chunk_evidence` alongside `_protomolt_doc_id`,
+  `_protomolt_chunk_id`, and `chunk_text`. `OpenSearchChunkMapper` validates
+  live `SourceTextBinding` digests and spans, and `OpenSearchSearch.knnChunks`
+  plus `RerankedSemanticSearch.searchChunks` decode `SearchHit` results with
+  `chunk_id`, validated `ChunkEvidence`, `engine_score`, and optional
+  `rerank_score`. Plain document queries (`OpenSearchSearch.knn`,
+  `RerankedSemanticSearch.search`) never fabricate chunk or repository lineage
+  from `_source` fields.
+- **Solr**: `SolrSchemaGenerator.generateChunkSchema` and `SolrChunkMapper`
+  emit per-chunk documents carrying base64 binary `_protomolt_chunk_evidence`.
+  `SolrSearch.knnChunks` and `SolrSearch.rerankChunks` return validated chunk
+  `SearchHit` records with `engine_score` and `rerank_score`, while
+  `SolrSearch.select` and `SolrSearch.knn` project whole-document hits without
+  inventing chunk metadata.
+- **Qdrant**: `QdrantPointMapper` embeds validated `_protomolt_chunk_evidence`
+  in every point payload alongside `doc_id`, `segmentation_id`, `segment_id`,
+  `chunk_number`, `chunk_text`, and `_protomolt_chunk_id`, the same
+  `<doc_id>#<digest12>#<ordinal>` chunk id OpenSearch and Solr store (from
+  `ChunkEvidences.uniqueChunkId`). The legacy `chunk_id` payload key keeps the
+  bare segment id for existing filters; hits read `_protomolt_chunk_id`, so
+  `SearchHit.chunk_id` is identical across engines. `QdrantSink.searchHits` and
+  `QdrantSink.rerankHits` project recall and cross-encoder reranked points into
+  `SearchResponse` with `ChunkEvidence`, `engine_score`, and `rerank_score`.
+  A stored repeated field is written as a payload list (filterable) but has no
+  `StoredValue` arm, so it is left out of `SearchHit.stored` rather than failing
+  the hit.
+
+Across all engines, `ChunkEvidence` preserves the explicit `OffsetUnit`,
+root-source `SourceTextBinding`, `segmentation_id`, `segmentation_digest`,
+`source_field_path` or `derived_text_id`, transformation `lineage`, and
+optional `ChunkProvenance` (`address`, positive `revision`, `schema_version`,
+and `source_uri`) when supplied from an authorized repository read.
+`schema_version` is the CORE part's retained fragment descriptor SHA-256 and is
+absent when the revision has no CORE binding; another part's digest is never
+used in its place. For a retained segmentation, `source_field_path` is set only
+after the indexer has checked the binding and span against that field on the
+indexed document. A field path that resolves to a list or a non-string value is
+refused, and one that is not set on the indexed read (the field itself or a
+parent message) produces evidence without `source_field_path` or `source_field`.

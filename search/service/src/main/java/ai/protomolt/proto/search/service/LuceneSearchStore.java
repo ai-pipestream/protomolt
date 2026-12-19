@@ -24,6 +24,11 @@ import java.util.concurrent.TimeUnit;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.document.Document;
+import org.apache.lucene.document.Field;
+import org.apache.lucene.document.SortedDocValuesField;
+import org.apache.lucene.document.StoredField;
+import org.apache.lucene.document.StringField;
+import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.search.IndexSearcher;
 
 /**
@@ -67,6 +72,12 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
 
     /** Index field name of stored chunk text on chunk children: {@value}. */
     public static final String CHUNK_TEXT_FIELD = "chunk_text";
+
+    /** Index field name of the physical block identity: {@value}. */
+    public static final String BLOCK_ID_FIELD = "_protomolt_block_id";
+
+    /** Stored protobuf {@code NodeAddress} of an addressed source: {@value}. */
+    public static final String ADDRESS_FIELD = "_protomolt_address";
 
     /**
      * What one index call landed.
@@ -258,6 +269,24 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      * @return what landed
      */
     public IndexResult index(String subjectName, Message document) {
+        return index(subjectName, document,
+                ai.protomolt.proto.search.index.spi.ChunkProvenance.NONE);
+    }
+
+    /**
+     * (Re-)indexes one document under a subject with optional repository and
+     * source provenance attached to derived chunk evidence.
+     *
+     * @param subjectName the mapping subject
+     * @param document the source message
+     * @param provenance optional repository provenance ({@code null} treated as
+     *        {@link ai.protomolt.proto.search.index.spi.ChunkProvenance#NONE})
+     * @return what landed
+     */
+    public IndexResult index(
+            String subjectName,
+            Message document,
+            ai.protomolt.proto.search.index.spi.ChunkProvenance provenance) {
         LuceneSubject subject = writable(subjectName);
         ServedMapping served = subject.served();
         String docId = served.docId().apply(document);
@@ -267,11 +296,16 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
                             + subjectName + "'");
         }
         List<Document> block = new ArrayList<>();
+        ChunkEvidenceProjection.ChunkWrite write = new ChunkEvidenceProjection.ChunkWrite(
+                served, subject.embedder(), fieldMapper, provenance);
         String digest = ChunkEvidenceProjection.appendChunkChildren(
-                served, docId, document, subject.embedder(), fieldMapper, block);
+                write, docId, document, block);
         int chunks = block.size();
+        String blockId = blockId(provenance, docId);
         try {
-            block.add(mapper.map(document, served.mapping()));
+            Document parent = mapper.map(document, served.mapping());
+            stampBlockIdentity(parent, blockId, provenance);
+            block.add(parent);
         } catch (Exception e) {
             // The proto-to-document mapping refused the message; the mapping
             // and the message disagree, which is a caller problem.
@@ -281,8 +315,36 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         // Children first, parent last: Lucene's block contract. The update
         // deletes every previous block member carrying the identity term and
         // adds the new block in one atomic step.
-        subject.replaceBlock(docId, block, COMMIT_MAX_PENDING);
+        subject.replaceBlock(blockId, block, COMMIT_MAX_PENDING);
+        if (provenance == null || provenance.address() == null) {
+            subject.deleteLegacyDocId(docId, COMMIT_MAX_PENDING);
+        }
         return new IndexResult(docId, chunks, digest);
+    }
+
+    /**
+     * Physical Lucene identity of one indexed block. Addressed sources include
+     * the full repository address so two sources that share a {@code doc_id}
+     * occupy independent blocks.
+     */
+    static String blockId(
+            ai.protomolt.proto.search.index.spi.ChunkProvenance provenance, String docId) {
+        if (provenance != null && provenance.address() != null) {
+            return ai.protomolt.proto.search.index.spi.ChunkEvidences.storageKey(
+                    provenance.address(), docId);
+        }
+        return docId;
+    }
+
+    static void stampBlockIdentity(
+            Document lucene,
+            String blockId,
+            ai.protomolt.proto.search.index.spi.ChunkProvenance provenance) {
+        lucene.add(new StringField(BLOCK_ID_FIELD, blockId, Field.Store.YES));
+        lucene.add(new SortedDocValuesField(BLOCK_ID_FIELD, new BytesRef(blockId)));
+        if (provenance != null && provenance.address() != null) {
+            lucene.add(new StoredField(ADDRESS_FIELD, provenance.address().toByteArray()));
+        }
     }
 
     /** The periodic committer's tick: fsync every subject left dirty. */
@@ -317,7 +379,26 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
      */
     @Override
     public int delete(String subjectName, String docId) {
-        return writable(subjectName).deleteBlock(docId, COMMIT_MAX_PENDING);
+        return writable(subjectName).deleteByDocId(docId, COMMIT_MAX_PENDING);
+    }
+
+    /**
+     * Removes one addressed source's block. Idempotent when that address is
+     * not indexed.
+     */
+    @Override
+    public int delete(String subjectName, ai.protomolt.proto.repo.v1.NodeAddress address) {
+        if (address == null) {
+            throw new IllegalArgumentException("address is required");
+        }
+        String blockId = ai.protomolt.proto.search.index.spi.ChunkEvidences.storageKey(
+                address, address.getDocId());
+        return writable(subjectName).deleteBlock(blockId, COMMIT_MAX_PENDING);
+    }
+
+    @Override
+    public Set<ai.protomolt.proto.repo.v1.NodeAddress> indexedAddresses(String subjectName) {
+        return subject(subjectName).liveAddresses();
     }
 
     /**
