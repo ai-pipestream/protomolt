@@ -186,6 +186,11 @@ public final class Formats {
         return Identifiers.isPathSafeName(value);
     }
 
+    /** True when {@code value} is a scoped token (leading ASCII alphanumeric, then {@code . _ : / -}). */
+    public static boolean isScopedToken(String value) {
+        return Identifiers.isScopedToken(value);
+    }
+
     /**
      * GS1 Global Trade Item Number: 8, 12, 13, or 14 digits with a valid mod-10 check digit
      * ({@code 00012345678905}).

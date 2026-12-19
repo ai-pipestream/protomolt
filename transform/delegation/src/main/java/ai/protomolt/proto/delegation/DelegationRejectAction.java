@@ -27,13 +27,23 @@ final class DelegationRejectAction extends DelegationAction {
     @Override public Message execute(Message input, ActionContext context) throws ActionException {
         RejectTaskRequest request = CatalogContract.as(
                 input, RejectTaskRequest.getDefaultInstance(), name());
-        try {
-            bridge.reject(request.getWorkerId(), request.getTaskId(), request.getAttempt(),
-                    request.getReason(), request.getRetryable());
-        } catch (RuntimeException e) {
-            throw failure(request.getWorkerId(), e);
-        }
-        return RejectTaskResponse.newBuilder().setOk(true)
-                .setTaskId(request.getTaskId()).setAttempt(request.getAttempt()).build();
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                committed -> {
+                    committedFrame(committed, entry -> entry.getWorkerFrame().hasReject(),
+                            "reject");
+                    return RejectTaskResponse.newBuilder().setOk(true)
+                            .setTaskId(request.getTaskId()).setAttempt(request.getAttempt())
+                            .build();
+                },
+                () -> {
+                    try {
+                        bridge.reject(request.getWorkerId(), request.getTaskId(),
+                                request.getAttempt(), request.getReason(), request.getRetryable());
+                    } catch (RuntimeException e) {
+                        throw failure(request.getWorkerId(), e);
+                    }
+                    return RejectTaskResponse.newBuilder().setOk(true)
+                            .setTaskId(request.getTaskId()).setAttempt(request.getAttempt()).build();
+                });
     }
 }

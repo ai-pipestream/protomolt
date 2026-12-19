@@ -277,4 +277,45 @@ class IdentifiersTest {
                     .isFalse();
         }
     }
+
+    // ---------------------------------------------------------------- scoped token
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "a",                                     // one leading alphanumeric is enough
+            "7",
+            "Z.9",
+            "offer-lost-ack-1",
+            "sidecar:123e4567-e89b-12d3-a456-426614174000:2:progress:1",
+            "team/key_1.v2",
+            "a:",                                    // separators may end the token
+            "a-/_.:",
+    })
+    void scopedTokenAccepts(String value) {
+        assertThat(Identifiers.isScopedToken(value)).isTrue();
+        assertThat(Formats.isScopedToken(value)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "-leading-dash",
+            ".leading-dot",
+            "_leading-underscore",
+            ":leading-colon",
+            "/leading-slash",
+            "has space",
+            "tab\tinside",
+            "new\nline",
+            "plus+sign",
+            "at@sign",
+            "back\\slash",
+            "caf\u00e9",                            // non-ASCII letter
+            "\u0661",                               // non-ASCII digit first
+            "a\u0000b",
+    })
+    void scopedTokenRejects(String value) {
+        assertThat(Identifiers.isScopedToken(value)).isFalse();
+        assertThat(Formats.isScopedToken(value)).isFalse();
+    }
 }

@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation.contract;
 
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
 import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.CheckEvidence;
@@ -20,6 +21,7 @@ import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
 import ai.protomolt.proto.delegation.v1.ModelProfileCatalog;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.ReviewDeferred;
 import ai.protomolt.proto.delegation.v1.ReviewFailed;
@@ -35,6 +37,7 @@ import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
+import com.google.protobuf.util.Durations;
 import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
 import ai.protomolt.proto.formats.Formats;
 
@@ -243,6 +246,45 @@ public final class DelegationValidation {
                     "entry.coordinator_frame must be set when lane is COORDINATOR");
             validate(entry.getCoordinatorFrame());
         }
+        if (entry.hasRequestBinding()) {
+            validate(entry.getRequestBinding());
+        }
+    }
+
+    /**
+     * Validates the idempotency binding of a keyed catalog request: a slug operation, a
+     * bounded scope, a scoped-token key, and a lowercase SHA-256 request digest.
+     */
+    public static void validate(RequestBinding binding) {
+        ValidationChecks.require(binding != null, "request_binding must not be null");
+        ValidationChecks.validateName(binding.getOperation(), "request_binding.operation");
+        ValidationChecks.require(!binding.getScope().isEmpty(),
+                "request_binding.scope must not be empty");
+        ValidationChecks.bounded(binding.getScope(), 128, "request_binding.scope");
+        ValidationChecks.require(Formats.isScopedToken(binding.getIdempotencyKey()),
+                "request_binding.idempotency_key must be a scoped token");
+        ValidationChecks.bounded(binding.getIdempotencyKey(), 128,
+                "request_binding.idempotency_key");
+        ValidationChecks.validateDigest(binding.getRequestSha256(),
+                "request_binding.request_sha256");
+    }
+
+    /**
+     * Validates an automatic re-offer policy: an attempt ceiling in 2..1024 and a resume
+     * window between one second and seven days.
+     */
+    public static void validate(AutoReofferPolicy policy) {
+        ValidationChecks.require(policy != null, "auto_reoffer must not be null");
+        ValidationChecks.require(policy.getMaxAttempt() >= 2
+                        && policy.getMaxAttempt() <= ValidationChecks.MAX_ATTEMPT,
+                "auto_reoffer.max_attempt must be between 2 and " + ValidationChecks.MAX_ATTEMPT);
+        ValidationChecks.require(policy.hasResumeWindow(),
+                "auto_reoffer.resume_window must be set");
+        com.google.protobuf.Duration window = policy.getResumeWindow();
+        ValidationChecks.require(Durations.isValid(window)
+                        && Durations.compare(window, Durations.fromSeconds(1)) >= 0
+                        && Durations.compare(window, Durations.fromSeconds(604_800)) <= 0,
+                "auto_reoffer.resume_window must be between 1 second and 7 days");
     }
 
     /** Validates a worker hello. */
@@ -330,6 +372,9 @@ public final class DelegationValidation {
         }
         if (spec.hasContract()) {
             validate(spec.getContract());
+        }
+        if (spec.hasAutoReoffer()) {
+            validate(spec.getAutoReoffer());
         }
     }
 

@@ -116,6 +116,8 @@ final class AgentHost implements AutoCloseable {
 
     private HostBidRouter bidRouter;
     private AgentHostState state;
+    /** The feed cursor the batch being worked ends at; task turns watch the feed past it. */
+    private long batchCursor;
 
     AgentHost(Config config, McpHttpClient mcp, AgentProvider provider,
               AgentHostStateStore states, AgentHostState state) {
@@ -227,7 +229,7 @@ final class AgentHost implements AutoCloseable {
         packet.put("kind", "bootstrap");
         packet.put("objective", objective);
         packet.set("workers", workers.path("workers"));
-        AgentTurn turn = prompt(packet, List.of());
+        AgentTurn turn = prompt(packet, List.of(), null);
         if (turn.commands().stream().noneMatch(
                 command -> "delegation-offer".equals(command.tool()))) {
             throw new AgentHostException("coordinator bootstrap must offer at least one task");
@@ -276,6 +278,7 @@ final class AgentHost implements AutoCloseable {
             return true;
         }
         noteContracts(relevant);
+        batchCursor = targetCursor;
         List<AgentTurn> turnsForReporting = new ArrayList<>();
         List<AgentTurn.Command> finalCommands = runRoutedTurns(relevant, turnsForReporting);
         state = state.withPending(new AgentHostState.PendingTurn(
@@ -299,6 +302,14 @@ final class AgentHost implements AutoCloseable {
         List<HostBidRouter.BatchRoutingPlan> turns = bidRouter.planBatch(
                 config.role(), relevantEvents, provider);
         List<AgentTurn.Command> finalCommands = new ArrayList<>();
+        if (provider.taskScopedTurns() && config.role() == AgentRole.WORKER) {
+            for (HostBidRouter.BatchRoutingPlan turnPlan : turns) {
+                for (HostBidRouter.BatchRoutingPlan taskPlan : TaskTurns.splitByTask(turnPlan)) {
+                    runTaskTurn(taskPlan, finalCommands, turnsForReporting);
+                }
+            }
+            return finalCommands;
+        }
         for (HostBidRouter.BatchRoutingPlan turnPlan : turns) {
             if (turnPlan.promptEvents().isEmpty()) {
                 finalCommands.addAll(bidRouter.assembleAndEnrich(
@@ -308,13 +319,9 @@ final class AgentHost implements AutoCloseable {
             if (turnPlan.activeProfile() != null) {
                 provider.selectProfile(turnPlan.activeProfile());
             }
-            ObjectNode packet = MAPPER.createObjectNode();
-            packet.put("kind", "delegation-events");
-            packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
-            packet.put("identity", config.identity());
-            packet.set("events", HostPromptFormatter.presented(turnPlan.promptEvents()));
+            ObjectNode packet = eventsPacket(turnPlan.promptEvents());
             AgentProvider.Usage usageBefore = provider.usage().orElse(null);
-            AgentTurn turn = prompt(packet, turnPlan.promptCursors());
+            AgentTurn turn = prompt(packet, turnPlan.promptCursors(), null);
             AgentProvider.Usage usageAfter = provider.usage().orElse(null);
             bidRouter.recordTurnUsage(turnPlan.promptEvents(), usageBefore, usageAfter);
             finalCommands.addAll(bidRouter.assembleAndEnrich(
@@ -323,6 +330,71 @@ final class AgentHost implements AutoCloseable {
             turnsForReporting.add(turn);
         }
         return finalCommands;
+    }
+
+    /**
+     * Runs one turn for one task attempt on a task-scoped provider (see {@link TaskTurns} and
+     * {@link ActiveTaskTurn}). A turn for an attempt the coordinator already closed does not
+     * run, and one the coordinator closes while it runs is cancelled; either way the task's
+     * events count as handled with no commands, and the closing frame reaches the model on
+     * the next batch.
+     */
+    private void runTaskTurn(HostBidRouter.BatchRoutingPlan taskPlan,
+                             List<AgentTurn.Command> finalCommands,
+                             List<AgentTurn> turnsForReporting) {
+        if (taskPlan.promptEvents().isEmpty()) {
+            finalCommands.addAll(bidRouter.assembleAndEnrich(
+                    config.role(), taskPlan.promptEvents(), taskPlan, List.of(), provider));
+            return;
+        }
+        TaskTurns.TaskAttempt attempt = TaskTurns.resolve(
+                config.identity(), taskPlan.promptEvents(), mcp);
+        String closedInBatch = TaskTurns.closingFrame(taskPlan.promptEvents(), attempt);
+        if (closedInBatch != null) {
+            reportSkipped(attempt, closedInBatch);
+            return;
+        }
+        if (taskPlan.activeProfile() != null) {
+            provider.selectProfile(taskPlan.activeProfile());
+        }
+        try (ActiveTaskTurn active = ActiveTaskTurn.start(config.identity(), attempt, mcp,
+                provider, batchCursor, config.pollTimeout())) {
+            if (active.closedByCoordinator()) {
+                reportSkipped(attempt, active.closingReason());
+                return;
+            }
+            AgentProvider.Usage usageBefore = provider.usage().orElse(null);
+            AgentTurn turn;
+            try {
+                turn = prompt(eventsPacket(taskPlan.promptEvents()), taskPlan.promptCursors(), active);
+            } catch (TurnCancelledException cancelled) {
+                if (!active.closedByCoordinator()) {
+                    throw cancelled;
+                }
+                reportSkipped(attempt, active.closingReason());
+                return;
+            }
+            AgentProvider.Usage usageAfter = provider.usage().orElse(null);
+            bidRouter.recordTurnUsage(taskPlan.promptEvents(), usageBefore, usageAfter);
+            finalCommands.addAll(active.withHeldFrames(bidRouter.assembleAndEnrich(
+                    config.role(), taskPlan.promptEvents(), taskPlan, turn.commands(), provider)));
+            turnsForReporting.add(turn);
+        }
+    }
+
+    private static void reportSkipped(TaskTurns.TaskAttempt attempt, String closing) {
+        System.err.println("agent-host: task " + attempt.taskId() + " attempt "
+                + attempt.attempt() + " was closed by the coordinator (" + closing
+                + "); its turn does not run and its events are handled without commands");
+    }
+
+    private ObjectNode eventsPacket(ArrayNode promptEvents) {
+        ObjectNode packet = MAPPER.createObjectNode();
+        packet.put("kind", "delegation-events");
+        packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
+        packet.put("identity", config.identity());
+        packet.set("events", HostPromptFormatter.presented(promptEvents));
+        return packet;
     }
 
     /**
@@ -447,21 +519,32 @@ final class AgentHost implements AutoCloseable {
         return Collections.unmodifiableMap(new LinkedHashMap<>(contracts));
     }
 
-    private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors) {
+    private String promptProvider(String prompt, ActiveTaskTurn active, List<Long> cursors, boolean repair) {
+        if (active != null) {
+            provider.prepareTurn(active.context(cursors.getFirst(), repair));
+        }
+        return provider.prompt(prompt);
+    }
+
+    private AgentTurn prompt(ObjectNode packet, List<Long> expectedCursors,
+                             ActiveTaskTurn active) {
         String prompt = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, null);
         AgentHostException firstFailure;
         try {
-            String response = provider.prompt(prompt);
+            String response = promptProvider(prompt, active, expectedCursors, false);
             syncProviderSession();
             return parseTurn(response, packet, expectedCursors);
+        } catch (TurnCancelledException cancelled) {
+            // A cancelled attempt is not repaired with a second prompt.
+            throw cancelled;
         } catch (AgentHostException e) {
             firstFailure = e;
             syncProviderSession();
         }
         String repair = HostPromptFormatter.promptText(
                 config, contracts, packet, expectedCursors, firstFailure.getMessage());
-        String response = provider.prompt(repair);
+        String response = promptProvider(repair, active, expectedCursors, true);
         syncProviderSession();
         return parseTurn(response, packet, expectedCursors);
     }
