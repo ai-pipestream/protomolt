@@ -32,13 +32,19 @@ public final class RegistryConfigSource implements ConfigSource {
     private volatile boolean closed;
 
     /**
+     * Direct callers get no special-use address allowance. Pass an explicit policy
+     * to admit a private registry. The hosts build that policy from
+     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS}.
+     *
      * @param baseUrl the registry's native route prefix, e.g.
      *        {@code http://registry:8081/protomolt}
      * @param apiToken the registry's shared secret, or null when the
      *        registry runs open
      */
     public RegistryConfigSource(String baseUrl, String apiToken) {
-        this(baseUrl, apiToken, OutboundAllowedCidrs.policy(null, OutboundAllowedCidrs.ENVIRONMENT_VARIABLE));
+        this(baseUrl, apiToken, OutboundAllowedCidrs.policy(null,
+                "the RegistryConfigSource policy argument (hosts use "
+                        + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE + ")"));
     }
 
     /** Uses the host policy for each pull, including DNS resolution and proxy selection. */
