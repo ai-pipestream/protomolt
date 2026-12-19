@@ -17,6 +17,7 @@ import com.google.protobuf.WireFormat;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -356,6 +357,10 @@ final class FieldPolicyComparison {
         if (target.empty()) {
             return "empty target integral range";
         }
+        if (source.reversed() || target.reversed()) {
+            Comparator<Long> order = src.unsigned() ? Long::compareUnsigned : Long::compare;
+            return checkContainment(source.intervals(src), target.intervals(dst), order);
+        }
         OptionalLong srcMin = source.min();
         OptionalLong dstMin = target.min();
         OptionalLong srcMax = source.max();
@@ -370,9 +375,7 @@ final class FieldPolicyComparison {
             return "target upper bound (" + dstMax.getAsLong()
                     + ") weakens source (" + srcMax.getAsLong() + ")";
         }
-        // Only a contiguous interval is bounded on the same side by every limit.
-        if (!source.hasAlternatives(src.unsigned()) && !target.hasAlternatives(dst.unsigned())
-                && srcMin.isPresent() && dstMax.isPresent()
+        if (srcMin.isPresent() && dstMax.isPresent()
                 && compareIntegral(dstMax.getAsLong(), srcMin.getAsLong(), src.unsigned()) < 0) {
             return "target upper bound (" + dstMax.getAsLong()
                     + ") is below source lower bound (" + srcMin.getAsLong() + ")";
@@ -381,7 +384,7 @@ final class FieldPolicyComparison {
     }
 
     /** Inclusive limits for comparison. A missing limit leaves that side unconstrained. */
-    private record IntegralRange(OptionalLong min, OptionalLong max, boolean empty) {
+    private record IntegralRange(OptionalLong min, OptionalLong max, boolean empty, boolean reversed) {
         static IntegralRange of(IntegralConstraints rules) {
             boolean unsigned = rules.unsigned();
             OptionalLong lower = rules.gt().isPresent() ? rules.gt() : rules.gte();
@@ -390,19 +393,44 @@ final class FieldPolicyComparison {
             // ValueChecks.applyRange combines reversed limits with OR. Decide that before
             // moving strict limits inward, since even adjacent limits can enclose no integer.
             boolean reversed = exceeds(lower, upper, unsigned);
-            OptionalLong min = inclusiveBound(rules.gte(), rules.gt(), unsigned ? -1L : Long.MAX_VALUE, 1);
-            OptionalLong max = inclusiveBound(rules.lte(), rules.lt(), unsigned ? 0L : Long.MIN_VALUE, -1);
+            OptionalLong min = inclusiveBound(rules.gte(), rules.gt(), lastValue(rules), 1);
+            OptionalLong max = inclusiveBound(rules.lte(), rules.lt(), firstValue(rules), -1);
             if (reversed) {
                 // A strict endpoint can remove one alternative while the other remains valid.
-                return new IntegralRange(min, max, min.isEmpty() && max.isEmpty());
+                return new IntegralRange(min, max, min.isEmpty() && max.isEmpty(), true);
             }
             boolean empty = (lower.isPresent() && min.isEmpty()) || (upper.isPresent() && max.isEmpty())
                     || exceeds(min, max, unsigned);
-            return new IntegralRange(min, max, empty);
+            return new IntegralRange(min, max, empty, false);
         }
 
-        boolean hasAlternatives(boolean unsigned) {
-            return exceeds(min, max, unsigned);
+        private static long firstValue(IntegralConstraints rules) {
+            if (rules.unsigned()) {
+                return 0;
+            }
+            return rules.ruleIdPrefix().endsWith("32") ? Integer.MIN_VALUE : Long.MIN_VALUE;
+        }
+
+        private static long lastValue(IntegralConstraints rules) {
+            if (rules.ruleIdPrefix().endsWith("32")) {
+                return rules.unsigned() ? 0xffff_ffffL : Integer.MAX_VALUE;
+            }
+            return rules.unsigned() ? -1L : Long.MAX_VALUE;
+        }
+
+        List<Interval<Long>> intervals(IntegralConstraints rules) {
+            long first = firstValue(rules);
+            long last = lastValue(rules);
+            if (!reversed || min.isEmpty() || max.isEmpty()) {
+                return List.of(new Interval<>(min.orElse(first), max.orElse(last)));
+            }
+            long lowEnd = max.getAsLong();
+            long highStart = min.getAsLong();
+            // Adjacent inclusive rays cover every integer, including across the unsigned sign bit.
+            if (lowEnd + 1 == highStart) {
+                return List.of(new Interval<>(first, last));
+            }
+            return List.of(new Interval<>(first, lowEnd), new Interval<>(highStart, last));
         }
 
         private static boolean exceeds(OptionalLong lower, OptionalLong upper, boolean unsigned) {
@@ -424,7 +452,67 @@ final class FieldPolicyComparison {
         return unsigned ? Long.compareUnsigned(a, b) : Long.compare(a, b);
     }
 
+    /** Closed intervals in the field's representable domain. Adjacent rays are coalesced. */
+    private record Interval<T>(T first, T last) {
+        boolean contains(Interval<T> other, Comparator<T> order) {
+            return order.compare(first, other.first) <= 0 && order.compare(last, other.last) >= 0;
+        }
+    }
+
+    private static <T> String checkContainment(
+            List<Interval<T>> source, List<Interval<T>> target, Comparator<T> order) {
+        if (source.isEmpty() || target.isEmpty()) {
+            return source.isEmpty() ? "empty source numeric range" : "empty target numeric range";
+        }
+        for (var part : target) {
+            if (source.stream().noneMatch(range -> range.contains(part, order))) {
+                return "target numeric range weakens source by admitting values outside the source range";
+            }
+        }
+        return null;
+    }
+
+    private static boolean reversed(FloatingConstraints rules) {
+        return rules.gt().orElse(rules.gte().orElse(Double.NEGATIVE_INFINITY))
+                > rules.lt().orElse(rules.lte().orElse(Double.POSITIVE_INFINITY));
+    }
+
+    private static List<Interval<Double>> floatingIntervals(FloatingConstraints rules) {
+        boolean single = rules.ruleIdPrefix().equals("float");
+        double lower = rules.gt().orElse(rules.gte().orElse(Double.NEGATIVE_INFINITY));
+        double upper = rules.lt().orElse(rules.lte().orElse(Double.POSITIVE_INFINITY));
+        boolean noLowerRay = rules.gt().isPresent() && lower == Double.POSITIVE_INFINITY;
+        boolean noUpperRay = rules.lt().isPresent() && upper == Double.NEGATIVE_INFINITY;
+        if (rules.gt().isPresent()) {
+            lower = single ? Math.nextUp((float) lower) : Math.nextUp(lower);
+        }
+        if (rules.lt().isPresent()) {
+            upper = single ? Math.nextDown((float) upper) : Math.nextDown(upper);
+        }
+        if (!reversed(rules)) {
+            return noLowerRay || noUpperRay || !(lower <= upper)
+                    ? List.of() : List.of(new Interval<>(lower, upper));
+        }
+        if ((single ? Math.nextUp((float) upper) : Math.nextUp(upper)) == lower
+                && !noLowerRay && !noUpperRay) {
+            return List.of(new Interval<>(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY));
+        }
+        List<Interval<Double>> rays = new ArrayList<>(2);
+        if (!noUpperRay) {
+            rays.add(new Interval<>(Double.NEGATIVE_INFINITY, upper));
+        }
+        if (!noLowerRay) {
+            rays.add(new Interval<>(lower, Double.POSITIVE_INFINITY));
+        }
+        return rays;
+    }
+
     private static String checkFloatingConflict(FloatingConstraints src, FloatingConstraints dst) {
+        if (reversed(src) || reversed(dst)) {
+            // IEEE comparisons in ValueChecks treat the two signed zeros as equal.
+            return checkContainment(floatingIntervals(src), floatingIntervals(dst),
+                    (a, b) -> a.doubleValue() == b.doubleValue() ? 0 : Double.compare(a, b));
+        }
         String lowerConflict = checkFloatingBound(src.gt(), src.gte(), dst.gt(), dst.gte(), true);
         if (lowerConflict != null) {
             return lowerConflict;
