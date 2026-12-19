@@ -56,11 +56,11 @@ public final class OpenSearchChunkMapper {
 
     /**
      * Maps {@code document} into OpenSearch chunk documents keyed by deterministic
-     * chunk ID, without repository revision provenance.
+     * storage key, without repository revision provenance.
      *
      * @param document source repository document
      * @param mapping index mapping for parent fields and optional vector hint
-     * @return unmodifiable map from chunk ID to OpenSearch document map
+     * @return unmodifiable map from storage key to OpenSearch document map
      * @throws MappingException when validation, mapping, or evidence checks fail
      */
     public Map<String, Map<String, Object>> mapChunks(Document document, IndexMapping mapping)
@@ -70,13 +70,13 @@ public final class OpenSearchChunkMapper {
 
     /**
      * Maps {@code document} into OpenSearch chunk documents keyed by deterministic
-     * chunk ID, attaching optional repository {@code provenance} to each chunk's
+     * storage key, attaching optional repository {@code provenance} to each chunk's
      * {@code ChunkEvidence}.
      *
      * @param document source repository document
      * @param mapping index mapping for parent fields and optional vector hint
      * @param provenance optional repository provenance
-     * @return unmodifiable map from chunk ID to OpenSearch document map
+     * @return unmodifiable map from storage key to OpenSearch document map
      * @throws MappingException when validation, mapping, or evidence checks fail
      */
     public Map<String, Map<String, Object>> mapChunks(
@@ -103,7 +103,8 @@ public final class OpenSearchChunkMapper {
                     ChunkEvidences.encodeBase64(chunk.evidence()));
             entry.put(ChunkEvidences.CHUNK_TEXT_FIELD, chunk.text());
             entry.put(vectorField, chunk.vector());
-            byId.put(chunk.chunkId(), Collections.unmodifiableMap(entry));
+            byId.put(ChunkEvidences.storageKey(chunk.evidence().getAddress(), chunk.chunkId()),
+                    Collections.unmodifiableMap(entry));
         }
         return Collections.unmodifiableMap(byId);
     }

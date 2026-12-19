@@ -25,6 +25,19 @@ class ChunkEvidenceContractTest {
             .build();
 
     @Test
+    void storageKeysIsolateEveryAddressCoordinateAndUnaddressedDocuments() {
+        var key = ChunkEvidences.storageKey(ADDRESS, "chunk");
+        assertThat(key).hasSize(64).isEqualTo(ChunkEvidences.storageKey(ADDRESS, "chunk"));
+        for (var other : List.of(NodeAddress.getDefaultInstance(),
+                ADDRESS.toBuilder().setDocId("other").build(),
+                ADDRESS.toBuilder().setAccountId("other").build(),
+                ADDRESS.toBuilder().setGraphId("other").build(),
+                ADDRESS.toBuilder().setGraphAddressId("other").build())) {
+            assertThat(ChunkEvidences.storageKey(other, "chunk")).isNotEqualTo(key);
+        }
+    }
+
+    @Test
     void provenanceMayBeAbsentOrIdentifyAVersionedSource() {
         var unversioned = ChunkEvidence.newBuilder()
                 .setSourceField("body")
@@ -60,6 +73,22 @@ class ChunkEvidenceContractTest {
             assertThat(VALIDATOR.validate(evidence).violations())
                     .extracting(ValidationResult.Violation::path)
                     .contains("source_uri", "schema_version", "segmentation_id", "derived_text_id");
+        }
+    }
+
+    @Test
+    void bothValidatorsRequireLowercaseSha256WhenDigestIsPresent() {
+        var evidence = ChunkEvidence.newBuilder().setSegmentationId("s");
+        for (var validator : List.of(VALIDATOR, PROTOVALIDATE_VALIDATOR)) {
+            assertThat(validator.validate(evidence.setSegmentationDigest(
+                    "0123456789abcdef".repeat(4)).build()).violations()).isEmpty();
+            for (var digest : List.of("", "0".repeat(63), "1".repeat(65), "A".repeat(64),
+                    "a".repeat(63) + "g", "a".repeat(63) + "０")) {
+                assertThat(validator.validate(evidence.setSegmentationDigest(digest).build()).violations())
+                        .as("digest %s", digest)
+                        .extracting(ValidationResult.Violation::path)
+                        .contains("segmentation_digest");
+            }
         }
     }
 

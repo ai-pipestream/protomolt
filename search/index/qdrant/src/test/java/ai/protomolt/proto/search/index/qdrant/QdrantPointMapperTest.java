@@ -17,6 +17,7 @@ import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.semantic.v1.TextSource;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
@@ -26,11 +27,9 @@ import qdrant.Common.PointId;
 import qdrant.JsonWithInt.Value;
 import qdrant.Points.PointStruct;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -148,7 +147,8 @@ class QdrantPointMapperTest {
 
         PointStruct first = points.get(0);
         assertThat(first.getId()).isEqualTo(PointId.newBuilder()
-                .setUuid(QdrantPointMapper.pointUuid("doc-1", "rs-1", "c-1").toString())
+                .setUuid(QdrantPointMapper.pointUuid(
+                        NodeAddress.getDefaultInstance(), "doc-1", "rs-1", "c-1").toString())
                 .build());
 
         // Both models ride the same point as named vectors, sanitized.
@@ -288,9 +288,9 @@ class QdrantPointMapperTest {
     void pointIdsAreDeterministic() throws Exception {
         assertThat(mapper.map(document(), mapping()))
                 .isEqualTo(mapper.map(document(), mapping()));
-        assertThat(QdrantPointMapper.pointUuid("doc-1", "rs-1", "c-1"))
-                .isEqualTo(UUID.nameUUIDFromBytes("qdrant|doc-1|rs-1|c-1"
-                        .getBytes(StandardCharsets.UTF_8)));
+        var unaddressed = NodeAddress.getDefaultInstance();
+        assertThat(QdrantPointMapper.pointUuid(unaddressed, "a|b", "c", "d"))
+                .isNotEqualTo(QdrantPointMapper.pointUuid(unaddressed, "a", "b|c", "d"));
     }
 
     @Test

@@ -95,7 +95,7 @@ public final class SolrChunkMapper {
         List<Map<String, Object>> results = new ArrayList<>(chunks.size());
         for (DocumentSegmentChunks.ProjectedChunk chunk : chunks) {
             Map<String, Object> entry = new LinkedHashMap<>(parentFields);
-            entry.put("id", chunk.chunkId());
+            entry.put("id", ChunkEvidences.storageKey(chunk.evidence().getAddress(), chunk.chunkId()));
             entry.put(ChunkEvidences.DOC_ID_FIELD, chunk.docId());
             entry.put(ChunkEvidences.CHUNK_ID_FIELD, chunk.chunkId());
             entry.put(ChunkEvidences.EVIDENCE_FIELD,

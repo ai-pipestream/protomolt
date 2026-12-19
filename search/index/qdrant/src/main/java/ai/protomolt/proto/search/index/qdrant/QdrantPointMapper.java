@@ -18,6 +18,7 @@ import ai.protomolt.proto.repo.semantic.v1.SegmentVector;
 import ai.protomolt.proto.repo.semantic.v1.Segmentation;
 import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Message;
@@ -60,9 +61,8 @@ import java.util.UUID;
  * (every other character becomes {@code _}). Colliding vector names on the same segmentation
  * or across distinct model ids are rejected with a {@link MappingException}.
  *
- * <p>Point ids are deterministic (platform tenet): UUIDv5-style
- * {@link UUID#nameUUIDFromBytes} over {@code "qdrant|<doc_id>|<segmentation_id>|<segment_id>"},
- * so re-indexing the same document upserts the same points instead of duplicating them.
+ * <p>Point ids are deterministic UUIDs scoped to the repository address,
+ * document, segmentation and segment. Re-indexing one source replaces only its points.
  *
  * <p>Payload: every non-VECTOR, non-skip field of the {@link IndexMapping} whose value is
  * payload-representable (scalars, enums as names, lists of those, Timestamps as ISO-8601
@@ -216,18 +216,18 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
                 payload.put("chunk_number", Value.newBuilder()
                         .setIntegerValue(segment.getOrdinal()).build());
                 payload.put("chunk_text", stringValue(segment.getText()));
-                payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(
-                        ChunkEvidences.encodeBase64(ChunkEvidences.fromSegment(
-                                new ChunkEvidences.SegmentSource(
-                                        document, segmentation, segment, expanded, fieldMapper),
-                                provenance))));
+                var evidence = ChunkEvidences.fromSegment(
+                        new ChunkEvidences.SegmentSource(
+                                document, segmentation, segment, expanded, fieldMapper),
+                        provenance);
+                payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(ChunkEvidences.encodeBase64(evidence)));
                 ListValue.Builder modelList = ListValue.newBuilder();
                 models.forEach(model -> modelList.addValues(stringValue(model)));
                 payload.put("models", Value.newBuilder().setListValue(modelList).build());
                 PointStruct point = PointStruct.newBuilder()
                         .setId(PointId.newBuilder().setUuid(
-                                pointUuid(document.getDocId(), segmentation.getSegmentationId(),
-                                        segment.getSegmentId()).toString()))
+                                pointUuid(evidence.getAddress(), document.getDocId(),
+                                        segmentation.getSegmentationId(), segment.getSegmentId()).toString()))
                         .setVectors(Vectors.newBuilder().setVectors(namedVectors))
                         .putAllPayload(payload)
                         .build();
@@ -287,10 +287,10 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         return matchingSets;
     }
 
-    /** The deterministic point id for one (document, segmentation, segment) triple. */
-    public static UUID pointUuid(String docId, String resultId, String chunkId) {
-        return UUID.nameUUIDFromBytes(("qdrant|" + docId + "|" + resultId + "|" + chunkId)
-                .getBytes(StandardCharsets.UTF_8));
+    /** Identifies a segment within its source, independently of its embedding models. */
+    public static UUID pointUuid(NodeAddress address, String docId, String segmentationId, String segmentId) {
+        String key = ChunkEvidences.storageKey(address, docId, segmentationId, segmentId);
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.US_ASCII));
     }
 
     /** Qdrant vector name for an embedding model id: {@code [^A-Za-z0-9_-]} &rarr; {@code _}. */

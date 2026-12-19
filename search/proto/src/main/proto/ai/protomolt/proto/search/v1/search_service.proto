@@ -346,7 +346,11 @@ message ChunkEvidence {
   // absent for index-time chunk-lane projections.
   optional string segmentation_digest = 13 [
     (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true},
-    (buf.validate.field).string = {pattern: "^[0-9a-f]{64}$"}
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.segmentation_digest.sha256_hex"
+      message: "segmentation_digest must be 64 lowercase hexadecimal characters"
+      expression: "size(this) == 64 && this.split('').all(c, size(c) == 1 && '0123456789abcdef'.contains(c))"
+    }
   ];
   // Derived-text identifier (DerivedText.derivation_id) when the chunk was cut
   // from TextSource.derived rather than a document field_path; mutually

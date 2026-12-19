@@ -151,6 +151,23 @@ class SolrChunkSearchTest {
                 new SolrChunkMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
         List<Map<String, Object>> chunkDocs = mapper.mapChunks(doc, mapping, provenance);
         assertThat(chunkDocs).hasSize(2);
+        var other = address.toBuilder().setGraphAddressId("another-source").build();
+        var index = new LinkedHashMap<Object, Map<String, Object>>();
+        chunkDocs.forEach(row -> index.put(row.get("id"), row));
+        mapper.mapChunks(doc, mapping, ChunkProvenance.repository(other, 20L, SCHEMA_SHA))
+                .forEach(row -> index.put(row.get("id"), row));
+        mapper.mapChunks(doc, mapping, ChunkProvenance.repository(address, 21L, SCHEMA_SHA))
+                .forEach(row -> index.put(row.get("id"), row));
+        assertThat(index).hasSize(4);
+        var sources = new ArrayList<NodeAddress>();
+        for (var entry : index.entrySet()) {
+            var stored = ChunkEvidences.decodeBase64(
+                    entry.getValue().get(ChunkEvidences.EVIDENCE_FIELD),
+                    entry.getKey().toString());
+            sources.add(stored.getAddress());
+            assertThat(stored.getRevision()).isEqualTo(stored.getAddress().equals(other) ? 20L : 21L);
+        }
+        assertThat(sources).containsExactlyInAnyOrder(address, address, other, other);
 
         List<Map<String, Object>> wireDocs = new ArrayList<>();
         double[] scores = {0.91, 0.64};

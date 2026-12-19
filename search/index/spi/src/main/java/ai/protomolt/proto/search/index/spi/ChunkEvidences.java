@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.index.spi;
 
+import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.formats.Formats;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.mapper.ProtoFieldMapper;
@@ -10,6 +11,7 @@ import ai.protomolt.proto.repo.semantic.v1.Segmentation;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.semantic.v1.TextSource;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.v1.ChunkEvidence;
 import ai.protomolt.proto.validate.ProtoValidator;
 import java.io.IOException;
@@ -50,6 +52,20 @@ public final class ChunkEvidences {
     private static final ProtoValidator VALIDATOR = ProtoValidator.create();
 
     private ChunkEvidences() {}
+
+    /**
+     * Builds a bounded engine key from the full repository address and local identity.
+     * Lengths keep delimiters inside ids unambiguous. The default address scopes
+     * in-memory documents separately. Revisions and other mutable evidence are
+     * excluded so a new revision can replace the same chunk.
+     */
+    public static String storageKey(NodeAddress address, String... localIds) {
+        StringBuilder key = new StringBuilder(MessageFingerprints.fingerprint(address));
+        for (String id : localIds) {
+            key.append(id.length()).append(':').append(id);
+        }
+        return MessageFingerprints.sha256Hex(key.toString().getBytes(StandardCharsets.UTF_8));
+    }
 
     /**
      * Context for building {@link ChunkEvidence} from one {@link Segment} of a

@@ -15,6 +15,7 @@ import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.semantic.v1.TextSource;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -172,7 +173,8 @@ class QdrantLiveIntegrationTest {
         assertThat(response.getResultList()).hasSize(2);
         ScoredPoint top = response.getResult(0);
         assertThat(top.getId().getUuid())
-                .isEqualTo(QdrantPointMapper.pointUuid("it-doc-1", "rs-1", "c-apples").toString());
+                .isEqualTo(QdrantPointMapper.pointUuid(
+                        NodeAddress.getDefaultInstance(), "it-doc-1", "rs-1", "c-apples").toString());
         Map<String, qdrant.JsonWithInt.Value> payload = top.getPayloadMap();
         assertThat(payload.get("chunk_text").getStringValue()).isEqualTo("apples and orchards");
         assertThat(payload.get("title").getStringValue()).isEqualTo("Vector Databases");
