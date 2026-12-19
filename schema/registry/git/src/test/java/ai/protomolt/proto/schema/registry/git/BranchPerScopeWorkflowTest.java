@@ -6,6 +6,8 @@ import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
+import ai.protomolt.proto.registry.InvalidSchemaException;
+import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.registry.ScopeNotFoundException;
@@ -24,9 +26,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -119,6 +124,66 @@ class BranchPerScopeWorkflowTest {
             assertThatThrownBy(() -> ScopedSchemaRegistryStore.requireScopeName(bad))
                     .as("scope '%s' should be rejected", bad)
                     .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void promotesInterleavedSubjectHistoriesOnceInReferenceOrder() throws Exception {
+        try (var store = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("interleaved")).build()) {
+            store.setGlobalCompatibilityMode("NONE");
+            store.createScope("team-a");
+            var team = store.forScope("team-a");
+            team.register("a.proto", BASE_ID_PROTO, List.of());
+            team.register("b.proto", ORDER_V1_PROTO,
+                    List.of(new SchemaReference("scoped/common/v1/id.proto", "a.proto", 1)));
+            team.register("a.proto", """
+                    syntax = "proto3";
+                    package scoped.audit.v1;
+                    import "b.proto";
+                    message Receipt { scoped.orders.v1.Order order = 1; }
+                    """, List.of(new SchemaReference("b.proto", "b.proto", 1)));
+            var request = ScopePromotionRequest.selectedSubjects("team-a", List.of("a.proto"));
+            var before = store.repository().resolve(Constants.HEAD);
+            var promoted = store.promoteScope(request);
+            assertThat(promoted.promoted()).extracting(v -> v.subject() + ":" + v.scopeVersion())
+                    .containsExactly("a.proto:1", "b.proto:1", "a.proto:2");
+            assertThat(store.repository().resolve("HEAD^")).isEqualTo(before);
+            assertThat(store.version("a.proto", 2).orElseThrow().references())
+                    .containsExactly(new SchemaReference("b.proto", "b.proto", 1));
+            assertThat(store.version("b.proto", 1).orElseThrow().references())
+                    .containsExactly(new SchemaReference("scoped/common/v1/id.proto", "a.proto", 1));
+            assertThat(store.promoteScope(request).noop()).isTrue();
+            assertThat(store.repository().resolve(Constants.HEAD).getName()).isEqualTo(promoted.targetCommitId());
+        }
+    }
+
+    @Test
+    void aCyclicImportedScopeLeavesBothRefsUntouched() throws Exception {
+        try (var store = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("cycle")).build()) {
+            store.register("base.proto", BASE_ID_PROTO, List.of());
+            store.createScope("team-a");
+            var scope = store.forScope("team-a");
+            scope.register("order.proto", ORDER_V1_PROTO,
+                    List.of(new SchemaReference("scoped/common/v1/id.proto", "base.proto", 1)));
+
+            // An externally authored Git commit can introduce a cycle that registration cannot create.
+            String ref = RegistryScopes.scopeRefName("team-a");
+            var tip = store.repository().resolve(ref);
+            var refs = List.of(new SchemaReference("order.proto", "order.proto", 1));
+            var cyclic = new StoredSchema("base.proto", 1, 1, BASE_ID_PROTO, refs,
+                    SchemaContents.contentHash(BASE_ID_PROTO, refs));
+            var spec = new RegistryGitObjects.CommitSpec(ref, tip, tip, store.author(), "Import cyclic scope", false);
+            String path = store.layout().subjectDir("base.proto") + "/v1.json";
+            String imported = RegistryGitObjects.commitToRef(store.repository(), spec,
+                    Map.of(path, Optional.of(RegistryMetadata.metadataJson(store.json(), cyclic)
+                            .getBytes(StandardCharsets.UTF_8))), store.writeHook());
+            var before = store.repository().resolve(Constants.HEAD);
+
+            assertThatThrownBy(() -> store.promoteScope(ScopePromotionRequest.allSubjects("team-a")))
+                    .isInstanceOf(InvalidSchemaException.class).hasMessageContaining("cyclic");
+            assertThat(store.repository().resolve(Constants.HEAD)).isEqualTo(before);
+            assertThat(store.repository().resolve(ref).getName()).isEqualTo(imported);
         }
     }
 

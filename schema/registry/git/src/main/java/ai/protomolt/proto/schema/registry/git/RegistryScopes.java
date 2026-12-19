@@ -26,8 +26,10 @@ import org.eclipse.jgit.lib.Ref;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -217,12 +219,12 @@ final class RegistryScopes {
                     RegistryIndex.load(owner.repository(), owner.json(), scopeTip);
             RegistryIndex mainIndex =
                     RegistryIndex.load(owner.repository(), owner.json(), expectedMainHead);
-            List<String> orderedSubjects = resolvePromotionOrder(scope, scopeIndex, request.subjects());
+            List<VersionKey> order = resolvePromotionOrder(scope, scopeIndex, request.subjects());
 
             PromotionSession session = new PromotionSession(
                     owner, expectedMainHead, scopeTip, mainIndex, scopeIndex);
-            for (String subject : orderedSubjects) {
-                session.promoteSubject(subject);
+            for (VersionKey key : order) {
+                session.promoteVersion(key.subject(), key.version());
             }
             if (session.stagedChanges().isEmpty()) {
                 return new ScopePromotionResult(
@@ -247,7 +249,9 @@ final class RegistryScopes {
         }
     }
 
-    private static List<String> resolvePromotionOrder(
+    private record VersionKey(String subject, int version) {}
+
+    private static List<VersionKey> resolvePromotionOrder(
             String scope,
             RegistryIndex scopeIndex,
             Set<String> requestedSubjects) {
@@ -264,34 +268,60 @@ final class RegistryScopes {
                 roots.add(subject);
             }
         }
-        LinkedHashSet<String> ordered = new LinkedHashSet<>();
-        Set<String> visiting = new LinkedHashSet<>();
-        for (String root : roots) {
-            visitSubjectDependencies(root, scopeIndex, ordered, visiting);
-        }
-        return List.copyOf(ordered);
-    }
-
-    private static void visitSubjectDependencies(
-            String subject,
-            RegistryIndex scopeIndex,
-            LinkedHashSet<String> ordered,
-            Set<String> visiting) {
-        if (ordered.contains(subject) || scopeIndex.versions(subject).isEmpty()) {
-            return;
-        }
-        if (!visiting.add(subject)) {
-            throw new InvalidSchemaException(
-                    subject, "cyclic schema reference graph involving '" + subject + "'");
-        }
-        for (int version : scopeIndex.versions(subject)) {
-            StoredSchema stored = scopeIndex.version(subject, version).orElseThrow();
-            for (SchemaReference ref : stored.references()) {
-                visitSubjectDependencies(ref.subject(), scopeIndex, ordered, visiting);
+        // Preserve the history of each selected subject. Cross-subject edges depend on
+        // an exact version, so an import of an older version need not form a cycle.
+        var pending = new ArrayDeque<>(roots);
+        Map<VersionKey, Integer> remaining = new LinkedHashMap<>();
+        Map<VersionKey, List<VersionKey>> dependents = new HashMap<>();
+        while (!pending.isEmpty()) {
+            String subject = pending.removeFirst();
+            VersionKey previous = null;
+            for (int version : scopeIndex.versions(subject)) {
+                var key = new VersionKey(subject, version);
+                Set<VersionKey> dependencies = new LinkedHashSet<>();
+                if (previous != null) {
+                    dependencies.add(previous);
+                }
+                for (SchemaReference ref : scopeIndex.version(subject, version).orElseThrow().references()) {
+                    if (scopeIndex.version(ref.subject(), ref.version()).isEmpty()) {
+                        throw new ReferenceNotFoundException(ref);
+                    }
+                    if (roots.add(ref.subject())) {
+                        pending.addLast(ref.subject());
+                    }
+                    dependencies.add(new VersionKey(ref.subject(), ref.version()));
+                }
+                remaining.put(key, dependencies.size());
+                for (VersionKey dependency : dependencies) {
+                    dependents.computeIfAbsent(dependency, ignored -> new ArrayList<>()).add(key);
+                }
+                previous = key;
             }
         }
-        visiting.remove(subject);
-        ordered.add(subject);
+
+        var ready = new ArrayDeque<VersionKey>();
+        remaining.forEach((key, count) -> {
+            if (count == 0) {
+                ready.addLast(key);
+            }
+        });
+        List<VersionKey> ordered = new ArrayList<>();
+        while (!ready.isEmpty()) {
+            var next = ready.removeFirst();
+            ordered.add(next);
+            remaining.remove(next);
+            for (VersionKey child : dependents.getOrDefault(next, List.of())) {
+                if (remaining.merge(child, -1, Integer::sum) == 0) {
+                    ready.addLast(child);
+                }
+            }
+        }
+        if (!remaining.isEmpty()) {
+            VersionKey blocked = remaining.keySet().iterator().next();
+            throw new InvalidSchemaException(blocked.subject(),
+                    "cyclic schema references block promotion of version " + blocked.version());
+        }
+        return ordered;
     }
 
     private static boolean isValidScopeSegment(String candidate) {
@@ -308,9 +338,6 @@ final class RegistryScopes {
      * {@code HEAD} before flushing a single atomic Git commit.
      */
     private static final class PromotionSession implements SchemaRegistryStore {
-
-        private record VersionKey(String subject, int version) {
-        }
 
         private final GitSchemaRegistryStore owner;
         private final ObjectId expectedMainHead;
@@ -371,17 +398,12 @@ final class RegistryScopes {
             return List.copyOf(promoted);
         }
 
-        void promoteSubject(String subject) throws IOException {
-            for (int scopeVersion : scopeIndex.versions(subject)) {
-                Optional<RegistryMetadata.BinaryArtifactRef> binaryRef =
-                        scopeIndex.binaryArtifactRef(subject, scopeVersion);
-                if (binaryRef.isPresent()) {
-                    promoteBinaryVersion(subject, scopeVersion, binaryRef.get());
-                } else {
-                    StoredSchema sourceSchema =
-                            scopeIndex.version(subject, scopeVersion).orElseThrow();
-                    promoteTextVersion(subject, scopeVersion, sourceSchema);
-                }
+        void promoteVersion(String subject, int scopeVersion) throws IOException {
+            var binaryRef = scopeIndex.binaryArtifactRef(subject, scopeVersion);
+            if (binaryRef.isPresent()) {
+                promoteBinaryVersion(subject, scopeVersion, binaryRef.get());
+            } else {
+                promoteTextVersion(subject, scopeVersion, scopeIndex.version(subject, scopeVersion).orElseThrow());
             }
         }
 
@@ -427,7 +449,7 @@ final class RegistryScopes {
                 String subject,
                 int scopeVersion,
                 StoredSchema sourceSchema) {
-            List<SchemaReference> remapped = remapReferences(subject, sourceSchema.references());
+            List<SchemaReference> remapped = remapReferences(sourceSchema.references());
             RegistrationSupport.verifyReferences(this, remapped);
             Optional<StoredSchema> existing =
                     findByContent(subject, sourceSchema.schemaText(), remapped);
@@ -460,9 +482,7 @@ final class RegistryScopes {
                     new PromotedSubject(subject, scopeVersion, targetVersion, globalId, false));
         }
 
-        private List<SchemaReference> remapReferences(
-                String subject,
-                List<SchemaReference> sourceRefs) {
+        private List<SchemaReference> remapReferences(List<SchemaReference> sourceRefs) {
             if (sourceRefs.isEmpty()) {
                 return List.of();
             }
@@ -470,24 +490,7 @@ final class RegistryScopes {
             for (SchemaReference ref : sourceRefs) {
                 Integer targetVer = mappedVersions.get(new VersionKey(ref.subject(), ref.version()));
                 if (targetVer == null) {
-                    Optional<StoredSchema> scopeTarget =
-                            scopeIndex.version(ref.subject(), ref.version());
-                    if (scopeTarget.isPresent() && scopeTarget.get().references().isEmpty()) {
-                        targetVer = findByContent(
-                                ref.subject(), scopeTarget.get().schemaText(), List.of())
-                                .map(StoredSchema::version)
-                                .orElse(null);
-                    }
-                }
-                if (targetVer == null) {
-                    // Registry versions are append-only and immutable, so a main-branch version with the
-                    // same number carries the same content; do not reuse this fallback if versions ever
-                    // become mutable.
-                    if (version(ref.subject(), ref.version()).isPresent()) {
-                        targetVer = ref.version();
-                    } else {
-                        throw new ReferenceNotFoundException(ref);
-                    }
+                    throw new ReferenceNotFoundException(ref);
                 }
                 out.add(new SchemaReference(ref.name(), ref.subject(), targetVer));
             }

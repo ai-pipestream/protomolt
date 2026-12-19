@@ -1,7 +1,14 @@
 package ai.protomolt.proto.registry;
 
+import java.io.StringReader;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import javax.xml.XMLConstants;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
 
 /**
  * Reads and merges the artifact-level {@code maven-metadata.xml} that
@@ -15,15 +22,14 @@ import java.util.TreeSet;
  * {@code latest}/{@code release} over this one's; pin versions rather than rely on
  * {@code LATEST} or {@code RELEASE} across repositories.</p>
  *
- * <p>An existing file is read without regex. A {@code <version>} this class cannot read back
- * exactly (an attribute, an entity, or a character outside Maven's version alphabet) fails the
- * publication instead of being dropped from the rewritten file. {@code <versions>} and
- * {@code <versioning>} are different elements and are left alone.</p>
+ * <p>Only direct version elements in the artifact version list count as publications.
+ * Reject malformed metadata before writing any files or contacting a remote writer.</p>
  */
 final class MavenMetadataXml {
 
     private static final String DETERMINISTIC_LAST_UPDATED = "20200101000000";
-    private static final String CLOSE_VERSION = "</version>";
+    private static final List<String> VERSION_PATH =
+            List.of("metadata", "versioning", "versions", "version");
 
     private MavenMetadataXml() {
     }
@@ -67,46 +73,51 @@ final class MavenMetadataXml {
         return xml.toString();
     }
 
-    /**
-     * Every {@code <version>} of {@code xml}, refusing one this class could not write back
-     * unchanged, or a truncated element.
-     */
     private static Set<String> existingVersions(MavenCoordinate coordinate, String xml) {
         Set<String> versions = new TreeSet<>();
         if (xml == null || xml.isEmpty()) {
             return versions;
         }
-        int cursor = 0;
-        while (true) {
-            int open = xml.indexOf("<version", cursor);
-            if (open < 0) {
-                return versions;
-            }
-            int afterName = open + "<version".length();
-            if (afterName >= xml.length()) {
-                throw unreadable(coordinate, "an unterminated <version element");
-            }
-            char next = xml.charAt(afterName);
-            if (next != '>') {
-                // <versions> and <versioning> share the prefix. Any other continuation
-                // is an attribute or an empty element, which this rewrite would drop.
-                if (isAsciiLetter(next)) {
-                    cursor = afterName;
-                    continue;
+        var factory = XMLInputFactory.newDefaultFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setProperty("jdk.xml.maxElementDepth", "32");
+        var path = new ArrayList<String>();
+        try {
+            var reader = factory.createXMLStreamReader(new StringReader(xml));
+            try {
+                while (reader.hasNext()) {
+                    switch (reader.next()) {
+                        case XMLStreamConstants.DTD -> throw unreadable(coordinate, "a document type declaration");
+                        case XMLStreamConstants.START_ELEMENT -> {
+                            String name = reader.getName().toString();
+                            if (path.isEmpty() && !name.equals("metadata")) {
+                                throw unreadable(coordinate, "an unexpected root element");
+                            }
+                            path.add(name);
+                            if (path.equals(VERSION_PATH)) {
+                                if (reader.getAttributeCount() != 0) {
+                                    throw unreadable(coordinate, "an attributed version");
+                                }
+                                String version = reader.getElementText().trim();
+                                if (!isSafeVersionToken(version)) {
+                                    throw unreadable(coordinate, "an invalid version");
+                                }
+                                versions.add(version);
+                                path.removeLast(); // getElementText consumes the closing element.
+                            }
+                        }
+                        case XMLStreamConstants.END_ELEMENT -> path.removeLast();
+                        default -> { }
+                    }
                 }
-                throw unreadable(coordinate, "a <version element this reader does not recognize");
+            } finally {
+                reader.close();
             }
-            int contentStart = afterName + 1;
-            int close = xml.indexOf(CLOSE_VERSION, contentStart);
-            if (close < 0) {
-                throw unreadable(coordinate, "an unterminated <version> element");
-            }
-            String candidate = xml.substring(contentStart, close).trim();
-            if (!isSafeVersionToken(candidate)) {
-                throw unreadable(coordinate, "the version '" + candidate + "'");
-            }
-            versions.add(candidate);
-            cursor = close + CLOSE_VERSION.length();
+            return versions;
+        } catch (XMLStreamException e) {
+            throw new RegistryStoreException("Invalid maven-metadata.xml for " + coordinate.toCanonicalString(), e);
         }
     }
 
@@ -115,10 +126,6 @@ final class MavenMetadataXml {
                 "maven-metadata.xml for " + coordinate.groupId() + ":" + coordinate.artifactId()
                         + " holds " + what + ", which cannot be kept when the file is rewritten;"
                         + " fix the file before publishing " + coordinate.toCanonicalString());
-    }
-
-    private static boolean isAsciiLetter(char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
 
     private static boolean isSafeVersionToken(String candidate) {

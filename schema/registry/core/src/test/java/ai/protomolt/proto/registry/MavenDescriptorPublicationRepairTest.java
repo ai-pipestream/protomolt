@@ -292,6 +292,52 @@ class MavenDescriptorPublicationRepairTest {
     }
 
     @Test
+    void onlyActualPublishedVersionsCanSuppressMetadataRepair() throws Exception {
+        var coord = new MavenCoordinate("com.example", "repair", "2.0");
+        Path dir = tempDir.resolve("commented");
+        Path metadata = dir.resolve(coord.metadataRelativePath());
+        Files.createDirectories(metadata.getParent());
+        Files.writeString(metadata, """
+                <metadata modelVersion="1.1.0">
+                  <version>9.0</version>
+                  <versioning><versions>
+                    <version>1.0</version>
+                    <!-- <version>2.0</version> -->
+                    <![CDATA[<version>3.0</version>]]>
+                  </versions></versioning>
+                </metadata>
+                """);
+        var publisher = MavenDescriptorPublisher.builder().build();
+        var descriptor = artifact(coord, "repair/v1/item.proto");
+        publisher.publishToDirectory(dir, descriptor);
+        String repaired = Files.readString(metadata);
+        assertThat(repaired).contains("<version>1.0</version>", "<version>2.0</version>")
+                .doesNotContain("<!--", "3.0", "9.0");
+        publisher.publishToDirectory(dir, descriptor);
+        assertThat(Files.readString(metadata)).isEqualTo(repaired);
+    }
+
+    @Test
+    void malformedOrUnsafeMetadataFailsBeforePublishing() throws Exception {
+        var coord = new MavenCoordinate("com.example", "invalid", "2.0");
+        Path dir = tempDir.resolve("invalid");
+        Path metadata = dir.resolve(coord.metadataRelativePath());
+        Files.createDirectories(metadata.getParent());
+        var descriptor = artifact(coord, "invalid/v1/item.proto");
+        for (String xml : List.of("<metadata><versioning>", "<other/>",
+                "<!DOCTYPE metadata SYSTEM 'file:///not-readable'><metadata/>",
+                "<metadata><versioning><versions><version><bad/></version></versions></versioning></metadata>",
+                "<metadata>" + "<x>".repeat(100) + "</x>".repeat(100) + "</metadata>")) {
+            Files.writeString(metadata, xml);
+            assertThatThrownBy(() -> MavenDescriptorPublisher.builder().build()
+                    .publishToDirectory(dir, descriptor)).isInstanceOf(RegistryStoreException.class);
+            assertThat(dir.resolve(coord.jarRelativePath())).doesNotExist();
+            assertThat(dir.resolve(coord.pomRelativePath())).doesNotExist();
+            assertThat(Files.readString(metadata)).isEqualTo(xml);
+        }
+    }
+
+    @Test
     void anAttributedVersionElementFailsBeforeAnythingIsWritten() throws Exception {
         MavenCoordinate coord = new MavenCoordinate("com.example", "attributed-meta", "1.1.0");
         Path dir = tempDir.resolve("attributed-meta");
