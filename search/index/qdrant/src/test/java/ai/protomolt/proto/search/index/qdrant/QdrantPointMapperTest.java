@@ -27,9 +27,11 @@ import qdrant.Common.PointId;
 import qdrant.JsonWithInt.Value;
 import qdrant.Points.PointStruct;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -291,6 +293,9 @@ class QdrantPointMapperTest {
         var unaddressed = NodeAddress.getDefaultInstance();
         assertThat(QdrantPointMapper.pointUuid(unaddressed, "a|b", "c", "d"))
                 .isNotEqualTo(QdrantPointMapper.pointUuid(unaddressed, "a", "b|c", "d"));
+        assertThat(QdrantPointMapper.pointUuid("doc", "seg", "chunk"))
+                .isEqualTo(UUID.nameUUIDFromBytes(
+                        "qdrant|doc|seg|chunk".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
