@@ -10,8 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * A refused progress or checkpoint publication must fail the turn instead of
- * being written to stderr and ignored.
+ * A refused progress or checkpoint publication fails the turn on close.
  */
 class ActiveTaskTurnPublicationTest {
 
