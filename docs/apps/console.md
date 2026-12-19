@@ -224,6 +224,20 @@ engine ran it*, holds the physical plan the engine reports. Counts render as
 integers and ratios keep their precision. What is queryable and how the
 compiler refuses what is not is covered in [Metrics](../metric/metrics.md).
 
+### Take a metrics report offline
+
+After a successful query in **Metrics**, choose **Export offline report (ZIP)**.
+Extract `protomolt-metrics.zip` and open `index.html` at its root in a browser.
+The file includes the service profile, submitted subject, measures, grouping,
+row limit, capture time, displayed values and bars. You can expand or collapse
+*How the engine ran it* when the service supplied a plan. Describe and Query
+require a live console.
+
+The browser builds the ZIP from the displayed result, including an empty result.
+It makes no additional request and includes no session, endpoint configuration
+or unselected cells. Anyone with the file can read its contents, including the
+plan. Check the report before sharing it.
+
 ## Receipts
 
 A signed work record is a receipt for a run: what ran, over what, in what

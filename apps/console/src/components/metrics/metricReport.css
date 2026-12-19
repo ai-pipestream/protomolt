@@ -1,0 +1,78 @@
+.metric-report {
+  font: 0.875rem/1.5 var(--molt-sans, system-ui, sans-serif);
+  overflow-wrap: anywhere;
+}
+.metric-report header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  border-bottom: 3px solid #b4761a;
+  padding-bottom: 1rem;
+}
+.metric-report header h1, .metric-report header p {
+  margin: 0;
+}
+.metric-report button {
+  padding: 0.5rem 1rem;
+  margin-right: 0.5rem;
+  border: 1px solid #d4d7da;
+  border-radius: 6px;
+  background: #f6f7f8;
+  color: #555c63;
+}
+.metric-report dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 1rem 0;
+}
+.metric-report dt, .metric-report th {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: left;
+}
+.metric-report dd {
+  margin: 0;
+}
+.metric-report .metric-table {
+  overflow-x: auto;
+  margin: 0.5rem 0;
+  border: 1px solid #80808055;
+  border-radius: 8px;
+}
+.metric-report table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.metric-report th, .metric-report td {
+  padding: 0.75rem 1rem;
+}
+.metric-report thead {
+  background: #80808012;
+}
+.metric-report td {
+  border-top: 1px solid #80808055;
+  font-family: var(--molt-mono, ui-monospace, monospace);
+}
+.metric-report .measure {
+  min-width: 160px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.metric-report .bar {
+  display: block;
+  margin: 2px 0 0 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(var(--v-theme-primary, 180, 118, 26));
+}
+.metric-report summary {
+  cursor: pointer;
+  margin-top: 1rem;
+}
+.metric-report pre {
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
