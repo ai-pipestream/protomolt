@@ -626,7 +626,10 @@ from pathlib import Path
 import tomllib
 
 with open("gradle/libs.versions.toml", "rb") as catalog:
-    version = tomllib.load(catalog)["versions"]["apicurio"]
+    versions = tomllib.load(catalog)["versions"]
+    # The registry image tag is a separate catalog key from the Java SDK
+    # version; follow the image key, falling back if the keys reunify.
+    version = versions.get("apicurio-image", versions["apicurio"])
 image = f"apicurio/apicurio-registry:{version}"
 compose = Path("docker-compose.integration.yml")
 if not any(line.strip() == f"image: {image}" for line in compose.read_text().splitlines()):
