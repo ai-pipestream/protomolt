@@ -38,10 +38,14 @@ opennlp = "0.1.0-alpha4-SNAPSHOT"
 # offline model source; version bumps are deliberate re-derivations)
 opennlp-models = "1.3.0"
 apicurio = "3.4.0"
+# Registry container image. 3.4.1 is published as a container image. The Java
+# SDK and protobuf serde on Maven Central are still 3.4.0, so this tag is
+# separate from the apicurio library version above.
+apicurio-image = "3.4.1"
 # Container image tag for the OpenSearch integration suites and the compose
-# stack. The apicurio key above doubles as the registry image tag; the root
-# build injects both into every Test task as system properties, so the
-# Testcontainers suites track this file instead of hardcoding tags.
+# stack. The root build injects the image tags into every Test task as system
+# properties, so the Testcontainers suites track this file instead of
+# hardcoding tags.
 opensearch-image = "3.10.1"
 iggy = "0.10.0"
 # Pinned 0.10.0 server image matching org.apache.iggy:iggy:0.10.0 on Maven Central (VSR
