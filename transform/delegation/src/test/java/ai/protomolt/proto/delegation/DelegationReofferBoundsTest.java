@@ -234,6 +234,83 @@ class DelegationReofferBoundsTest {
         }
     }
 
+    @Test
+    void aRoutingRuleThatFailsOnTheNextAttemptLeavesOnlyItsTaskExpired() {
+        MutableClock clock = new MutableClock(START);
+        var repository = new InMemoryTranscriptRepository();
+        try (CoordinatorLog log = CoordinatorLog.capture()) {
+            try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                         CandidateReviewer.manual(), clock, repository, false);
+                 var bridge = new DelegationBridge(coordinator)) {
+                bridge.registerWorker(profiledHello());
+                routeUnderAttemptBoundRule(bridge, Duration.ofSeconds(30));
+                bridge.offer(WORKER, OTHER_TASK, spec("tests"), Duration.ofSeconds(30), null);
+                bridge.accept(WORKER, OTHER_TASK, 1, "enforced");
+                bridge.checkpoint(WORKER, OTHER_TASK, 1, "other-token", "saved", null);
+
+                assertThat(coordinator.expireLeases(START.plusSeconds(31))).isEqualTo(2);
+
+                assertOnlyTheOtherTaskWasReoffered(coordinator);
+                assertThat(log.records()).anySatisfy(record -> {
+                    assertThat(record.getLevel()).isEqualTo(Level.WARNING);
+                    assertThat(record.getMessage()).contains(TASK).contains("attempt 2");
+                    assertThat(record.getThrown()).hasMessageContaining("breaks-on-attempt-2");
+                });
+            }
+            try (var restarted = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                         CandidateReviewer.manual(), clock, repository, false);
+                 var bridge = new DelegationBridge(restarted)) {
+                assertThat(bridge.registerWorker(profiledHello()).admitted()).isTrue();
+                assertOnlyTheOtherTaskWasReoffered(restarted);
+            }
+        }
+    }
+
+    @Test
+    void aRoutingRuleThatFailsOnTheExpiryTimerDoesNotStopTheCoordinator() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        try (CoordinatorLog log = CoordinatorLog.capture();
+             var coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(profiledHello());
+            routeUnderAttemptBoundRule(bridge, Duration.ofMillis(300));
+            clock.advance(Duration.ofSeconds(1));
+
+            assertThat(log.await(record -> record.getThrown() != null,
+                    Duration.ofSeconds(10))).isPresent();
+
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+            bridge.offer(WORKER, OTHER_TASK, spec("tests"), Duration.ofSeconds(30), null);
+            assertThat(coordinator.state().tasks().get(OTHER_TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+        }
+    }
+
+    private static void routeUnderAttemptBoundRule(DelegationBridge bridge, Duration lease) {
+        bridge.routeOffer(TASK, spec("tests"), lease, null, RoutingPolicy.newBuilder()
+                .setPolicyId("attempt-bound")
+                .addRules(RoutingRule.newBuilder()
+                        .setId("breaks-on-attempt-2")
+                        .setWhen("10 / (2 - offer.attempt) > 0")
+                        .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
+                        .setMessage("a rule with no value on attempt 2"))
+                .build());
+        bridge.accept(WORKER, TASK, 1, "enforced");
+        bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+    }
+
+    private static void assertOnlyTheOtherTaskWasReoffered(
+            InProcessDelegationCoordinator coordinator) {
+        var tasks = coordinator.state().tasks();
+        assertThat(tasks.get(TASK).phase()).isEqualTo(DelegationReducer.Phase.EXPIRED);
+        assertThat(tasks.get(TASK).attempt()).isEqualTo(1);
+        assertThat(tasks.get(OTHER_TASK).phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
+        assertThat(tasks.get(OTHER_TASK).attempt()).isEqualTo(2);
+        assertThat(coordinator.state().clean()).isTrue();
+    }
+
     /**
      * One task driven to its last allowed attempt, each attempt checkpointing a token no
      * earlier attempt reported. The last attempt is left leased past its deadline, or
