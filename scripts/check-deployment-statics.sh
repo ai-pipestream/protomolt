@@ -625,12 +625,21 @@ python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
+def registry_image(versions):
+    # build.gradle reads the apicurio-image key, so a catalog without it must
+    # fail here even when the SDK version equals the image tag.
+    return f"apicurio/apicurio-registry:{versions['apicurio-image']}"
+
+# Negative self-test: an absent image key must be refused.
+try:
+    registry_image({"apicurio": "0.0.0"})
+except KeyError:
+    pass
+else:
+    raise SystemExit("negative fixture accepted a catalog without apicurio-image")
+
 with open("gradle/libs.versions.toml", "rb") as catalog:
-    versions = tomllib.load(catalog)["versions"]
-    # The registry image tag is a separate catalog key from the Java SDK
-    # version; follow the image key, falling back if the keys reunify.
-    version = versions.get("apicurio-image", versions["apicurio"])
-image = f"apicurio/apicurio-registry:{version}"
+    image = registry_image(tomllib.load(catalog)["versions"])
 compose = Path("docker-compose.integration.yml")
 if not any(line.strip() == f"image: {image}" for line in compose.read_text().splitlines()):
     raise SystemExit(f"{compose} must use {image}")
