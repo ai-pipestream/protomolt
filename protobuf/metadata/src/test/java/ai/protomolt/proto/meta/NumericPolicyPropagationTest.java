@@ -3,7 +3,9 @@ package ai.protomolt.proto.meta;
 import ai.protomolt.proto.validate.DoubleRules;
 import ai.protomolt.proto.validate.FieldRules;
 import ai.protomolt.proto.validate.FloatRules;
+import ai.protomolt.proto.validate.Int32Rules;
 import ai.protomolt.proto.validate.Int64Rules;
+import ai.protomolt.proto.validate.UInt32Rules;
 import ai.protomolt.proto.validate.UInt64Rules;
 import ai.protomolt.proto.validate.ValidateProto;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -128,6 +131,122 @@ class NumericPolicyPropagationTest {
                 .hasMessageContaining("empty source integral range");
     }
 
+    @ParameterizedTest
+    @EnumSource(value = FieldDescriptorProto.Type.class,
+            names = {"TYPE_INT64", "TYPE_UINT64", "TYPE_FLOAT", "TYPE_DOUBLE"})
+    void comparesBothRaysAndTheGap(FieldDescriptorProto.Type type) throws DescriptorValidationException {
+        var outside = bounds(type, 20, 3, false);
+        var inclusive = bounds(type, 20, 3, true);
+        var narrower = bounds(type, 24, 2, true);
+        var middle = bounds(type, 5, 15, true);
+        rejects(type, middle, outside);
+        rejects(type, outside, middle);
+        rejects(type, outside, inclusive);
+        rejects(type, narrower, outside);
+        rejects(type, outside, bounds(type, 2, 21, true));
+        rejects(type, outside, bounds(type, 20, 24, true));
+        rejects(type, outside, bounds(type, 1, 3, true));
+        accepts(type, inclusive, outside);
+        accepts(type, outside, narrower);
+        accepts(type, outside, bounds(type, 21, 24, true));
+        accepts(type, outside, bounds(type, 1, 2, true));
+        accepts(type, inclusive, bounds(type, 20, 24, true));
+        accepts(type, inclusive, bounds(type, 1, 3, true));
+    }
+
+    private static FieldRules bounds(FieldDescriptorProto.Type type, int lower, int upper, boolean inclusive) {
+        return switch (type) {
+            case TYPE_INT64 -> signed(inclusive ? Int64Rules.newBuilder().setGte(lower).setLte(upper)
+                    : Int64Rules.newBuilder().setGt(lower).setLt(upper));
+            case TYPE_UINT64 -> unsigned(inclusive ? UInt64Rules.newBuilder().setGte(lower).setLte(upper)
+                    : UInt64Rules.newBuilder().setGt(lower).setLt(upper));
+            case TYPE_FLOAT -> FieldRules.newBuilder().setFloat(inclusive
+                    ? FloatRules.newBuilder().setGte(lower).setLte(upper)
+                    : FloatRules.newBuilder().setGt(lower).setLt(upper)).build();
+            case TYPE_DOUBLE -> FieldRules.newBuilder().setDouble(inclusive
+                    ? DoubleRules.newBuilder().setGte(lower).setLte(upper)
+                    : DoubleRules.newBuilder().setGt(lower).setLt(upper)).build();
+            default -> throw new AssertionError(type);
+        };
+    }
+
+    @Test
+    void mixedSignednessComparesMathematicalValues() throws DescriptorValidationException {
+        var signedSource = bounds(TYPE_INT64, 0, 10, true);
+        var unsignedTarget = bounds(TYPE_UINT64, 20, 3, false);
+        Descriptor widening = ranges(TYPE_INT64, signedSource, TYPE_UINT64, unsignedTarget);
+        assertThatThrownBy(() -> verify(widening.findFieldByName("wider"), widening.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+
+        Descriptor tightening = ranges(TYPE_UINT64, unsignedTarget, TYPE_INT64, bounds(TYPE_INT64, 1, 2, true));
+        verify(tightening.findFieldByName("wider"), tightening.findFieldByName("narrower"));
+        Descriptor negative = ranges(TYPE_UINT64, unsignedTarget, TYPE_INT64, bounds(TYPE_INT64, -3, -1, true));
+        assertThatThrownBy(() -> verify(negative.findFieldByName("wider"), negative.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+    }
+
+    @Test
+    void identicalBitsDoNotMakeUnsignedMaxEqualToNegativeOne() throws DescriptorValidationException {
+        Descriptor constants = ranges(TYPE_INT64, signed(Int64Rules.newBuilder().setConst(-1)),
+                TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setConst(-1)));
+        assertThatThrownBy(() -> verify(constants.findFieldByName("wider"), constants.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("conflicting integral const");
+        Descriptor bounds = ranges(TYPE_INT64, signed(Int64Rules.newBuilder().setLte(Long.MAX_VALUE)),
+                TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setLte(-1)));
+        assertThatThrownBy(() -> verify(bounds.findFieldByName("wider"), bounds.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+    }
+
+    @Test
+    void oneSidedRangesMustStayOnOneRayAndUseUnsignedOrdering() throws DescriptorValidationException {
+        var outside = unsigned(UInt64Rules.newBuilder().setGt(Long.MIN_VALUE).setLt(3));
+        accepts(TYPE_UINT64, outside, unsigned(UInt64Rules.newBuilder().setGt(Long.MIN_VALUE)));
+        accepts(TYPE_UINT64, outside, unsigned(UInt64Rules.newBuilder().setLte(2)));
+        rejects(TYPE_UINT64, outside, unsigned(UInt64Rules.newBuilder().setGt(Long.MAX_VALUE)));
+        rejects(TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setGte(1)), outside);
+        accepts(TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setGte(Long.MIN_VALUE)
+                .setLte(Long.MAX_VALUE)), unsigned(UInt64Rules.newBuilder().setGte(0)));
+    }
+
+    @Test
+    void strictLimitsCanRemoveOneRayAtThe32BitBoundary() throws DescriptorValidationException {
+        accepts(FieldDescriptorProto.Type.TYPE_INT32,
+                FieldRules.newBuilder().setInt32(Int32Rules.newBuilder().setLt(5)).build(),
+                FieldRules.newBuilder().setInt32(Int32Rules.newBuilder().setGt(Integer.MAX_VALUE).setLt(5)).build());
+        accepts(FieldDescriptorProto.Type.TYPE_UINT32,
+                FieldRules.newBuilder().setUint32(UInt32Rules.newBuilder().setLt(5)).build(),
+                FieldRules.newBuilder().setUint32(UInt32Rules.newBuilder().setGt(-1).setLt(5)).build());
+    }
+
+    @Test
+    void floatingRaysUseRepresentableEndpointsAndSignedZero() throws DescriptorValidationException {
+        var type = FieldDescriptorProto.Type.TYPE_FLOAT;
+        var outside = FieldRules.newBuilder().setFloat(FloatRules.newBuilder()
+                .setGt(1f).setLte(-0f)).build();
+        accepts(type, outside, FieldRules.newBuilder().setFloat(FloatRules.newBuilder()
+                .setLte(0f)).build());
+        accepts(type, outside, FieldRules.newBuilder().setFloat(FloatRules.newBuilder()
+                .setGte(Math.nextUp(1f))).build());
+        rejects(type, outside, FieldRules.newBuilder().setFloat(FloatRules.newBuilder()
+                .setLte(Float.MIN_VALUE)).build());
+        accepts(type, FieldRules.newBuilder().setFloat(FloatRules.newBuilder()
+                .setGte(Math.nextUp(1f)).setLte(1f)).build(), bounds(type, 0, 2, true));
+    }
+
+    private static void accepts(FieldDescriptorProto.Type type, FieldRules source, FieldRules target)
+            throws DescriptorValidationException {
+        Descriptor ranges = ranges(type, source, target);
+        verify(ranges.findFieldByName("wider"), ranges.findFieldByName("narrower"));
+    }
+
+    private static void rejects(FieldDescriptorProto.Type type, FieldRules source, FieldRules target)
+            throws DescriptorValidationException {
+        Descriptor ranges = ranges(type, source, target);
+        assertThatThrownBy(() -> verify(ranges.findFieldByName("wider"), ranges.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class)
+                .hasMessageContaining("weakens source");
+    }
+
     static Stream<Arguments> equivalentBounds() {
         return Stream.of(
                 Arguments.of(TYPE_INT64,
@@ -192,6 +311,11 @@ class NumericPolicyPropagationTest {
 
     private static Descriptor ranges(FieldDescriptorProto.Type type, FieldRules wider, FieldRules narrower)
             throws DescriptorValidationException {
+        return ranges(type, wider, type, narrower);
+    }
+
+    private static Descriptor ranges(FieldDescriptorProto.Type type, FieldRules wider,
+            FieldDescriptorProto.Type targetType, FieldRules narrower) throws DescriptorValidationException {
         FileDescriptor validation = ValidateProto.getDescriptor();
         FileDescriptor file = FileDescriptor.buildFrom(FileDescriptorProto.newBuilder()
                 .setName("numeric_policy.proto")
@@ -199,7 +323,7 @@ class NumericPolicyPropagationTest {
                 .addDependency(validation.getName())
                 .addMessageType(DescriptorProto.newBuilder().setName("Ranges")
                         .addField(field("wider", 1, type, wider))
-                        .addField(field("narrower", 2, type, narrower)))
+                        .addField(field("narrower", 2, targetType, narrower)))
                 .build(), new FileDescriptor[]{validation});
         return file.findMessageTypeByName("Ranges");
     }
