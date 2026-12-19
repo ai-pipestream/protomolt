@@ -1,6 +1,8 @@
 package ai.protomolt.proto.schema.confluent;
 
 import ai.protomolt.proto.descriptors.DescriptorLoader;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +15,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ConfluentDescriptorSourceTest {
+
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
 
     @Test
     void reportsLoaderType() {
@@ -55,7 +60,7 @@ class ConfluentDescriptorSourceTest {
         server.start();
         try {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/fds");
-            ConfluentDescriptorSource source = new ConfluentDescriptorSource(uri);
+            ConfluentDescriptorSource source = new ConfluentDescriptorSource(uri, LOOPBACK_POLICY);
             assertThat(source.isAvailable()).isTrue();
             assertThat(source.loadDescriptors()).isNotEmpty();
         } finally {
@@ -73,7 +78,7 @@ class ConfluentDescriptorSourceTest {
         server.start();
         try {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/fds");
-            assertThatThrownBy(() -> new ConfluentDescriptorSource(uri).loadDescriptors())
+            assertThatThrownBy(() -> new ConfluentDescriptorSource(uri, LOOPBACK_POLICY).loadDescriptors())
                     .isInstanceOf(DescriptorLoader.DescriptorLoadException.class)
                     .hasMessageContaining("HTTP 500")
                     .hasNoCause();
@@ -94,7 +99,7 @@ class ConfluentDescriptorSourceTest {
         server.start();
         try {
             URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/fds");
-            assertThatThrownBy(() -> new ConfluentDescriptorSource(uri).loadDescriptors())
+            assertThatThrownBy(() -> new ConfluentDescriptorSource(uri, LOOPBACK_POLICY).loadDescriptors())
                     .isInstanceOf(DescriptorLoader.DescriptorLoadException.class)
                     .hasMessageContaining("Failed to load Confluent descriptor set");
             assertThat(Thread.interrupted())

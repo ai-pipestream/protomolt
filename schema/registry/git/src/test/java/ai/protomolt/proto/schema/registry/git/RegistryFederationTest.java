@@ -2,6 +2,7 @@ package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.SchemaRegistryStoreContractTest;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.StoredSchema;
@@ -77,7 +78,8 @@ class RegistryFederationTest {
     void setUp() {
         local = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("local")).build();
         remote = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("remote")).build();
-        federation = RegistryFederation.over(local);
+        federation = RegistryFederation.over(
+                local, OutboundChannelPolicy.builder().allowScheme("file").build());
     }
 
     @AfterEach

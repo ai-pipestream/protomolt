@@ -126,6 +126,7 @@ class MultiTypeTopicTest {
         Map<String, Object> config = new HashMap<>();
         config.put(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64);
         config.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl);
+        config.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         config.put(ProtoMoltSerdeConfig.SUBJECT_NAME_STRATEGY, Subjects.RECORD);
         config.putAll(extra);
         return config;

@@ -1,10 +1,14 @@
 package ai.protomolt.proto.schema.apicurio;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
 import ai.protomolt.proto.sources.publish.PublishResult;
 import ai.protomolt.proto.sources.publish.PublishResult.Action;
 import ai.protomolt.proto.sources.publish.PublishResult.FileOutcome;
+import ai.protomolt.proto.sources.publish.SchemaPublishException;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -119,11 +123,14 @@ class ApicurioSchemaPublisherIntegrationTest {
         }
     }
 
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
     private ApicurioSchemaPublisher publisherFor(String group) {
         return ApicurioSchemaPublisher.builder()
                 .registryUrl(registryUrl)
                 .groupId(group)
-                .registryClient(registryClient)
+                .outboundPolicy(LOOPBACK_POLICY)
                 .build();
     }
 
@@ -159,7 +166,7 @@ class ApicurioSchemaPublisherIntegrationTest {
         ApicurioDescriptorLoader loader = ApicurioDescriptorLoader.builder()
                 .registryUrl(registryUrl)
                 .groupId(groupId)
-                .registryClient(registryClient)
+                .outboundPolicy(LOOPBACK_POLICY)
                 .build();
         List<FileDescriptor> descriptors = loader.loadDescriptors();
         assertThat(descriptors).hasSize(3);
@@ -192,6 +199,18 @@ class ApicurioSchemaPublisherIntegrationTest {
 
         assertThat(result.outcomes()).extracting(FileOutcome::action).containsOnly(Action.WOULD_WRITE);
         assertThat(artifactCount(dryRunGroupId)).isZero();
+    }
+
+    @Test
+    void defaultOutboundPolicyRefusesLoopbackContainerWithoutCidrAllowance() {
+        ApicurioSchemaPublisher unallowed = ApicurioSchemaPublisher.builder()
+                .registryUrl(registryUrl)
+                .groupId(groupId)
+                .build();
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> unallowed.publish(companySet(), PublishOptions.defaults()))
+                .isInstanceOf(SchemaPublishException.class)
+                .hasCauseInstanceOf(OutboundChannelPolicyException.class);
     }
 
     private long artifactCount(String group) {

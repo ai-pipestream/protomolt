@@ -147,6 +147,7 @@ class SerdeFakeRegistryTest {
         config.put(ProtoMoltSerdeConfig.DESCRIPTOR_SET_BASE64, descriptorSetBase64);
         config.put(ProtoMoltSerdeConfig.MESSAGE_TYPE, "serde.orders.v1.Order");
         config.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL, registryUrl);
+        config.put(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "127.0.0.0/8,::1/128");
         config.putAll(extra);
         return config;
     }
@@ -269,6 +270,71 @@ class SerdeFakeRegistryTest {
             assertThat(RecordingMetricsListener.EVENTS.stream().filter("fallback"::equals))
                     .as("one failed lookup inside the default backoff window")
                     .hasSize(1);
+        }
+    }
+
+    @Test
+    void refusesALiteralLoopbackRegistryAtConfigureTimeNamingTheAllowanceSettings() {
+        Map<String, Object> unallowed = new HashMap<>(config(Map.of()));
+        unallowed.remove(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+
+        try (var serializer = new ProtoMoltProtobufSerializer();
+             var deserializer = new ProtoMoltProtobufDeserializer()) {
+            assertThatThrownBy(() -> serializer.configure(unallowed, false))
+                    .isInstanceOf(org.apache.kafka.common.config.ConfigException.class)
+                    .hasMessageContaining(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL)
+                    .hasMessageContaining("loopback")
+                    .hasMessageContaining(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS)
+                    .hasMessageContaining("PROTOMOLT_GRPC_ALLOWED_CIDRS");
+            assertThatThrownBy(() -> deserializer.configure(unallowed, false))
+                    .isInstanceOf(org.apache.kafka.common.config.ConfigException.class)
+                    .hasMessageContaining(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+        }
+    }
+
+    /**
+     * A host name passes the configure-time check and is refused once it resolves to loopback.
+     * That refusal is a configuration error, not an outage: the serializer and the deserializer
+     * both fail the record with the policy's reason instead of backing off and falling back.
+     */
+    @Test
+    void aRegistryHostThatResolvesToLoopbackFailsEachRecordWithThePolicyReasonNotAnOutage() {
+        schemaId66Requests.set(0);
+        Map<String, Object> unallowed = new HashMap<>(config(Map.of()));
+        unallowed.remove(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+        unallowed.put(ProtoMoltSerdeConfig.SCHEMA_REGISTRY_URL,
+                registryUrl.replace("127.0.0.1", "localhost"));
+        byte[] framed = ConfluentWireFormat.frame(66, List.of(0), payload("A-9", 1));
+
+        try (var serializer = new ProtoMoltProtobufSerializer();
+             var deserializer = new ProtoMoltProtobufDeserializer()) {
+            serializer.configure(unallowed, false);
+            deserializer.configure(unallowed, false);
+            for (int i = 0; i < 3; i++) {
+                assertThatThrownBy(() -> serializer.serialize("parcels", message("A-9", 1)))
+                        .isInstanceOf(SerializationException.class)
+                        .hasMessageContaining("outbound policy refused the schema registry")
+                        .hasMessageContaining("loopback")
+                        .hasMessageContaining(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
+                assertThatThrownBy(() -> deserializer.deserialize("orders", framed))
+                        .isInstanceOf(SerializationException.class)
+                        .hasMessageContaining("outbound policy refused the schema registry");
+            }
+        }
+        assertThat(schemaId66Requests.get()).isZero();
+        assertThat(RecordingMetricsListener.EVENTS.stream().filter("fallback"::equals))
+                .as("a policy refusal is not counted as a registry fallback")
+                .isEmpty();
+    }
+
+    @Test
+    void refusesMalformedOutboundAllowedCidrsAtConfigureTime() {
+        Map<String, Object> bad = config(Map.of(
+                ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS, "not-a-cidr"));
+        try (var serializer = new ProtoMoltProtobufSerializer()) {
+            assertThatThrownBy(() -> serializer.configure(bad, false))
+                    .isInstanceOf(org.apache.kafka.common.config.ConfigException.class)
+                    .hasMessageContaining(ProtoMoltSerdeConfig.OUTBOUND_ALLOWED_CIDRS);
         }
     }
 
