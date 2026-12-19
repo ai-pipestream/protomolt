@@ -84,20 +84,25 @@ required_contexts() {
   } | awk 'NF && !seen[$0]++'
 }
 
-# Sets pending_checks and failed_checks from a check-runs JSON body and the
-# context list on stdin (one name per line).
+# The commit endpoint also returns checks from other branches and dispatches.
+# Count a context only when GitHub associates it with this PR and its exact head.
 evaluate_required_checks() {
-  local runs_body=$1 contexts=$2 context state
+  local runs_body=$1 contexts=$2 pr_number=$3 head=$4 runs context state
   pending_checks=0
   failed_checks=""
-  if ! printf '%s' "$runs_body" | jq -e '.check_runs | type == "array"' >/dev/null; then
-    echo "GitHub check-runs response has no check_runs array. GitHub main was not moved." >&2
+  if ! runs=$(jq -ce --argjson pr "$pr_number" --arg head "$head" '
+    .check_runs | arrays | map(select(
+      .head_sha == $head and any(.pull_requests[]?; .number == $pr and .head.sha == $head)
+    ))' <<< "$runs_body"); then
+    echo "Invalid GitHub check-runs response for PR #${pr_number}. GitHub main was not moved." >&2
     return 1
   fi
   while IFS= read -r context; do
     [ -n "$context" ] || continue
-    state=$(printf '%s' "$runs_body" | jq -r --arg n "$context" '
-      [.check_runs[] | select(.name == $n)] | sort_by(.started_at) | last
+    # A queued rerun can lack a start time while the previous result is still visible.
+    state=$(printf '%s' "$runs" | jq -r --arg n "$context" '
+      map(select(.name == $n))
+      | sort_by(.started_at == null and .status != "completed", .started_at, .id) | last
       | "\(.status // "missing")/\(.conclusion // "")"')
     case "$state" in
       completed/success|completed/neutral|completed/skipped) ;;

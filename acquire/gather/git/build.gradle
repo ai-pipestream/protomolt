@@ -4,6 +4,7 @@ dependencies {
     runtimeOnly project(':protomolt-actions-schema')
     api project(':protomolt-acquire-gather')
     api project(':protomolt-actions')
+    api project(':protomolt-grpc-channel-policy')
 
     implementation libs.jgit
 }
