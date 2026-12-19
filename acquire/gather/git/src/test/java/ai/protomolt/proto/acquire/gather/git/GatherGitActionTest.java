@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.ProtoAction;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.eclipse.jgit.api.Git;
@@ -35,9 +36,11 @@ class GatherGitActionTest {
                     .setAuthor("t", "t@example.com").setCommitter("t", "t@example.com").call();
         }
 
+        OutboundChannelPolicy allowLocalFile =
+                OutboundChannelPolicy.builder().allowScheme("file").build();
         ObjectNode input = MAPPER.createObjectNode();
         input.put("repo", upstream.toUri().toString());
-        ObjectNode result = dispatch(new GatherGitAction(), input);
+        ObjectNode result = dispatch(new GatherGitAction(allowLocalFile), input);
 
         assertThat(result.path("ok").asBoolean()).as(result.toString()).isTrue();
         assertThat(result.path("files").findValuesAsText(null))

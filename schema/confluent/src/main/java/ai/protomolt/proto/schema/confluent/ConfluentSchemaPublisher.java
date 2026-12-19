@@ -1,5 +1,8 @@
 package ai.protomolt.proto.schema.confluent;
 
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.sources.ProtoImports;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
@@ -19,14 +22,12 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -65,8 +66,9 @@ import java.util.Set;
  * publish with a {@link SchemaPublishException}, mirroring
  * {@code ConfluentSchemaRegistryLoader}'s failure classification.</p>
  *
- * <p>Like the loader, the publisher talks anonymous HTTP via {@link HttpClient} with
- * configurable timeouts and owns its client; call {@link #close()} when done.</p>
+ * <p>Like the loader, the publisher routes HTTP requests through {@link OutboundHttpClient}
+ * enforcing {@link OutboundChannelPolicy} with configurable timeouts; call {@link #close()} when
+ * done.</p>
  */
 public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoCloseable {
 
@@ -88,54 +90,64 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
     public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private final URI baseUrl;
-    private final HttpClient client;
-    private final Duration requestTimeout;
+    private final ConfluentHttpTransport transport;
     private final String apiToken;
     private final ObjectMapper json = new ObjectMapper();
 
     /**
-     * Creates a publisher for the given registry base URL, e.g. {@code http://localhost:8081}
-     * or {@code http://localhost:8080/apis/ccompat/v7} (no trailing slash required), with
-     * default timeouts ({@link #DEFAULT_CONNECT_TIMEOUT} / {@link #DEFAULT_REQUEST_TIMEOUT}).
-     *
-     * @param baseUrl base URL of the Confluent-compatible registry
+     * Creates a publisher for the given registry base URL with default timeouts and
+     * {@link OutboundChannelPolicy#defaults()}.
      */
     public ConfluentSchemaPublisher(URI baseUrl) {
-        this(baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT);
+        this(baseUrl, (String) null, OutboundChannelPolicy.defaults());
+    }
+
+    /** Creates a publisher for the given registry base URL enforcing {@code outboundPolicy}. */
+    public ConfluentSchemaPublisher(URI baseUrl, OutboundChannelPolicy outboundPolicy) {
+        this(baseUrl, (String) null, outboundPolicy);
     }
 
     /**
-     * Creates a publisher with explicit HTTP timeouts.
-     *
-     * @param baseUrl base URL of the Confluent-compatible registry
-     * @param connectTimeout TCP connect timeout for the underlying {@link HttpClient}
-     * @param requestTimeout per-request timeout applied to every registry call
+     * Creates a publisher with explicit HTTP timeouts and {@link OutboundChannelPolicy#defaults()}.
      */
     public ConfluentSchemaPublisher(URI baseUrl, Duration connectTimeout, Duration requestTimeout) {
-        this(baseUrl, connectTimeout, requestTimeout, null);
+        this(baseUrl, connectTimeout, requestTimeout, null, OutboundChannelPolicy.defaults());
     }
 
     /**
-     * Creates a publisher that authenticates every call, for registries guarded by an
-     * operator api token or an access-policy credential holding {@code schema-write}.
-     *
-     * @param baseUrl base URL of the Confluent-compatible registry
-     * @param apiToken the credential sent as the {@code api_token} header; null publishes
-     *                 unauthenticated
+     * Creates a publisher that authenticates every call, enforcing
+     * {@link OutboundChannelPolicy#defaults()}.
      */
     public ConfluentSchemaPublisher(URI baseUrl, String apiToken) {
-        this(baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, apiToken);
+        this(baseUrl, apiToken, OutboundChannelPolicy.defaults());
     }
 
-    private ConfluentSchemaPublisher(URI baseUrl, Duration connectTimeout,
-                                     Duration requestTimeout, String apiToken) {
-        String url = Objects.requireNonNull(baseUrl, "baseUrl").toString();
-        this.baseUrl = URI.create(url.endsWith("/") ? url.substring(0, url.length() - 1) : url);
-        this.requestTimeout = Objects.requireNonNull(requestTimeout, "requestTimeout");
+    /** Creates an authenticated publisher enforcing {@code outboundPolicy}. */
+    public ConfluentSchemaPublisher(URI baseUrl, String apiToken,
+                                    OutboundChannelPolicy outboundPolicy) {
+        this(ConfluentHttpTransport.create(
+                baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, false,
+                Objects.requireNonNull(outboundPolicy, "outboundPolicy")), apiToken);
+    }
+
+    /** Creates a publisher with explicit timeouts, optional API token, and {@code outboundPolicy}. */
+    public ConfluentSchemaPublisher(URI baseUrl, Duration connectTimeout, Duration requestTimeout,
+                                    String apiToken, OutboundChannelPolicy outboundPolicy) {
+        this(ConfluentHttpTransport.create(
+                baseUrl, connectTimeout, requestTimeout, true,
+                Objects.requireNonNull(outboundPolicy, "outboundPolicy")), apiToken);
+    }
+
+    ConfluentSchemaPublisher(URI baseUrl, OutboundHttpClient httpClient, String apiToken) {
+        this(new ConfluentHttpTransport(
+                baseUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, false, httpClient),
+                apiToken);
+    }
+
+    private ConfluentSchemaPublisher(ConfluentHttpTransport transport, String apiToken) {
+        this.transport = Objects.requireNonNull(transport, "transport");
+        this.baseUrl = transport.baseUrl();
         this.apiToken = apiToken;
-        this.client = HttpClient.newBuilder()
-                .connectTimeout(Objects.requireNonNull(connectTimeout, "connectTimeout"))
-                .build();
     }
 
     @Override
@@ -149,7 +161,8 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
             String content = sources.get(path).orElseThrow().content();
             FileOutcome outcome = run.publishFile(path, content);
             if (outcome.action() == Action.FAILED) {
-                LOG.warn("Publishing {} to {} failed: {}", path, baseUrl, outcome.detail());
+                LOG.warn("Publishing {} to {} failed: {}",
+                        path, transport.safeBaseUrl(), outcome.detail());
             }
             outcomes.add(outcome);
         }
@@ -158,13 +171,12 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
 
     @Override
     public String target() {
-        return "confluent:" + baseUrl;
+        return "confluent:" + transport.safeBaseUrl();
     }
 
-    /** Closes the underlying {@link HttpClient}. */
+    /** Closes resources held by this publisher. */
     @Override
     public void close() {
-        client.close();
     }
 
     // ---------------------------------------------------------------- publish state machine
@@ -249,12 +261,12 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
                 return new FileOutcome(path, subject, Action.WOULD_WRITE, detail);
             }
 
-            HttpResponse<String> response = post(
+            OutboundHttpClient.Response response = post(
                     "/subjects/" + encode(subject) + "/versions", candidate,
                     "registering subject " + subject);
             int status = response.statusCode();
             if (status / 100 == 2) {
-                int version = registeredVersion(subject, candidate, response.body());
+                int version = registeredVersion(subject, candidate, response.bodyUtf8());
                 versions.put(path, version);
                 return new FileOutcome(path, subject,
                         subjectMissing ? Action.CREATED : Action.UPDATED, "version " + version);
@@ -263,9 +275,9 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
                 // 409: incompatible with the subject's compatibility policy; 422: invalid schema.
                 failedPaths.add(path);
                 return new FileOutcome(path, subject, Action.FAILED,
-                        "HTTP " + status + ": " + response.body());
+                        "HTTP " + status + ": " + response.bodyUtf8());
             }
-            throw registryFailure(status, response.body(), "registering subject " + subject);
+            throw registryFailure(status, response.bodyUtf8(), "registering subject " + subject);
         }
     }
 
@@ -298,41 +310,45 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
     private LookupResult lookupSchema(String subject, String candidateBody)
             throws SchemaPublishException {
         String description = "looking up subject " + subject;
-        HttpResponse<String> response = post("/subjects/" + encode(subject), candidateBody, description);
+        OutboundHttpClient.Response response =
+                post("/subjects/" + encode(subject), candidateBody, description);
         int status = response.statusCode();
+        String body = response.bodyUtf8();
         if (status / 100 == 2) {
-            return new FoundSchema(readTree(response.body(), description).path("version").asInt());
+            return new FoundSchema(readTree(body, description).path("version").asInt());
         }
         if (status == 404) {
-            Integer errorCode = errorCode(response.body());
+            Integer errorCode = errorCode(body);
             boolean subjectMissing = errorCode != null
                     ? errorCode == ERROR_SUBJECT_NOT_FOUND
                     : !subjectExists(subject);
             return new SchemaNotFound(subjectMissing);
         }
         if (status == 422) {
-            return new InvalidSchema("HTTP 422: " + response.body());
+            return new InvalidSchema("HTTP 422: " + body);
         }
-        throw registryFailure(status, response.body(), description);
+        throw registryFailure(status, body, description);
     }
 
     /** Latest registered version of a subject, or {@code null} when the subject is unknown. */
     private Integer latestRegisteredVersion(String subject) throws SchemaPublishException {
         String description = "fetching latest version of subject " + subject;
-        HttpResponse<String> response = get("/subjects/" + encode(subject) + "/versions/latest", description);
+        OutboundHttpClient.Response response =
+                get("/subjects/" + encode(subject) + "/versions/latest", description);
         int status = response.statusCode();
         if (status / 100 == 2) {
-            return readTree(response.body(), description).path("version").asInt();
+            return readTree(response.bodyUtf8(), description).path("version").asInt();
         }
         if (status == 404) {
             return null;
         }
-        throw registryFailure(status, response.body(), description);
+        throw registryFailure(status, response.bodyUtf8(), description);
     }
 
     private boolean subjectExists(String subject) throws SchemaPublishException {
         String description = "listing versions of subject " + subject;
-        HttpResponse<String> response = get("/subjects/" + encode(subject) + "/versions", description);
+        OutboundHttpClient.Response response =
+                get("/subjects/" + encode(subject) + "/versions", description);
         int status = response.statusCode();
         if (status / 100 == 2) {
             return true;
@@ -340,14 +356,9 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
         if (status == 404) {
             return false;
         }
-        throw registryFailure(status, response.body(), description);
+        throw registryFailure(status, response.bodyUtf8(), description);
     }
 
-    /**
-     * Version assigned by a successful {@code POST /subjects/{subject}/versions}. Classic
-     * Confluent responses carry only the schema {@code id}; when {@code version} is absent the
-     * lookup endpoint (which now matches the just-written schema) supplies it.
-     */
     private int registeredVersion(String subject, String candidateBody, String writeResponseBody)
             throws SchemaPublishException {
         JsonNode node = tryReadTree(writeResponseBody);
@@ -355,73 +366,57 @@ public final class ConfluentSchemaPublisher implements SchemaPublisher, AutoClos
             return node.get("version").asInt();
         }
         String description = "resolving registered version of subject " + subject;
-        HttpResponse<String> lookup = post("/subjects/" + encode(subject), candidateBody, description);
+        OutboundHttpClient.Response lookup =
+                post("/subjects/" + encode(subject), candidateBody, description);
         if (lookup.statusCode() / 100 == 2) {
-            return readTree(lookup.body(), description).path("version").asInt();
+            return readTree(lookup.bodyUtf8(), description).path("version").asInt();
         }
-        throw registryFailure(lookup.statusCode(), lookup.body(), description);
+        throw registryFailure(lookup.statusCode(), lookup.bodyUtf8(), description);
     }
 
     // ---------------------------------------------------------------- HTTP plumbing
 
-    private HttpResponse<String> get(String path, String description) throws SchemaPublishException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .timeout(requestTimeout)
-                .header("Accept", SCHEMA_REGISTRY_ACCEPT)
-                .GET();
+    private OutboundHttpClient.Response get(String path, String description)
+            throws SchemaPublishException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Accept", SCHEMA_REGISTRY_ACCEPT);
         if (apiToken != null) {
-            builder.header("api_token", apiToken);
+            headers.put("api_token", apiToken);
         }
-        HttpRequest request = builder.build();
-        return send(request, description);
+        return send("GET", path, headers, new byte[0], description);
     }
 
-    private HttpResponse<String> post(String path, String body, String description)
+    private OutboundHttpClient.Response post(String path, String body, String description)
             throws SchemaPublishException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .timeout(requestTimeout)
-                .header("Accept", SCHEMA_REGISTRY_ACCEPT)
-                .header("Content-Type", SCHEMA_REGISTRY_CONTENT_TYPE)
-                .POST(HttpRequest.BodyPublishers.ofString(body));
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Accept", SCHEMA_REGISTRY_ACCEPT);
+        headers.put("Content-Type", SCHEMA_REGISTRY_CONTENT_TYPE);
         if (apiToken != null) {
-            builder.header("api_token", apiToken);
+            headers.put("api_token", apiToken);
         }
-        HttpRequest request = builder.build();
-        return send(request, description);
+        return send("POST", path, headers, body.getBytes(StandardCharsets.UTF_8), description);
     }
 
-    private HttpResponse<String> send(HttpRequest request, String description)
-            throws SchemaPublishException {
+    private OutboundHttpClient.Response send(String method, String path,
+                                             Map<String, String> headers, byte[] body,
+                                             String description) throws SchemaPublishException {
         try {
-            try {
-                return checked(client.send(request, HttpResponse.BodyHandlers.ofString()), description);
-            } catch (IOException first) {
-                // The registry's Jetty side closes idle connections after 30 seconds while the
-                // JDK client pools them for much longer, so after a quiet spell the next request
-                // can ride a connection the server has already closed and die mid-read. Registry
-                // calls are idempotent (republishing a schema yields the same id; checks are
-                // reads), so one retry on a fresh connection absorbs exactly that failure.
-                try {
-                    HttpResponse<String> retried =
-                            checked(client.send(request, HttpResponse.BodyHandlers.ofString()), description);
-                    return retried;
-                } catch (IOException second) {
-                    second.addSuppressed(first);
-                    throw new SchemaPublishException("Registry I/O failure while " + description, second);
-                }
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new SchemaPublishException("Interrupted while " + description, e);
+            return checked(transport.sendIdempotent(method, path, headers, body), description);
+        } catch (OutboundChannelPolicyException e) {
+            throw new SchemaPublishException(
+                    "Outbound policy refused registry request while " + description + ": "
+                            + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new SchemaPublishException("Registry I/O failure while " + description, e);
         }
     }
 
     /** Auth failures and server errors mean the registry is unhealthy: abort everything. */
-    private HttpResponse<String> checked(HttpResponse<String> response, String description)
-            throws SchemaPublishException {
+    private OutboundHttpClient.Response checked(OutboundHttpClient.Response response,
+                                                String description) throws SchemaPublishException {
         int status = response.statusCode();
         if (status == 401 || status == 403 || status >= 500) {
-            throw registryFailure(status, response.body(), description);
+            throw registryFailure(status, response.bodyUtf8(), description);
         }
         return response;
     }

@@ -1,15 +1,10 @@
 package ai.protomolt.proto.grpc.policy;
 
 import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLHandshakeException;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.Socket;
@@ -26,9 +21,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -41,6 +36,10 @@ import java.util.function.Supplier;
  * and opening a direct {@link Socket} pinned to the admitted {@link InetAddress}. Redirects
  * re-run the full target and resolved-IP gate on every hop, refuse HTTPS-to-HTTP downgrades,
  * and strip authentication headers whenever the origin changes.</p>
+ *
+ * <p>{@link #execute(Request)} buffers the response under the gRPC message cap and deadline.
+ * {@link #executeTransfer(Request, OutboundTransferLimits)} streams a repository or artifact
+ * body under its own {@link OutboundTransferLimits} instead, behind the same gates.</p>
  */
 public final class OutboundHttpClient {
 
@@ -60,6 +59,7 @@ public final class OutboundHttpClient {
     private final SSLSocketFactory sslSocketFactory;
     private final HostnameVerifier hostnameVerifier;
     private final Supplier<ProxySelector> proxySelector;
+    private final OutboundHttpConnector connector;
 
     /** Creates an HTTP transport enforcing {@code policy} with system DNS and TLS defaults. */
     public OutboundHttpClient(OutboundChannelPolicy policy) {
@@ -85,6 +85,8 @@ public final class OutboundHttpClient {
         this.sslSocketFactory = Objects.requireNonNull(sslSocketFactory, "sslSocketFactory");
         this.hostnameVerifier = hostnameVerifier;
         this.proxySelector = Objects.requireNonNull(proxySelector, "proxySelector");
+        this.connector = new OutboundHttpConnector(
+                this.policy, this.addressResolver, this.sslSocketFactory, this.hostnameVerifier);
     }
 
     public OutboundChannelPolicy policy() {
@@ -248,59 +250,134 @@ public final class OutboundHttpClient {
     /** Executes one policy-guarded HTTP/1.1 request, re-validating every redirect hop. */
     public Response execute(Request request) throws IOException {
         Objects.requireNonNull(request, "request");
-        byte[] initialBody = request.body();
-        if (initialBody.length > policy.maxOutboundMessageBytes()) {
+        requireOutboundBodyWithinPolicy(request);
+        long deadlineMs = effectiveDeadlineMillis(request);
+        validateHttpUri(request.uri());
+        acquireChannelSlot();
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
+        try {
+            return roundTrip(request, () -> deadlineNanos, (active, wire) -> {
+                try (Socket owned = active) {
+                    OutboundHttpWire.RawResponse raw = OutboundHttpWire.exchange(
+                            owned, wire, deadlineNanos, policy.maxInboundMessageBytes());
+                    return new OutboundHttpHop.Buffered(raw);
+                }
+            });
+        } finally {
+            policy.channelSlots().release();
+        }
+    }
+
+    /**
+     * Executes a request whose response body is a repository or artifact transfer (a Git pack,
+     * a Maven jar) under every policy rule of {@link #execute(Request)}, except that a 2xx body
+     * streams under {@code limits} instead of the gRPC message cap and deadline; the request's
+     * own timeout is not used. Read the body to its end or close the transfer to give back the
+     * socket and the channel slot. See {@link OutboundHttpTransfer}.
+     */
+    public OutboundHttpTransfer executeTransfer(Request request, OutboundTransferLimits limits)
+            throws IOException {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(limits, "limits");
+        requireOutboundBodyWithinPolicy(request);
+        validateHttpUri(request.uri());
+        acquireChannelSlot();
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) {
+                policy.channelSlots().release();
+            }
+        };
+        try {
+            long now = System.nanoTime();
+            long deadlineNanos = now + saturatedNanos(limits.deadline());
+            long idleNanos = saturatedNanos(limits.idleTimeout());
+            OutboundHttpWire.ReadClock clock = OutboundHttpWire.ReadClock.transfer(deadlineNanos, limits);
+            OutboundHttpTransfer transfer = roundTrip(request,
+                    () -> {
+                        long idleEnd = System.nanoTime() + idleNanos;
+                        return idleEnd - deadlineNanos < 0 ? idleEnd : deadlineNanos;
+                    },
+                    (active, wire) -> OutboundTransferBody.hop(active, wire, clock, limits,
+                            policy.maxInboundMessageBytes(), release));
+            if (!transfer.streamed()) {
+                release.run();
+            }
+            return transfer;
+        } catch (IOException | RuntimeException | Error e) {
+            release.run();
+            throw e;
+        }
+    }
+
+    private void requireOutboundBodyWithinPolicy(Request request) {
+        int length = request.bodyLength();
+        if (length > policy.maxOutboundMessageBytes()) {
             throw new OutboundChannelPolicyException("outbound HTTP payload of "
-                    + initialBody.length + " bytes exceeds outbound policy maximum of "
+                    + length + " bytes exceeds outbound policy maximum of "
                     + policy.maxOutboundMessageBytes() + " bytes");
         }
-        long deadlineMs = effectiveDeadlineMillis(request);
-        URI currentUri = request.uri();
-        validateHttpUri(currentUri);
+    }
 
+    private void acquireChannelSlot() {
         if (!policy.channelSlots().tryAcquire()) {
             throw new OutboundChannelPolicyException(
                     "outbound channel concurrency limit is exhausted", true);
         }
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMs);
+    }
+
+    private static long saturatedNanos(Duration duration) {
         try {
-            String currentMethod = request.method();
-            byte[] currentBody = initialBody;
-            Map<String, List<String>> currentHeaders = request.headers();
-            boolean usedProxy = false;
+            return Math.min(duration.toNanos(), Long.MAX_VALUE / 4);
+        } catch (ArithmeticException e) {
+            return Long.MAX_VALUE / 4;
+        }
+    }
 
-            for (int hop = 0; ; hop++) {
-                OutboundChannelPolicy.ValidatedTarget target = validateHttpUri(currentUri);
-                Proxy selectedProxy = OutboundHttpProxy.selectProxy(
-                        currentUri, request.proxy(), proxySelector);
-                OutboundHttpProxy.Route route = OutboundHttpProxy.resolveRoute(
-                        target, selectedProxy, policy, addressResolver);
-                usedProxy |= route.proxied();
-                OutboundHttpWire.WireRequest wireRequest = new OutboundHttpWire.WireRequest(
-                        currentMethod,
-                        OutboundHttpWire.requestTarget(currentUri),
-                        OutboundHttpWire.hostHeaderValue(target),
-                        currentHeaders,
-                        currentBody);
-                OutboundHttpWire.RawResponse raw = route.proxied()
-                        ? sendOverProxyTunnel(target, route, wireRequest,
-                                request.connectTimeout(), deadlineNanos)
-                        : sendOverPinnedSocket(target, resolveAdmittedAddresses(target),
-                                wireRequest, request.connectTimeout(), deadlineNanos);
+    /**
+     * Runs {@code request} through the redirect loop: every hop re-validates its target,
+     * resolves and checks addresses (or a CIDR-covered proxy), connects within
+     * {@code setupDeadline}, and hands the socket to {@code exchange}.
+     */
+    private <R> R roundTrip(Request request, LongSupplier setupDeadline,
+                           OutboundHttpHop.Exchange<R> exchange)
+            throws IOException {
+        URI currentUri = request.uri();
+        String currentMethod = request.method();
+        byte[] currentBody = request.body();
+        Map<String, List<String>> currentHeaders = request.headers();
+        boolean usedProxy = false;
 
-                if (!isRedirectStatus(raw.statusCode())) {
-                    return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body(), usedProxy);
-                }
-                String location = firstHeader(raw.headers(), "Location");
+        for (int hop = 0; ; hop++) {
+            OutboundChannelPolicy.ValidatedTarget target = validateHttpUri(currentUri);
+            Proxy selectedProxy = OutboundHttpProxy.selectProxy(
+                    currentUri, request.proxy(), proxySelector);
+            OutboundHttpProxy.Route route = OutboundHttpProxy.resolveRoute(
+                    target, selectedProxy, policy, addressResolver);
+            usedProxy |= route.proxied();
+            OutboundHttpWire.WireRequest wireRequest = new OutboundHttpWire.WireRequest(
+                    currentMethod,
+                    OutboundHttpWire.requestTarget(currentUri),
+                    OutboundHttpWire.hostHeaderValue(target),
+                    currentHeaders,
+                    currentBody);
+            OutboundHttpHop<R> response = exchange.exchange(
+                    connector.open(target, route, request.connectTimeout(), setupDeadline.getAsLong()),
+                    wireRequest);
+            boolean returned = false;
+            try {
+                String location = isRedirectStatus(response.statusCode())
+                        ? firstHeader(response.headers(), "Location") : null;
                 if (location == null || location.isBlank()) {
-                    return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body(), usedProxy);
+                    R result = response.result(currentUri, usedProxy);
+                    returned = true;
+                    return result;
                 }
                 URI nextUri = resolveRedirectTarget(currentUri, target.tls(), location);
                 if (!request.followRedirects()) {
-                    return new Response(raw.statusCode(), raw.reasonPhrase(),
-                            currentUri, raw.headers(), raw.body(), usedProxy);
+                    R result = response.result(currentUri, usedProxy);
+                    returned = true;
+                    return result;
                 }
                 if (hop >= MAX_REDIRECTS) {
                     throw new OutboundChannelPolicyException(
@@ -309,15 +386,17 @@ public final class OutboundHttpClient {
                 if (!OutboundHttpWire.sameOrigin(currentUri, nextUri)) {
                     currentHeaders = OutboundHttpWire.stripSensitiveHeaders(currentHeaders);
                 }
-                if (rewritesRedirectToGet(raw.statusCode(), currentMethod)) {
+                if (rewritesRedirectToGet(response.statusCode(), currentMethod)) {
                     currentMethod = "GET";
                     currentBody = new byte[0];
                     currentHeaders = OutboundHttpWire.stripHeader(currentHeaders, "content-type");
                 }
                 currentUri = nextUri;
+            } finally {
+                if (!returned) {
+                    response.discard();
+                }
             }
-        } finally {
-            policy.channelSlots().release();
         }
     }
 
@@ -331,7 +410,7 @@ public final class OutboundHttpClient {
         return Math.min(fallback, policy.maxDeadlineMillis());
     }
 
-    private static long toPositiveMillis(Duration duration, String what) {
+    static long toPositiveMillis(Duration duration, String what) {
         if (duration == null || duration.isZero() || duration.isNegative()) {
             throw new OutboundChannelPolicyException(what + " must be positive");
         }
@@ -340,104 +419,6 @@ public final class OutboundHttpClient {
         } catch (ArithmeticException e) {
             throw new OutboundChannelPolicyException(what + " is too large");
         }
-    }
-
-    private List<InetAddress> resolveAdmittedAddresses(OutboundChannelPolicy.ValidatedTarget target)
-            throws IOException {
-        if (!target.scheme().equals("dns")) {
-            return List.of(InetAddress.ofLiteral(target.host()));
-        }
-        InetAddress[] resolved = addressResolver.resolve(target.host());
-        if (resolved == null || resolved.length == 0) {
-            throw new IOException("DNS returned no addresses for " + target.host());
-        }
-        List<InetAddress> admitted = new ArrayList<>(resolved.length);
-        Set<String> refusedClasses = new TreeSet<>();
-        for (InetAddress candidate : resolved) {
-            if (candidate == null) {
-                continue;
-            }
-            OutboundAddressRule.AddressClass refused = policy.addressRule().refusedClass(candidate);
-            if (refused == null) {
-                admitted.add(candidate);
-            } else {
-                refusedClasses.add(refused.label());
-            }
-        }
-        if (admitted.isEmpty()) {
-            String classes = refusedClasses.isEmpty()
-                    ? "unresolved" : String.join(", ", refusedClasses);
-            throw new OutboundChannelPolicyException("outbound policy refused every address"
-                    + " resolved for " + formatHostPort(target.host(), target.port())
-                    + " (" + classes + "); " + policy.addressRule().uncovered("them"));
-        }
-        return admitted;
-    }
-
-    private OutboundHttpWire.RawResponse sendOverProxyTunnel(
-            OutboundChannelPolicy.ValidatedTarget target, OutboundHttpProxy.Route route,
-            OutboundHttpWire.WireRequest wireRequest, Duration connectTimeout, long deadlineNanos)
-            throws IOException {
-        int connectMs = (int) Math.min(
-                toPositiveMillis(connectTimeout, "HTTP connect timeout"),
-                OutboundHttpWire.remainingMillis(deadlineNanos));
-        try (Socket raw = OutboundHttpProxy.openTunnel(
-                route, formatHostPort(target.host(), target.port()), connectMs, deadlineNanos);
-             Socket active = target.tls() ? upgradeToTls(raw, target, deadlineNanos) : raw) {
-            return OutboundHttpWire.exchange(
-                    active, wireRequest, deadlineNanos, policy.maxInboundMessageBytes());
-        }
-    }
-
-    private OutboundHttpWire.RawResponse sendOverPinnedSocket(
-            OutboundChannelPolicy.ValidatedTarget target, List<InetAddress> admitted,
-            OutboundHttpWire.WireRequest wireRequest, Duration connectTimeout, long deadlineNanos)
-            throws IOException {
-        IOException lastConnectError = null;
-        long timeoutMillis = toPositiveMillis(connectTimeout, "HTTP connect timeout");
-        for (InetAddress address : admitted) {
-            int connectMs = (int) Math.min(timeoutMillis, OutboundHttpWire.remainingMillis(deadlineNanos));
-            try (Socket raw = new Socket(Proxy.NO_PROXY)) {
-                try {
-                    raw.connect(new InetSocketAddress(address, target.port()), connectMs);
-                } catch (IOException e) {
-                    if (lastConnectError != null) {
-                        e.addSuppressed(lastConnectError);
-                    }
-                    lastConnectError = e;
-                    continue;
-                }
-                // Once the exchange starts the server may commit a mutation even if its reply is lost.
-                try (Socket active = target.tls()
-                        ? upgradeToTls(raw, target, deadlineNanos) : raw) {
-                    return OutboundHttpWire.exchange(
-                            active, wireRequest, deadlineNanos, policy.maxInboundMessageBytes());
-                }
-            }
-        }
-        throw Objects.requireNonNull(lastConnectError, "no admitted address attempted");
-    }
-
-    private Socket upgradeToTls(Socket raw, OutboundChannelPolicy.ValidatedTarget target,
-                                long deadlineNanos) throws IOException {
-        SSLSocket ssl = (SSLSocket) sslSocketFactory.createSocket(
-                raw, target.host(), target.port(), true);
-        ssl.setSoTimeout(OutboundHttpWire.remainingMillis(deadlineNanos));
-        SSLParameters params = ssl.getSSLParameters();
-        if (hostnameVerifier == null) {
-            params.setEndpointIdentificationAlgorithm("HTTPS");
-        }
-        if (target.scheme().equals("dns")) {
-            params.setServerNames(List.of(new SNIHostName(target.host())));
-        }
-        ssl.setSSLParameters(params);
-        ssl.startHandshake();
-        if (hostnameVerifier != null && !hostnameVerifier.verify(target.host(), ssl.getSession())) {
-            ssl.close();
-            throw new SSLHandshakeException(
-                    "TLS peer certificate did not match host " + target.host());
-        }
-        return ssl;
     }
 
     private URI resolveRedirectTarget(URI currentUri, boolean currentTls, String location) {
@@ -544,6 +525,7 @@ public final class OutboundHttpClient {
         public URI uri() { return uri; }
         public Map<String, List<String>> headers() { return headers; }
         public byte[] body() { return body.clone(); }
+        int bodyLength() { return body.length; }
         public Duration connectTimeout() { return connectTimeout; }
         public Duration requestTimeout() { return requestTimeout; }
         boolean explicitTimeout() { return explicitTimeout; }

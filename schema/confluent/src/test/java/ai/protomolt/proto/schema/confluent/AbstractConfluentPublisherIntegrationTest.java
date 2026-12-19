@@ -1,5 +1,7 @@
 package ai.protomolt.proto.schema.confluent;
 
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import ai.protomolt.proto.sources.publish.PublishOptions;
 import ai.protomolt.proto.sources.publish.PublishResult;
@@ -124,10 +126,13 @@ abstract class AbstractConfluentPublisherIntegrationTest {
      * round-trip it through {@link ConfluentSchemaRegistryLoader} (the root type must resolve
      * with its imported types), then re-publish and observe UNCHANGED idempotency.
      */
+    private static final OutboundChannelPolicy LOOPBACK_POLICY =
+            OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
     @Test
     void publishesRoundTripsAndRepublishesUnchanged() throws Exception {
         try (ConfluentSchemaPublisher publisher =
-                     new ConfluentSchemaPublisher(URI.create(registryBaseUrl()))) {
+                     new ConfluentSchemaPublisher(URI.create(registryBaseUrl()), LOOPBACK_POLICY)) {
             PublishResult first = publisher.publish(personTeamSet(),
                     new PublishOptions(naming, false));
 
@@ -140,7 +145,7 @@ abstract class AbstractConfluentPublisherIntegrationTest {
 
             // Round-trip: the loader compiles the published subjects back into descriptors.
             try (ConfluentSchemaRegistryLoader loader =
-                         new ConfluentSchemaRegistryLoader(URI.create(registryBaseUrl()))) {
+                         new ConfluentSchemaRegistryLoader(URI.create(registryBaseUrl()), LOOPBACK_POLICY)) {
                 List<FileDescriptor> descriptors = loader.loadDescriptors();
                 Descriptor team = descriptors.stream()
                         .map(fd -> fd.findMessageTypeByName("Team"))
@@ -176,7 +181,7 @@ abstract class AbstractConfluentPublisherIntegrationTest {
     void incompatibleChangeYieldsFailedOutcomeWithRegistryMessage() throws Exception {
         String subject = prefix + "audit.proto";
         try (ConfluentSchemaPublisher publisher =
-                     new ConfluentSchemaPublisher(URI.create(registryBaseUrl()))) {
+                     new ConfluentSchemaPublisher(URI.create(registryBaseUrl()), LOOPBACK_POLICY)) {
             PublishResult first = publisher.publish(
                     ProtoSourceSet.builder().add("audit.proto", INCOMPAT_V1_PROTO, "it").build(),
                     new PublishOptions(naming, false));

@@ -7,6 +7,7 @@ import ai.protomolt.proto.actions.Fields;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Reply;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSource;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
@@ -28,19 +29,34 @@ import java.util.List;
 public final class GatherGitAction implements ProtoAction {
 
     private final Path cacheRoot;
+    private final OutboundChannelPolicy outboundPolicy;
 
     /** Clone caches under the library default ({@code ~/.cache/protomolt/gather/git}). */
     public GatherGitAction() {
-        this(null);
+        this(null, OutboundChannelPolicy.defaults());
     }
 
     /**
-     * Clone caches under {@code cacheRoot} (plus the standard per-repo hash) — the
-     * operator's choice of disk location, never the caller's: cache placement is server
-     * configuration, not request input.
+     * Clone caches under {@code cacheRoot} (plus the standard per-repo hash), enforcing
+     * {@link OutboundChannelPolicy#defaults()}.
      */
     public GatherGitAction(Path cacheRoot) {
+        this(cacheRoot, OutboundChannelPolicy.defaults());
+    }
+
+    /** Clone caches under the library default, enforcing {@code outboundPolicy}. */
+    public GatherGitAction(OutboundChannelPolicy outboundPolicy) {
+        this(null, outboundPolicy);
+    }
+
+    /**
+     * Clone caches under {@code cacheRoot} (or the library default when null), enforcing the
+     * host's {@link OutboundChannelPolicy} on every Git clone and fetch.
+     */
+    public GatherGitAction(Path cacheRoot, OutboundChannelPolicy outboundPolicy) {
         this.cacheRoot = cacheRoot;
+        this.outboundPolicy = outboundPolicy == null
+                ? OutboundChannelPolicy.defaults() : outboundPolicy;
     }
 
     @Override
@@ -76,7 +92,8 @@ public final class GatherGitAction implements ProtoAction {
             throws ActionException {
         // repo is required by the request message, so a blank one is refused before here.
         GitProtoGatherer.Builder builder = GitProtoGatherer.builder()
-                .repo(Fields.string(input, "repo"));
+                .repo(Fields.string(input, "repo"))
+                .outboundPolicy(outboundPolicy);
         if (cacheRoot != null) {
             builder.cacheRoot(cacheRoot);
         }
