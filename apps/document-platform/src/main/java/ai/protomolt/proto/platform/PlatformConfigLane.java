@@ -135,7 +135,8 @@ final class PlatformConfigLane implements AutoCloseable {
             DocumentPlatformConfig config,
             long refreshSeconds,
             PlatformSecurity security,
-            Targets targets) {
+            Targets targets,
+            OutboundChannelPolicy outboundPolicy) {
         PlatformSearch.Mounts mounts = targets.searchMounts();
         validateMountsRequireRefresh(mounts, refreshSeconds);
         if (refreshSeconds <= 0) {
@@ -143,7 +144,7 @@ final class PlatformConfigLane implements AutoCloseable {
         }
         validateHasConsumer(targets.parse(), mounts, security);
         ConfigSource configSource = buildConfigSource(
-                config, targets.registry(), security.apiToken());
+                config, targets.registry(), security.apiToken(), outboundPolicy);
         DistributedConfig distributedConfig = DistributedConfig.over(configSource);
         subscribeConsumers(distributedConfig, targets.parse(), mounts, security);
         distributedConfig.refresh();
@@ -206,7 +207,8 @@ final class PlatformConfigLane implements AutoCloseable {
     }
 
     private static ConfigSource buildConfigSource(
-            DocumentPlatformConfig config, RegistryModule registry, String apiToken) {
+            DocumentPlatformConfig config, RegistryModule registry, String apiToken,
+            OutboundChannelPolicy outboundPolicy) {
         KafkaConfigSource.Config kafka =
                 PlatformEnvironment.kafkaConfigFamily(config.environment());
         if (kafka != null) {
@@ -226,7 +228,7 @@ final class PlatformConfigLane implements AutoCloseable {
             }
             configUrl = LOOPBACK_HTTP_PREFIX + registry.httpPort() + REGISTRY_CONFIG_PATH;
         }
-        return new RegistryConfigSource(configUrl, apiToken);
+        return new RegistryConfigSource(configUrl, apiToken, outboundPolicy);
     }
 
     private static void subscribeConsumers(

@@ -316,7 +316,7 @@ naming the variable on a malformed value.
 | Variable | Default | Accepted |
 |---|---|---|
 | `PROTOMOLT_GATHER_CACHE` | `~/.cache/protomolt/gather/git` | path |
-| `PROTOMOLT_CONFIG_URL` | unset = config lane off | registry config source URL |
+| `PROTOMOLT_CONFIG_URL` | unset = config lane off | Registry config source URL. Set `PROTOMOLT_GRPC_ALLOWED_CIDRS` to admit loopback (including `127.0.0.1/32` for a co-mounted registry) or the private subnet of a Compose registry. Use the final URL since config pulls refuse redirects. |
 | `PROTOMOLT_CONFIG_REFRESH_SECONDS` | `0` (off) | integer |
 | `PROTOMOLT_JOBS_JDBC` | unset = jobs lane off | JDBC URL |
 | `PROTOMOLT_JOBS_USER` | unset | text |

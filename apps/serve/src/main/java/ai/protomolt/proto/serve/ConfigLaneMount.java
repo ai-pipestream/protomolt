@@ -3,6 +3,7 @@ package ai.protomolt.proto.serve;
 import ai.protomolt.proto.config.DistributedConfig;
 import ai.protomolt.proto.config.TrustSnapshotMounts;
 import ai.protomolt.proto.config.registry.RegistryConfigSource;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.receipt.TrustSnapshot;
 import ai.protomolt.proto.workflow.TrustPin;
 import java.util.concurrent.Executors;
@@ -39,7 +40,7 @@ final class ConfigLaneMount {
      * config pulls from overlapping.
      */
     static TrustSource trustSource(ProtoMoltServe.ConfigLaneOptions lane,
-                                   String apiToken) {
+                                   String apiToken, OutboundChannelPolicy outboundPolicy) {
         TrustPin pinned = TrustPin.fromEnvironment();
         TrustSnapshot file = pinned == null ? null : pinned.snapshot();
         if (lane == null) {
@@ -55,7 +56,7 @@ final class ConfigLaneMount {
             };
         }
         DistributedConfig config = DistributedConfig.over(
-                new RegistryConfigSource(lane.registryUrl(), apiToken));
+                new RegistryConfigSource(lane.registryUrl(), apiToken, outboundPolicy));
         ScheduledExecutorService refresher = null;
         try {
             TrustSnapshotMounts mounts = TrustSnapshotMounts.follow(config);

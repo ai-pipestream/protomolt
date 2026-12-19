@@ -3,6 +3,7 @@ description = 'The registry plug for distributed config: config documents read f
 dependencies {
     testImplementation project(':protomolt-schema-registry-git')
     api project(':protomolt-config')
+    api project(':protomolt-grpc-channel-policy')
     implementation libs.jackson.databind
     implementation libs.slf4j.api
 
