@@ -625,8 +625,8 @@ python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
-def uncommented(source):
-    """Java or Gradle source without // and /* */ comments; strings are kept."""
+def compact(source):
+    """Java or Gradle code without comments or layout; strings are kept whole."""
     kept, i, quote = [], 0, None
     while i < len(source):
         pair = source[i:i + 2]
@@ -645,11 +645,13 @@ def uncommented(source):
             end = source.find("*/", i + 2)
             if end < 0:
                 raise SystemExit("unterminated block comment")
-            kept.append(" ")
             i = end + 2
             continue
         elif source[i] in "\"'":
             quote = source[i]
+        elif source[i].isspace():
+            i += 1
+            continue
         kept.append(source[i])
         i += 1
     return "".join(kept)
@@ -667,19 +669,19 @@ def apicurio_gap(versions, gradle, compose, fixtures):
         # copy elsewhere cannot stand in for the one that is used.
         return any(not rest.startswith(expected) for rest in code.split(repository + ":")[1:])
 
-    def compact(source):
-        # Layout and line wraps do not change what the code says.
-        return "".join(uncommented(source).split())
-
     injected = '${libs.versions.apicurio.image.get()}"'
     code = compact(gradle)
     spellings = (f"""systemProperty{paren}{q}{name}{q},"{repository}:{injected}"""
                  for paren in ("", "(") for q in ("'", '"'))
     if code.count(name) != 1 or not any(s in code for s in spellings) or stray(code, injected):
         return f"build.gradle must set '{name}' once, to the apicurio-image catalog version"
-    pins = [line.strip() for line in compose.splitlines()
-            if repository in line and not line.strip().startswith("#")]
-    if not pins or any(pin != f"image: {image}" for pin in pins):
+    pins = []
+    for line in compose.splitlines():
+        entry = line.split(" #")[0].strip()
+        if repository in entry and not entry.startswith("#"):
+            key, _, value = entry.partition(":")
+            pins.append((key, value.strip().strip("\"'")))
+    if not pins or any(pin != ("image", image) for pin in pins):
         return f"every Apicurio registry in Compose must use {image}"
     default = f'System.getProperty("{name}","{image}")'
     for path, text in fixtures.items():
@@ -717,6 +719,7 @@ def check(**change):
 
 for label, change in (
     ("the plain spelling", {}),
+    ("a quoted, commented Compose pin", {"compose": f'    image:  "{pinned}" # registry\n'}),
     ("a parenthesized assignment", {"gradle": f'systemProperty("{name}", {keyed})\n'}),
     ("a wrapped default", {"fixtures": {"Fixture.java": call.replace("(", "(\n    ").replace(", ", ",\n    ")}}),
 ):
@@ -727,6 +730,8 @@ for label, change in (
     ("a second Gradle assignment", {"gradle": assign + f'systemProperty "{name}", "other"\n'}),
     ("a renamed system property", {"gradle": assign.replace(name, name + ".other")}),
     ("a Gradle pin kept in a comment", {"gradle": assign.replace(keyed, f'"{stale}" // {keyed}')}),
+    ("a space inside the property name", {"gradle": assign.replace(name, name.replace(".", ". ", 1))}),
+    ("a space inside the default image", {"fixtures": {"Fixture.java": call.replace(":1.0.0", ": 1.0.0")}}),
     ("a second Compose pin", {"compose": good["compose"] + f"    image: {stale}\n"}),
     ("a stale default", {"fixtures": {"Fixture.java": old_call}}),
     ("a default in a block comment", {"fixtures": {"Fixture.java": f"/*\n{call}*/\n{old_call}"}}),
