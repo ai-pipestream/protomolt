@@ -171,6 +171,33 @@ class NumericPolicyPropagationTest {
     }
 
     @Test
+    void mixedSignednessComparesMathematicalValues() throws DescriptorValidationException {
+        var signedSource = bounds(TYPE_INT64, 0, 10, true);
+        var unsignedTarget = bounds(TYPE_UINT64, 20, 3, false);
+        Descriptor widening = ranges(TYPE_INT64, signedSource, TYPE_UINT64, unsignedTarget);
+        assertThatThrownBy(() -> verify(widening.findFieldByName("wider"), widening.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+
+        Descriptor tightening = ranges(TYPE_UINT64, unsignedTarget, TYPE_INT64, bounds(TYPE_INT64, 1, 2, true));
+        verify(tightening.findFieldByName("wider"), tightening.findFieldByName("narrower"));
+        Descriptor negative = ranges(TYPE_UINT64, unsignedTarget, TYPE_INT64, bounds(TYPE_INT64, -3, -1, true));
+        assertThatThrownBy(() -> verify(negative.findFieldByName("wider"), negative.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+    }
+
+    @Test
+    void identicalBitsDoNotMakeUnsignedMaxEqualToNegativeOne() throws DescriptorValidationException {
+        Descriptor constants = ranges(TYPE_INT64, signed(Int64Rules.newBuilder().setConst(-1)),
+                TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setConst(-1)));
+        assertThatThrownBy(() -> verify(constants.findFieldByName("wider"), constants.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("conflicting integral const");
+        Descriptor bounds = ranges(TYPE_INT64, signed(Int64Rules.newBuilder().setLte(Long.MAX_VALUE)),
+                TYPE_UINT64, unsigned(UInt64Rules.newBuilder().setLte(-1)));
+        assertThatThrownBy(() -> verify(bounds.findFieldByName("wider"), bounds.findFieldByName("narrower")))
+                .isInstanceOf(MetadataPropagationException.class).hasMessageContaining("weakens source");
+    }
+
+    @Test
     void oneSidedRangesMustStayOnOneRayAndUseUnsignedOrdering() throws DescriptorValidationException {
         var outside = unsigned(UInt64Rules.newBuilder().setGt(Long.MIN_VALUE).setLt(3));
         accepts(TYPE_UINT64, outside, unsigned(UInt64Rules.newBuilder().setGt(Long.MIN_VALUE)));
@@ -284,6 +311,11 @@ class NumericPolicyPropagationTest {
 
     private static Descriptor ranges(FieldDescriptorProto.Type type, FieldRules wider, FieldRules narrower)
             throws DescriptorValidationException {
+        return ranges(type, wider, type, narrower);
+    }
+
+    private static Descriptor ranges(FieldDescriptorProto.Type type, FieldRules wider,
+            FieldDescriptorProto.Type targetType, FieldRules narrower) throws DescriptorValidationException {
         FileDescriptor validation = ValidateProto.getDescriptor();
         FileDescriptor file = FileDescriptor.buildFrom(FileDescriptorProto.newBuilder()
                 .setName("numeric_policy.proto")
@@ -291,7 +323,7 @@ class NumericPolicyPropagationTest {
                 .addDependency(validation.getName())
                 .addMessageType(DescriptorProto.newBuilder().setName("Ranges")
                         .addField(field("wider", 1, type, wider))
-                        .addField(field("narrower", 2, type, narrower)))
+                        .addField(field("narrower", 2, targetType, narrower)))
                 .build(), new FileDescriptor[]{validation});
         return file.findMessageTypeByName("Ranges");
     }

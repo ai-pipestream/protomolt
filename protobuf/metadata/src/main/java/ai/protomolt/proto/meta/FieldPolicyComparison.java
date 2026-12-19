@@ -16,6 +16,7 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.WireFormat;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -346,7 +347,8 @@ final class FieldPolicyComparison {
 
     private static String checkIntegralConflict(IntegralConstraints src, IntegralConstraints dst) {
         if (src.constant().isPresent() && dst.constant().isPresent()
-                && src.constant().getAsLong() != dst.constant().getAsLong()) {
+                && !IntegralRange.endpoint(src.constant().getAsLong(), src)
+                        .equals(IntegralRange.endpoint(dst.constant().getAsLong(), dst))) {
             return "conflicting integral const";
         }
         IntegralRange source = IntegralRange.of(src);
@@ -357,9 +359,8 @@ final class FieldPolicyComparison {
         if (target.empty()) {
             return "empty target integral range";
         }
-        if (source.reversed() || target.reversed()) {
-            Comparator<Long> order = src.unsigned() ? Long::compareUnsigned : Long::compare;
-            return checkContainment(source.intervals(src), target.intervals(dst), order);
+        if (source.reversed() || target.reversed() || src.unsigned() != dst.unsigned()) {
+            return checkContainment(source.intervals(src), target.intervals(dst), BigInteger::compareTo);
         }
         OptionalLong srcMin = source.min();
         OptionalLong dstMin = target.min();
@@ -418,19 +419,25 @@ final class FieldPolicyComparison {
             return rules.unsigned() ? -1L : Long.MAX_VALUE;
         }
 
-        List<Interval<Long>> intervals(IntegralConstraints rules) {
-            long first = firstValue(rules);
-            long last = lastValue(rules);
+        List<Interval<BigInteger>> intervals(IntegralConstraints rules) {
+            BigInteger first = endpoint(firstValue(rules), rules);
+            BigInteger last = endpoint(lastValue(rules), rules);
+            BigInteger lower = min.isPresent() ? endpoint(min.getAsLong(), rules) : first;
+            BigInteger upper = max.isPresent() ? endpoint(max.getAsLong(), rules) : last;
             if (!reversed || min.isEmpty() || max.isEmpty()) {
-                return List.of(new Interval<>(min.orElse(first), max.orElse(last)));
+                return List.of(new Interval<>(lower, upper));
             }
-            long lowEnd = max.getAsLong();
-            long highStart = min.getAsLong();
-            // Adjacent inclusive rays cover every integer, including across the unsigned sign bit.
-            if (lowEnd + 1 == highStart) {
+            if (upper.add(BigInteger.ONE).equals(lower)) {
                 return List.of(new Interval<>(first, last));
             }
-            return List.of(new Interval<>(first, lowEnd), new Interval<>(highStart, last));
+            return List.of(new Interval<>(first, upper), new Interval<>(lower, last));
+        }
+
+        // Decode each side in its own domain before comparing signed and unsigned fields.
+        private static BigInteger endpoint(long value, IntegralConstraints rules) {
+            return rules.unsigned() && value < 0
+                    ? BigInteger.valueOf(value & Long.MAX_VALUE).setBit(Long.SIZE - 1)
+                    : BigInteger.valueOf(value);
         }
 
         private static boolean exceeds(OptionalLong lower, OptionalLong upper, boolean unsigned) {
