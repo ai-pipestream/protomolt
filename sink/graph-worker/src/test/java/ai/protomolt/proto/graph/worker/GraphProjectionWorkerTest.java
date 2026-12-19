@@ -74,6 +74,55 @@ class GraphProjectionWorkerTest {
             .build();
 
     @Test
+    void backfillDistinguishesTheSameDocumentIdInTwoDatasourcesOnReplay() throws Exception {
+        var store = new InMemoryReadPort();
+        var other = DOC_A.toBuilder().setGraphAddressId("ds-2").build();
+        store.putLiveRevision(DOC_A, 1L, "First");
+        store.putLiveRevision(other, 1L, "Second");
+        var reader = new RetainedRevisionReader(store,
+                new Config("map-v1", Map.of(), Set.of(DOC_A.getAccountId()), null, null));
+        try (var provider = JenaGraphProvider.createInMemory(JenaGraphProvider.defaultCapabilities("jena-mem"))) {
+            var backfill = new GraphBackfillCoordinator(new GraphProjectionWorker(reader, provider));
+            for (int scan = 0; scan < 2; scan++) {
+                var report = backfill.backfillWithFeedWindow(List.of(), null, Cancellation.NONE);
+                assertThat(report.projectedFromScan()).isEqualTo(2);
+                for (var address : List.of(DOC_A, other)) {
+                    var target = GraphTargetSpec.namedGraph(SnapshotProjector.graphIri(address, View.LINKS));
+                    assertThat(provider.readGraph(new GraphReadSelection.TargetGraph(target, false),
+                            Cancellation.NONE).exists()).isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
+    void livePublicationScopesOperationIdsToAnAccountAndRejectsConflictingReuse() throws Exception {
+        var store = new InMemoryReadPort();
+        var other = DOC_A.toBuilder().setAccountId("acct-2").setGraphId("intake:acct-2").build();
+        store.putLiveRevision(DOC_A, 1L, "First");
+        store.putLiveRevision(other, 1L, "Second");
+        store.putLiveRevision(DOC_A, 2L, "Conflicting reuse");
+        var reader = new RetainedRevisionReader(store,
+                new Config("map-v1", Map.of(), Set.of("acct-1", "acct-2"), null, null));
+        try (var provider = JenaGraphProvider.createInMemory(JenaGraphProvider.defaultCapabilities("jena-mem"))) {
+            var worker = new GraphProjectionWorker(reader, provider);
+            var first = accessionEvent("evt-a", DOC_A, 1L, "shared");
+            var second = accessionEvent("evt-b", other, 1L, "shared");
+            assertThat(worker.process(new EventEnvelope(first, "outbox", 0, 0L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.REPLACED);
+            assertThat(worker.process(new EventEnvelope(second, "outbox", 0, 1L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.REPLACED);
+            assertThat(worker.process(new EventEnvelope(second, "outbox", 0, 2L), Cancellation.NONE))
+                    .isEqualTo(StepOutcome.SKIPPED_DUPLICATE);
+            var conflict = accessionEvent("evt-c", DOC_A, 2L, "shared");
+            assertThatThrownBy(() -> worker.process(new EventEnvelope(conflict, "outbox", 0, 3L), Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.FAILED_PRECONDITION));
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(3L));
+        }
+    }
+
+    @Test
     void rejectsATombstoneForAnotherAddressOrRevisionBeforePublishing() {
         var store = new InMemoryReadPort();
         var reader = new RetainedRevisionReader(store,

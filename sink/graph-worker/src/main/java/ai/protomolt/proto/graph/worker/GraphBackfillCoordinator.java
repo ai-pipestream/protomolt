@@ -165,8 +165,7 @@ public final class GraphBackfillCoordinator {
                     RevisionSnapshot snap = reader.readRevision(
                             summary.getAddress(),
                             summary.getRevision(),
-                            "backfill:" + accountId + ":" + summary.getAddress().getDocId()
-                                    + ":" + summary.getRevision(),
+                            "backfill:" + guardIri + ":" + summary.getRevision(),
                             null,
                             cancellation);
                     if (snap instanceof RevisionSnapshot.Ready ready) {

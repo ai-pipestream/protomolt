@@ -1,5 +1,6 @@
 package ai.protomolt.proto.graph.worker;
 
+import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.graph.SnapshotProjector;
 import ai.protomolt.proto.graph.spi.GraphProvider;
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
@@ -11,6 +12,7 @@ import ai.protomolt.proto.graph.v1.GraphPublicationReceipt;
 import ai.protomolt.proto.graph.worker.RetainedRevisionReader.RevisionSnapshot;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v2.DocumentEvent;
+import ai.protomolt.proto.repo.v2.GetOperationOutcomeRequest;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
@@ -139,10 +141,15 @@ public final class GraphProjectionWorker {
             return StepOutcome.SKIPPED_FENCED;
         }
 
+        // Repository operation IDs are unique within an account. The graph ledger spans all accounts.
+        var operation = GetOperationOutcomeRequest.newBuilder()
+                .setAccountId(event.getAddress().getAccountId())
+                .setOperationId(event.getOperationId())
+                .build();
         RevisionSnapshot snapshot = reader.readRevision(
                 event.getAddress(),
                 event.getRevision(),
-                event.getOperationId(),
+                "event:" + MessageFingerprints.fingerprint(operation),
                 checkpoint,
                 cancellation);
 
