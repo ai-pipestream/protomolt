@@ -7,6 +7,7 @@ import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.descriptors.ApiStability;
 import ai.protomolt.proto.descriptors.HttpRouteContract;
 import ai.protomolt.proto.descriptors.StabilityTier;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
@@ -96,8 +97,42 @@ public final class SchemaRegistryServer implements AutoCloseable {
     public static final String ROUTE_NATIVE_ACTIONS_LIST = "schema-registry:native.actions.list";
     /** Canonical route ID for {@code POST {nativePrefix}/actions/{name}}. */
     public static final String ROUTE_NATIVE_ACTIONS_EXECUTE = "schema-registry:native.actions.execute";
+    /** Canonical route ID for {@code GET {nativePrefix}/scopes}. */
+    public static final String ROUTE_NATIVE_SCOPES_LIST = "schema-registry:native.scopes.list";
+    /** Canonical route ID for {@code GET|POST|DELETE {nativePrefix}/scopes/{scope}}. */
+    public static final String ROUTE_NATIVE_SCOPE_ITEM = "schema-registry:native.scopes.item";
+    /** Canonical route ID for {@code POST {nativePrefix}/scopes/{scope}/promote}. */
+    public static final String ROUTE_NATIVE_SCOPE_PROMOTE = "schema-registry:native.scopes.promote";
+    /** Canonical route ID for {@code GET {nativePrefix}/scopes/{scope}/subjects}. */
+    public static final String ROUTE_NATIVE_SCOPE_SUBJECTS_LIST =
+            "schema-registry:native.scopes.subjects.list";
+    /** Canonical route ID for {@code POST {nativePrefix}/scopes/{scope}/subjects/{subject}}. */
+    public static final String ROUTE_NATIVE_SCOPE_SUBJECT_LOOKUP =
+            "schema-registry:native.scopes.subject.lookup";
+    /** Canonical route ID for {@code GET|POST {nativePrefix}/scopes/{scope}/subjects/{subject}/versions}. */
+    public static final String ROUTE_NATIVE_SCOPE_SUBJECT_VERSIONS =
+            "schema-registry:native.scopes.subject.versions";
+    /** Canonical route ID for {@code POST {nativePrefix}/scopes/{scope}/subjects/{subject}/versions/descriptor-set}. */
+    public static final String ROUTE_NATIVE_SCOPE_REGISTER_DESCRIPTOR_SET =
+            "schema-registry:native.scopes.descriptor-set.register";
+    /** Canonical route ID for {@code GET {nativePrefix}/scopes/{scope}/subjects/{subject}/versions/{version}}. */
+    public static final String ROUTE_NATIVE_SCOPE_SUBJECT_VERSION_GET =
+            "schema-registry:native.scopes.subject.version.get";
+    /** Canonical route ID for {@code GET {nativePrefix}/scopes/{scope}/subjects/{subject}/descriptor-set}. */
+    public static final String ROUTE_NATIVE_SCOPE_DESCRIPTOR_SET =
+            "schema-registry:native.scopes.descriptor-set";
+    /** Canonical route ID for {@code GET|PUT {nativePrefix}/scopes/{scope}/config}. */
+    public static final String ROUTE_NATIVE_SCOPE_CONFIG_GLOBAL =
+            "schema-registry:native.scopes.config.global";
+    /** Canonical route ID for {@code GET|PUT {nativePrefix}/scopes/{scope}/config/{subject}}. */
+    public static final String ROUTE_NATIVE_SCOPE_CONFIG_SUBJECT =
+            "schema-registry:native.scopes.config.subject";
+    /** Canonical route ID for {@code POST {nativePrefix}/maven/publish}. */
+    public static final String ROUTE_NATIVE_MAVEN_PUBLISH =
+            "schema-registry:native.maven.publish";
 
     private static final String METHOD_GET = "GET";
+    private static final String SCOPED_ROUTE_PREFIX = "schema-registry:native.scopes.";
 
     /**
      * Returns the immutable list of {@link HttpRouteContract}s served by a
@@ -117,12 +152,26 @@ public final class SchemaRegistryServer implements AutoCloseable {
     private final HttpRouteContract healthRoute;
     private final List<HttpRouteContract> dispatchRoutes;
     private final RegistryHttpSupport http;
+    private final RegistryScopeAuthorizer scopeAuthorizer;
     private final ConfluentRegistryHandler confluentHandler;
     private final NativeArtifactHandler artifactHandler;
     private final NativeDocumentHandler documentHandler;
+    private final ScopedRegistryHandler scopedHandler;
     private final ReentrantLock lifecycleLock = new ReentrantLock();
     private final AtomicReference<HttpServer> httpServer = new AtomicReference<>();
     private volatile ExecutorService executor;
+
+    /**
+     * Creates a builder for configuring a {@link SchemaRegistryServer} with optional action
+     * catalog, caller resolver, branch-scope authorizer, and outbound Maven publication policy.
+     *
+     * @param config server configuration
+     * @param store  backing schema registry store
+     * @return server builder
+     */
+    public static Builder builder(SchemaRegistryServerConfig config, SchemaRegistryStore store) {
+        return new Builder(config, store);
+    }
 
     /**
      * Creates a server with default configuration over {@code store}.
@@ -177,23 +226,31 @@ public final class SchemaRegistryServer implements AutoCloseable {
             SchemaRegistryStore store,
             ActionCatalog actions,
             CallerResolver resolver) {
-        this.config = Objects.requireNonNull(config, "config");
-        SchemaRegistryStore verifiedStore = Objects.requireNonNull(store, "store");
-        if (resolver != null && config.apiToken() == null) {
+        this(builder(config, store).actions(actions).callerResolver(resolver));
+    }
+
+    private SchemaRegistryServer(Builder builder) {
+        this.config = builder.config;
+        SchemaRegistryStore verifiedStore = builder.store;
+        if (builder.resolver != null && config.apiToken() == null) {
             throw new IllegalArgumentException(
                     "an access-policy resolver requires the operator api token");
         }
-        List<HttpRouteContract> allRoutes = routeContracts(config, actions != null);
+        List<HttpRouteContract> allRoutes = routeContracts(config, builder.actions != null);
         this.healthRoute = allRoutes.get(0);
         this.dispatchRoutes = allRoutes.subList(1, allRoutes.size());
         // The route table and the mounted catalog are one enforcement boundary: they
         // spend on the catalog's ledger so a caller cannot take its per-scope budget
         // once on a schema route and again on an action.
-        ScopeBudgets budgets = actions == null ? new ScopeBudgets() : actions.budgets();
-        this.http = new RegistryHttpSupport(config, new ObjectMapper(), budgets, resolver);
+        ScopeBudgets budgets =
+                builder.actions == null ? new ScopeBudgets() : builder.actions.budgets();
+        this.http = new RegistryHttpSupport(config, new ObjectMapper(), budgets, builder.resolver);
+        this.scopeAuthorizer = builder.scopeAuthorizer;
         this.confluentHandler = new ConfluentRegistryHandler(verifiedStore, http);
         this.artifactHandler = new NativeArtifactHandler(verifiedStore, http);
-        this.documentHandler = new NativeDocumentHandler(verifiedStore, actions, http);
+        this.documentHandler = new NativeDocumentHandler(verifiedStore, builder.actions, http);
+        this.scopedHandler = new ScopedRegistryHandler(
+                verifiedStore, http, builder.scopeAuthorizer, builder.outboundPolicy);
     }
 
     /**
@@ -335,7 +392,59 @@ public final class SchemaRegistryServer implements AutoCloseable {
             http.methodNotAllowed(exchange, matched.allowHeader());
             return;
         }
+        if (!enforceBranchAuthorization(exchange, matched.routeId(), method, segments, caller)) {
+            return;
+        }
         dispatch(exchange, matched.routeId(), method, segments, caller);
+    }
+
+    private boolean enforceBranchAuthorization(
+            HttpExchange exchange,
+            String routeId,
+            String method,
+            List<String> segments,
+            Caller caller) throws IOException {
+        if (caller.unrestricted()) {
+            return true;
+        }
+        RegistryScopeAuthorizer.AccessKind kind = branchAccessKind(routeId, method);
+        if (kind == null) {
+            return true;
+        }
+        String targetScope = segments.size() >= 3 && routeId.startsWith(SCOPED_ROUTE_PREFIX)
+                ? segments.get(2)
+                : "";
+        var refusal = scopeAuthorizer.refuse(caller, kind, targetScope);
+        if (refusal.isPresent()) {
+            http.writeError(exchange, 403, 403, refusal.get());
+            return false;
+        }
+        return true;
+    }
+
+    private static RegistryScopeAuthorizer.AccessKind branchAccessKind(
+            String routeId,
+            String method) {
+        return switch (routeId) {
+            case ROUTE_SUBJECT_VERSIONS, ROUTE_CONFIG_GLOBAL, ROUTE_CONFIG_SUBJECT,
+                    ROUTE_NATIVE_CONFIGS_ITEM, ROUTE_NATIVE_WORKFLOWS_ITEM ->
+                    METHOD_GET.equals(method) ? null : RegistryScopeAuthorizer.AccessKind.WRITE_MAIN;
+            case ROUTE_NATIVE_REGISTER_DESCRIPTOR_SET ->
+                    RegistryScopeAuthorizer.AccessKind.WRITE_MAIN;
+            case ROUTE_NATIVE_SCOPE_PROMOTE ->
+                    RegistryScopeAuthorizer.AccessKind.PROMOTE_TO_MAIN;
+            case ROUTE_NATIVE_SCOPE_ITEM, ROUTE_NATIVE_SCOPE_SUBJECT_VERSIONS,
+                    ROUTE_NATIVE_SCOPE_CONFIG_GLOBAL, ROUTE_NATIVE_SCOPE_CONFIG_SUBJECT ->
+                    METHOD_GET.equals(method)
+                            ? RegistryScopeAuthorizer.AccessKind.READ_SCOPE
+                            : RegistryScopeAuthorizer.AccessKind.WRITE_SCOPE;
+            case ROUTE_NATIVE_SCOPE_REGISTER_DESCRIPTOR_SET ->
+                    RegistryScopeAuthorizer.AccessKind.WRITE_SCOPE;
+            case ROUTE_NATIVE_SCOPE_SUBJECTS_LIST, ROUTE_NATIVE_SCOPE_SUBJECT_LOOKUP,
+                    ROUTE_NATIVE_SCOPE_SUBJECT_VERSION_GET, ROUTE_NATIVE_SCOPE_DESCRIPTOR_SET ->
+                    RegistryScopeAuthorizer.AccessKind.READ_SCOPE;
+            default -> null;
+        };
     }
 
     private void dispatch(
@@ -396,7 +505,80 @@ public final class SchemaRegistryServer implements AutoCloseable {
             case ROUTE_NATIVE_ACTIONS_LIST -> documentHandler.listActions(exchange, caller);
             case ROUTE_NATIVE_ACTIONS_EXECUTE ->
                     documentHandler.executeAction(exchange, segments.get(2), caller);
+            case ROUTE_NATIVE_SCOPES_LIST -> scopedHandler.listScopes(exchange, caller);
+            case ROUTE_NATIVE_SCOPE_ITEM ->
+                    scopedHandler.handleScopeItem(exchange, method, segments.get(2));
+            case ROUTE_NATIVE_SCOPE_PROMOTE ->
+                    scopedHandler.promoteScope(exchange, segments.get(2));
+            case ROUTE_NATIVE_SCOPE_SUBJECTS_LIST ->
+                    scopedHandler.listScopedSubjects(exchange, segments.get(2));
+            case ROUTE_NATIVE_SCOPE_SUBJECT_LOOKUP ->
+                    scopedHandler.lookupScopedSubject(exchange, segments.get(2), segments.get(4));
+            case ROUTE_NATIVE_SCOPE_SUBJECT_VERSIONS ->
+                    scopedHandler.handleScopedSubjectVersions(
+                            exchange, method, segments.get(2), segments.get(4));
+            case ROUTE_NATIVE_SCOPE_REGISTER_DESCRIPTOR_SET ->
+                    scopedHandler.registerScopedDescriptorSet(
+                            exchange, segments.get(2), segments.get(4));
+            case ROUTE_NATIVE_SCOPE_SUBJECT_VERSION_GET ->
+                    scopedHandler.getScopedSubjectVersion(
+                            exchange, segments.get(2), segments.get(4), segments.get(6));
+            case ROUTE_NATIVE_SCOPE_DESCRIPTOR_SET ->
+                    scopedHandler.getScopedDescriptorSet(
+                            exchange, segments.get(2), segments.get(4));
+            case ROUTE_NATIVE_SCOPE_CONFIG_GLOBAL ->
+                    scopedHandler.handleScopedGlobalConfig(exchange, method, segments.get(2));
+            case ROUTE_NATIVE_SCOPE_CONFIG_SUBJECT ->
+                    scopedHandler.handleScopedSubjectConfig(
+                            exchange, method, segments.get(2), segments.get(4));
+            case ROUTE_NATIVE_MAVEN_PUBLISH -> scopedHandler.publishMaven(exchange, caller);
             default -> http.writeError(exchange, 404, 404, "HTTP 404 Not Found");
+        }
+    }
+
+    /** Fluent builder for {@link SchemaRegistryServer}. */
+    @ApiStability(StabilityTier.STABLE)
+    public static final class Builder {
+
+        private final SchemaRegistryServerConfig config;
+        private final SchemaRegistryStore store;
+        private ActionCatalog actions;
+        private CallerResolver resolver;
+        private RegistryScopeAuthorizer scopeAuthorizer = RegistryScopeAuthorizer.unrestricted();
+        private OutboundChannelPolicy outboundPolicy = OutboundChannelPolicy.defaults();
+
+        private Builder(SchemaRegistryServerConfig config, SchemaRegistryStore store) {
+            this.config = Objects.requireNonNull(config, "config");
+            this.store = Objects.requireNonNull(store, "store");
+        }
+
+        /** Mounts an optional {@link ActionCatalog} under {@code {nativePathPrefix}/actions}. */
+        public Builder actions(ActionCatalog actions) {
+            this.actions = actions;
+            return this;
+        }
+
+        /** Mounts an optional access-policy {@link CallerResolver}. */
+        public Builder callerResolver(CallerResolver resolver) {
+            this.resolver = resolver;
+            return this;
+        }
+
+        /** Configures per-principal branch-scope, promotion, and Maven publication authorization. */
+        public Builder scopeAuthorizer(RegistryScopeAuthorizer scopeAuthorizer) {
+            this.scopeAuthorizer = Objects.requireNonNull(scopeAuthorizer, "scopeAuthorizer");
+            return this;
+        }
+
+        /** Configures the shared {@link OutboundChannelPolicy} enforced on remote Maven publication. */
+        public Builder outboundPolicy(OutboundChannelPolicy outboundPolicy) {
+            this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+            return this;
+        }
+
+        /** Builds the configured {@link SchemaRegistryServer}. */
+        public SchemaRegistryServer build() {
+            return new SchemaRegistryServer(this);
         }
     }
 }

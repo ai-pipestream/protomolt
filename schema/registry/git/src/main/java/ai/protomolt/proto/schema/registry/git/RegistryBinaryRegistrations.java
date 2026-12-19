@@ -51,13 +51,24 @@ final class RegistryBinaryRegistrations {
 
     static Outcome register(
             Context ctx,
-            GitSchemaRegistryStore owner,
+            SchemaRegistryStore owner,
+            DescriptorRegistrationRequest request) throws IOException {
+        return register(
+                ctx,
+                RegistryGitObjects.headCommit(ctx.repository()),
+                owner,
+                request);
+    }
+
+    static Outcome register(
+            Context ctx,
+            ObjectId expectedHead,
+            SchemaRegistryStore owner,
             DescriptorRegistrationRequest request) throws IOException {
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(request, "request");
 
-        ObjectId expectedHead = RegistryGitObjects.headCommit(ctx.repository());
         if (!request.operationId().isEmpty()) {
             String opPath = ctx.layout().operationRelPath(request.operationId());
             byte[] opBytes = RegistryGitObjects.blob(ctx.repository(), expectedHead, opPath);

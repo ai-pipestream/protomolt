@@ -22,6 +22,7 @@ dependencies {
     implementation libs.quarkus.arc
     implementation libs.slf4j.api
 
+    testImplementation project(':protomolt-acquire-gather-maven')
     testImplementation project(':protomolt-schema-confluent')
     testImplementation project(':protomolt-schema-registry-git')
     testImplementation project(':protomolt-registry-service')

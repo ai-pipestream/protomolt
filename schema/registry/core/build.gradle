@@ -7,6 +7,7 @@ dependencies {
     testFixturesImplementation libs.junit.jupiter
     testFixturesImplementation libs.assertj.core
     api project(':protomolt-sources')
+    api project(':protomolt-grpc-channel-policy')
     implementation project(':protomolt-helpers')
     // The config gate parses proto3-JSON documents and runs the type's own
     // declared rules before anything reaches Git.

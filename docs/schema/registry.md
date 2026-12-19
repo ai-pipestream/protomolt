@@ -144,6 +144,14 @@ configured native path prefix (`/protomolt` by default):
   returns each action with its input schema, the execute route runs one
   from a JSON body. Both routes exist only when a catalog is passed to the
   server; without one they 404 like any unknown path.
+- `GET /protomolt/scopes`, `GET|POST|DELETE /protomolt/scopes/{scope}`,
+  `POST /protomolt/scopes/{scope}/promote`, and the scoped subject, descriptor-set,
+  and compatibility routes under `/protomolt/scopes/{scope}/...`: isolated
+  branch-per-scope registry workflows backed by `refs/heads/scopes/<scope>` with
+  atomic compare-and-swap promotion into `HEAD` (`main`).
+- `POST /protomolt/maven/publish`: builds and optionally publishes bit-for-bit
+  reproducible versioned Maven descriptor artifacts (`<groupId>:<artifactId>:<version>`)
+  to an HTTP(S) Maven repository under `OutboundChannelPolicy`.
 
 `GET /health` sits outside the prefix and is the only route an API token
 does not guard.
@@ -226,3 +234,103 @@ paths avoid touching unselected subjects:
   subjects to one destination subject is refused before any write, and binary
   operation ids longer than 256 characters are written as
   `<prefix>:sha256:<hex>`.
+
+## Branch-per-scope workflows
+
+`GitSchemaRegistryStore` implements `ScopedSchemaRegistryStore` (`protomolt-registry`),
+mapping each validated single-segment scope name to an isolated Git reference at
+`refs/heads/scopes/<scope>`. Scoped reads and writes run through
+`store.forScope(scope)` using the same bare-compatible committed-tree object
+plumbing and `RefUpdate` compare-and-swap updates as `HEAD`, without touching
+`HEAD`, `.git/index`, the working tree, or sibling scope branches. Draft schemas
+and per-scope compatibility overrides on `team-a` stay isolated from `main` and
+`team-b`. Scope names are lowercase (ASCII letters, digits, `.`, `_`, `-`), so two
+scopes cannot alias each other as loose refs on a case-insensitive filesystem.
+The server reads and writes an existing scope through
+`store.forExistingScope(scope)`: once a scope is deleted, a write that was already
+in flight through it fails with `ConcurrentRegistrationConflictException` instead
+of forking the scope again from `HEAD`. Checking that a scope exists reads only its
+ref, not the registry index.
+
+`promoteScope(ScopePromotionRequest)` promotes either an explicit subject subset
+(with automatic transitive reference expansion) or all changed subjects from
+`refs/heads/scopes/<scope>` onto `HEAD` in a single atomic compare-and-swap
+commit. Every candidate version is checked against `HEAD`'s current history and
+effective compatibility mode (plus `ProtoSourceCompiler` or
+`BinaryDescriptorValidator` linkage), receives a fresh monotonic `globalId` on
+`HEAD`, and preserves binary `FileDescriptorSet` bytes verbatim. Concurrent target
+divergence or incompatible evolution fails closed with HTTP 409 without mutating
+either ref. An explicit subject subset is promoted in sorted subject order, so the
+same request assigns the same `globalId`s on every run.
+
+Promotion carries subject versions only. A scope's compatibility config, its
+global compatibility mode and its workflows never reach `main`: set them on
+`main` separately when they should apply there.
+
+When `SchemaRegistryServer.builder(config, store).scopeAuthorizer(...)` is
+configured alongside `CallerResolver`, each principal can be bound to explicit
+`READ_SCOPE`, `WRITE_SCOPE`, `WRITE_MAIN`, `PROMOTE_TO_MAIN`, and `PUBLISH_MAVEN`
+grants in addition to platform `schema-read`/`schema-write` scopes and budgets,
+preventing a scope-restricted caller from mutating another scope or bypassing
+review onto `main`. The builder defaults to `RegistryScopeAuthorizer.unrestricted()`,
+so any `schema-write` principal can promote to `main` and publish to any configured
+`repositoryUrl` until the operator sets an explicit authorizer.
+
+## Reproducible Maven descriptor publication
+
+`MavenDescriptorArtifact` and `MavenDescriptorPublisher` (`protomolt-registry`)
+package registered subjects (and their transitive reference closure) into
+versioned, immutable release Maven coordinates (`<groupId>:<artifactId>:<version>[:<classifier>]`).
+Snapshot versions are rejected with Maven Resolver's rule: a version ending in
+`SNAPSHOT` in any case (`1.0-SNAPSHOT`, `1.0.SNAPSHOT`, `1.0SNAPSHOT`) or the
+timestamped form `<base>-yyyyMMdd.HHmmss-<build>`. Each build produces
+deterministic, bit-for-bit reproducible artifacts:
+
+- a normalized JAR with fixed ZIP timestamps, sorted entries, canonical
+  `META-INF/MANIFEST.MF` attributes, `META-INF/protomolt/descriptor-set.pb`
+  (topologically ordered `FileDescriptorSet`), `META-INF/protomolt/descriptor-metadata.json`,
+  and every `.proto` source at its root-relative import path so both
+  `MavenProtoGatherer` and binary-descriptor consumers resolve cleanly. Every
+  entry is `STORED` (uncompressed, with its size and CRC-32 up front), so the JAR
+  bytes depend only on this code and not on the zlib the JVM links: two replicas
+  on different JDK builds produce the same `jarSha256`, and a retry on either is a
+  replay rather than a conflict;
+- a deterministic `<artifactId>-<version>.pom` that depends only on the
+  coordinate, because one POM serves every classifier of a version. The
+  descriptor SHA-256, the canonical `DescriptorFingerprints` digest and the
+  subject provenance live in the JAR's manifest and metadata JSON;
+- `.sha256`, `.sha1`, and `.md5` sidecars plus merged `maven-metadata.xml`.
+
+The `Protomolt-Subjects` manifest attribute lists `<subject>@v<version>` labels.
+Control characters, `,`, `@` and `%` in a subject name are percent-encoded, so a
+subject cannot inject manifest headers. A descriptor set packaged without being
+registered (`fromDescriptorSet`) is labelled `@unregistered` and recorded with
+`"registered": false` and version 0 in the metadata JSON, rather than an invented
+registry version.
+
+`publishToDirectory(Path, MavenDescriptorArtifact)` writes a local Maven
+repository layout; `publishToRemote(URI, MavenDescriptorArtifact)` (and
+`POST /protomolt/maven/publish`) uploads over HTTP(S) exclusively through
+`OutboundHttpClient` (`OutboundChannelPolicy`). Both read `maven-metadata.xml`
+first, then handle the POM, the JAR and the metadata entry in turn. A file that
+already exists must hold the same bytes: re-publishing identical bytes returns
+`replayed: true`, and different bytes (including a POM another tool wrote for the
+same version) fail closed with `MavenPublicationConflictException` (HTTP 409).
+Missing or stale checksum sidecars and a missing metadata entry are written on
+every publish, so retrying a publication that failed part-way (a full disk, a
+5xx on the metadata PUT) completes it instead of reporting a partial write as a
+replay. An existing `<version>` that cannot be written back unchanged (an entity,
+a character outside Maven's version alphabet) fails the publication before
+anything is written, rather than being dropped from the rewritten metadata.
+
+Publishes are serialized per repository and `groupId:artifactId` within one
+JVM: by an in-JVM lock plus a file lock for directories, and by an in-JVM lock for
+remote repositories, where the JAR is checked again right before its PUT. Across
+processes, write-once on a remote repository rests on the repository refusing
+redeploys of release versions.
+
+`maven-metadata.xml` carries a fixed `lastUpdated` so identical publications
+produce identical bytes. Maven Resolver merges metadata from several
+repositories by preferring the newest `lastUpdated`, so another repository's
+`latest`/`release` wins over this one's: pin versions rather than rely on
+`LATEST` or `RELEASE` across repositories.
