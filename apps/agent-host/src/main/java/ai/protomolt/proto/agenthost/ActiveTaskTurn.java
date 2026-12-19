@@ -137,7 +137,7 @@ final class ActiveTaskTurn implements AutoCloseable {
     /**
      * The turn's commands with the held progress and checkpoints placed right after its accept
      * of this attempt. Held frames of an attempt the turn did not accept have no lease to
-     * belong to; they are reported and left out.
+     * belong to, so this method refuses rather than dropping them.
      */
     List<AgentTurn.Command> withHeldFrames(List<AgentTurn.Command> commands) {
         List<AgentTurn.Command> frames;
