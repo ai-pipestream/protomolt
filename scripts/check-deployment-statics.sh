@@ -625,29 +625,62 @@ python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
+def uncommented(source):
+    """Java or Gradle source without // and /* */ comments; strings are kept."""
+    kept, i, quote = [], 0, None
+    while i < len(source):
+        pair = source[i:i + 2]
+        if quote:
+            if source[i] == "\\":
+                kept.append(pair)
+                i += 2
+                continue
+            if source[i] == quote:
+                quote = None
+        elif pair == "//":
+            end = source.find("\n", i)
+            i = len(source) if end < 0 else end
+            continue
+        elif pair == "/*":
+            end = source.find("*/", i + 2)
+            if end < 0:
+                raise SystemExit("unterminated block comment")
+            kept.append(" ")
+            i = end + 2
+            continue
+        elif source[i] in "\"'":
+            quote = source[i]
+        kept.append(source[i])
+        i += 1
+    return "".join(kept)
+
 def apicurio_gap(versions, gradle, compose, fixtures):
     # build.gradle reads the apicurio-image key, so a catalog without it must
     # fail here even when the SDK version equals the image tag.
-    image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
-    def code(text):
-        stripped = (line.strip() for line in text.splitlines())
-        return [line for line in stripped if not line.startswith(("//", "/*", "*", "#"))]
-    injected = '"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"'
-    # One assignment only: a later one would override the image under test.
+    tag = versions["apicurio-image"]
+    repository = "apicurio/apicurio-registry"
+    image = f"{repository}:{tag}"
     name = "protomolt.test.apicurio.image"
-    lines = code(gradle)
-    assigned = [i for i, line in enumerate(lines) if name in line]
-    if len(assigned) != 1 or injected not in "".join(lines[assigned[0]:assigned[0] + 2]):
-        return f"build.gradle must set '{name}' once, to {injected}"
-    pins = [line for line in code(compose) if "apicurio/apicurio-registry" in line]
+
+    def stray(code, expected):
+        # Every image named in code must be the expected one, so a correct
+        # copy elsewhere cannot stand in for the one that is used.
+        return any(not rest.startswith(expected) for rest in code.split(repository + ":")[1:])
+
+    injected = '${libs.versions.apicurio.image.get()}"'
+    code = " ".join(uncommented(gradle).split())
+    if (code.count(name) != 1 or f"""systemProperty '{name}', "{repository}:{injected}""" not in code
+            or stray(code, injected)):
+        return f"build.gradle must set '{name}' once, to the apicurio-image catalog version"
+    pins = [line.strip() for line in compose.splitlines()
+            if repository in line and not line.strip().startswith("#")]
     if not pins or any(pin != f"image: {image}" for pin in pins):
         return f"every Apicurio registry in Compose must use {image}"
-    default = f'System.getProperty("protomolt.test.apicurio.image", "{image}")'
+    default = f'System.getProperty("{name}", "{image}")'
     for path, text in fixtures.items():
-        head, *blocks = text.split("/*")
-        uncommented = head + "".join(block.partition("*/")[2] for block in blocks)
-        if not any(default in line for line in code(uncommented)):
-            return f"{path} must default to {image}"
+        code = " ".join(uncommented(text).split())
+        if default not in code or stray(code, f'{tag}"'):
+            return f"{path} must default to {image} and name no other registry image"
     return None
 
 with open("gradle/libs.versions.toml", "rb") as catalog:
@@ -680,7 +713,15 @@ commented = fixtures[next(iter(fixtures))].replace(first_default, f"/*\n{first_d
 second_pin = compose + "    image: apicurio/apicurio-registry:0.0.0\n"
 first = next(iter(fixtures))
 stale = fixtures[first].replace(f':{tag}")', f':0.0.0"); // "apicurio/apicurio-registry:{tag}"')
+decoy_gradle = gradle.replace('"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"',
+    '"apicurio/apicurio-registry:0.0.0" // "apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"')
+zero_default = first_default.replace(f':{tag}"', ':0.0.0"')
+trailing = fixtures[first].replace(first_default, f"{zero_default} // {first_default}")
+unused = fixtures[first].replace(first_default, f"{zero_default};\n    String UNUSED = {first_default}")
 for label, changed, arguments in (
+    ("a Gradle image kept in a trailing comment", decoy_gradle != gradle, (decoy_gradle, compose, fixtures)),
+    ("a default kept in a trailing comment", trailing != fixtures[first], (gradle, compose, {**fixtures, first: trailing})),
+    ("a default kept in an unused field", unused != fixtures[first], (gradle, compose, {**fixtures, first: unused})),
     ("build.gradle reading the SDK key", sdk_keyed != gradle, (sdk_keyed, compose, fixtures)),
     ("a second Gradle assignment", True, (second_assignment, compose, fixtures)),
     ("a renamed system property", renamed != gradle, (renamed, compose, fixtures)),
