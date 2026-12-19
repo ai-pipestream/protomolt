@@ -253,6 +253,11 @@ final class CoordinatorRoutingRuntime {
                 winner.workerAllowedProfileIds());
     }
 
+    /**
+     * Checks a worker's acceptance against the policy its offer was made under: the per-call
+     * policy recorded on the offer, otherwise the coordinator policy. Throws when the bid is
+     * not one the offer allows, the worker does not register it, or that policy refuses it.
+     */
     void verifyAcceptance(Session session, TaskRuntime task, TaskAccept accept) {
         String bidProfileId = accept.getProfileId();
         List<String> offerAllowed = task.offer.getAllowedProfileIdsList();
@@ -265,7 +270,9 @@ final class CoordinatorRoutingRuntime {
             throw new IllegalArgumentException(
                     "acceptance must name one of the offer's allowed profiles " + offerAllowed);
         }
-        boolean mustCheckPolicy = !posterPolicy.rules().isEmpty() || !bidProfileId.isEmpty();
+        RoutingPolicies.CompiledPolicy activePolicy = task.offer.hasRoutingPolicy()
+                ? RoutingPolicies.compile(task.offer.getRoutingPolicy()) : posterPolicy;
+        boolean mustCheckPolicy = !activePolicy.rules().isEmpty() || !bidProfileId.isEmpty();
         if (!mustCheckPolicy) {
             return;
         }
@@ -281,7 +288,7 @@ final class CoordinatorRoutingRuntime {
         }
         RoutingOffer routingOffer = RoutingOffers.fromOffer(task.offer);
         RoutingEvaluator.Evaluation eval = RoutingEvaluator.evaluate(
-                posterPolicy, routingOffer, available);
+                activePolicy, routingOffer, available);
         if (!bidProfileId.isEmpty()) {
             if (!eval.allows(bidProfileId)) {
                 throw new IllegalArgumentException("poster routing policy rejected profile '"
