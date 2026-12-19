@@ -1,6 +1,7 @@
 package ai.protomolt.proto.acquire.gather.git;
 
 import ai.protomolt.proto.acquire.gather.GatherException;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.ObjectId;
@@ -68,10 +69,14 @@ class GitProtoGathererTest {
                 .getId();
     }
 
+    private static final OutboundChannelPolicy ALLOW_LOCAL_FILE =
+            OutboundChannelPolicy.builder().allowScheme("file").build();
+
     private GitProtoGatherer.Builder gatherer(String url) {
         return GitProtoGatherer.builder()
                 .repo(url)
-                .cacheDir(tempDir.resolve("cache"));
+                .cacheDir(tempDir.resolve("cache"))
+                .outboundPolicy(ALLOW_LOCAL_FILE);
     }
 
     @Test
@@ -270,6 +275,7 @@ class GitProtoGathererTest {
         ProtoSourceSet set = GitProtoGatherer.builder()
                 .repo(url)
                 .cacheRoot(root)
+                .outboundPolicy(ALLOW_LOCAL_FILE)
                 .build()
                 .gather();
 

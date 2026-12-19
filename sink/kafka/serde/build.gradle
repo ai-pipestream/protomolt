@@ -25,6 +25,7 @@ dependencies {
     // The application brings its own Kafka clients; a serde must not pin them.
     compileOnly libs.kafka.clients
 
+    implementation project(':protomolt-grpc-channel-policy')
     implementation project(':protomolt-schema-confluent')
     implementation project(':protomolt-compat')
     implementation project(':protomolt-protobuf-validation')

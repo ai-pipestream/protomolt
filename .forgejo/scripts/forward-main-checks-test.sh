@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-test for the main-forward check gate. No network and no git writes.
+# Self-test for the main-forward check gate. All Git writes use temporary repositories.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck disable=SC1091
@@ -76,7 +76,16 @@ success_runs='{"check_runs":[
   {"name":"mcp-inspector","status":"completed","conclusion":"success","started_at":"2026-10-23T00:00:00Z"},
   {"name":"integration","status":"completed","conclusion":"skipped","started_at":"2026-10-23T00:00:00Z"}
 ]}'
-evaluate_required_checks "$success_runs" "$documented"
+# Give the policy fixtures the same association as a run on the open forward PR.
+evaluate_pr_fixture() {
+  local runs
+  runs=$(jq '.check_runs[] |= . + {
+    head_sha: "candidate", pull_requests: [{number: 42, head: {sha: "candidate"}}]
+  }' <<< "$1")
+  evaluate_required_checks "$runs" "$documented" 42 candidate
+}
+
+evaluate_pr_fixture "$success_runs"
 assert_eq "successful checks" "0|" "${pending_checks}|${failed_checks}"
 
 pending_runs='{"check_runs":[
@@ -84,7 +93,7 @@ pending_runs='{"check_runs":[
   {"name":"console","status":"in_progress","conclusion":null,"started_at":"2026-10-23T00:00:01Z"},
   {"name":"conformance","status":"queued","conclusion":null,"started_at":"2026-10-23T00:00:01Z"}
 ]}'
-evaluate_required_checks "$pending_runs" "$documented"
+evaluate_pr_fixture "$pending_runs"
 assert_eq "pending and missing checks" "4|" "${pending_checks}|${failed_checks}"
 
 failed_runs='{"check_runs":[
@@ -95,8 +104,72 @@ failed_runs='{"check_runs":[
   {"name":"mcp-inspector","status":"completed","conclusion":"success","started_at":"2026-10-23T00:00:00Z"},
   {"name":"integration","status":"completed","conclusion":"success","started_at":"2026-10-23T00:00:00Z"}
 ]}'
-evaluate_required_checks "$failed_runs" "$documented"
+evaluate_pr_fixture "$failed_runs"
 assert_eq "latest failure is the one that counts" "0| console(cancelled)" "${pending_checks}|${failed_checks}"
+
+# A dispatch and a different PR can both be green on the same commit before
+# GitHub registers the forward PR's checks. Neither permits a fast-forward.
+earlier_runs='{"check_runs":[
+  {"name":"console","head_sha":"candidate","status":"completed","conclusion":"success","pull_requests":[]},
+  {"name":"console","head_sha":"candidate","status":"completed","conclusion":"success",
+   "pull_requests":[{"number":41,"head":{"sha":"candidate"}}]},
+  {"name":"console","head_sha":"other","status":"completed","conclusion":"success",
+   "pull_requests":[{"number":42,"head":{"sha":"candidate"}}]},
+  {"name":"console","head_sha":"candidate","status":"completed","conclusion":"success",
+   "pull_requests":[{"number":42,"head":{"sha":"other"}}]}
+]}'
+evaluate_required_checks "$earlier_runs" console 42 candidate
+assert_eq "wait for the forward PR on this commit" "1|" "${pending_checks}|${failed_checks}"
+assert_fail "malformed check-runs response" evaluate_required_checks '{"check_runs":{}}' console 42 candidate
+
+queued=$(jq '.check_runs += [{
+  name:"console", head_sha:"candidate", status:"queued", started_at:null,
+  pull_requests:[{number:41,head:{sha:"candidate"}},{number:42,head:{sha:"candidate"}}]
+}]' <<< "$earlier_runs")
+evaluate_required_checks "$queued" console 42 candidate
+assert_eq "queued forward check keeps the gate closed" "1|" "${pending_checks}|${failed_checks}"
+
+failed=$(jq '.check_runs[-1] += {
+  status:"completed", conclusion:"failure", started_at:"2026-10-23T00:00:00Z"
+}' <<< "$queued")
+evaluate_required_checks "$failed" console 42 candidate
+assert_eq "fresh failure stops the forward" "0| console(failure)" "${pending_checks}|${failed_checks}"
+
+passed=$(jq '.check_runs[-1].conclusion = "success"' <<< "$failed")
+evaluate_required_checks "$passed" console 42 candidate
+assert_eq "fresh success permits the forward" "0|" "${pending_checks}|${failed_checks}"
+
+rerun=$(jq '.check_runs += [.check_runs[-1] + {
+  status:"queued", started_at:null, conclusion:null
+}]' <<< "$passed")
+evaluate_required_checks "$rerun" console 42 candidate
+assert_eq "queued rerun supersedes a completed check" "1|" "${pending_checks}|${failed_checks}"
+
+# Exercise the same ancestry guard as the forward against two independent roots.
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  cd "$scratch"
+  git init -q -b main
+  git config user.name "Forward test"
+  git config user.email "forward@example.invalid"
+  tree=$(git mktree </dev/null)
+  main=$(git commit-tree "$tree" -m "GitHub main")
+  git update-ref refs/heads/main "$main"
+  candidate=$(git commit-tree "$tree" -m "Diverged candidate")
+  GITHUB_REPOSITORY_SLUG=local/test
+  GITHUB_FORWARD_TOKEN=fixture
+  source "$here/github-main.sh"
+  GITHUB_URL=$scratch
+  require_github_main_ancestor "$(git commit-tree "$tree" -p "$main" -m "Descendant")"
+  if require_github_main_ancestor "$candidate" >guard.log 2>&1; then
+    echo "FAIL the forward accepted a diverged main" >&2
+    exit 1
+  fi
+  grep -Fq 'Forwarding would clobber' guard.log
+  echo "ok a diverged GitHub main stops the forward"
+)
 
 script="$here/forward-main-to-github.sh"
 helper="$here/forward-main-checks.sh"
@@ -104,6 +177,7 @@ grep -q 'require_github_main_ancestor' "$script"
 grep -q 'refs/heads/main' "$script"
 grep -q 'required_contexts' "$script"
 grep -q 'evaluate_required_checks' "$script"
+grep -q 'filter=all' "$script"
 if grep -n '|| true' "$script" "$helper"; then
   echo "FAIL a forward script ignores a command failure" >&2
   failures=$((failures + 1))
