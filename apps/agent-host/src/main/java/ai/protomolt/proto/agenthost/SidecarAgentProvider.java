@@ -30,7 +30,7 @@ import java.util.function.Consumer;
  *
  * <p>The {@link AgentHost} sidecar retains coordinator TLS, reconnect, cursor persistence, and
  * transcript writes; this provider transmits only bounded task-scoped workspace execution requests
- * over private loopback/UDS mTLS and never sends provider secrets, Docker sockets, or
+ * over private loopback mTLS and never sends provider secrets, Docker sockets, or
  * cluster-admin credentials.</p>
  */
 public final class SidecarAgentProvider implements AgentProvider {

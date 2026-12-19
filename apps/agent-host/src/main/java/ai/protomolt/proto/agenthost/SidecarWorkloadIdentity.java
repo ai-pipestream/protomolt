@@ -16,7 +16,6 @@ import javax.net.ssl.X509ExtendedTrustManager;
 import javax.security.auth.x500.X500Principal;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.file.Files;
@@ -152,59 +151,39 @@ public final class SidecarWorkloadIdentity {
         }
     }
 
-    /** Private local sidecar endpoint restricted strictly to loopback TCP or Unix domain sockets. */
-    public record Endpoint(String scheme, String host, int port, Path unixSocketPath) {
-        /** Parses and validates a private loopback ({@code https://127.0.0.1:port}) or UDS URI. */
-        public static Endpoint parse(URI uri) {
-            Objects.requireNonNull(uri, "uri");
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if ("unix".equals(scheme)) {
-                String path = uri.getPath();
-                if (path == null || path.isBlank()) {
-                    throw new IllegalArgumentException("unix sidecar endpoint requires a socket path");
-                }
-                return new Endpoint("unix", "", 0, Path.of(path).toAbsolutePath().normalize());
-            }
-            if (!"https".equals(scheme) && !"grpcs".equals(scheme)) {
-                throw new IllegalArgumentException(
-                        "sidecar endpoint must use https, grpcs, or unix scheme");
-            }
-            String host = uri.getHost();
-            if (host == null || !isPrivateLoopback(host)) {
+    /** A local TCP endpoint for the mTLS worker sidecar. */
+    public record Endpoint(String host, int port) {
+        /** Pin the destination to a loopback literal before creating the channel. */
+        public Endpoint {
+            if ("localhost".equalsIgnoreCase(host)) {
+                host = "127.0.0.1";
+            } else if ("[::1]".equals(host)) {
+                host = "::1";
+            } else if (!"127.0.0.1".equals(host) && !"::1".equals(host)) {
                 throw new IllegalArgumentException(
                         "sidecar endpoint must be a private loopback address (127.0.0.1, ::1, or localhost)");
             }
-            int port = uri.getPort();
             if (port < 1 || port > 65535) {
-                throw new IllegalArgumentException("sidecar endpoint requires an explicit port");
+                throw new IllegalArgumentException("sidecar endpoint requires an explicit port in 1..65535");
             }
-            return new Endpoint(scheme, host, port, null);
         }
 
-        /** Creates a private IPv4 loopback endpoint on {@code 127.0.0.1:port}. */
+        /** Accepts a secure gRPC authority without credentials or routing parameters. */
+        public static Endpoint parse(URI uri) {
+            Objects.requireNonNull(uri, "uri");
+            if (!"https".equalsIgnoreCase(uri.getScheme()) && !"grpcs".equalsIgnoreCase(uri.getScheme())) {
+                throw new IllegalArgumentException("sidecar endpoint must use https or grpcs");
+            }
+            if (uri.isOpaque() || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || (!uri.getRawPath().isEmpty() && !"/".equals(uri.getRawPath()))) {
+                throw new IllegalArgumentException("sidecar endpoint requires only a host and port");
+            }
+            return new Endpoint(uri.getHost(), uri.getPort());
+        }
+
+        /** Creates the endpoint for the server bound to the IPv4 loopback interface. */
         public static Endpoint loopback(int port) {
-            if (port < 1 || port > 65535) {
-                throw new IllegalArgumentException("port must be in 1..65535");
-            }
-            return new Endpoint("grpcs", "127.0.0.1", port, null);
-        }
-
-        /** Returns {@code true} when this endpoint uses a Unix domain socket. */
-        public boolean isUnixSocket() {
-            return "unix".equals(scheme);
-        }
-
-        private static boolean isPrivateLoopback(String host) {
-            String lower = host.toLowerCase(Locale.ROOT);
-            if ("localhost".equals(lower) || "127.0.0.1".equals(lower)
-                    || "::1".equals(lower) || "[::1]".equals(lower)) {
-                return true;
-            }
-            try {
-                return InetAddress.getByName(host).isLoopbackAddress();
-            } catch (IOException e) {
-                return false;
-            }
+            return new Endpoint("127.0.0.1", port);
         }
     }
 

@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 /**
  * Private local mTLS gRPC client for {@code WorkerWorkspaceExecutionService}.
  *
- * <p>Connects exclusively to a validated loopback or UDS {@link SidecarWorkloadIdentity.Endpoint}
+ * <p>Connects exclusively to a validated loopback {@link SidecarWorkloadIdentity.Endpoint}
  * using mutual TLS credentials that verify the server's X.509 workload identity during the TLS
  * handshake.</p>
  */
@@ -56,10 +56,8 @@ public final class WorkerSidecarClient implements AutoCloseable {
             throw new IllegalArgumentException("defaultTimeout must be positive");
         }
         ChannelCredentials credentials = tls.toChannelCredentials(serverIdentityPolicy);
-        ManagedChannel channel = endpoint.isUnixSocket()
-                ? Grpc.newChannelBuilder("unix://" + endpoint.unixSocketPath(), credentials).build()
-                : Grpc.newChannelBuilderForAddress(endpoint.host(), endpoint.port(), credentials)
-                        .build();
+        ManagedChannel channel = Grpc.newChannelBuilderForAddress(
+                endpoint.host(), endpoint.port(), credentials).build();
         return new WorkerSidecarClient(channel, defaultTimeout);
     }
 

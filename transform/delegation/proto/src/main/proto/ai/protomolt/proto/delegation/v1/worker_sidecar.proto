@@ -18,14 +18,14 @@ option java_package = "ai.protomolt.proto.delegation.v1";
 // Private local gRPC boundary between a ProtoMolt sidecar (which owns
 // coordinator TLS/mTLS, workload identity, reconnect, cursor persistence, and
 // transcript writes) and a local coding worker exposing only a bounded
-// task-scoped workspace execution API over loopback or UDS mTLS.
+// task-scoped workspace execution API over loopback mTLS.
 //
 // This contract never carries provider secrets, host Docker sockets, or
 // cluster-admin credentials.
 // ============================================================================
 
 // Task-scoped workspace execution service exposed by a local coding worker
-// over private loopback or Unix domain socket mTLS gRPC.
+// over private loopback mTLS gRPC.
 service WorkerWorkspaceExecutionService {
   // Executes one bounded delegated turn in the worker workspace, streaming
   // progress, checkpoints, and a terminal completion or failure frame.

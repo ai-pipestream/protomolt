@@ -34,6 +34,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class WorkerSidecarMtlsIT {
 
     @Test
+    void endpointPinsLoopbackWithoutDnsAndRejectsUnsupportedTransports() {
+        assertThat(SidecarWorkloadIdentity.Endpoint.parse(URI.create("grpcs://LOCALHOST:8443/")))
+                .isEqualTo(SidecarWorkloadIdentity.Endpoint.loopback(8443));
+        assertThat(SidecarWorkloadIdentity.Endpoint.parse(URI.create("https://[::1]:8443")).host())
+                .isEqualTo("::1");
+        for (String uri : List.of("unix:///tmp/sidecar.sock", "http://localhost:8443",
+                "https://localhost.:8443", "https://127.1:8443", "https://2130706433:8443",
+                "https:localhost", "https://localhost", "https://localhost:0", "https://localhost:65536",
+                "https://user@localhost:8443", "https://localhost:8443/admin", "https://localhost:8443?q",
+                "https://localhost:8443#fragment")) {
+            assertThatThrownBy(() -> SidecarWorkloadIdentity.Endpoint.parse(URI.create(uri)))
+                    .as(uri).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new SidecarWorkloadIdentity.Endpoint("example.org", 8443))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("loopback");
+    }
+
+    @Test
     void realNettyMtlsSidecarExecutesStreamsAndEnforcesWorkloadIdentity(@TempDir Path dir)
             throws Exception {
         Path workspace = Files.createDirectories(dir.resolve("workspace"));
