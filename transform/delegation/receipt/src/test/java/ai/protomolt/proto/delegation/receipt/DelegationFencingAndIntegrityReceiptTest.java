@@ -17,6 +17,7 @@ import ai.protomolt.proto.delegation.v1.CheckVerdict;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CommitReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
@@ -84,6 +85,54 @@ class DelegationFencingAndIntegrityReceiptTest {
             "attempt-2-winning-diff\n".getBytes(StandardCharsets.UTF_8);
     private static final byte[] CHECK_LOG_BYTES =
             "312 tests passed, 0 failures\n".getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void exportedTranscriptAttestsTheWorkerViewAndNamesItsPrivateSource() throws Exception {
+        var repository = new InMemoryTranscriptRepository();
+        try (var coordinator = coordinator(repository, T0);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(hello(WORKER_A, "kimi-k2", "2026.08"));
+            bridge.offer(WORKER_A, TASK_ID, spec("Private routing"), Duration.ofMinutes(10), null);
+            bridge.cancel(TASK_ID, "settled");
+        }
+        var stored = repository.load().orElseThrow().toBuilder();
+        var entry = stored.getEntriesBuilder(2);
+        entry.getCoordinatorFrameBuilder().getOfferBuilder()
+                .setRoutingPolicy(RoutingPolicy.newBuilder().setPolicyId("private-routing"));
+        entry.getRequestBindingBuilder().setPrincipal("poster").setOperation("delegation-route")
+                .setScope("global").setIdempotencyKey("key").setRequestSha256("a".repeat(64));
+        var snapshot = stored.build();
+        var source = new InMemoryTranscriptRepository();
+        source.save(snapshot);
+        var pipeline = new DelegationReceiptPipeline(source, ISSUER, signer());
+        var request = ExportDelegationWorkRecordRequest.newBuilder().setTaskId(TASK_ID).build();
+        var exported = pipeline.export(request);
+        byte[] record = Base64.getDecoder().decode(exported.getRecordBase64());
+        byte[] transcript = Base64.getDecoder().decode(exported.getTranscriptBase64());
+        var projected = Transcript.parseFrom(transcript).getEntries(0);
+        assertThat(projected.hasRequestBinding()).isFalse();
+        assertThat(projected.getCoordinatorFrame().getOffer()).isEqualTo(entry.getCoordinatorFrame()
+                .getOffer().toBuilder().clearRoutingPolicy().build());
+        assertThat(exported.getMaskedPathsList()).containsExactly(
+                "entries[0].request_binding", "entries[0].coordinator_frame.offer.routing_policy");
+        var verification = RecordVerifier.verify(record, trust(),
+                Map.of(WorkRecords.sha256Hex(transcript), transcript));
+        assertThat(verification.verified()).as(verification.checks().toString()).isTrue();
+        var manifest = verification.manifest();
+        var issuance = new DelegationRecordProjector.Issuance(manifest.getRecordId(), ISSUER, KEY_ID,
+                manifest.getIssuedAt(), "");
+        var original = DelegationRecordProjector.project(snapshot, TASK_ID, issuance);
+        assertThat(manifest.getDisclosure().getSourceManifestSha256())
+                .isEqualTo(WorkRecords.sha256Hex(WorkRecords.canonicalBytes(original)));
+        assertThat(source.load()).contains(snapshot);
+        assertThat(pipeline.export(request)).isEqualTo(exported);
+        var additional = pipeline.export(request.toBuilder().addMaskClasses("internal")
+                .setDiscloseOf(exported.getManifestDigest()).build());
+        assertThat(additional.getMaskedPathsList()).containsAll(exported.getMaskedPathsList());
+        var redacted = Transcript.parseFrom(Base64.getDecoder().decode(additional.getTranscriptBase64()));
+        assertThat(redacted.getEntries(0).hasRequestBinding()).isFalse();
+        assertThat(redacted.getEntries(0).getCoordinatorFrame().getOffer().hasRoutingPolicy()).isFalse();
+    }
 
     @Test
     void multiCoordinatorFencingRecordsSupersededAttemptAndVerifiesWinningEpochOffline() {

@@ -1,5 +1,6 @@
 package ai.protomolt.proto.delegation.receipt;
 
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.receipt.DelegationMilestoneAccumulator.WorkerEpoch;
 import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.Cancellation;
@@ -49,6 +50,7 @@ import java.util.Set;
  */
 final class DelegationTranscriptDisclosure {
 
+    static final String CLASS_COORDINATOR = "coordinator";
     private static final String CLASS_INTERNAL = "internal";
     private static final String MASKED_PROSE_TOKEN = "***";
 
@@ -74,6 +76,7 @@ final class DelegationTranscriptDisclosure {
         List<String> normalizedClasses = normalizeClasses(maskClasses, discloseOf);
         Set<String> classSet = new LinkedHashSet<>(normalizedClasses);
         boolean maskInternal = classSet.contains(CLASS_INTERNAL);
+        boolean maskCoordinator = classSet.remove(CLASS_COORDINATOR);
 
         List<String> maskedPaths = new ArrayList<>();
         List<TranscriptEntry> outputEntries = new ArrayList<>(taskEntries.size());
@@ -93,8 +96,17 @@ final class DelegationTranscriptDisclosure {
                 maskedPaths.add(prefix);
                 continue;
             }
-            TranscriptEntry maskedEntry = maskDeliverableAny(
-                    entry, prefix, classSet, activeContract, maskedPaths);
+            if (maskCoordinator) {
+                if (entry.hasRequestBinding()) {
+                    maskedPaths.add(prefix + ".request_binding");
+                }
+                if (entry.getCoordinatorFrame().getOffer().hasRoutingPolicy()) {
+                    maskedPaths.add(prefix + ".coordinator_frame.offer.routing_policy");
+                }
+                entry = DelegationWorkerView.entry(entry);
+            }
+            TranscriptEntry maskedEntry = classSet.isEmpty() ? entry
+                    : maskDeliverableAny(entry, prefix, classSet, activeContract, maskedPaths);
             if (maskInternal) {
                 maskedEntry = scrubInternalFields(maskedEntry, prefix, maskedPaths);
             }

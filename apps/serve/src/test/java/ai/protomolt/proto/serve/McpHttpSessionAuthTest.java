@@ -8,6 +8,7 @@ import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.authz.CallerResolver;
+import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.mcp.McpServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,6 +53,7 @@ class McpHttpSessionAuthTest {
 
     private final Map<String, Caller> credentials = new ConcurrentHashMap<>();
     private final AtomicInteger executions = new AtomicInteger();
+    private ActionCatalog catalog;
     private McpHttpHandler handler;
     private HttpServer local;
     private ExecutorService executor;
@@ -70,7 +72,7 @@ class McpHttpSessionAuthTest {
                 Caller.scoped("operator", Set.of(Scopes.SCHEMA_READ)));
         CallerResolver resolver = credential -> Optional.ofNullable(credentials.get(credential));
 
-        ActionCatalog catalog = ActionCatalog.defaults(ActionContext.create())
+        catalog = ActionCatalog.defaults(ActionContext.create())
                 .register(new WhoAmI());
         handler = new McpHttpHandler(new McpServer(catalog, null, "test", "0"),
                 OPERATOR_TOKEN, resolver);
@@ -88,6 +90,44 @@ class McpHttpSessionAuthTest {
         handler.close();
         local.stop(0);
         executor.shutdownNow();
+    }
+
+    @Test
+    void delegationKeysBelongToTheAuthenticatedPrincipalAcrossSessionsAndRotation() throws Exception {
+        var alice = Caller.scoped("alice", Set.of(Scopes.WORKER_COORDINATE));
+        credentials.put(ALICE_TOKEN, alice);
+        credentials.put(ALICE_ROTATED_TOKEN, alice);
+        credentials.put(BOB_TOKEN, Caller.scoped("bob", Set.of(Scopes.WORKER_COORDINATE)));
+        try (var runtime = DelegationRuntime.open(null)) {
+            DelegationActions.register(catalog, runtime.bridge());
+            var session = open(ALICE_TOKEN);
+            var registered = post(session, ALICE_TOKEN, """
+                    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                      "name":"delegation-worker-register","arguments":{"workerId":"shared"}}}
+                    """);
+            assertThat(MAPPER.readTree(registered.body()).at("/result/structuredContent/admitted")
+                    .asBoolean()).isTrue();
+            String offer = """
+                    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                      "name":"delegation-offer","arguments":{"workerId":"shared","idempotencyKey":"same",
+                      "spec":{"objective":"test","requiredChecks":[{"name":"build"}]}}}}
+                    """;
+            String first = taskId(post(session, ALICE_TOKEN, offer));
+            assertForeign(post(session, BOB_TOKEN, offer));
+            assertThat(taskId(post(open(BOB_TOKEN), BOB_TOKEN, offer))).isNotEqualTo(first);
+            assertThat(taskId(post(open(ALICE_ROTATED_TOKEN), ALICE_ROTATED_TOKEN, offer))).isEqualTo(first);
+            var entries = runtime.bridge().coordinator().transcript().getEntriesList();
+            assertThat(entries).filteredOn(entry -> entry.hasRequestBinding())
+                    .extracting(entry -> entry.getRequestBinding().getPrincipal())
+                    .containsExactly("alice", "bob");
+        }
+    }
+
+    private static String taskId(HttpResponse<String> response) throws Exception {
+        assertThat(response.statusCode()).isEqualTo(200);
+        String id = MAPPER.readTree(response.body()).at("/result/structuredContent/taskId").asText();
+        assertThat(id).as(response.body()).isNotBlank();
+        return id;
     }
 
     @Test

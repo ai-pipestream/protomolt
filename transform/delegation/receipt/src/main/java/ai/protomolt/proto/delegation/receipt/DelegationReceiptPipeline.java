@@ -1,5 +1,6 @@
 package ai.protomolt.proto.delegation.receipt;
 
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.receipt.DelegationRecordProjector.Issuance;
 import ai.protomolt.proto.delegation.receipt.DelegationRecordProjector.Projection;
@@ -14,6 +15,7 @@ import ai.protomolt.proto.receipt.WorkRecords;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Timestamp;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
@@ -101,12 +103,20 @@ public final class DelegationReceiptPipeline {
         Issuance issuance = new Issuance(
                 recordId, issuer, signer.keyId(), issuedAt, request.getPriorManifestSha256());
 
-        Projection projection = request.getMaskClassesCount() == 0
-                ? DelegationRecordProjector.projectDetailed(
-                        transcript, request.getTaskId(), issuance)
-                : DelegationRecordProjector.disclose(
-                        transcript, request.getTaskId(), issuance,
-                        request.getMaskClassesList(), request.getDiscloseOf());
+        Projection projection = DelegationRecordProjector.projectDetailed(
+                transcript, request.getTaskId(), issuance);
+        boolean privateFields = projection.taskTranscript().getEntriesList().stream()
+                .anyMatch(DelegationWorkerView::hasPrivateFields);
+        if (privateFields || request.getMaskClassesCount() > 0) {
+            var classes = new ArrayList<>(request.getMaskClassesList());
+            if (privateFields && !classes.contains(DelegationTranscriptDisclosure.CLASS_COORDINATOR)) {
+                classes.add(DelegationTranscriptDisclosure.CLASS_COORDINATOR);
+            }
+            String source = request.getMaskClassesCount() > 0 ? request.getDiscloseOf()
+                    : WorkRecords.sha256Hex(WorkRecords.canonicalBytes(projection.manifest()));
+            projection = DelegationRecordProjector.disclose(
+                    transcript, request.getTaskId(), issuance, classes, source);
+        }
 
         SignedWorkRecord signed = signer.sign(projection.manifest());
         String manifestDigest = WorkRecords.sha256Hex(signed.getManifest().toByteArray());

@@ -6,6 +6,7 @@ import "ai/protomolt/proto/delegation/v1/delegation.proto";
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -49,16 +50,19 @@ message WorkspacePathPolicy {
   // Absolute normalized workspace root directory the worker is confined to.
   string workspace_root = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 512}},
+    (buf.validate.field) = {required: true, string: {max_len: 512}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Relative path prefixes or globs the task may touch inside workspace_root.
   repeated string allowed_paths = 2 [
     (ai.protomolt.proto.validate.v1.field).repeated = {max_items: 256, items: {string: {max_len: 512}}},
+    (buf.validate.field).repeated = {max_items: 256, items: {string: {max_len: 512}}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Relative path prefixes explicitly denied inside workspace_root.
   repeated string denied_paths = 3 [
     (ai.protomolt.proto.validate.v1.field).repeated = {max_items: 256, items: {string: {max_len: 512}}},
+    (buf.validate.field).repeated = {max_items: 256, items: {string: {max_len: 512}}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // When true, the worker must not modify workspace files during execution.
@@ -78,26 +82,33 @@ message WorkspaceResourceLimits {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true, duration: {gte: {nanos: 1}, lte: {seconds: 86400}}
     },
+    (buf.validate.field) = {
+      required: true, duration: {gte: {nanos: 1}, lte: {seconds: 86400}}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Maximum UTF-8 byte length permitted for response_text (up to 16 MiB).
   int64 max_output_bytes = 2 [
     (ai.protomolt.proto.validate.v1.field).int64 = {gte: 1, lte: 16777216},
+    (buf.validate.field).int64 = {gte: 1, lte: 16777216},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Maximum content-addressed artifact references the worker may emit.
   int32 max_artifacts = 3 [
     (ai.protomolt.proto.validate.v1.field).int32 = {gte: 0, lte: 64},
+    (buf.validate.field).int32 = {gte: 0, lte: 64},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional advisory memory cap in MiB; 0 leaves it to the local worker sandbox.
   int32 max_memory_mb = 4 [
     (ai.protomolt.proto.validate.v1.field).int32 = {gte: 0, lte: 65536},
+    (buf.validate.field).int32 = {gte: 0, lte: 65536},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional advisory CPU cap in millicores; 0 leaves it to the local worker sandbox.
   int32 max_cpu_millis = 5 [
     (ai.protomolt.proto.validate.v1.field).int32 = {gte: 0, lte: 64000},
+    (buf.validate.field).int32 = {gte: 0, lte: 64000},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -113,41 +124,49 @@ message ExecuteWorkspaceTaskRequest {
   // Delegated task UUID being executed.
   string task_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}},
+    (buf.validate.field) = {required: true, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // 1-based attempt number of the delegated task.
   int32 attempt = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}},
+    (buf.validate.field) = {required: true, int32: {gte: 1, lte: 1024}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional provider-local session identifier to resume across turns.
   string session_id = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 128,
+    (buf.validate.field).string.max_len = 128,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded turn prompt composed by the sidecar from delegation events.
   string prompt = 4 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 65536}},
+    (buf.validate.field) = {required: true, string: {max_len: 65536}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional rendered JSON schema constraining the worker's structured reply.
   string output_schema_json = 5 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 262144,
+    (buf.validate.field).string.max_len = 262144,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional selected ModelProfile identifier for multi-profile worker hosts.
   string profile_id = 6 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {slug: true, max_len: 128}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Mandatory workspace root and path confinement policy.
   WorkspacePathPolicy path_policy = 7 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Mandatory timeout and output resource bounds.
   WorkspaceResourceLimits limits = 8 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional checkpoint reference from a prior attempt to resume from.
@@ -155,6 +174,7 @@ message ExecuteWorkspaceTaskRequest {
   // Content-addressed context artifacts the worker may read by reference.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference context_artifacts = 10 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -170,11 +190,13 @@ message WorkspaceTaskProgress {
   // 1-based strictly increasing sequence inside this execution call.
   int32 progress_seq = 1 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded progress description.
   string message = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 4096}},
+    (buf.validate.field) = {required: true, string: {max_len: 4096}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -190,16 +212,19 @@ message WorkspaceTaskCheckpoint {
   // 1-based strictly increasing checkpoint sequence inside this execution call.
   int32 checkpoint_seq = 1 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Opaque resume token echoed back on future re-offers.
   string resume_token = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 512}},
+    (buf.validate.field) = {required: true, string: {max_len: 512}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional bounded summary of checkpointed progress.
   string note = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 1024,
+    (buf.validate.field).string.max_len = 1024,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional content-addressed state artifact.
@@ -219,11 +244,13 @@ message WorkspaceTaskResult {
   // Final bounded response text for the sidecar to parse into delegation commands.
   string response_text = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 262144}},
+    (buf.validate.field) = {required: true, string: {max_len: 262144}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Provider-local session identifier to persist for subsequent turns.
   string session_id = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 128,
+    (buf.validate.field).string.max_len = 128,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Concrete model identifier reported by the worker backend, when known.
@@ -237,21 +264,28 @@ message WorkspaceTaskResult {
         expression: "this.isScopedToken()"
       }
     },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {max_len: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Prompt or input tokens consumed by this turn.
   int64 prompt_tokens = 4 [
     (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Completion or output tokens consumed by this turn.
   int64 output_tokens = 5 [
     (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Content-addressed output artifacts produced during this turn.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 6 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -267,11 +301,13 @@ message WorkspaceTaskFailure {
   // Bounded slug failure category.
   string code = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}},
+    (buf.validate.field) = {required: true, string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded sanitized error explanation.
   string message = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 4096}},
+    (buf.validate.field) = {required: true, string: {max_len: 4096}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Advisory hint indicating whether retrying the turn may succeed.
@@ -289,16 +325,19 @@ message ExecuteWorkspaceTaskResponse {
   // Task UUID matching ExecuteWorkspaceTaskRequest.task_id.
   string task_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}},
+    (buf.validate.field) = {required: true, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Attempt number matching ExecuteWorkspaceTaskRequest.attempt.
   int32 attempt = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}},
+    (buf.validate.field) = {required: true, int32: {gte: 1, lte: 1024}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Timestamp when the local worker emitted this frame.
   google.protobuf.Timestamp emitted_at = 3 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Streamed event payload.
@@ -325,16 +364,19 @@ message CancelWorkspaceTaskRequest {
   // Delegated task UUID to cancel.
   string task_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {uuid: true}},
+    (buf.validate.field) = {required: true, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Attempt number to cancel.
   int32 attempt = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, int32: {gte: 1, lte: 1024}},
+    (buf.validate.field) = {required: true, int32: {gte: 1, lte: 1024}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded audit reason for cancellation.
   string reason = 3 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {max_len: 2048}},
+    (buf.validate.field) = {required: true, string: {max_len: 2048}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -377,16 +419,19 @@ message HealthCheckResponse {
   // Stable worker identity advertised by this local sidecar.
   string worker_identity = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 256,
+    (buf.validate.field).string.max_len = 256,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Absolute normalized workspace root the worker enforces.
   string workspace_root = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 512,
+    (buf.validate.field).string.max_len = 512,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Number of currently active task executions in this worker.
   int32 active_tasks = 4 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 0,
+    (buf.validate.field).int32.gte = 0,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }

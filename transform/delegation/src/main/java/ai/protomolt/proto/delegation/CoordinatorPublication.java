@@ -6,6 +6,7 @@ import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.RequestBinding;
@@ -141,7 +142,7 @@ final class CoordinatorPublication {
     void deliver(Session session, DelegateResponse response) {
         if (session.connected) {
             try {
-                session.responses.onNext(response);
+                session.responses.onNext(DelegationWorkerView.frame(response));
             } catch (RuntimeException deliveryFailure) {
                 // The transcript and live projection have already committed. A broken
                 // stream cannot undo the decision; the worker can replay the event feed.
@@ -155,6 +156,15 @@ final class CoordinatorPublication {
         // next stream for this worker continues the coordinator sequence past it.
     }
 
+    /** Review identity must hash the exact entry that the keyed request will commit. */
+    TranscriptEntry bind(TranscriptEntry entry) {
+        RequestBinding binding = activeBinding.get();
+        if (binding == null || binding == entry.getRequestBinding()) {
+            return entry;
+        }
+        return entry.toBuilder().setRequestBinding(binding).build();
+    }
+
     /** Validates, persists, and records a single transcript entry. Callers hold the monitor. */
     void append(TranscriptEntry entry) {
         appendAll(List.of(entry));
@@ -166,12 +176,8 @@ final class CoordinatorPublication {
      */
     void appendAll(List<TranscriptEntry> unbound) {
         state.requireOpen();
-        RequestBinding binding = activeBinding.get();
-        List<TranscriptEntry> batch = binding == null
-                ? unbound
-                : unbound.stream()
-                        .map(entry -> entry.toBuilder().setRequestBinding(binding).build())
-                        .toList();
+        List<TranscriptEntry> batch = activeBinding.get() == null
+                ? unbound : unbound.stream().map(this::bind).toList();
         Transcript candidate = state.transcriptBuilder().addAllEntries(batch).build();
         DelegationReducer.Result result = reducer.reduce(candidate);
         if (!result.clean()) {

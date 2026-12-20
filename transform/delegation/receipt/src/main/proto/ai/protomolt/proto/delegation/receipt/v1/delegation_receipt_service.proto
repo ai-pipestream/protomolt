@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.delegation.receipt.v1;
 
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
 
 option java_multiple_files = true;
 option java_outer_classname = "DelegationReceiptServiceProto";
@@ -27,10 +28,21 @@ message ExportDelegationWorkRecordRequest {
       expression: "(size(this.mask_classes) == 0) == (size(this.disclose_of) == 0)"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "delegation_receipt.disclosure_paired"
+      message: "a disclosure names both mask_classes and disclose_of"
+      expression: "(size(this.mask_classes) == 0) == (size(this.disclose_of) == 0)"
+    }
+  };
 
   // Delegated task UUID to project from the authoritative reduced transcript.
   string task_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
       required: true
       string: {uuid: true}
     }
@@ -44,6 +56,13 @@ message ExportDelegationWorkRecordRequest {
         slug: true
         max_len: 128
       }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        max_len: 128
+      }
     }
   ];
 
@@ -52,6 +71,10 @@ message ExportDelegationWorkRecordRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
       string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {pattern: "^[0-9a-f]{64}$"}
     }
   ];
 
@@ -59,6 +82,15 @@ message ExportDelegationWorkRecordRequest {
   // producing a disclosure record.
   repeated string mask_classes = 4 [
     (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 64
+      items: {
+        string: {
+          min_len: 1
+          max_len: 128
+        }
+      }
+    },
+    (buf.validate.field).repeated = {
       max_items: 64
       items: {
         string: {
@@ -74,6 +106,10 @@ message ExportDelegationWorkRecordRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
       string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {pattern: "^[0-9a-f]{64}$"}
     }
   ];
 }
@@ -89,6 +125,13 @@ message ExportDelegationWorkRecordResponse {
         min_len: 1
         base64: true
       }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        pattern: "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}(==)?|[A-Za-z0-9+/]{3}=?)?$"
+      }
     }
   ];
 
@@ -101,6 +144,13 @@ message ExportDelegationWorkRecordResponse {
         min_len: 1
         base64: true
       }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        min_len: 1
+        pattern: "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}(==)?|[A-Za-z0-9+/]{3}=?)?$"
+      }
     }
   ];
 
@@ -109,6 +159,10 @@ message ExportDelegationWorkRecordResponse {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {pattern: "^[0-9a-f]{64}$"}
     }
   ];
 
@@ -118,6 +172,13 @@ message ExportDelegationWorkRecordResponse {
       required: true
       string: {
         slug: true
+        max_len: 128
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
         max_len: 128
       }
     }
