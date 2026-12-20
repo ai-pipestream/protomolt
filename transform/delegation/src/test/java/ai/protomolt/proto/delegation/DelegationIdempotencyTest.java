@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptTaskRequest;
 import ai.protomolt.proto.delegation.v1.AcceptTaskResponse;
@@ -199,9 +200,59 @@ class DelegationIdempotencyTest {
     }
 
     @Test
+    void aFencedRetryReplaysTheCommittedOfferWithoutAnotherWrite() throws Exception {
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            OfferTaskRequest request = OfferTaskRequest.newBuilder()
+                    .setWorkerId(WORKER).setSpec(spec("single offer"))
+                    .setLeaseSeconds(60).setIdempotencyKey("offer-retry").build();
+
+            transcripts.rejectNextSaves(1);
+            transcripts.loseNextAcknowledgement();
+            OfferTaskResponse response = (OfferTaskResponse) catalog.execute("delegation-offer", request);
+
+            assertThat(transcripts.acknowledgementsLost()).isOne();
+            assertThat(response.getTaskId()).isNotBlank();
+            assertThat(offersOf(coordinator.transcript(), response.getTaskId())).isOne();
+            assertThat(coordinator.state().tasks()).hasSize(1);
+            assertThat(coordinator.isPublicationFenced()).isFalse();
+            assertThat(catalog.execute("delegation-offer", request)).isEqualTo(response);
+        }
+    }
+
+    @Test
+    void twoRejectedWritesReportTheConflictWithoutAThirdAttempt() throws Exception {
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            OfferTaskRequest request = OfferTaskRequest.newBuilder()
+                    .setWorkerId(WORKER).setSpec(spec("no third write"))
+                    .setLeaseSeconds(60).setIdempotencyKey("offer-rejected").build();
+
+            transcripts.rejectNextSaves(2);
+            assertThatThrownBy(() -> catalog.execute("delegation-offer", request))
+                    .isInstanceOf(ActionException.class)
+                    .hasMessageContaining("revision conflict");
+            assertThat(coordinator.state().tasks()).isEmpty();
+            assertThat(coordinator.isPublicationFenced()).isFalse();
+        }
+    }
+
+    @Test
     void aLostAcknowledgementOnAKeyedMessageReplaysTheCommittedMessageInsteadOfAppendingASecond()
             throws Exception {
-        LosingAckTranscripts transcripts = new LosingAckTranscripts();
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
@@ -236,7 +287,7 @@ class DelegationIdempotencyTest {
 
     @Test
     void aKeyedReofferWithResumeFromReplaysAfterALostAcknowledgement() throws Exception {
-        LosingAckTranscripts transcripts = new LosingAckTranscripts();
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
         try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
                      AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
                      Clock.systemUTC(), transcripts);
@@ -331,13 +382,17 @@ class DelegationIdempotencyTest {
     }
 
     /**
-     * A transcript store whose next save commits and then reports a failure, the way a
-     * repository write does when its acknowledgement is lost after the commit landed.
+     * Simulates a revision conflict before a save or a lost acknowledgement after commit.
      */
-    private static final class LosingAckTranscripts implements TranscriptRepository {
+    private static final class FaultInjectingTranscripts implements TranscriptRepository {
         private final InMemoryTranscriptRepository committed = new InMemoryTranscriptRepository();
+        private final AtomicInteger rejectionsRemaining = new AtomicInteger();
         private final AtomicBoolean loseNext = new AtomicBoolean();
         private final AtomicInteger lost = new AtomicInteger();
+
+        void rejectNextSaves(int count) {
+            rejectionsRemaining.set(count);
+        }
 
         void loseNextAcknowledgement() {
             loseNext.set(true);
@@ -354,6 +409,9 @@ class DelegationIdempotencyTest {
 
         @Override
         public void save(Transcript transcript) {
+            if (rejectionsRemaining.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
+                throw new TranscriptConflictException("transcript compare-and-set revision conflict");
+            }
             committed.save(transcript);
             if (loseNext.compareAndSet(true, false)) {
                 lost.incrementAndGet();
