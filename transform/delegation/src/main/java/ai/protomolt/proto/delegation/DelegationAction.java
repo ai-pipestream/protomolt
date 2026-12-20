@@ -51,7 +51,8 @@ abstract class DelegationAction implements ProtoAction {
      * <p>When an execution fails with publication fenced (a compare-and-set conflict or a save
      * whose acknowledgement was lost), the coordinator reloads the authoritative transcript.
      * If the write landed, the retry is answered from it; if it did not, the execution runs
-     * once more against the reloaded state.</p>
+     * once more against the reloaded state. If that attempt is fenced too, a final reload
+     * can confirm a matching commit, but the mutation is never attempted a third time.</p>
      */
     final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
                                                   Message request,
@@ -72,18 +73,22 @@ abstract class DelegationAction implements ProtoAction {
             if (replayed.isPresent()) {
                 return replayed.get();
             }
-            try {
-                return runBound(coordinator, binding, execution);
-            } catch (ActionException | RuntimeException failure) {
-                if (!coordinator.isPublicationFenced()) {
-                    throw failure;
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    return runBound(coordinator, binding, execution);
+                } catch (ActionException | RuntimeException failure) {
+                    if (!coordinator.isPublicationFenced()) {
+                        throw failure;
+                    }
+                    reload(coordinator, failure);
+                    Optional<T> landed = replayCommitted(coordinator, binding, committedResponse);
+                    if (landed.isPresent()) {
+                        return landed.get();
+                    }
+                    if (attempt == 2) {
+                        throw failure;
+                    }
                 }
-                reload(coordinator, failure);
-                Optional<T> landed = replayCommitted(coordinator, binding, committedResponse);
-                if (landed.isPresent()) {
-                    return landed.get();
-                }
-                return runBound(coordinator, binding, execution);
             }
         } finally {
             lock.unlock();
