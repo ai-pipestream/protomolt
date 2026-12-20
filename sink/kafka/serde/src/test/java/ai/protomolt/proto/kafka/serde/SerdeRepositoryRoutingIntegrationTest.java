@@ -37,6 +37,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code PROTOMOLT_PUBLIC_MAVEN_URL} while leaving {@code :protomolt-kafka-serde}'s exclusive
  * Confluent repository intact, so Confluent-only coordinates never hit the Central mirror and stock
  * {@code org.apache.kafka:kafka-clients} coordinates never hit {@code packages.confluent.io}.
+ *
+ * <p>The check runs a nested {@code ./gradlew} build against two loopback stubs. The nested build
+ * shares the outer build's Gradle user home ({@code GRADLE_USER_HOME} or {@code ~/.gradle}); the
+ * Central stub serves whatever that home's module cache already holds and fetches everything else
+ * live from Maven Central and the Plugin Portal (or from {@code PROTOMOLT_PUBLIC_MAVEN_URL} when
+ * the outer build was given a mirror). It therefore needs a warm Gradle cache or network access,
+ * within a fixed 180 second budget, which is why it runs under {@code integrationTest} and not the
+ * default {@code test} task.
  */
 class SerdeRepositoryRoutingIntegrationTest {
 
@@ -97,14 +105,14 @@ class SerdeRepositoryRoutingIntegrationTest {
                             cfg.transitive = false
                             cfg.resolutionStrategy.cacheDynamicVersionsFor(0, 'seconds')
                             cfg.resolutionStrategy.cacheChangingModulesFor(0, 'seconds')
-                            def failure = cfg.resolvedConfiguration.lenientConfiguration.unresolvedModuleDependencies
-                                    .collect { it.problem }
-                                    .find { problem ->
-                                        def text = String.valueOf(problem)
-                                        text.contains('429') || text.contains('500')
-                                    }
-                            if (failure != null) {
-                                throw new GradleException('Unexpected HTTP status while probing ' + coord, failure)
+                            // The probe coordinates exist nowhere, so every lookup ends unresolved and the
+                            // lenient resolution only drives the HTTP requests. The test judges routing by
+                            // what each stub recorded, never by Gradle's failure text: that text carries
+                            // the probe UUID and the stubs' ephemeral ports, so it can contain any digits.
+                            def unresolved = cfg.resolvedConfiguration.lenientConfiguration.unresolvedModuleDependencies
+                            if (unresolved.size() != 1) {
+                                throw new GradleException(
+                                        'Expected exactly one unresolved probe for ' + coord + ', saw ' + unresolved)
                             }
                         }
                     }
@@ -117,7 +125,8 @@ class SerdeRepositoryRoutingIntegrationTest {
             String probeVersion,
             Path gradleFilesCache,
             HttpClient upstreamClient,
-            List<String> upstreamBases) {
+            List<String> upstreamBases,
+            List<String> upstreamFailures) {
     }
 
     private record RoutingRunConfig(
@@ -134,6 +143,7 @@ class SerdeRepositoryRoutingIntegrationTest {
         String probeVersion = "0.0.0-probe-" + UUID.randomUUID();
         List<String> centralRequests = new CopyOnWriteArrayList<>();
         List<String> confluentRequests = new CopyOnWriteArrayList<>();
+        List<String> upstreamFailures = new CopyOnWriteArrayList<>();
         CentralMirrorContext centralContext = new CentralMirrorContext(
                 centralRequests,
                 probeVersion,
@@ -142,7 +152,8 @@ class SerdeRepositoryRoutingIntegrationTest {
                         .connectTimeout(Duration.ofSeconds(15))
                         .followRedirects(HttpClient.Redirect.NORMAL)
                         .build(),
-                resolveUpstreamBases());
+                resolveUpstreamBases(),
+                upstreamFailures);
 
         ExecutorService httpPool = Executors.newCachedThreadPool();
         HttpServer centralMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -164,7 +175,7 @@ class SerdeRepositoryRoutingIntegrationTest {
             String centralUrl = "http://127.0.0.1:" + centralMirror.getAddress().getPort() + "/releases";
             String confluentUrl = "http://127.0.0.1:" + confluentMirror.getAddress().getPort() + "/maven/";
             runRoutingVerificationBuild(new RoutingRunConfig(
-                    repoRoot, tempDir, centralUrl, confluentUrl, probeVersion));
+                    repoRoot, tempDir, centralUrl, confluentUrl, probeVersion), upstreamFailures);
             assertRecordedRouting(probeVersion, centralRequests, confluentRequests);
         } finally {
             centralMirror.stop(0);
@@ -181,7 +192,8 @@ class SerdeRepositoryRoutingIntegrationTest {
                 : List.of(MAVEN_CENTRAL_URL, GRADLE_PLUGINS_URL);
     }
 
-    private static void runRoutingVerificationBuild(RoutingRunConfig config) throws Exception {
+    private static void runRoutingVerificationBuild(RoutingRunConfig config, List<String> upstreamFailures)
+            throws Exception {
         Path probeInit = config.tempDir().resolve("routing-probe.init.gradle");
         Path projectCache = config.tempDir().resolve("project-cache");
         Path emptyMavenLocal = config.tempDir().resolve("empty-m2");
@@ -218,12 +230,14 @@ class SerdeRepositoryRoutingIntegrationTest {
             process.destroyForcibly();
             reader.join(5_000);
             throw new AssertionError(
-                    "Gradle routing verification timed out:\n" + stdout.toString(StandardCharsets.UTF_8));
+                    "Gradle routing verification timed out; upstream fetch failures: " + upstreamFailures
+                    + "\n" + stdout.toString(StandardCharsets.UTF_8));
         }
         reader.join(5_000);
         String output = stdout.toString(StandardCharsets.UTF_8);
         assertThat(process.exitValue())
-                .as("Gradle routing verification exit code; output:\n%s", output)
+                .as("Gradle routing verification exit code; upstream fetch failures: %s; output:\n%s",
+                        upstreamFailures, output)
                 .isZero();
     }
 
@@ -268,9 +282,11 @@ class SerdeRepositoryRoutingIntegrationTest {
             respondBytes(exchange, 200, cached);
             return;
         }
+        boolean upstreamFailed = false;
         for (String base : context.upstreamBases()) {
+            URI upstream = URI.create(base + "/" + relativePath);
             try {
-                HttpRequest request = HttpRequest.newBuilder(URI.create(base + "/" + relativePath))
+                HttpRequest request = HttpRequest.newBuilder(upstream)
                         .timeout(Duration.ofSeconds(20))
                         .GET()
                         .build();
@@ -280,15 +296,24 @@ class SerdeRepositoryRoutingIntegrationTest {
                     respondBytes(exchange, 200, response.body());
                     return;
                 }
+                if (response.statusCode() != 404) {
+                    upstreamFailed = true;
+                    context.upstreamFailures().add(upstream + " -> HTTP " + response.statusCode());
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 respondEmpty(exchange, 502);
                 return;
-            } catch (IOException ignored) {
-                // Try the next configured public upstream before returning 404.
+            } catch (IOException e) {
+                // Remember why this upstream failed and try the next one; a real dependency that
+                // ends up missing must not look like a plain 404 to the nested build.
+                upstreamFailed = true;
+                context.upstreamFailures().add(upstream + " -> " + e);
             }
         }
-        respondEmpty(exchange, 404);
+        // Every upstream answered 404: the file does not exist. Anything else is a fetch failure,
+        // and 502 makes the nested build name it instead of reporting "could not find".
+        respondEmpty(exchange, upstreamFailed ? 502 : 404);
     }
 
     private static byte[] readFromLocalGradleCache(Path filesCache, String relativePath) throws IOException {

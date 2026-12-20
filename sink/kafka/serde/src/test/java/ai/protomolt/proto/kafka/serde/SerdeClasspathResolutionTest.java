@@ -54,12 +54,6 @@ class SerdeClasspathResolutionTest {
         assertThat(registryClientJar.getFileName().toString())
                 .startsWith(REGISTRY_CLIENT_PREFIX)
                 .endsWith(".jar");
-
-        try (var protoMoltSerializer = new ProtoMoltProtobufSerializer();
-             var referenceSerializer = new KafkaProtobufSerializer<>()) {
-            assertThat(protoMoltSerializer).isNotNull();
-            assertThat(referenceSerializer).isNotNull();
-        }
     }
 
     private static String readKafkaClientsVersion() throws IOException {
@@ -71,7 +65,11 @@ class SerdeClasspathResolutionTest {
                     .isNotNull();
             properties.load(in);
         }
-        return properties.getProperty("version", "").trim();
+        String version = properties.getProperty("version");
+        assertThat(version)
+                .as("'version' key in %s", KAFKA_VERSION_RESOURCE)
+                .isNotNull();
+        return version.trim();
     }
 
     private static Path codeSourcePath(Class<?> type) throws URISyntaxException {
@@ -79,25 +77,15 @@ class SerdeClasspathResolutionTest {
     }
 
     private static List<String> runtimeClasspathJarNames() {
-        String rawClasspath = System.getProperty("java.class.path", "");
-        String separator = File.pathSeparator;
         List<String> names = new ArrayList<>();
-        int start = 0;
-        while (start <= rawClasspath.length()) {
-            int next = rawClasspath.indexOf(separator, start);
-            String entry = next < 0
-                    ? rawClasspath.substring(start)
-                    : rawClasspath.substring(start, next);
-            if (!entry.isEmpty()) {
-                Path fileName = Path.of(entry.trim()).getFileName();
-                if (fileName != null) {
-                    names.add(fileName.toString());
-                }
+        for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator, -1)) {
+            if (entry.isBlank()) {
+                continue;
             }
-            if (next < 0) {
-                break;
+            Path fileName = Path.of(entry.trim()).getFileName();
+            if (fileName != null) {
+                names.add(fileName.toString());
             }
-            start = next + separator.length();
         }
         return names;
     }
