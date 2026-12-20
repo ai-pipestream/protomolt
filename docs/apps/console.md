@@ -238,6 +238,42 @@ It makes no additional request and includes no session, endpoint configuration
 or unselected cells. Anyone with the file can read its contents, including the
 plan. Check the report before sharing it.
 
+## Validation report
+
+Open **Validation report** in the console rail (`/console/validation-report`).
+Choose a UTF-8 Prometheus text scrape from an application that has registered
+a Prometheus meter registry with Micrometer and uses
+`protomolt-kafka-serde-micrometer` or `protomolt-grpc-validation-micrometer`.
+Save the application's metrics response as text or write the result of
+`PrometheusMeterRegistry.scrape()` to a file. The console reads that file
+locally. It does not poll an endpoint or store the scrape.
+
+| Counter family | Success | Rejection | Violation |
+|---|---|---|---|
+| `protomolt_serde_` | `records_total` | `rejections_total` | `violations_total` |
+| `protomolt_grpc_validation_` | `requests_total` | `rejections_total` | `violations_total` |
+
+Each source combines the transport, topic or method and protobuf type.
+Expand it to compare reads and writes or client and server checks. Expand a
+rule to find the sources that account for its violations. Kafka violations
+have no direction. One rejected operation may violate several rules. These
+are cumulative counts from the supplied series, which can reset on restart
+and can include several observations of one message. A missing counter is
+unknown. The timestamp shows when the file was imported.
+
+The reader accepts one scrape up to 4 MiB with up to 2,000 matching samples.
+Each matching line can contain up to 4,096 characters and each displayed
+label up to 256. Counts must be nonnegative whole numbers with a combined
+sum within JavaScript’s safe integer range. Duplicate series and malformed
+matching samples stop the import. Other metric families are ignored.
+
+Select **All**, **Kafka** or **gRPC**, then **Export offline report (ZIP)**.
+Extract `protomolt-validation.zip` and open `index.html`. The selected scope,
+counts, charts and expandable breakdowns travel together. Review all the
+topic, method, message type and rule names in that scope before sharing.
+The original file, file name, extra labels and unselected transport stay out
+of the ZIP.
+
 ## Receipts
 
 A signed work record is a receipt for a run: what ran, over what, in what
