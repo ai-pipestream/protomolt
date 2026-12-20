@@ -176,7 +176,7 @@ public final class SolrSink implements AutoCloseable {
         if (documents.isEmpty()) {
             return;
         }
-        postUpdate(collection, documents, commit);
+        postUpdate(collection, JSON.writeValueAsString(documents), commit);
     }
 
     /**
@@ -194,7 +194,7 @@ public final class SolrSink implements AutoCloseable {
         requireNonBlank(collection, "collection");
         requireNonBlank(docId, "docId");
         String query = exactTermQuery(ChunkEvidences.DOC_ID_FIELD, docId);
-        postUpdate(collection, Map.of("delete", Map.of("query", query)), commit);
+        postUpdate(collection, deleteCommand(query), commit);
     }
 
     /**
@@ -213,7 +213,7 @@ public final class SolrSink implements AutoCloseable {
         requireNonBlank(collection, "collection");
         requireNonBlank(sourceKey, "sourceKey");
         String query = exactTermQuery(ChunkEvidences.SOURCE_KEY_FIELD, sourceKey);
-        postUpdate(collection, Map.of("delete", Map.of("query", query)), commit);
+        postUpdate(collection, deleteCommand(query), commit);
     }
 
     /**
@@ -342,9 +342,14 @@ public final class SolrSink implements AutoCloseable {
         }
     }
 
-    private void postUpdate(String collection, Object payload, boolean commit) throws IOException {
+    private static String deleteCommand(String query) throws IOException {
+        return JSON.writeValueAsString(Map.of("delete", Map.of("query", query)));
+    }
+
+    /** Posts an already serialized JSON update body to {@code /{collection}/update}. */
+    private void postUpdate(String collection, String jsonBody, boolean commit) throws IOException {
         String path = "/" + collection + "/update" + (commit ? "?commit=true" : "");
-        HttpResponse<String> response = send("POST", path, JSON.writeValueAsString(payload));
+        HttpResponse<String> response = send("POST", path, jsonBody);
         if (response.statusCode() / 100 != 2) {
             throw new IOException("Solr update on '" + collection + "' returned HTTP "
                     + response.statusCode() + ": " + response.body());
