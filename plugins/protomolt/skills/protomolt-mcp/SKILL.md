@@ -110,10 +110,10 @@ For durable gRPC operation across sessions, prefer `service-register` -> `servic
 
 ## Documentation
 
-- [MCP server (`docs/surface/mcp.md`)](../../../../docs/surface/mcp.md): transports, session headers, resources, and the gRPC agent workflow.
-- [Actions (`docs/surface/actions.md`)](../../../../docs/surface/actions.md): complete verb catalog, error codes, and authorization scopes.
-- [Service workspaces (`docs/surface/service-workspace.md`)](../../../../docs/surface/service-workspace.md): durable service profiles and pinned descriptor artifacts.
-- [Command line (`docs/apps/cli.md`)](../../../../docs/apps/cli.md): running the same catalog verbs from a shell.
-- [Outbound gRPC policy (`docs/operations/grpc-channel-policy.md`)](../../../../docs/operations/grpc-channel-policy.md): CIDR allowances, TLS, deadlines, and concurrency limits.
-- [Agent delegation (`docs/transform/delegation.md`)](../../../../docs/transform/delegation.md): coordinator and worker lifecycle on `protomolt-serve`.
-- [Generated action inventory (`docs/generated/action-inventory.json`)](../../../../docs/generated/action-inventory.json): canonical action names across default, standalone MCP, and full catalogs.
+- [MCP server (`docs/surface/mcp.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/mcp.md): transports, session headers, resources, and the gRPC agent workflow.
+- [Actions (`docs/surface/actions.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/actions.md): complete verb catalog, error codes, and authorization scopes.
+- [Service workspaces (`docs/surface/service-workspace.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/service-workspace.md): durable service profiles and pinned descriptor artifacts.
+- [Command line (`docs/apps/cli.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/apps/cli.md): running the same catalog verbs from a shell.
+- [Outbound gRPC policy (`docs/operations/grpc-channel-policy.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/operations/grpc-channel-policy.md): CIDR allowances, TLS, deadlines, and concurrency limits.
+- [Agent delegation (`docs/transform/delegation.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/delegation.md): coordinator and worker lifecycle on `protomolt-serve`.
+- [Generated action inventory (`docs/generated/action-inventory.json`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/generated/action-inventory.json): canonical action names across default, standalone MCP, and full catalogs.

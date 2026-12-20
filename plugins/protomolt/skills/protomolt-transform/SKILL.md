@@ -193,9 +193,9 @@ Derives a registrable `.proto` output type, `descriptorSetBase64`, and `impliedR
 
 ## Documentation
 
-- [Field mapping (`docs/transform/mapping.md`)](../../../../docs/transform/mapping.md): path operators (`=`, `+=`, `-`) and CEL mapping rules.
-- [Joins and derived shapes (`docs/transform/join-shapes.md`)](../../../../docs/transform/join-shapes.md): `synthesize-shape`, `join-messages`, `merge-schemas`, and `check-rules`.
-- [Projections (`docs/transform/projection.md`)](../../../../docs/transform/projection.md): descriptor-declared message-to-message projections and derived `FieldMask`s.
-- [Field masking (`docs/transform/masking.md`)](../../../../docs/transform/masking.md): sensitivity classes and remove, redact, encrypt, and decrypt policies.
-- [Quality scoring (`docs/transform/quality.md`)](../../../../docs/transform/quality.md): CEL quality dimensions and weighted message scoring.
-- [Actions (`docs/surface/actions.md`)](../../../../docs/surface/actions.md): full catalog input/output contracts and error envelopes.
+- [Field mapping (`docs/transform/mapping.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/mapping.md): path operators (`=`, `+=`, `-`) and CEL mapping rules.
+- [Joins and derived shapes (`docs/transform/join-shapes.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/join-shapes.md): `synthesize-shape`, `join-messages`, `merge-schemas`, and `check-rules`.
+- [Projections (`docs/transform/projection.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/projection.md): descriptor-declared message-to-message projections and derived `FieldMask`s.
+- [Field masking (`docs/transform/masking.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/masking.md): sensitivity classes and remove, redact, encrypt, and decrypt policies.
+- [Quality scoring (`docs/transform/quality.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/quality.md): CEL quality dimensions and weighted message scoring.
+- [Actions (`docs/surface/actions.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/surface/actions.md): full catalog input/output contracts and error envelopes.

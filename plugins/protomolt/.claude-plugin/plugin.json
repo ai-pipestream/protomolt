@@ -13,11 +13,5 @@
     "mcp",
     "cel",
     "workflows"
-  ],
-  "skills": [
-    "./skills/protomolt-mcp",
-    "./skills/protomolt-schema",
-    "./skills/protomolt-transform",
-    "./skills/protomolt-workflow"
   ]
 }

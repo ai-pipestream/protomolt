@@ -2,7 +2,7 @@
 
 > ProtoMolt is a descriptor-grounded Protobuf and gRPC toolkit, workflow runtime, parts-based document repository, and multi-agent delegation platform. Internal service communication stays binary Protobuf over gRPC, while JSON surfaces (MCP, ACP, REST/OpenAPI, and CLI) are generated edge adapters backed by the same `ProtoAction` catalog and descriptor validation rules.
 
-All links below are relative to `docs/`. Agents operating ProtoMolt over MCP or `protomolt-cli` can also load the installable skills under `plugins/protomolt/` (`protomolt-mcp`, `protomolt-schema`, `protomolt-transform`, and `protomolt-workflow`) and the delegation worker skill under `.claude/skills/protomolt-worker/`.
+This file lives at `docs/llms.txt` rather than the repository root because `docs/` is the published documentation root; all links below are relative to it. Agents operating ProtoMolt over MCP or `protomolt-cli` can also install the skills plugin under `plugins/protomolt/` (`protomolt-mcp`, `protomolt-schema`, `protomolt-transform`, and `protomolt-workflow`) from the marketplace at `.claude-plugin/marketplace.json`, see [Install the agent skills](surface/mcp.md#install-the-agent-skills), and the delegation worker skill under `.claude/skills/protomolt-worker/`.
 
 ## Overview
 

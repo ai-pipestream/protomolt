@@ -4,10 +4,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Stream;
@@ -15,14 +13,22 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Character-scanned parsers and structural validators for {@code SKILL.md} files and
- * {@code docs/llms.txt} used by {@link AgentSkillsAndLlmsTxtSystemTest}.
+ * Character-scanned link extraction and link validation for {@code SKILL.md} files and
+ * {@code docs/llms.txt}, used by {@link AgentSkillsAndLlmsTxtSystemTest}. Example blocks
+ * are handled by {@link SkillDocumentParser}.
  */
-final class SkillAndLlmsMarkdownParser {
+final class MarkdownLinkChecker {
 
-    static final String FRONTMATTER_DELIMITER = "---";
-    static final String EXAMPLE_FENCE_OPEN = "```json protomolt-mcp-example";
-    static final String FENCE_PREFIX = "```";
+    /**
+     * Where the skills point for repository documentation. An installed plugin runs from
+     * its own cached copy, so a relative {@code ../../../../docs/} link would resolve to
+     * nothing there; the skills link to the published tree instead.
+     */
+    static final String PUBLISHED_DOCS_BASE_URL =
+            "https://github.com/ai-pipestream/protomolt/blob/main/docs/";
+
+    private static final String FENCE_PREFIX = "```";
+    private static final String INLINE_DOCS_PREFIX = "docs/";
 
     private static final List<String> NON_NORMATIVE_DOC_PREFIXES = List.of(
             "plans/",
@@ -31,70 +37,7 @@ final class SkillAndLlmsMarkdownParser {
             "design/pipestream-protobuf-mesh/",
             "design/repo-v2-contract-draft/");
 
-    private SkillAndLlmsMarkdownParser() {
-    }
-
-    /** Parses the leading YAML frontmatter block of a {@code SKILL.md} document. */
-    static Map<String, String> parseFrontmatter(String label, String content) {
-        List<String> lines = content.lines().toList();
-        assertThat(!lines.isEmpty() && lines.getFirst().trim().equals(FRONTMATTER_DELIMITER))
-                .as(label + " must begin with YAML frontmatter delimiter '---'")
-                .isTrue();
-
-        Map<String, String> fields = new LinkedHashMap<>();
-        int closingLine = -1;
-        for (int i = 1; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (line.trim().equals(FRONTMATTER_DELIMITER)) {
-                closingLine = i;
-                break;
-            }
-            int colon = line.indexOf(':');
-            assertThat(colon)
-                    .as(label + " frontmatter line " + (i + 1) + " must be 'key: value'")
-                    .isGreaterThan(0);
-            String key = line.substring(0, colon).trim();
-            String value = unquote(line.substring(colon + 1).trim());
-            fields.put(key, value);
-        }
-        assertThat(closingLine)
-                .as(label + " frontmatter closing '---' delimiter")
-                .isGreaterThan(1);
-        return fields;
-    }
-
-    /** Extracts every tagged {@code json protomolt-mcp-example} block verbatim from markdown. */
-    static List<SkillExample> extractSkillExamples(String fileLabel, String content) {
-        List<String> lines = content.lines().toList();
-        List<SkillExample> examples = new ArrayList<>();
-        boolean inExample = false;
-        int startLine = 0;
-        StringBuilder block = new StringBuilder();
-
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            String trimmed = line.trim();
-            if (!inExample) {
-                if (trimmed.equals(EXAMPLE_FENCE_OPEN)) {
-                    inExample = true;
-                    startLine = i + 1;
-                    block.setLength(0);
-                }
-            } else if (trimmed.equals(FENCE_PREFIX)) {
-                String raw = block.toString().trim();
-                assertThat(raw)
-                        .as(fileLabel + ":" + startLine + " empty example fence")
-                        .isNotEmpty();
-                examples.add(new SkillExample(fileLabel, startLine, raw));
-                inExample = false;
-            } else {
-                block.append(line).append('\n');
-            }
-        }
-        assertThat(inExample)
-                .as(fileLabel + ":" + startLine + " has an unclosed example fence")
-                .isFalse();
-        return examples;
+    private MarkdownLinkChecker() {
     }
 
     /** Extracts markdown links outside fenced code blocks, honoring inline code spans in labels. */
@@ -118,9 +61,8 @@ final class SkillAndLlmsMarkdownParser {
     /** Extracts inline backtick spans starting with {@code docs/} outside fenced code blocks. */
     static List<String> extractInlineDocsPaths(String content) {
         List<String> paths = new ArrayList<>();
-        List<String> lines = content.lines().toList();
         boolean inFence = false;
-        for (String line : lines) {
+        for (String line : content.lines().toList()) {
             if (line.trim().startsWith(FENCE_PREFIX)) {
                 inFence = !inFence;
                 continue;
@@ -139,13 +81,42 @@ final class SkillAndLlmsMarkdownParser {
                     break;
                 }
                 String span = line.substring(openTick + 1, closeTick).trim();
-                if (span.startsWith("docs/") && !span.contains(" ") && !span.contains("*")) {
+                if (span.startsWith(INLINE_DOCS_PREFIX)
+                        && !span.contains(" ")
+                        && !span.contains("*")) {
                     paths.add(span);
                 }
                 cursor = closeTick + 1;
             }
         }
         return paths;
+    }
+
+    /**
+     * Resolves a skill link to the documentation file it publishes. The link must use the
+     * published base URL and name a file under {@code docs/} that exists in this checkout;
+     * the returned path is relative to {@code docs/} with any anchor removed.
+     */
+    static String requirePublishedDocsLink(Path docsRoot, String label, MarkdownLink link) {
+        String target = stripAnchor(link.target());
+        String where = label + " line " + link.lineNumber();
+        assertThat(target)
+                .as(where + " must link to the published docs tree, not a relative path: "
+                        + link.target())
+                .startsWith(PUBLISHED_DOCS_BASE_URL);
+        String rel = target.substring(PUBLISHED_DOCS_BASE_URL.length());
+        assertThat(rel)
+                .as(where + " must name a file under docs/: " + link.target())
+                .isNotEmpty()
+                .doesNotContain("..");
+        Path resolved = docsRoot.resolve(rel).normalize();
+        assertThat(resolved.startsWith(docsRoot))
+                .as(where + " link escapes docs/: " + link.target())
+                .isTrue();
+        assertThat(resolved)
+                .as(where + " links to a docs page that does not exist: " + link.target())
+                .isRegularFile();
+        return rel;
     }
 
     /** Validates {@code docs/llms.txt} structure and returns all indexed relative paths. */
@@ -216,20 +187,6 @@ final class SkillAndLlmsMarkdownParser {
     static String stripAnchor(String target) {
         int hash = target.indexOf('#');
         return hash < 0 ? target : target.substring(0, hash);
-    }
-
-    static boolean isSemverTriplet(String version) {
-        int firstDot = version.indexOf('.');
-        int secondDot = firstDot < 0 ? -1 : version.indexOf('.', firstDot + 1);
-        if (firstDot <= 0 || secondDot <= firstDot + 1 || secondDot >= version.length() - 1) {
-            return false;
-        }
-        if (version.indexOf('.', secondDot + 1) >= 0) {
-            return false;
-        }
-        return isDigits(version.substring(0, firstDot))
-                && isDigits(version.substring(firstDot + 1, secondDot))
-                && isDigits(version.substring(secondDot + 1));
     }
 
     private static String validateLlmsBullet(Path docsRoot, String line, int lineNumber) {
@@ -316,34 +273,6 @@ final class SkillAndLlmsMarkdownParser {
         return false;
     }
 
-    private static boolean isDigits(String segment) {
-        if (segment.isEmpty()) {
-            return false;
-        }
-        for (int i = 0; i < segment.length(); i++) {
-            char ch = segment.charAt(i);
-            if (ch < '0' || ch > '9') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static String unquote(String value) {
-        if (value.length() >= 2
-                && ((value.startsWith("\"") && value.endsWith("\""))
-                || (value.startsWith("'") && value.endsWith("'")))) {
-            return value.substring(1, value.length() - 1);
-        }
-        return value;
-    }
-
     record MarkdownLink(String label, String target, int lineNumber) {
-    }
-
-    record SkillExample(String file, int startLine, String rawJson) {
-        String location() {
-            return file + ":" + startLine;
-        }
     }
 }

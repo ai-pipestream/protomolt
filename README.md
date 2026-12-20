@@ -299,6 +299,7 @@ The [component list](docs/COMPONENTS.md) covers every module. The [documentation
 layout. Start with these workflows:
 
 - [Connect an agent over MCP](docs/surface/mcp.md)
+- [Install the agent skills plugin](docs/surface/mcp.md#install-the-agent-skills)
 - [Register and inspect a gRPC service](docs/surface/service-workspace.md)
 - [Build, replay, and promote a workflow](docs/transform/workflows.md)
 - [Run a checked streaming pipeline](docs/transform/pipeline.md)

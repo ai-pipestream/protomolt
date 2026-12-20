@@ -2,8 +2,8 @@ package ai.protomolt.proto.systemtests;
 
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.serve.ProtoMoltServe;
-import ai.protomolt.proto.systemtests.SkillAndLlmsMarkdownParser.MarkdownLink;
-import ai.protomolt.proto.systemtests.SkillAndLlmsMarkdownParser.SkillExample;
+import ai.protomolt.proto.systemtests.MarkdownLinkChecker.MarkdownLink;
+import ai.protomolt.proto.systemtests.SkillDocumentParser.SkillExample;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -30,22 +30,30 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * End-to-end verification for the {@code plugins/protomolt/} agent skill bundle and
- * {@code docs/llms.txt}: validates plugin manifest structure, skill frontmatter, documentation
- * links, {@code llms.txt} public-tree coverage, and verbatim JSON-RPC execution of every tagged
- * example block against a live single-process {@link ProtoMoltServe} instance.
+ * {@code docs/llms.txt}: validates the marketplace and plugin manifests, skill frontmatter,
+ * published documentation links, {@code llms.txt} public-tree coverage, and verbatim JSON-RPC
+ * execution of every tagged example block against a live single-process {@link ProtoMoltServe}
+ * instance.
  */
 class AgentSkillsAndLlmsTxtSystemTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static final String MARKETPLACE_MANIFEST_REL = ".claude-plugin/marketplace.json";
     private static final String PLUGIN_ROOT_REL = "plugins/protomolt";
     private static final String PLUGIN_MANIFEST_REL = "plugins/protomolt/.claude-plugin/plugin.json";
     private static final String SKILLS_DIR_REL = "plugins/protomolt/skills";
     private static final String DOCS_DIR_REL = "docs";
     private static final String LLMS_TXT_REL = "docs/llms.txt";
     private static final String SKILL_FILENAME = "SKILL.md";
-    private static final String SKILL_PATH_PREFIX = "./skills/";
+    private static final String EXPECTED_MARKETPLACE_NAME = "protomolt-plugins";
     private static final String EXPECTED_PLUGIN_NAME = "protomolt";
+    private static final String EXPECTED_PLUGIN_SOURCE = "./" + PLUGIN_ROOT_REL;
+    /**
+     * The plugin loads every directory under {@code skills/} on its own; a {@code skills} key
+     * in plugin.json would name the same directories a second time.
+     */
+    private static final String PLUGIN_SKILLS_KEY = "skills";
 
     private static final String LOOPBACK_HOST = "127.0.0.1";
     private static final String LOOPBACK_IPV4_CIDR = "127.0.0.0/8";
@@ -65,45 +73,28 @@ class AgentSkillsAndLlmsTxtSystemTest {
     private static final int MIN_SERVE_TOOLS = 45;
 
     @Test
-    void pluginManifestAndSkillsResolveEveryDeclaredSkillAndDocLink() throws Exception {
+    void marketplaceAndPluginManifestsPublishTheSkillsWithPublishedDocLinks() throws Exception {
         Path root = repositoryRoot();
-        Path pluginRoot = root.resolve(PLUGIN_ROOT_REL);
         Path docsRoot = root.resolve(DOCS_DIR_REL);
-        Path manifestFile = root.resolve(PLUGIN_MANIFEST_REL);
 
-        assertThat(manifestFile).isRegularFile();
-        JsonNode manifest = MAPPER.readTree(Files.readString(manifestFile, StandardCharsets.UTF_8));
+        JsonNode manifest = readJson(root.resolve(PLUGIN_MANIFEST_REL));
         assertThat(manifest.path("name").asText().trim()).isEqualTo(EXPECTED_PLUGIN_NAME);
-        assertThat(SkillAndLlmsMarkdownParser.isSemverTriplet(
-                manifest.path("version").asText().trim()))
+        String version = manifest.path("version").asText().trim();
+        assertThat(SkillDocumentParser.isSemverTriplet(version))
                 .as("plugin.json version must be MAJOR.MINOR.PATCH")
                 .isTrue();
         assertThat(manifest.path("description").asText().trim())
                 .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
+        assertThat(manifest.has(PLUGIN_SKILLS_KEY))
+                .as("plugin.json must not repeat the default skills/ scan in a skills key")
+                .isFalse();
 
-        JsonNode declaredSkillsNode = manifest.path("skills");
-        assertThat(declaredSkillsNode.isArray()).as("plugin.json skills array").isTrue();
-        Set<String> declaredSkillNames = new LinkedHashSet<>();
-        List<Path> skillFiles = new ArrayList<>();
-        for (JsonNode entry : declaredSkillsNode) {
-            String rel = entry.asText().trim();
-            assertThat(rel).startsWith(SKILL_PATH_PREFIX);
-            String skillName = rel.substring(SKILL_PATH_PREFIX.length());
-            assertThat(skillName).isNotBlank().doesNotContain("/");
-            assertThat(declaredSkillNames.add(skillName))
-                    .as("duplicate skill entry in plugin.json: " + skillName)
-                    .isTrue();
-            Path skillFile = pluginRoot.resolve(rel).normalize().resolve(SKILL_FILENAME);
-            assertThat(skillFile).isRegularFile();
-            skillFiles.add(skillFile);
-        }
+        validateMarketplace(readJson(root.resolve(MARKETPLACE_MANIFEST_REL)), version);
 
-        Set<String> diskSkillNames = listDirectoryNames(root.resolve(SKILLS_DIR_REL));
-        assertThat(declaredSkillNames)
-                .as("plugin.json skills must match directories under " + SKILLS_DIR_REL)
-                .isEqualTo(diskSkillNames);
-
+        List<Path> skillFiles = listSkillFiles(root.resolve(SKILLS_DIR_REL));
+        assertThat(skillFiles).as("skill directories under " + SKILLS_DIR_REL).isNotEmpty();
         for (Path skillFile : skillFiles) {
+            assertThat(skillFile).isRegularFile();
             validateSkillDocument(root, docsRoot, skillFile);
         }
     }
@@ -116,10 +107,10 @@ class AgentSkillsAndLlmsTxtSystemTest {
         assertThat(llmsFile).isRegularFile();
 
         String content = Files.readString(llmsFile, StandardCharsets.UTF_8);
-        Set<String> indexedPaths = SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, content);
+        Set<String> indexedPaths = MarkdownLinkChecker.validateLlmsTxt(docsRoot, content);
 
         Set<String> publicMarkdownDocs =
-                SkillAndLlmsMarkdownParser.collectPublicDocsMarkdown(docsRoot);
+                MarkdownLinkChecker.collectPublicDocsMarkdown(docsRoot);
         Set<String> unindexed = new TreeSet<>(publicMarkdownDocs);
         unindexed.removeAll(indexedPaths);
         assertThat(unindexed)
@@ -134,7 +125,7 @@ class AgentSkillsAndLlmsTxtSystemTest {
         List<Path> skillFiles = listSkillFiles(root.resolve(SKILLS_DIR_REL));
         List<SkillExample> examples = new ArrayList<>();
         for (Path skillFile : skillFiles) {
-            List<SkillExample> parsed = SkillAndLlmsMarkdownParser.extractSkillExamples(
+            List<SkillExample> parsed = SkillDocumentParser.extractSkillExamples(
                     root.relativize(skillFile).toString(),
                     Files.readString(skillFile, StandardCharsets.UTF_8));
             assertThat(parsed)
@@ -201,6 +192,26 @@ class AgentSkillsAndLlmsTxtSystemTest {
         Files.createDirectories(docsRoot.resolve("surface"));
         Files.writeString(docsRoot.resolve("README.md"), "# Docs\n", StandardCharsets.UTF_8);
 
+        MarkdownLink relativeLink = new MarkdownLink(
+                "Docs", "../../../../docs/README.md", 7);
+        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
+                docsRoot, "test/SKILL.md", relativeLink))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("published docs tree");
+
+        MarkdownLink missingPageLink = new MarkdownLink(
+                "Missing", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "surface/missing.md", 8);
+        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
+                docsRoot, "test/SKILL.md", missingPageLink))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("surface/missing.md");
+
+        MarkdownLink anchoredLink = new MarkdownLink(
+                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#top", 9);
+        assertThat(MarkdownLinkChecker.requirePublishedDocsLink(
+                docsRoot, "test/SKILL.md", anchoredLink))
+                .isEqualTo("README.md");
+
         String missingTargetLlms = """
                 # ProtoMolt
 
@@ -212,7 +223,7 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 - [Broken](surface/missing.md): Does not exist.
                 """;
         assertThatThrownBy(() ->
-                SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, missingTargetLlms))
+                MarkdownLinkChecker.validateLlmsTxt(docsRoot, missingTargetLlms))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("surface/missing.md");
 
@@ -226,12 +237,12 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 - [Escape](../settings.gradle): Must not escape docs/.
                 """;
         assertThatThrownBy(() ->
-                SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, escapingTargetLlms))
+                MarkdownLinkChecker.validateLlmsTxt(docsRoot, escapingTargetLlms))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("../settings.gradle");
 
         assertThatThrownBy(() ->
-                SkillAndLlmsMarkdownParser.parseFrontmatter(
+                SkillDocumentParser.parseFrontmatter(
                         "test/SKILL.md", "# Missing frontmatter\n"))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("frontmatter");
@@ -246,7 +257,7 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
                 """;
         assertThatThrownBy(() ->
-                SkillAndLlmsMarkdownParser.extractSkillExamples("broken/SKILL.md", unclosedFence))
+                SkillDocumentParser.extractSkillExamples("broken/SKILL.md", unclosedFence))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("unclosed");
     }
@@ -258,7 +269,7 @@ class AgentSkillsAndLlmsTxtSystemTest {
         String content = Files.readString(skillFile, StandardCharsets.UTF_8);
 
         Map<String, String> frontmatter =
-                SkillAndLlmsMarkdownParser.parseFrontmatter(label, content);
+                SkillDocumentParser.parseFrontmatter(label, content);
         assertThat(frontmatter.get("name"))
                 .as(label + " frontmatter name")
                 .isEqualTo(expectedName);
@@ -267,33 +278,17 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 .isNotNull()
                 .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
 
-        List<MarkdownLink> links = SkillAndLlmsMarkdownParser.extractMarkdownLinks(content);
-        int docsLinkCount = 0;
-        for (MarkdownLink link : links) {
-            String targetPath = SkillAndLlmsMarkdownParser.stripAnchor(link.target());
-            assertThat(targetPath)
-                    .as(label + " line " + link.lineNumber() + " link target")
-                    .isNotBlank()
-                    .doesNotStartWith("http://")
-                    .doesNotStartWith("https://");
-            Path resolved = skillFile.getParent().resolve(targetPath).normalize();
-            assertThat(resolved.startsWith(root))
-                    .as(label + " link escapes repository: " + link.target())
-                    .isTrue();
-            assertThat(resolved)
-                    .as(label + " line " + link.lineNumber() + " broken link: " + link.target())
-                    .isRegularFile();
-            if (resolved.startsWith(docsRoot)) {
-                docsLinkCount++;
-            }
+        Set<String> linkedDocs = new LinkedHashSet<>();
+        for (MarkdownLink link : MarkdownLinkChecker.extractMarkdownLinks(content)) {
+            linkedDocs.add(MarkdownLinkChecker.requirePublishedDocsLink(docsRoot, label, link));
         }
-        assertThat(docsLinkCount)
-                .as(label + " must reference docs/ guides")
-                .isGreaterThanOrEqualTo(MIN_DOCS_LINKS_PER_SKILL);
+        assertThat(linkedDocs)
+                .as(label + " must reference distinct docs/ guides")
+                .hasSizeGreaterThanOrEqualTo(MIN_DOCS_LINKS_PER_SKILL);
 
-        for (String inlineDocPath : SkillAndLlmsMarkdownParser.extractInlineDocsPaths(content)) {
+        for (String inlineDocPath : MarkdownLinkChecker.extractInlineDocsPaths(content)) {
             Path resolved = root.resolve(
-                    SkillAndLlmsMarkdownParser.stripAnchor(inlineDocPath)).normalize();
+                    MarkdownLinkChecker.stripAnchor(inlineDocPath)).normalize();
             assertThat(resolved.startsWith(docsRoot))
                     .as(label + " inline docs reference escapes docs/: " + inlineDocPath)
                     .isTrue();
@@ -301,6 +296,34 @@ class AgentSkillsAndLlmsTxtSystemTest {
                     .as(label + " broken inline docs path: " + inlineDocPath)
                     .isRegularFile();
         }
+    }
+
+    private static void validateMarketplace(JsonNode marketplace, String pluginVersion) {
+        assertThat(marketplace.path("name").asText().trim())
+                .as("marketplace.json name")
+                .isEqualTo(EXPECTED_MARKETPLACE_NAME);
+        assertThat(marketplace.path("owner").path("name").asText().trim())
+                .as("marketplace.json owner.name")
+                .isNotEmpty();
+        JsonNode plugins = marketplace.path("plugins");
+        assertThat(plugins.isArray() && plugins.size() == 1)
+                .as("marketplace.json must list exactly the protomolt plugin")
+                .isTrue();
+        JsonNode entry = plugins.get(0);
+        assertThat(entry.path("name").asText().trim()).isEqualTo(EXPECTED_PLUGIN_NAME);
+        assertThat(entry.path("source").asText().trim())
+                .as("marketplace.json plugin source must be the in-repository plugin directory")
+                .isEqualTo(EXPECTED_PLUGIN_SOURCE);
+        assertThat(entry.path("version").asText().trim())
+                .as("marketplace.json plugin version must match plugin.json")
+                .isEqualTo(pluginVersion);
+        assertThat(entry.path("description").asText().trim())
+                .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
+    }
+
+    private static JsonNode readJson(Path file) throws IOException {
+        assertThat(file).isRegularFile();
+        return MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
     }
 
     private static void assertJsonRpcSuccess(SkillExample example, JsonNode request,
