@@ -81,7 +81,7 @@ version listing, version envelopes with references, registration,
 content lookup, `/schemas/ids/{id}`, and global and per-subject config,
 including the protocol's quirks (`compatibility` in PUT bodies,
 `compatibilityLevel` in GET responses), verified against Confluent's error
-codes. Four groups of native routes go beyond the protocol, all under the
+codes. Native routes go beyond the Confluent protocol, all under the
 configured native path prefix (`/protomolt` by default):
 
 - `GET /protomolt/subjects/{subject}/descriptor-set[?version={n|latest}]`: the
@@ -260,8 +260,9 @@ effective compatibility mode (plus `ProtoSourceCompiler` or
 `BinaryDescriptorValidator` linkage), receives a fresh monotonic `globalId` on
 `HEAD`, and preserves binary `FileDescriptorSet` bytes verbatim. Concurrent target
 divergence or incompatible evolution fails closed with HTTP 409 without mutating
-either ref. An explicit subject subset is promoted in sorted subject order, so the
-same request assigns the same `globalId`s on every run.
+either ref. An explicit subject subset is seeded in sorted root subject order
+and all candidate versions promote in deterministic reference order, so the same
+request assigns the same `globalId`s on every run.
 
 Promotion carries subject versions only. A scope's compatibility config, its
 global compatibility mode and its workflows never reach `main`: set them on
@@ -283,7 +284,8 @@ package registered subjects (and their transitive reference closure) into
 versioned, immutable release Maven coordinates (`<groupId>:<artifactId>:<version>[:<classifier>]`).
 Snapshot versions are rejected with Maven Resolver's rule: a version ending in
 `SNAPSHOT` in any case (`1.0-SNAPSHOT`, `1.0.SNAPSHOT`, `1.0SNAPSHOT`) or the
-timestamped form `<base>-yyyyMMdd.HHmmss-<build>`. Each build produces
+timestamped form `[<base>-]yyyyMMdd.HHmmss-<build>` (including bare
+`20240101.120000-1`). Each build produces
 deterministic, bit-for-bit reproducible artifacts:
 
 - a normalized JAR with fixed ZIP timestamps, sorted entries, canonical
