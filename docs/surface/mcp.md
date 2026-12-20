@@ -352,6 +352,12 @@ claude plugin marketplace add ai-pipestream/protomolt
 claude plugin install protomolt@protomolt-plugins
 ```
 
+Inside a Claude Code session the same install is one step:
+
+```text
+/plugin install protomolt --marketplace https://git.rokkon.com/ai-pipestream/protomolt.git
+```
+
 From a checkout, load the plugin for one session without installing it:
 
 ```shell
