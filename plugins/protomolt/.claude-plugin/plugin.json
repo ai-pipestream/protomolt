@@ -1,0 +1,23 @@
+{
+  "name": "protomolt",
+  "version": "0.1.0",
+  "description": "Descriptor-grounded ProtoMolt skills for MCP discovery, Protobuf schema evolution, CEL/field transformations, and gRPC workflow compilation.",
+  "author": {
+    "name": "ProtoMolt"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "protomolt",
+    "protobuf",
+    "grpc",
+    "mcp",
+    "cel",
+    "workflows"
+  ],
+  "skills": [
+    "./skills/protomolt-mcp",
+    "./skills/protomolt-schema",
+    "./skills/protomolt-transform",
+    "./skills/protomolt-workflow"
+  ]
+}

@@ -1,0 +1,457 @@
+package ai.protomolt.proto.systemtests;
+
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.serve.ProtoMoltServe;
+import ai.protomolt.proto.systemtests.SkillAndLlmsMarkdownParser.MarkdownLink;
+import ai.protomolt.proto.systemtests.SkillAndLlmsMarkdownParser.SkillExample;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * End-to-end verification for the {@code plugins/protomolt/} agent skill bundle and
+ * {@code docs/llms.txt}: validates plugin manifest structure, skill frontmatter, documentation
+ * links, {@code llms.txt} public-tree coverage, and verbatim JSON-RPC execution of every tagged
+ * example block against a live single-process {@link ProtoMoltServe} instance.
+ */
+class AgentSkillsAndLlmsTxtSystemTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static final String PLUGIN_ROOT_REL = "plugins/protomolt";
+    private static final String PLUGIN_MANIFEST_REL = "plugins/protomolt/.claude-plugin/plugin.json";
+    private static final String SKILLS_DIR_REL = "plugins/protomolt/skills";
+    private static final String DOCS_DIR_REL = "docs";
+    private static final String LLMS_TXT_REL = "docs/llms.txt";
+    private static final String SKILL_FILENAME = "SKILL.md";
+    private static final String SKILL_PATH_PREFIX = "./skills/";
+    private static final String EXPECTED_PLUGIN_NAME = "protomolt";
+
+    private static final String LOOPBACK_HOST = "127.0.0.1";
+    private static final String LOOPBACK_IPV4_CIDR = "127.0.0.0/8";
+    private static final String LOOPBACK_IPV6_CIDR = "::1/128";
+    private static final String MCP_PROTOCOL_VERSION = "2025-06-18";
+    private static final String HEADER_CONTENT_TYPE = "content-type";
+    private static final String HEADER_ACCEPT = "accept";
+    private static final String HEADER_MCP_SESSION_ID = "Mcp-Session-Id";
+    private static final String HEADER_MCP_PROTOCOL_VERSION = "MCP-Protocol-Version";
+    private static final String CONTENT_TYPE_JSON = "application/json";
+    private static final String ACCEPT_MCP_STREAMABLE = "application/json, text/event-stream";
+
+    private static final int MIN_DESCRIPTION_LENGTH = 40;
+    private static final int MIN_DOCS_LINKS_PER_SKILL = 4;
+    private static final int MIN_EXAMPLES_PER_SKILL = 2;
+    private static final int MIN_TOTAL_EXAMPLES = 6;
+    private static final int MIN_SERVE_TOOLS = 45;
+
+    @Test
+    void pluginManifestAndSkillsResolveEveryDeclaredSkillAndDocLink() throws Exception {
+        Path root = repositoryRoot();
+        Path pluginRoot = root.resolve(PLUGIN_ROOT_REL);
+        Path docsRoot = root.resolve(DOCS_DIR_REL);
+        Path manifestFile = root.resolve(PLUGIN_MANIFEST_REL);
+
+        assertThat(manifestFile).isRegularFile();
+        JsonNode manifest = MAPPER.readTree(Files.readString(manifestFile, StandardCharsets.UTF_8));
+        assertThat(manifest.path("name").asText().trim()).isEqualTo(EXPECTED_PLUGIN_NAME);
+        assertThat(SkillAndLlmsMarkdownParser.isSemverTriplet(
+                manifest.path("version").asText().trim()))
+                .as("plugin.json version must be MAJOR.MINOR.PATCH")
+                .isTrue();
+        assertThat(manifest.path("description").asText().trim())
+                .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
+
+        JsonNode declaredSkillsNode = manifest.path("skills");
+        assertThat(declaredSkillsNode.isArray()).as("plugin.json skills array").isTrue();
+        Set<String> declaredSkillNames = new LinkedHashSet<>();
+        List<Path> skillFiles = new ArrayList<>();
+        for (JsonNode entry : declaredSkillsNode) {
+            String rel = entry.asText().trim();
+            assertThat(rel).startsWith(SKILL_PATH_PREFIX);
+            String skillName = rel.substring(SKILL_PATH_PREFIX.length());
+            assertThat(skillName).isNotBlank().doesNotContain("/");
+            assertThat(declaredSkillNames.add(skillName))
+                    .as("duplicate skill entry in plugin.json: " + skillName)
+                    .isTrue();
+            Path skillFile = pluginRoot.resolve(rel).normalize().resolve(SKILL_FILENAME);
+            assertThat(skillFile).isRegularFile();
+            skillFiles.add(skillFile);
+        }
+
+        Set<String> diskSkillNames = listDirectoryNames(root.resolve(SKILLS_DIR_REL));
+        assertThat(declaredSkillNames)
+                .as("plugin.json skills must match directories under " + SKILLS_DIR_REL)
+                .isEqualTo(diskSkillNames);
+
+        for (Path skillFile : skillFiles) {
+            validateSkillDocument(root, docsRoot, skillFile);
+        }
+    }
+
+    @Test
+    void llmsTxtIndexesPublicDocsWithZeroBrokenOrDuplicateLinks() throws Exception {
+        Path root = repositoryRoot();
+        Path docsRoot = root.resolve(DOCS_DIR_REL);
+        Path llmsFile = root.resolve(LLMS_TXT_REL);
+        assertThat(llmsFile).isRegularFile();
+
+        String content = Files.readString(llmsFile, StandardCharsets.UTF_8);
+        Set<String> indexedPaths = SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, content);
+
+        Set<String> publicMarkdownDocs =
+                SkillAndLlmsMarkdownParser.collectPublicDocsMarkdown(docsRoot);
+        Set<String> unindexed = new TreeSet<>(publicMarkdownDocs);
+        unindexed.removeAll(indexedPaths);
+        assertThat(unindexed)
+                .as("every public markdown guide under docs/ must appear in docs/llms.txt")
+                .isEmpty();
+    }
+
+    @Test
+    void everySkillExampleExecutesVerbatimAgainstLiveInProcessProtoMoltServe(
+            @TempDir Path tempDir) throws Exception {
+        Path root = repositoryRoot();
+        List<Path> skillFiles = listSkillFiles(root.resolve(SKILLS_DIR_REL));
+        List<SkillExample> examples = new ArrayList<>();
+        for (Path skillFile : skillFiles) {
+            List<SkillExample> parsed = SkillAndLlmsMarkdownParser.extractSkillExamples(
+                    root.relativize(skillFile).toString(),
+                    Files.readString(skillFile, StandardCharsets.UTF_8));
+            assertThat(parsed)
+                    .as("executable examples in " + root.relativize(skillFile))
+                    .hasSizeGreaterThanOrEqualTo(MIN_EXAMPLES_PER_SKILL);
+            examples.addAll(parsed);
+        }
+        assertThat(examples)
+                .as("total parsed skill examples across plugins/protomolt/skills")
+                .hasSizeGreaterThanOrEqualTo(MIN_TOTAL_EXAMPLES);
+
+        OutboundChannelPolicy loopbackPolicy = OutboundChannelPolicy.builder()
+                .allowCidr(LOOPBACK_IPV4_CIDR)
+                .allowCidr(LOOPBACK_IPV6_CIDR)
+                .build();
+        ProtoMoltServe.Options options = new ProtoMoltServe.Options(
+                LOOPBACK_HOST,
+                0,
+                0,
+                tempDir.resolve("registry.git"),
+                0,
+                null,
+                false,
+                null,
+                null,
+                List.of(),
+                tempDir.resolve("service-workspace"),
+                loopbackPolicy,
+                tempDir.resolve("workflow-workspace"));
+
+        int executed = 0;
+        try (ProtoMoltServe serve = ProtoMoltServe.start(options);
+             HttpClient http = HttpClient.newHttpClient()) {
+            URI endpoint = URI.create("http://" + LOOPBACK_HOST + ":" + serve.httpPort() + "/mcp");
+            McpHttpSession session = openMcpSession(http, endpoint);
+
+            for (SkillExample example : examples) {
+                JsonNode request = MAPPER.readTree(example.rawJson());
+                assertThat(request.path("jsonrpc").asText())
+                        .as(example.location())
+                        .isEqualTo("2.0");
+                assertThat(request.hasNonNull("id"))
+                        .as(example.location() + " must carry a JSON-RPC id")
+                        .isTrue();
+
+                HttpResponse<String> httpResponse = sendVerbatim(
+                        http, endpoint, session, example.rawJson());
+                assertThat(httpResponse.statusCode())
+                        .as("HTTP status for " + example.location())
+                        .isEqualTo(200);
+
+                JsonNode response = MAPPER.readTree(httpResponse.body());
+                assertJsonRpcSuccess(example, request, response);
+                executed++;
+            }
+        }
+        assertThat(executed).isEqualTo(examples.size());
+    }
+
+    @Test
+    void validatorsRejectBrokenLinksMissingFrontmatterAndUnclosedExampleFences(
+            @TempDir Path tempDir) throws Exception {
+        Path docsRoot = tempDir.resolve("docs");
+        Files.createDirectories(docsRoot.resolve("surface"));
+        Files.writeString(docsRoot.resolve("README.md"), "# Docs\n", StandardCharsets.UTF_8);
+
+        String missingTargetLlms = """
+                # ProtoMolt
+
+                > Summary line.
+
+                ## Overview
+
+                - [Docs](README.md): Existing file.
+                - [Broken](surface/missing.md): Does not exist.
+                """;
+        assertThatThrownBy(() ->
+                SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, missingTargetLlms))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("surface/missing.md");
+
+        String escapingTargetLlms = """
+                # ProtoMolt
+
+                > Summary line.
+
+                ## Overview
+
+                - [Escape](../settings.gradle): Must not escape docs/.
+                """;
+        assertThatThrownBy(() ->
+                SkillAndLlmsMarkdownParser.validateLlmsTxt(docsRoot, escapingTargetLlms))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("../settings.gradle");
+
+        assertThatThrownBy(() ->
+                SkillAndLlmsMarkdownParser.parseFrontmatter(
+                        "test/SKILL.md", "# Missing frontmatter\n"))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("frontmatter");
+
+        String unclosedFence = """
+                ---
+                name: broken-skill
+                description: Valid description text that exceeds forty characters easily.
+                ---
+
+                ```json protomolt-mcp-example
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+                """;
+        assertThatThrownBy(() ->
+                SkillAndLlmsMarkdownParser.extractSkillExamples("broken/SKILL.md", unclosedFence))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("unclosed");
+    }
+
+    private static void validateSkillDocument(Path root, Path docsRoot, Path skillFile)
+            throws IOException {
+        String label = root.relativize(skillFile).toString();
+        String expectedName = skillFile.getParent().getFileName().toString();
+        String content = Files.readString(skillFile, StandardCharsets.UTF_8);
+
+        Map<String, String> frontmatter =
+                SkillAndLlmsMarkdownParser.parseFrontmatter(label, content);
+        assertThat(frontmatter.get("name"))
+                .as(label + " frontmatter name")
+                .isEqualTo(expectedName);
+        assertThat(frontmatter.get("description"))
+                .as(label + " frontmatter description")
+                .isNotNull()
+                .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
+
+        List<MarkdownLink> links = SkillAndLlmsMarkdownParser.extractMarkdownLinks(content);
+        int docsLinkCount = 0;
+        for (MarkdownLink link : links) {
+            String targetPath = SkillAndLlmsMarkdownParser.stripAnchor(link.target());
+            assertThat(targetPath)
+                    .as(label + " line " + link.lineNumber() + " link target")
+                    .isNotBlank()
+                    .doesNotStartWith("http://")
+                    .doesNotStartWith("https://");
+            Path resolved = skillFile.getParent().resolve(targetPath).normalize();
+            assertThat(resolved.startsWith(root))
+                    .as(label + " link escapes repository: " + link.target())
+                    .isTrue();
+            assertThat(resolved)
+                    .as(label + " line " + link.lineNumber() + " broken link: " + link.target())
+                    .isRegularFile();
+            if (resolved.startsWith(docsRoot)) {
+                docsLinkCount++;
+            }
+        }
+        assertThat(docsLinkCount)
+                .as(label + " must reference docs/ guides")
+                .isGreaterThanOrEqualTo(MIN_DOCS_LINKS_PER_SKILL);
+
+        for (String inlineDocPath : SkillAndLlmsMarkdownParser.extractInlineDocsPaths(content)) {
+            Path resolved = root.resolve(
+                    SkillAndLlmsMarkdownParser.stripAnchor(inlineDocPath)).normalize();
+            assertThat(resolved.startsWith(docsRoot))
+                    .as(label + " inline docs reference escapes docs/: " + inlineDocPath)
+                    .isTrue();
+            assertThat(resolved)
+                    .as(label + " broken inline docs path: " + inlineDocPath)
+                    .isRegularFile();
+        }
+    }
+
+    private static void assertJsonRpcSuccess(SkillExample example, JsonNode request,
+                                             JsonNode response) {
+        String label = example.location();
+        assertThat(response.path("jsonrpc").asText()).as(label).isEqualTo("2.0");
+        assertThat(response.get("id")).as(label + " id").isEqualTo(request.get("id"));
+        assertThat(response.has("error"))
+                .as(() -> label + " returned JSON-RPC error: " + response.get("error"))
+                .isFalse();
+        assertThat(response.has("result")).as(label + " missing result").isTrue();
+
+        JsonNode result = response.path("result");
+        String method = request.path("method").asText();
+        switch (method) {
+            case "tools/call" -> assertToolCallResult(label, request, result);
+            case "tools/list" -> assertThat(result.path("tools").size())
+                    .as(label + " tools/list count")
+                    .isGreaterThanOrEqualTo(MIN_SERVE_TOOLS);
+            case "resources/list" -> assertThat(result.path("resources").findValuesAsText("uri"))
+                    .as(label + " resources/list")
+                    .contains("protomolt://workspace");
+            case "resources/templates/list" -> assertThat(
+                    result.path("resourceTemplates").isEmpty())
+                    .as(label + " resources/templates/list must be non-empty")
+                    .isFalse();
+            case "resources/read" -> {
+                JsonNode contents = result.path("contents");
+                assertThat(contents.isArray() && !contents.isEmpty())
+                        .as(label + " resources/read contents")
+                        .isTrue();
+                assertThat(contents.get(0).path("text").asText().trim())
+                        .as(label + " resources/read text")
+                        .isNotEmpty();
+            }
+            default -> throw new AssertionError(
+                    label + " uses unsupported MCP method in skill example: " + method);
+        }
+    }
+
+    private static void assertToolCallResult(String label, JsonNode request, JsonNode result) {
+        String toolName = request.path("params").path("name").asText();
+        assertThat(toolName).as(label + " tool name").isNotBlank();
+        assertThat(result.path("isError").asBoolean(false))
+                .as(() -> label + " (" + toolName + ") returned tool error: " + result)
+                .isFalse();
+        assertThat(result.path("content").isArray() && !result.path("content").isEmpty())
+                .as(label + " (" + toolName + ") content blocks")
+                .isTrue();
+        assertThat(result.has("structuredContent") && result.get("structuredContent").isObject())
+                .as(label + " (" + toolName + ") structuredContent")
+                .isTrue();
+
+        JsonNode structured = result.get("structuredContent");
+        if (structured.has("ok") && structured.get("ok").isBoolean()) {
+            assertThat(structured.get("ok").asBoolean())
+                    .as(() -> label + " (" + toolName + ") reported ok=false: " + structured)
+                    .isTrue();
+        }
+        if (structured.has("valid") && structured.get("valid").isBoolean()) {
+            assertThat(structured.get("valid").asBoolean())
+                    .as(() -> label + " (" + toolName + ") reported valid=false: " + structured)
+                    .isTrue();
+        }
+        if (structured.has("compatible") && structured.get("compatible").isBoolean()) {
+            assertThat(structured.get("compatible").asBoolean())
+                    .as(() -> label + " (" + toolName + ") reported incompatible: " + structured)
+                    .isTrue();
+        }
+    }
+
+    private static McpHttpSession openMcpSession(HttpClient http, URI endpoint) throws Exception {
+        String initPayload = """
+                {
+                  "jsonrpc": "2.0",
+                  "id": 0,
+                  "method": "initialize",
+                  "params": {
+                    "protocolVersion": "%s",
+                    "capabilities": {},
+                    "clientInfo": {"name": "protomolt-skill-verifier", "version": "0.1.0"}
+                  }
+                }
+                """.formatted(MCP_PROTOCOL_VERSION);
+        HttpRequest initRequest = HttpRequest.newBuilder(endpoint)
+                .header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+                .header(HEADER_ACCEPT, ACCEPT_MCP_STREAMABLE)
+                .POST(HttpRequest.BodyPublishers.ofString(initPayload))
+                .build();
+        HttpResponse<String> initResponse = http.send(
+                initRequest, HttpResponse.BodyHandlers.ofString());
+        assertThat(initResponse.statusCode()).isEqualTo(200);
+        String sessionId = initResponse.headers().firstValue(HEADER_MCP_SESSION_ID).orElseThrow();
+        String negotiatedVersion = MAPPER.readTree(initResponse.body())
+                .path("result").path("protocolVersion").asText();
+        assertThat(negotiatedVersion).isNotBlank();
+
+        McpHttpSession session = new McpHttpSession(sessionId, negotiatedVersion);
+        HttpResponse<String> ready = sendVerbatim(
+                http,
+                endpoint,
+                session,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        assertThat(ready.statusCode()).isEqualTo(202);
+        return session;
+    }
+
+    private static HttpResponse<String> sendVerbatim(HttpClient http, URI endpoint,
+                                                     McpHttpSession session, String rawJson)
+            throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(endpoint)
+                .header(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
+                .header(HEADER_ACCEPT, ACCEPT_MCP_STREAMABLE)
+                .header(HEADER_MCP_SESSION_ID, session.sessionId())
+                .header(HEADER_MCP_PROTOCOL_VERSION, session.protocolVersion())
+                .POST(HttpRequest.BodyPublishers.ofString(rawJson))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static Set<String> listDirectoryNames(Path parent) throws IOException {
+        Set<String> names = new LinkedHashSet<>();
+        try (Stream<Path> children = Files.list(parent)) {
+            children.filter(Files::isDirectory)
+                    .map(path -> path.getFileName().toString())
+                    .sorted()
+                    .forEach(names::add);
+        }
+        return names;
+    }
+
+    private static List<Path> listSkillFiles(Path skillsRoot) throws IOException {
+        List<Path> files = new ArrayList<>();
+        for (String dir : listDirectoryNames(skillsRoot)) {
+            files.add(skillsRoot.resolve(dir).resolve(SKILL_FILENAME));
+        }
+        return files;
+    }
+
+    private static Path repositoryRoot() throws IOException {
+        Path current = Path.of("").toAbsolutePath().normalize();
+        while (current != null && !Files.exists(current.resolve("settings.gradle"))) {
+            current = current.getParent();
+        }
+        if (current == null) {
+            throw new IOException("could not locate repository root from "
+                    + Path.of("").toAbsolutePath());
+        }
+        return current;
+    }
+
+    private record McpHttpSession(String sessionId, String protocolVersion) {
+    }
+}
