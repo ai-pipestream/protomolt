@@ -1,0 +1,33 @@
+plugins {
+    id 'java-test-fixtures'
+    alias(libs.plugins.protobuf)
+}
+
+description = 'Typed RDF graph provider capability contracts, service-profile discovery, and shared conformance kit'
+
+dependencies {
+    api libs.protobuf.java
+    api project(':protomolt-descriptors')
+    api project(':protomolt-formats')
+    api project(':protomolt-grpc-service-profile')
+    api project(':protomolt-protobuf-validation')
+    api project(':protomolt-protobuf-validation-protovalidate')
+    api libs.grpc.api
+    api libs.grpc.stub
+    api libs.grpc.protobuf
+    compileOnly libs.javax.annotation.api
+
+    testFixturesApi platform(libs.junit.bom)
+    testFixturesApi libs.junit.jupiter
+    testFixturesApi libs.assertj.core
+    testImplementation libs.grpc.inprocess
+}
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}" }
+    plugins { grpc { artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}" } }
+    generateProtoTasks { all().configureEach { plugins { grpc {} } } }
+}
+
+ext.forbiddenRuntimeModules = ['protomolt-repo-service', 'protomolt-graph', 'jena-core', 'jena-arq', 'jena-tdb2']
+apply from: rootProject.file('gradle/runtime-boundaries.gradle')

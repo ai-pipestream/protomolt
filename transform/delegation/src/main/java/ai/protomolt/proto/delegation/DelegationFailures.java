@@ -31,4 +31,15 @@ final class DelegationFailures {
     static ActionException rejected(String detail) {
         return new ActionException("delegation-rejected", detail);
     }
+
+    /** Caller reused an idempotency key with a different request payload. */
+    static ActionException idempotencyConflict(String operation, String idempotencyKey) {
+        ObjectNode details = JsonNodeFactory.instance.objectNode();
+        details.put("operation", operation);
+        details.put("idempotencyKey", idempotencyKey);
+        return new ActionException("idempotency-conflict",
+                "Idempotency key '" + idempotencyKey + "' for '" + operation
+                        + "' was already used with a different request payload",
+                details);
+    }
 }

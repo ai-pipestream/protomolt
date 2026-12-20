@@ -83,7 +83,11 @@ final class SearchQueries {
         for (List<SearchHit> lane : List.of(lexical, vector)) {
             for (int rank = 0; rank < lane.size(); rank++) {
                 SearchHit hit = lane.get(rank);
-                String key = hit.getChunkId().isEmpty() ? hit.getDocId() : hit.getChunkId();
+                String local = hit.getChunkId().isEmpty() ? hit.getDocId() : hit.getChunkId();
+                String key = hit.hasAddress()
+                        ? ai.protomolt.proto.search.index.spi.ChunkEvidences.storageKey(
+                                hit.getAddress(), local)
+                        : local;
                 byKey.putIfAbsent(key, hit);
                 scores.merge(key, 1.0 / (RRF_K + rank + 1), Double::sum);
             }

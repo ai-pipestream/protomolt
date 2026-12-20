@@ -5,6 +5,7 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.delegation.contract.RoutingPolicies;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.RouteTaskRequest;
 import ai.protomolt.proto.delegation.v1.RouteTaskResponse;
@@ -53,9 +54,27 @@ final class DelegationRouteAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         RouteTaskRequest request = CatalogContract.as(
                 input, RouteTaskRequest.getDefaultInstance(), name());
-        String taskId = request.getTaskId().isEmpty()
-                ? UUID.randomUUID().toString()
-                : request.getTaskId();
+        String scope = request.getTaskId().isEmpty() ? "global" : request.getTaskId();
+        return executeIdempotent(scope, request.getIdempotencyKey(), request,
+                committed -> {
+                    TranscriptEntry offer = committedFrame(committed,
+                            entry -> entry.getCoordinatorFrame().hasOffer(), "offer");
+                    return RouteTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(offer.getCoordinatorFrame().getTaskId())
+                            .setWorkerId(offer.getWorkerId())
+                            .setProfileId(offer.getCoordinatorFrame().getOffer()
+                                    .getSelectedProfileId())
+                            .setOffer(offer.getCoordinatorFrame().getOffer())
+                            .build();
+                },
+                () -> executeRoute(request, scope));
+    }
+
+    private RouteTaskResponse executeRoute(RouteTaskRequest request, String scope)
+            throws ActionException {
+        String idempotencyKey = request.getIdempotencyKey();
+        String taskId = resolveTaskId(request, scope, idempotencyKey);
         int leaseSeconds = request.getLeaseSeconds() == 0
                 ? DelegationOfferAction.DEFAULT_LEASE_SECONDS
                 : request.getLeaseSeconds();
@@ -79,10 +98,15 @@ final class DelegationRouteAction extends DelegationAction {
             }
         }
         CheckpointReference resumeFrom = request.hasResumeFrom() ? request.getResumeFrom() : null;
+        String startBinding = idempotencyKey.isEmpty()
+                ? ""
+                : DelegationIdempotency.fingerprint(request);
         InProcessDelegationCoordinator.RoutedOffer routed;
         try {
             routed = bridge.routeOffer(taskId, request.getSpec(),
-                    Duration.ofSeconds(leaseSeconds), resumeFrom, policyOverride);
+                    Duration.ofSeconds(leaseSeconds), resumeFrom, policyOverride, startBinding);
+        } catch (TaskStartConflictException conflict) {
+            throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
         } catch (RuntimeException e) {
             throw failure(e);
         }
@@ -93,5 +117,15 @@ final class DelegationRouteAction extends DelegationAction {
                 .setProfileId(routed.profileId())
                 .setOffer(routed.offer())
                 .build();
+    }
+
+    private String resolveTaskId(RouteTaskRequest request, String scope, String idempotencyKey) {
+        if (!request.getTaskId().isEmpty()) {
+            return request.getTaskId();
+        }
+        if (!idempotencyKey.isEmpty()) {
+            return DelegationIdempotency.deterministicTaskId(name(), scope, idempotencyKey);
+        }
+        return UUID.randomUUID().toString();
     }
 }

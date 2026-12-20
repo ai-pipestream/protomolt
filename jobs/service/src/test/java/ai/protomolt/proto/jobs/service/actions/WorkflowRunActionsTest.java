@@ -270,6 +270,8 @@ class WorkflowRunActionsTest {
         WorkflowRunRecord job = store.get(UUID.fromString(jobId)).orElseThrow();
         JsonNode checkpoints = MAPPER.readTree(job.checkpoints);
         assertThat(checkpoints).hasSize(2);
+        assertThat(checkpoints.get(1).get("name").asText()).isEqualTo("review");
+        assertThat(checkpoints.get(1).get("responseBase64").asText()).isNotBlank();
         DynamicMessage review = decodeCheckpoint(checkpoints.get(1), "Review");
         assertThat(review.getField(review.getDescriptorForType().findFieldByName("notes")))
                 .isEqualTo("ship it");

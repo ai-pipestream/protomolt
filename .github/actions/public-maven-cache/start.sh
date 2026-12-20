@@ -26,7 +26,9 @@ for _ in {1..30}; do
   fi
   if [[ -f "$data/.local/reposilite.address" ]] &&
       curl --fail --silent --max-time 2 --output /dev/null http://127.0.0.1:18081/api/maven/details/releases; then
-    echo "GRADLE_USER_HOME=$RUNNER_TEMP/toolkit-gradle-home" >> "$GITHUB_ENV"
+    gradle_home="$RUNNER_TEMP/toolkit-gradle-home"
+    bash "$GITHUB_ACTION_PATH/configure-gradle.sh" "$gradle_home"
+    echo "GRADLE_USER_HOME=$gradle_home" >> "$GITHUB_ENV"
     echo 'PROTOMOLT_PUBLIC_MAVEN_URL=http://127.0.0.1:18081/releases' >> "$GITHUB_ENV"
     exit 0
   fi

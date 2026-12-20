@@ -41,16 +41,25 @@ final class DelegationProgressAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         ReportProgressRequest request = CatalogContract.as(
                 input, ReportProgressRequest.getDefaultInstance(), name());
-        int progressSeq;
-        try {
-            progressSeq = bridge.progress(request.getWorkerId(), request.getTaskId(),
-                    request.getAttempt(), request.getMessage());
-        } catch (RuntimeException e) {
-            throw failure(request.getWorkerId(), e);
-        }
-        return ReportProgressResponse.newBuilder()
-                .setOk(true)
-                .setProgressSeq(progressSeq)
-                .build();
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                committed -> ReportProgressResponse.newBuilder()
+                        .setOk(true)
+                        .setProgressSeq(committedFrame(committed,
+                                entry -> entry.getWorkerFrame().hasProgress(), "progress")
+                                .getWorkerFrame().getProgress().getProgressSeq())
+                        .build(),
+                () -> {
+                    int progressSeq;
+                    try {
+                        progressSeq = bridge.progress(request.getWorkerId(), request.getTaskId(),
+                                request.getAttempt(), request.getMessage());
+                    } catch (RuntimeException e) {
+                        throw failure(request.getWorkerId(), e);
+                    }
+                    return ReportProgressResponse.newBuilder()
+                            .setOk(true)
+                            .setProgressSeq(progressSeq)
+                            .build();
+                });
     }
 }

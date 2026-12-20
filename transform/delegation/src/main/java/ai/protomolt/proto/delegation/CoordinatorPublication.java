@@ -4,11 +4,15 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Event;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -16,7 +20,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.locks.Condition;
+import java.util.function.Consumer;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -25,8 +31,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>Every append reduces the candidate transcript with {@link DelegationReducer} and persists
  * it to {@link TranscriptRepository} before mutating {@link DelegationCoordinatorState} or
- * signaling waiting event consumers. Any persistence failure permanently fences publication on
- * this coordinator instance and wakes blocked watchers immediately.
+ * signaling waiting event consumers. A persistence failure wakes blocked watchers and fences
+ * publication until the coordinator successfully reloads the authoritative transcript.
  */
 final class CoordinatorPublication {
 
@@ -37,9 +43,15 @@ final class CoordinatorPublication {
     private final Condition eventAvailable;
     private final DelegationCoordinatorState state;
     private final DelegationReducer reducer;
-    private final TranscriptRepository transcripts;
+    private TranscriptRepository transcripts;
     private final Clock clock;
     private Runnable onCommit = () -> { };
+    /**
+     * The keyed catalog request the current thread is executing, if any. Every entry that
+     * thread appends while it is set carries the binding, in the same transcript commit as
+     * the frame itself.
+     */
+    private final ThreadLocal<RequestBinding> activeBinding = new ThreadLocal<>();
 
     CoordinatorPublication(ReentrantLock lock, DelegationCoordinatorState state,
             DelegationReducer reducer, TranscriptRepository transcripts, Clock clock) {
@@ -53,6 +65,24 @@ final class CoordinatorPublication {
 
     void onCommit(Runnable hook) {
         this.onCommit = Objects.requireNonNull(hook, "hook");
+    }
+
+    /**
+     * Runs {@code work} on the calling thread with {@code binding} stamped onto every entry
+     * that thread appends. Entries other threads append in the meantime (lease timers, other
+     * workers' streams) are not stamped.
+     */
+    <T> T bound(RequestBinding binding, Callable<T> work) throws Exception {
+        Objects.requireNonNull(binding, "binding");
+        if (activeBinding.get() != null) {
+            throw new IllegalStateException("a keyed request is already executing on this thread");
+        }
+        activeBinding.set(binding);
+        try {
+            return work.call();
+        } finally {
+            activeBinding.remove();
+        }
     }
 
     /** Returns the shared single-monitor coordinator lock. */
@@ -134,8 +164,14 @@ final class CoordinatorPublication {
      * Validates, reduces, persists, and records a batch of transcript entries atomically under
      * the coordinator monitor, fencing publication if persistence fails.
      */
-    void appendAll(List<TranscriptEntry> batch) {
+    void appendAll(List<TranscriptEntry> unbound) {
         state.requireOpen();
+        RequestBinding binding = activeBinding.get();
+        List<TranscriptEntry> batch = binding == null
+                ? unbound
+                : unbound.stream()
+                        .map(entry -> entry.toBuilder().setRequestBinding(binding).build())
+                        .toList();
         Transcript candidate = state.transcriptBuilder().addAllEntries(batch).build();
         DelegationReducer.Result result = reducer.reduce(candidate);
         if (!result.clean()) {
@@ -144,8 +180,15 @@ final class CoordinatorPublication {
         }
         try {
             transcripts.save(candidate);
+        } catch (TranscriptConflictException conflict) {
+            fencePublication();
+            throw conflict;
         } catch (RuntimeException uncertain) {
             fencePublication();
+            if (isCasConflict(uncertain)) {
+                throw new TranscriptConflictException(
+                        "transcript compare-and-set revision conflict", uncertain);
+            }
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
             fencePublication();
@@ -155,6 +198,33 @@ final class CoordinatorPublication {
             state.record(entry);
         }
         onCommit.run();
+        eventAvailable.signalAll();
+    }
+
+    /**
+     * Recovers a coordinator (fenced or unfenced) by loading authoritative state from a fresh
+     * repository view, replaying it into a new projection, and only when that replay succeeds
+     * swapping it in and clearing the publication fence. A failed load or replay leaves the
+     * current projection untouched and fenced. Live worker streams the transcript still admits
+     * are carried across; {@code afterRestore} receives them. Callers hold the coordinator
+     * monitor.
+     */
+    void recoverFromTranscript(Consumer<List<Session>> afterRestore) {
+        if (state.closed) {
+            throw new IllegalStateException("coordinator is closed");
+        }
+        try {
+            TranscriptRepository fresh = transcripts.freshForRecovery();
+            Optional<Transcript> loaded = fresh.load();
+            DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
+            loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
+            List<Session> carried = state.adoptReloaded(rebuilt);
+            transcripts = fresh;
+            afterRestore.accept(carried);
+        } catch (RuntimeException | Error failure) {
+            fencePublication();
+            throw failure;
+        }
         eventAvailable.signalAll();
     }
 
@@ -206,6 +276,14 @@ final class CoordinatorPublication {
     private void fencePublication() {
         state.publicationFailed = true;
         eventAvailable.signalAll();
+    }
+
+    private static boolean isCasConflict(Throwable failure) {
+        if (failure instanceof StatusRuntimeException sre) {
+            Status.Code code = sre.getStatus().getCode();
+            return code == Status.Code.ABORTED || code == Status.Code.FAILED_PRECONDITION;
+        }
+        return false;
     }
 
     private Optional<Event> firstEvent(String taskId, long afterCursor) {

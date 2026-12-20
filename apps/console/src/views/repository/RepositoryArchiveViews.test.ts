@@ -38,6 +38,7 @@ import {
   RenditionManifestEntrySchema,
   RenditionState,
   VersionManifestSchema,
+  VersionSummarySchema,
 } from '@/gen/ai/protomolt/proto/repo/archive/v1/entry_pb'
 import {
   DocumentService,
@@ -92,7 +93,11 @@ interface Seen {
   reads: ReadRenditionRequest[]
 }
 
-function archives(seen: Seen) {
+function createListVersions() {
+  return create(ListVersionsResponseSchema, { versions: [manifest(3n), manifest(2n), manifest(1n)] })
+}
+
+function archives(seen: Seen, listVersions?: () => ReturnType<typeof createListVersions>) {
   return (router: ConnectRouter) =>
     router.service(ArchiveService, {
       getArchive: (r) =>
@@ -128,7 +133,7 @@ function archives(seen: Seen) {
           manifest: manifest(version),
         })
       },
-      listVersions: () => create(ListVersionsResponseSchema, { versions: [manifest(3n), manifest(2n), manifest(1n)] }),
+      listVersions: listVersions ?? createListVersions,
       async *readRendition(request) {
         seen.reads.push(request)
         const size = BigInt(PDF.length)
@@ -253,6 +258,20 @@ describe('RepositoryArchiveEntryView', () => {
     expect(wrapper.find('[data-testid="select-rendition-original"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="select-rendition-ocr"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="versions"]').text()).toContain('shown')
+    wrapper.unmount()
+  })
+
+  it('lists v2 version summaries when ListVersions returns summaries in place of manifests', async () => {
+    const s = seen()
+    const { wrapper } = await mountRepositoryView(RepositoryArchiveEntryView, ENTRY, archives(s, () =>
+      create(ListVersionsResponseSchema, {
+        summaries: [
+          create(VersionSummarySchema, { version: 3n }),
+          create(VersionSummarySchema, { version: 2n }),
+        ],
+      })))
+    expect(wrapper.get('[data-testid="version-3"]').text()).toContain('shown')
+    expect(wrapper.find('[data-testid="open-version-2"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

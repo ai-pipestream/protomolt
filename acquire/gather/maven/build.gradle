@@ -2,6 +2,7 @@ description = 'Maven proto gatherer: resolve artifacts by coordinate and stage p
 
 dependencies {
     api project(':protomolt-acquire-gather')
+    api project(':protomolt-grpc-channel-policy')
 
     implementation libs.maven.resolver.supplier
     implementation libs.maven.resolver.provider

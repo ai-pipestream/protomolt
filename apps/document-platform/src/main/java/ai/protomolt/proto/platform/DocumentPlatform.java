@@ -2,6 +2,7 @@ package ai.protomolt.proto.platform;
 
 import ai.protomolt.proto.composer.Channels;
 import ai.protomolt.proto.composer.Composer;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.intake.service.IntakeModule;
 import ai.protomolt.proto.intake.service.identity.ApiKeyIdentityResolver;
 import ai.protomolt.proto.jobs.service.JobsModule;
@@ -84,10 +85,11 @@ public final class DocumentPlatform implements AutoCloseable {
                 .environment(config.environment())
                 .remoteOpener(security.remoteOpener());
 
+        OutboundChannelPolicy outboundPolicy = PlatformRoleModules.outboundPolicy(config);
         this.repo = PlatformRoleModules.repoModule(config, security);
-        this.registry = PlatformRoleModules.registryModule(config, security);
+        this.registry = PlatformRoleModules.registryModule(config, security, outboundPolicy);
         this.parse = PlatformRoleModules.parseModule(config);
-        JobsModule jobs = PlatformRoleModules.jobsModule(config);
+        JobsModule jobs = PlatformRoleModules.jobsModule(config, outboundPolicy);
         this.intake = PlatformRoleModules.intakeModule(config, resolver);
         this.playground = PlatformRoleModules.playgroundModule(config);
         this.search = PlatformSearch.assembleSearch(config, security);
@@ -112,7 +114,7 @@ public final class DocumentPlatform implements AutoCloseable {
                     config,
                     configRefreshSeconds,
                     security,
-                    new PlatformConfigLane.Targets(registry, parse, search.mounts()));
+                    new PlatformConfigLane.Targets(registry, parse, search.mounts()), outboundPolicy);
         } catch (RuntimeException | IOException e) {
             node.close();
             throw e;

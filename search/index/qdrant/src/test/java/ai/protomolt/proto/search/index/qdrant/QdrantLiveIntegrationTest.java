@@ -15,6 +15,7 @@ import ai.protomolt.proto.repo.semantic.v1.Similarity;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.semantic.v1.TextSource;
 import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.repo.v1.SearchMetadata;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -55,6 +56,9 @@ class QdrantLiveIntegrationTest {
 
     private static final String MODEL = "sentence-transformers/all-MiniLM-L6-v2";
     private static final String VECTOR_NAME = QdrantPointMapper.vectorName(MODEL);
+    // The bound source text: the evidence only names search_metadata.body as its
+    // field once the indexer has checked the span against this text.
+    private static final String BODY = "apples and orchards oranges and groves";
     private static final String DIGEST =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -82,6 +86,7 @@ class QdrantLiveIntegrationTest {
                 .setDocId("it-doc-1")
                 .setSearchMetadata(SearchMetadata.newBuilder()
                         .setTitle("Vector Databases")
+                        .setBody(BODY)
                         .setSourceUri("s3://bucket/vector-databases.html")
                         .addSegmentations(Segmentation.newBuilder()
                                 .setSegmentationId("rs-1")
@@ -91,7 +96,8 @@ class QdrantLiveIntegrationTest {
                                 .setSource(TextSource.newBuilder()
                                         .setFieldPath("search_metadata.body")
                                         .setBinding(SourceTextBinding.newBuilder()
-                                                .setResolvedTextSha256(DIGEST)
+                                                .setResolvedTextSha256(ai.protomolt.proto.search.index.spi.ChunkEvidences
+                                                        .sha256Hex(BODY.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
                                                 .setUtf8Length(38)))
                                 .addSegments(Segment.newBuilder()
                                         .setSegmentId("c-apples")
@@ -167,7 +173,8 @@ class QdrantLiveIntegrationTest {
         assertThat(response.getResultList()).hasSize(2);
         ScoredPoint top = response.getResult(0);
         assertThat(top.getId().getUuid())
-                .isEqualTo(QdrantPointMapper.pointUuid("it-doc-1", "rs-1", "c-apples").toString());
+                .isEqualTo(QdrantPointMapper.pointUuid(
+                        NodeAddress.getDefaultInstance(), "it-doc-1", "rs-1", "c-apples").toString());
         Map<String, qdrant.JsonWithInt.Value> payload = top.getPayloadMap();
         assertThat(payload.get("chunk_text").getStringValue()).isEqualTo("apples and orchards");
         assertThat(payload.get("title").getStringValue()).isEqualTo("Vector Databases");
@@ -189,5 +196,24 @@ class QdrantLiveIntegrationTest {
     @Order(4)
     void ensureCollectionLeavesAnExistingCollectionUntouched() {
         assertThat(sink.ensureCollection(collection, Map.of(VECTOR_NAME, 4))).isFalse();
+    }
+
+    @Test
+    @Order(5)
+    void searchHitsProjectsValidatedChunkEvidenceFromLiveQdrant() throws Exception {
+        ai.protomolt.proto.search.v1.SearchResponse projected = sink.searchHits(
+                collection, VECTOR_NAME, List.of(0.02f, 0.98f, 0f, 0f), 2, mapping);
+        assertThat(projected.getHitsCount()).isEqualTo(2);
+        var top = projected.getHits(0);
+        assertThat(top.getDocId()).isEqualTo("it-doc-1");
+        assertThat(top.getChunkId()).isEqualTo("it-doc-1#" + DIGEST.substring(0, 12) + "#1");
+        assertThat(top.hasEngineScore()).isTrue();
+        assertThat(top.hasRerankScore()).isFalse();
+        assertThat(top.hasChunkEvidence()).isTrue();
+        assertThat(top.getChunkEvidence().getStartOffset()).isEqualTo(20L);
+        assertThat(top.getChunkEvidence().getEndOffset()).isEqualTo(38L);
+        assertThat(top.getChunkEvidence().getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
+        assertThat(top.getChunkEvidence().getSourceFieldPath()).isEqualTo("search_metadata.body");
+        assertThat(top.getChunkEvidence().getSourceUri()).isEqualTo("s3://bucket/vector-databases.html");
     }
 }

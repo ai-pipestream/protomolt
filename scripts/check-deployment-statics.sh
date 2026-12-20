@@ -620,6 +620,78 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
+say "Apicurio registry image agrees across the catalog, Compose, and Java test fixtures"
+python3 - <<'PYEOF'
+from pathlib import Path
+import tomllib
+
+def apicurio_gap(versions, gradle, compose, fixtures):
+    # build.gradle reads the apicurio-image key, so a catalog without it must
+    # fail here even when the SDK version equals the image tag.
+    image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
+    def code(text):
+        stripped = (line.strip() for line in text.splitlines())
+        return [line for line in stripped if not line.startswith(("//", "/*", "*", "#"))]
+    injected = '"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"'
+    # One assignment only: a later one would override the image under test.
+    name = "protomolt.test.apicurio.image"
+    lines = code(gradle)
+    assigned = [i for i, line in enumerate(lines) if name in line]
+    if len(assigned) != 1 or injected not in "".join(lines[assigned[0]:assigned[0] + 2]):
+        return f"build.gradle must set '{name}' once, to {injected}"
+    pins = [line for line in code(compose) if "apicurio/apicurio-registry" in line]
+    if not pins or any(pin != f"image: {image}" for pin in pins):
+        return f"every Apicurio registry in Compose must use {image}"
+    default = f'System.getProperty("protomolt.test.apicurio.image", "{image}")'
+    for path, text in fixtures.items():
+        head, *blocks = text.split("/*")
+        uncommented = head + "".join(block.partition("*/")[2] for block in blocks)
+        if not any(default in line for line in code(uncommented)):
+            return f"{path} must default to {image}"
+    return None
+
+with open("gradle/libs.versions.toml", "rb") as catalog:
+    versions = tomllib.load(catalog)["versions"]
+gradle = Path("build.gradle").read_text()
+compose = Path("docker-compose.integration.yml").read_text()
+fixtures = {}
+for module in ("schema/apicurio/runtime", "schema/confluent"):
+    fixture, = Path(module, "src/test/java").rglob("ApicurioRegistryContainer.java")
+    fixtures[fixture] = fixture.read_text()
+gap = apicurio_gap(versions, gradle, compose, fixtures)
+if gap:
+    raise SystemExit(gap)
+
+# Negative self-tests: each kind of drift must be refused.
+try:
+    apicurio_gap({"apicurio": versions["apicurio-image"]}, gradle, compose, fixtures)
+except KeyError as missing:
+    if missing.args != ("apicurio-image",):
+        raise
+else:
+    raise SystemExit("negative fixture accepted a catalog without apicurio-image")
+tag = versions["apicurio-image"]
+sdk_keyed = gradle.replace("libs.versions.apicurio.image.get()", "libs.versions.apicurio.get()")
+assignment = 'systemProperty "protomolt.test.apicurio.image", "other"\n'
+second_assignment = gradle + assignment
+renamed = gradle.replace("'protomolt.test.apicurio.image'", "'protomolt.test.apicurio.other'")
+first_default = f'System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:{versions["apicurio-image"]}")'
+commented = fixtures[next(iter(fixtures))].replace(first_default, f"/*\n{first_default}\n*/")
+second_pin = compose + "    image: apicurio/apicurio-registry:0.0.0\n"
+first = next(iter(fixtures))
+stale = fixtures[first].replace(f':{tag}")', f':0.0.0"); // "apicurio/apicurio-registry:{tag}"')
+for label, changed, arguments in (
+    ("build.gradle reading the SDK key", sdk_keyed != gradle, (sdk_keyed, compose, fixtures)),
+    ("a second Gradle assignment", True, (second_assignment, compose, fixtures)),
+    ("a renamed system property", renamed != gradle, (renamed, compose, fixtures)),
+    ("a default inside a block comment", commented != fixtures[first], (gradle, compose, {**fixtures, first: commented})),
+    ("a second Compose pin", second_pin != compose, (gradle, second_pin, fixtures)),
+    ("a stale fixture default", stale != fixtures[first], (gradle, compose, {**fixtures, first: stale})),
+):
+    if not changed or apicurio_gap(versions, *arguments) is None:
+        raise SystemExit(f"negative fixture accepted {label}")
+PYEOF
+
 say "environment variables documented"
 scripts/check-env-vars-documented.sh
 

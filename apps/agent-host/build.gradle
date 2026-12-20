@@ -18,6 +18,7 @@ dependencies {
     implementation libs.jackson.databind
     implementation libs.protobuf.java
     implementation libs.protobuf.java.util
+    implementation libs.grpc.netty.shaded
 
     testImplementation project(':protomolt-serve')
     testImplementation project(':samples')

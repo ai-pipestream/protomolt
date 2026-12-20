@@ -1,11 +1,15 @@
 package ai.protomolt.proto.agenthost;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Built-in {@link WorkerProviderFactory} implementations for Codex, Kimi, OpenAI-compatible
- * HTTP endpoints, Cursor ACP, Antigravity, Muse Code, and the deterministic starter fixture.
+ * HTTP endpoints, Cursor ACP, Antigravity, Muse Code, the typed gRPC worker sidecar, and the
+ * deterministic starter fixture.
  */
 public final class BuiltInProviderFactories {
 
@@ -20,6 +24,7 @@ public final class BuiltInProviderFactories {
                 new Cursor(),
                 new Antigravity(),
                 new Muse(),
+                new Sidecar(),
                 new Fixture());
     }
 
@@ -180,6 +185,127 @@ public final class BuiltInProviderFactories {
                 command.add("--disable-sandbox");
             }
             return List.copyOf(command);
+        }
+    }
+
+    /** Factory for {@code --provider sidecar} (private local mTLS gRPC worker sidecar). */
+    public static final class Sidecar implements WorkerProviderFactory {
+        /** Environment variable for the sidecar client certificate chain PEM path. */
+        public static final String ENV_TLS_CERT = "PROTOMOLT_SIDECAR_TLS_CERT";
+        /** Environment variable for the sidecar client private key PEM path. */
+        public static final String ENV_TLS_KEY = "PROTOMOLT_SIDECAR_TLS_KEY";
+        /** Environment variable for the sidecar CA trust bundle PEM path. */
+        public static final String ENV_TLS_CA = "PROTOMOLT_SIDECAR_TLS_CA";
+        /** Environment variable for the expected server certificate SHA-256 fingerprint. */
+        public static final String ENV_PEER_FINGERPRINT = "PROTOMOLT_SIDECAR_PEER_FINGERPRINT";
+        /** Environment variable for the expected server certificate RFC 2253 subject DN. */
+        public static final String ENV_PEER_SUBJECT = "PROTOMOLT_SIDECAR_PEER_SUBJECT";
+        /** Comma-separated relative allowed workspace path prefixes for sidecar execution. */
+        public static final String ENV_ALLOWED_PATHS = "PROTOMOLT_SIDECAR_ALLOWED_PATHS";
+        /** Comma-separated relative denied workspace path prefixes for sidecar execution. */
+        public static final String ENV_DENIED_PATHS = "PROTOMOLT_SIDECAR_DENIED_PATHS";
+        /**
+         * {@code true} or {@code false}: asks the local executor for read-only workspace
+         * execution, which the executor enforces. Any other value is refused.
+         */
+        public static final String ENV_READ_ONLY = "PROTOMOLT_SIDECAR_READ_ONLY";
+
+        @Override
+        public String name() {
+            return "sidecar";
+        }
+
+        @Override
+        public void validateOptions(ProviderLaunchConfig config) {
+            if (config.settings().providerEndpoint() == null) {
+                throw new IllegalArgumentException(
+                        "--provider-endpoint is required with --provider sidecar");
+            }
+            SidecarWorkloadIdentity.Endpoint.parse(config.settings().providerEndpoint());
+            if (config.settings().providerTokenEnv() != null) {
+                throw new IllegalArgumentException(
+                        "--provider-token-env is not used with --provider sidecar; use mTLS");
+            }
+            parseReadOnly(System.getenv(ENV_READ_ONLY));
+        }
+
+        @Override
+        public AgentProvider open(ProviderLaunchConfig config) {
+            validateOptions(config);
+            SidecarWorkloadIdentity.Endpoint endpoint = SidecarWorkloadIdentity.Endpoint.parse(
+                    config.settings().providerEndpoint());
+            String cert = requireEnv(ENV_TLS_CERT);
+            String key = requireEnv(ENV_TLS_KEY);
+            String ca = requireEnv(ENV_TLS_CA);
+            String fp = System.getenv(ENV_PEER_FINGERPRINT);
+            String subj = System.getenv(ENV_PEER_SUBJECT);
+            Set<String> subjects = subj == null || subj.isBlank() ? Set.of() : Set.of(subj.trim());
+            Set<String> fps = fp == null || fp.isBlank() ? Set.of() : Set.of(fp.trim());
+            SidecarWorkloadIdentity.Policy policy = new SidecarWorkloadIdentity.Policy(
+                    subjects, fps);
+            SidecarWorkloadIdentity.TlsMaterial tls = new SidecarWorkloadIdentity.TlsMaterial(
+                    Path.of(cert), Path.of(key), Path.of(ca));
+            try {
+                WorkerSidecarClient client = WorkerSidecarClient.connect(
+                        endpoint, tls, policy, config.settings().turnTimeout());
+                List<String> allowedPaths = parseCsv(System.getenv(ENV_ALLOWED_PATHS));
+                List<String> deniedPaths = parseCsv(System.getenv(ENV_DENIED_PATHS));
+                boolean readOnly = parseReadOnly(System.getenv(ENV_READ_ONLY));
+                return new SidecarAgentProvider(client, config.session().workspace(),
+                        config.session().savedSessionId(), config.settings().turnTimeout(),
+                        allowedPaths.isEmpty() ? List.of(".") : allowedPaths,
+                        deniedPaths, readOnly, progress -> { }, checkpoint -> { });
+            } catch (IOException e) {
+                throw new AgentHostException("failed to connect local mTLS worker sidecar", e);
+            }
+        }
+
+        private static List<String> parseCsv(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return List.of();
+            }
+            List<String> items = new ArrayList<>();
+            int start = 0;
+            while (start <= raw.length()) {
+                int comma = raw.indexOf(',', start);
+                int end = comma < 0 ? raw.length() : comma;
+                String token = raw.substring(start, end).trim();
+                if (!token.isEmpty()) {
+                    items.add(token);
+                }
+                if (comma < 0) {
+                    break;
+                }
+                start = comma + 1;
+            }
+            return List.copyOf(items);
+        }
+
+        /**
+         * Reads {@code PROTOMOLT_SIDECAR_READ_ONLY}: unset means read-write, and only
+         * {@code true} or {@code false} are accepted, so a value such as {@code 1} or
+         * {@code yes} is refused instead of silently meaning read-write.
+         */
+        static boolean parseReadOnly(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return false;
+            }
+            String value = raw.trim();
+            if (value.equals("true")) {
+                return true;
+            }
+            if (value.equals("false")) {
+                return false;
+            }
+            throw new IllegalArgumentException(ENV_READ_ONLY + " must be 'true' or 'false'");
+        }
+
+        private static String requireEnv(String name) {
+            String value = System.getenv(name);
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException(name + " must be set for --provider sidecar");
+            }
+            return value.trim();
         }
     }
 

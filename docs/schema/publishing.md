@@ -10,7 +10,10 @@ registry your Kafka serdes already talk to.
 ```java
 var sources = gatherer.gather();
 
-try (var publisher = new ConfluentSchemaPublisher(URI.create("http://localhost:8081"))) {
+// Registry calls go through the shared outbound policy, which refuses loopback and private
+// addresses unless a CIDR allows them; a registry on this machine needs loopback allowed.
+var loopback = OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "example");
+try (var publisher = new ConfluentSchemaPublisher(URI.create("http://localhost:8081"), loopback)) {
     PublishResult result = publisher.publish(sources, PublishOptions.defaults());
     result.throwIfFailed();
 }

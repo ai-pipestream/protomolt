@@ -3,6 +3,7 @@ package ai.protomolt.proto.systemtests;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.workflow.WorkflowRunner;
 import ai.protomolt.proto.search.chunk.PolicyDerivation;
 import ai.protomolt.proto.search.chunk.SentencePackedChunker;
@@ -319,7 +320,8 @@ class GoldenPathSystemIT {
         ProtoSourceSet sources = ProtoSourceSet.builder()
                 .add("ai/protomolt/proto/parse/document/v1/document.proto", documentProto, "fleet")
                 .build();
-        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(registryBase)) {
+        try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(
+                registryBase, OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test"))) {
             publisher.publish(sources, PublishOptions.defaults()).throwIfFailed();
         }
         assertThat(registry.subjects()).contains("ai/protomolt/proto/parse/document/v1/document.proto");

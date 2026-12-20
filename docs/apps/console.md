@@ -224,6 +224,20 @@ engine ran it*, holds the physical plan the engine reports. Counts render as
 integers and ratios keep their precision. What is queryable and how the
 compiler refuses what is not is covered in [Metrics](../metric/metrics.md).
 
+### Take a metrics report offline
+
+After a successful query in **Metrics**, choose **Export offline report (ZIP)**.
+Extract `protomolt-metrics.zip` and open `index.html` at its root in a browser.
+The file includes the service profile, submitted subject, measures, grouping,
+row limit, capture time, displayed values and bars. You can expand or collapse
+*How the engine ran it* when the service supplied a plan. Describe and Query
+require a live console.
+
+The browser builds the ZIP from the displayed result, including an empty result.
+It makes no additional request and includes no session, endpoint configuration
+or unselected cells. Anyone with the file can read its contents, including the
+plan. Check the report before sharing it.
+
 ## Receipts
 
 A signed work record is a receipt for a run: what ran, over what, in what
@@ -310,6 +324,24 @@ the procedures the screens call, listed in `ConsoleProcedures` in
   an absolute `http:` or `https:` relation URI becomes a link, opened in a new
   tab with `rel="noopener noreferrer"`, so a `javascript:` or `data:` value can
   never become an `href`.
+- **External publications.** A document's External publications tab
+  (`?tab=external`) reads `ExternalPublicationService` (`ListExternalBindings`
+  and `GetExternalPublicationLedger`) over `/connect` when external publication
+  is configured on the host; on a host without `PROTOMOLT_EXTERNAL_*`, the
+  gateway answers `UNIMPLEMENTED` and the tab states that external publications
+  are not enabled without disturbing the rest of the document screen. Confirmed
+  `ExternalLink` projections are projected through `externalLinkRows` and
+  grouped by `ExternalSystemBinding`, displaying each binding's revision,
+  lifecycle, provider, dataset, namespace, contract version, and non-secret
+  endpoint summary alongside each projection's external object ID, optional
+  external version, projection lifecycle, managed-search serving visibility,
+  verified provider receipt ID, and guarded `display_url` (`safeExternalHref`,
+  opened with `rel="noopener noreferrer"` while refusing unsafe schemes and
+  credential-bearing URLs). Each row compares its locked `source_revision`
+  against the revision on screen and the document's live current revision, with
+  one-click navigation to jump to the locked historical revision and back to
+  current. Unsettled or failed ledger operations appear separately from
+  confirmed projections.
 - **Document detail.** The manifest's parts with state, size, SHA-256, the
   revision that wrote each one and its owner; the revision's request metadata;
   the validation record with every schema artifact it binds; revision history

@@ -262,7 +262,7 @@ public final class ProtoMoltCatalog {
                 .register(new GrpcInvokeAction(channels))
                 .register(new ReflectAction(channels))
                 .register(new GenerateStubsAction())
-                .register(new GatherGitAction(gatherCacheRoot))
+                .register(new GatherGitAction(gatherCacheRoot, policy))
                 .register(new RunWorkflowAction(runner, workflows))
                 .register(new CheckWorkflowAction())
                 .register(new EmitOkfAction())

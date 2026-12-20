@@ -31,6 +31,13 @@ export function dimensions(mapping: MetricMapping): MappingMember[] {
   return (mapping.members ?? []).filter((m) => m.role === 'MEMBER_ROLE_DIMENSION')
 }
 
+export interface MetricsQuery {
+  mappingSubject: string
+  measures: string[]
+  dimensions?: string[]
+  limit: number
+}
+
 export interface MetricRow {
   dimensions?: Record<string, string>
   measures?: Record<string, number>
@@ -59,12 +66,7 @@ export async function describeMapping(
 
 export async function queryMetrics(
   profile: string,
-  query: {
-    mappingSubject: string
-    measures: string[]
-    dimensions?: string[]
-    limit: number
-  },
+  query: MetricsQuery,
   fetchFn: typeof fetch = fetch,
 ): Promise<MetricsResult> {
   const request: Record<string, unknown> = {
@@ -75,9 +77,21 @@ export async function queryMetrics(
   if (query.dimensions?.length) {
     request.dimensions = query.dimensions.map((name) => ({ name }))
   }
-  const response = await invokeUnary<{ rows?: MetricRow[]; physicalPlan?: string }>(
-      profile, `${METRIC_SERVICE}/QueryMetrics`, request, fetchFn)
-  return { rows: response.rows ?? [], physicalPlan: response.physicalPlan }
+  const response = await invokeUnary<{
+    mappingSubject?: string
+    rows?: MetricRow[]
+    rowCount?: number
+    physicalPlan?: string
+  }>(profile, `${METRIC_SERVICE}/QueryMetrics`, request, fetchFn)
+  // Proto3 omits an empty repeated field. An echoed subject distinguishes an
+  // empty answer from a bridge that returned no unary response at all.
+  const { rows = [], rowCount = 0, mappingSubject, physicalPlan } = response
+  if (mappingSubject !== query.mappingSubject || !Array.isArray(rows)
+      || rowCount !== rows.length || rowCount > query.limit
+      || (physicalPlan !== undefined && typeof physicalPlan !== 'string')) {
+    throw new Error('Incomplete metrics result. Check the subject and run the query again.')
+  }
+  return { rows, physicalPlan }
 }
 
 /** A readable measure value: counts stay integers, ratios keep their precision. */

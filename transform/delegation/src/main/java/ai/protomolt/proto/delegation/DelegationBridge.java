@@ -9,6 +9,7 @@ import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
 import ai.protomolt.proto.delegation.v1.TaskReject;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -67,12 +69,23 @@ public final class DelegationBridge implements AutoCloseable {
         }
     }
 
+    /** A live registration opened by a keyed request, with the binding it was opened under. */
+    record KeyedRegistration(RequestBinding binding, WorkerRegistration registration) {
+        KeyedRegistration {
+            Objects.requireNonNull(binding, "binding");
+            Objects.requireNonNull(registration, "registration");
+        }
+    }
+
     private final ReentrantLock lock = new ReentrantLock();
     private final InProcessDelegationCoordinator coordinator;
     private final Map<String, WorkerStream> streams = new LinkedHashMap<>();
     private boolean closed;
 
-    /** Creates a bridge over one coordinator. */
+    /**
+     * Creates a bridge over one coordinator. Keyed catalog requests record their idempotency
+     * binding in the coordinator's transcript, so the bridge keeps no ledger of its own.
+     */
     public DelegationBridge(InProcessDelegationCoordinator coordinator) {
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
     }
@@ -106,6 +119,14 @@ public final class DelegationBridge implements AutoCloseable {
      * transcript has never seen starts every scope at 1.</p>
      */
     public WorkerRegistration registerWorker(WorkerHello hello) {
+        return registerWorker(hello, null);
+    }
+
+    /**
+     * Registers like {@link #registerWorker(WorkerHello)}, remembering the keyed request's
+     * {@code binding} on the stream it opens so a retry can find that stream while it lives.
+     */
+    WorkerRegistration registerWorker(WorkerHello hello, RequestBinding binding) {
         Objects.requireNonNull(hello, "hello");
         DelegationValidation.validate(hello);
         lock.lock();
@@ -120,7 +141,31 @@ public final class DelegationBridge implements AutoCloseable {
                 previous.complete();
             }
             streams.remove(hello.getWorkerId());
-            return openWorker(hello, false);
+            WorkerRegistration registration = openWorker(hello, false);
+            streams.get(hello.getWorkerId()).registrationBinding = binding;
+            return registration;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * The keyed registration of {@code workerId} when its stream is still this worker's
+     * current, admitted, connected coordinator session; empty otherwise.
+     */
+    Optional<KeyedRegistration> liveKeyedRegistration(String workerId) {
+        Objects.requireNonNull(workerId, "workerId");
+        lock.lock();
+        try {
+            requireOpen();
+            WorkerStream stream = streams.get(workerId);
+            if (stream == null || stream.registrationBinding == null || !stream.open
+                    || stream.failure != null || !stream.admitted
+                    || !coordinator.ownsCurrentSession(workerId, stream.responses)) {
+                return Optional.empty();
+            }
+            return Optional.of(new KeyedRegistration(stream.registrationBinding,
+                    registration(stream)));
         } finally {
             lock.unlock();
         }
@@ -351,11 +396,28 @@ public final class DelegationBridge implements AutoCloseable {
         return coordinator.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
     }
 
+    /** Offers a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public TaskOffer offerIdempotent(String workerId, String taskId, TaskSpec spec,
+                                     Duration leaseDuration, CheckpointReference resumeFrom,
+                                     String startBindingSha256) {
+        return coordinator.offerIdempotent(workerId, taskId, spec, leaseDuration,
+                resumeFrom, startBindingSha256);
+    }
+
     /** Routes a task attempt across connected workers using the poster's routing policy. */
     public InProcessDelegationCoordinator.RoutedOffer routeOffer(
             String taskId, TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, RoutingPolicy policyOverride) {
         return coordinator.routeOffer(taskId, spec, leaseDuration, resumeFrom, policyOverride);
+    }
+
+    /** Routes a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
+    public InProcessDelegationCoordinator.RoutedOffer routeOffer(
+            String taskId, TaskSpec spec, Duration leaseDuration,
+            CheckpointReference resumeFrom, RoutingPolicy policyOverride,
+            String startBindingSha256) {
+        return coordinator.routeOffer(taskId, spec, leaseDuration, resumeFrom,
+                policyOverride, startBindingSha256);
     }
 
     /** Atomically create or replay the first bound offer for a task UUID. */
@@ -459,6 +521,8 @@ public final class DelegationBridge implements AutoCloseable {
         private volatile String admissionReason = "";
         private volatile Throwable failure;
         private volatile boolean open = true;
+        /** The keyed registration request that opened this stream, if any. */
+        private volatile RequestBinding registrationBinding;
 
         private WorkerStream(WorkerHello hello) {
             this.workerId = hello.getWorkerId();

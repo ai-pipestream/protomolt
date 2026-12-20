@@ -6,6 +6,8 @@ import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Scope;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerResumption;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
@@ -170,7 +172,17 @@ final class DelegationReplay {
                 task.phase = DelegationReducer.Phase.CANDIDATE;
                 task.candidate = frame.getCompletion();
             }
-            case HEARTBEAT, PROGRESS, CHECKPOINT, CANCELLED -> {
+            case CHECKPOINT -> {
+                Checkpoint cp = frame.getCheckpoint();
+                if (cp.getAttempt() == task.attempt) {
+                    task.latestCheckpoint = CheckpointReference.newBuilder()
+                            .setAttempt(cp.getAttempt())
+                            .setCheckpointSeq(cp.getCheckpointSeq())
+                            .setResumeToken(cp.getResumeToken())
+                            .build();
+                }
+            }
+            case HEARTBEAT, PROGRESS, CANCELLED -> {
                 // These frames do not independently change the reconstructed phase.
             }
             case TASK_MESSAGE -> {
@@ -203,6 +215,7 @@ final class DelegationReplay {
             task.workerId = workerId;
             task.attempt = offer.getAttempt();
             task.offer = offer;
+            task.latestCheckpoint = null;
             task.acceptedProfileId = offer.getSelectedProfileId();
             task.latestModelUsed = "";
             task.phase = DelegationReducer.Phase.OFFERED;

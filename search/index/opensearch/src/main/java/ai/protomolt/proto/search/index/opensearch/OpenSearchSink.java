@@ -118,6 +118,50 @@ public final class OpenSearchSink implements AutoCloseable {
     }
 
     /**
+     * Creates a chunk-enabled kNN index if it does not exist, configuring
+     * {@code index.knn: true} and reserved chunk evidence properties from
+     * {@link OpenSearchMappingGenerator#generateChunkMappings}.
+     *
+     * @param index index name
+     * @param mapping parent document mapping
+     * @param vectorField {@code knn_vector} field name
+     * @param vectorDims positive vector dimensionality
+     * @param similarity vector similarity metric
+     * @return {@code true} when created, {@code false} when already existing
+     * @throws IOException when index creation fails
+     */
+    public boolean ensureChunkIndex(
+            String index,
+            IndexMapping mapping,
+            String vectorField,
+            int vectorDims,
+            ai.protomolt.proto.search.index.spi.VectorSimilarity similarity) throws IOException {
+        Objects.requireNonNull(index, "index");
+        Map<String, Object> chunkMappings =
+                MAPPINGS.generateChunkMappings(mapping, vectorField, vectorDims, similarity);
+        HttpResponse<String> head = send("HEAD", "/" + index, null, null);
+        if (head.statusCode() == 200) {
+            return false;
+        }
+        if (head.statusCode() != 404) {
+            throw new IOException("Checking index '" + index + "' returned HTTP " + head.statusCode());
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("settings", Map.of("index.knn", true));
+        body.put("mappings", chunkMappings);
+        HttpResponse<String> response =
+                send("PUT", "/" + index, "application/json", JSON.writeValueAsString(body));
+        if (response.statusCode() / 100 == 2) {
+            return true;
+        }
+        if (alreadyExists(response.body())) {
+            return false;
+        }
+        throw new IOException("Creating chunk index '" + index + "' returned HTTP "
+                + response.statusCode() + ": " + response.body());
+    }
+
+    /**
      * Writes documents under caller-supplied ids in one {@code _bulk} request, in the map's
      * iteration order. An empty map sends nothing.
      *

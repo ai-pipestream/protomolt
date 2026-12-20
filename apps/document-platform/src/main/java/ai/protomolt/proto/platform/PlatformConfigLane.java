@@ -8,6 +8,7 @@ import ai.protomolt.proto.config.PostalCodeMounts;
 import ai.protomolt.proto.config.TaxonomyMounts;
 import ai.protomolt.proto.config.kafka.KafkaConfigSource;
 import ai.protomolt.proto.config.registry.RegistryConfigSource;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.parse.service.ParseModule;
 import ai.protomolt.proto.parse.service.RoutingRules;
 import ai.protomolt.proto.parse.v1.RoutingConfig;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +45,8 @@ import org.slf4j.LoggerFactory;
 final class PlatformConfigLane implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(PlatformConfigLane.class);
+    private static final String CO_MOUNTED_LOOPBACK_HOST = "127.0.0.1";
+    private static final String CO_MOUNTED_LOOPBACK_CIDR = "127.0.0.1/32";
     private static final String LOOPBACK_HTTP_PREFIX = "http://127.0.0.1:";
     private static final String REGISTRY_CONFIG_PATH = "/protomolt";
     private static final String SCHEMA_SOURCE_LABEL = "platform";
@@ -94,8 +98,15 @@ final class PlatformConfigLane implements AutoCloseable {
                         classpathProto(DocumentPlatform.ACCESS_POLICY_SUBJECT),
                         SCHEMA_SOURCE_LABEL)
                 .build();
+        int port = registry.httpPort();
+        OutboundChannelPolicy coMountedPolicy = OutboundChannelPolicy.builder()
+                .allowCidr(CO_MOUNTED_LOOPBACK_CIDR)
+                .allowedHosts(Set.of(CO_MOUNTED_LOOPBACK_HOST))
+                .allowedPorts(Set.of(port))
+                .allowTls(false)
+                .build();
         try (ConfluentSchemaPublisher publisher = new ConfluentSchemaPublisher(
-                URI.create(LOOPBACK_HTTP_PREFIX + registry.httpPort()), apiToken)) {
+                URI.create(LOOPBACK_HTTP_PREFIX + port), apiToken, coMountedPolicy)) {
             publisher.publish(sources, PublishOptions.defaults()).throwIfFailed();
         } catch (Exception e) {
             throw new IllegalStateException("publishing the document model failed", e);
@@ -124,7 +135,8 @@ final class PlatformConfigLane implements AutoCloseable {
             DocumentPlatformConfig config,
             long refreshSeconds,
             PlatformSecurity security,
-            Targets targets) {
+            Targets targets,
+            OutboundChannelPolicy outboundPolicy) {
         PlatformSearch.Mounts mounts = targets.searchMounts();
         validateMountsRequireRefresh(mounts, refreshSeconds);
         if (refreshSeconds <= 0) {
@@ -132,7 +144,7 @@ final class PlatformConfigLane implements AutoCloseable {
         }
         validateHasConsumer(targets.parse(), mounts, security);
         ConfigSource configSource = buildConfigSource(
-                config, targets.registry(), security.apiToken());
+                config, targets.registry(), security.apiToken(), outboundPolicy);
         DistributedConfig distributedConfig = DistributedConfig.over(configSource);
         subscribeConsumers(distributedConfig, targets.parse(), mounts, security);
         distributedConfig.refresh();
@@ -195,7 +207,8 @@ final class PlatformConfigLane implements AutoCloseable {
     }
 
     private static ConfigSource buildConfigSource(
-            DocumentPlatformConfig config, RegistryModule registry, String apiToken) {
+            DocumentPlatformConfig config, RegistryModule registry, String apiToken,
+            OutboundChannelPolicy outboundPolicy) {
         KafkaConfigSource.Config kafka =
                 PlatformEnvironment.kafkaConfigFamily(config.environment());
         if (kafka != null) {
@@ -215,7 +228,7 @@ final class PlatformConfigLane implements AutoCloseable {
             }
             configUrl = LOOPBACK_HTTP_PREFIX + registry.httpPort() + REGISTRY_CONFIG_PATH;
         }
-        return new RegistryConfigSource(configUrl, apiToken);
+        return new RegistryConfigSource(configUrl, apiToken, outboundPolicy);
     }
 
     private static void subscribeConsumers(

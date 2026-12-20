@@ -404,6 +404,10 @@ message TaskOffer {
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Optional per-task poster routing policy override recorded at offer time so
+  // automatic checkpoint re-offers and restarted coordinators enforce the same
+  // policy on every subsequent attempt.
+  RoutingPolicy routing_policy = 9 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // The bounded definition of one delegated task: what to achieve, where the
@@ -469,13 +473,51 @@ message TaskSpec {
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The typed deliverable the task must produce. Absent means the task is
-  // judged on its acceptance checks alone, exactly as before contracts
-  // existed; present means the completion candidate must carry a
-  // CompletionCandidate.result of the named type and that message must
-  // satisfy every rule its own descriptor set declares.
+  // judged on its acceptance checks alone; present means the completion
+  // candidate must carry a CompletionCandidate.result of the named type
+  // and that message must satisfy every rule its own descriptor set
+  // declares.
   DeliverableContract contract = 7 [
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Opt-in automatic re-offer of an attempt that expires after recording a
+  // checkpoint. Absent means an expired attempt waits for an explicit offer.
+  AutoReofferPolicy auto_reoffer = 8 [
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+}
+
+// When the coordinator may re-offer an expired attempt on its own, resuming
+// from the attempt's latest checkpoint. Every bound is explicit: the poster
+// states how far the attempt count may climb, how long after the lease
+// deadline the checkpoint is still worth resuming, and whether another
+// worker may take it over.
+message AutoReofferPolicy {
+  option (ai.protomolt.proto.meta.v1.message) = {
+    description: "The poster's opt-in bounds for automatic checkpoint re-offers of one task."
+    owner: "protomolt"
+    sensitivity: "internal"
+  };
+
+  // The highest attempt number an automatic re-offer may create. An attempt
+  // that expires at or above it waits for an explicit offer.
+  int32 max_attempt = 1 [
+    (ai.protomolt.proto.validate.v1.field).int32 = {gte: 2, lte: 1024},
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // How long after the expired lease's deadline the coordinator may still
+  // re-offer the attempt automatically. Past it, the task waits for an
+  // explicit offer.
+  google.protobuf.Duration resume_window = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true, duration: {gte: {seconds: 1}, lte: {seconds: 604800}}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Whether a worker other than the expired attempt's own may receive the
+  // re-offer. False keeps the task on its worker, whose workspace the
+  // checkpoint's resume token names.
+  bool allow_other_workers = 3 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // The typed deliverable a task must produce: the descriptor set that defines
@@ -1347,6 +1389,61 @@ message TranscriptEntry {
     // A coordinator-emitted frame, set exactly when lane is COORDINATOR.
     DelegateResponse coordinator_frame = 4 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
   }
+  // The keyed catalog request whose commit recorded this entry. Unset for an
+  // entry no keyed request produced. It is written in the same transcript
+  // commit as the frame, so a retry of that request finds what it committed
+  // instead of executing it again.
+  RequestBinding request_binding = 5 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
+}
+
+// The identity of one keyed catalog request: the action, the scope the key is
+// unique within, the caller's idempotency key, and the digest of the request
+// it was first used with. A retry with the same key and digest replays what
+// the first request committed; the same key with another digest is refused.
+message RequestBinding {
+  option (ai.protomolt.proto.meta.v1.message) = {
+    description: "The idempotency binding of the keyed catalog request that committed a transcript entry."
+    owner: "protomolt"
+    sensitivity: "internal"
+  };
+
+  // The catalog action name, for example "delegation-message".
+  string operation = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {slug: true, max_len: 128}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The scope the key is unique within: a task id, a worker id, or "global".
+  string scope = 2 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 128}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The caller-supplied idempotency key.
+  string idempotency_key = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Lowercase hex SHA-256 of the request's deterministic protobuf encoding.
+  string request_sha256 = 4 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {sha256_hex: true}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
 }
 
 // An ordered recording of delegation frames, the offline reducer's input.
