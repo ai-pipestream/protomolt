@@ -5,22 +5,26 @@ import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
  * Thin pure-JDK HTTP write and schema client for Solr: applies managed-schema definitions,
- * writes document batches, and replaces a document's chunk entries after issuing an
- * injection-safe exact-term delete-by-query scoped to {@link ChunkEvidences#SOURCE_KEY_FIELD}.
+ * writes document batches, and replaces a document's chunk entries in one update request
+ * that adds the new chunks and then removes the stale ones with an injection-safe exact-term
+ * delete-by-query scoped to {@link ChunkEvidences#SOURCE_KEY_FIELD}.
  *
  * <p>The sink owns its {@link HttpClient} unless one is supplied; {@link #close()} closes
  * only an owned client.
@@ -213,34 +217,30 @@ public final class SolrSink implements AutoCloseable {
     }
 
     /**
-     * Replaces all unaddressed chunk documents for {@code docId} in {@code collection}.
+     * Replaces all chunk documents for {@code (address, docId)} in {@code collection} with one
+     * {@code /update} request that first adds {@code chunkDocuments} and then deletes the stale
+     * chunks: every document whose {@link ChunkEvidences#SOURCE_KEY_FIELD} equals
+     * {@code ChunkEvidences.sourceKey(address, docId)} and whose {@code id} is not one of the
+     * ids just added. Solr applies the commands of one request in order and the commit covers
+     * both, so a search never observes the source without chunks, and a rejected add aborts
+     * the request before the delete runs. Sibling repository addresses sharing {@code docId}
+     * carry a different source key and stay intact. An empty {@code chunkDocuments} list
+     * sends only the delete.
      *
-     * @param collection Solr collection or core name (non-blank)
-     * @param docId parent document identifier (non-blank)
-     * @param chunkDocuments replacement chunk document maps
-     * @param commit when {@code true}, commits the replacement before returning
-     * @throws IOException when deletion or indexing fails
-     */
-    public void replaceChunks(
-            String collection,
-            String docId,
-            List<Map<String, Object>> chunkDocuments,
-            boolean commit) throws IOException {
-        replaceChunks(collection, null, docId, chunkDocuments, commit);
-    }
-
-    /**
-     * Replaces all chunk documents for {@code (address, docId)} in {@code collection}:
-     * deletes any existing chunks matching {@link ChunkEvidences#SOURCE_KEY_FIELD} {@code ==
-     * ChunkEvidences.sourceKey(address, docId)} before adding {@code chunkDocuments}, so
-     * sibling repository addresses sharing {@code docId} remain untouched.
+     * <p>Chunks indexed before the source key existed carry no
+     * {@link ChunkEvidences#SOURCE_KEY_FIELD} and are not matched; such collections must be
+     * rebuilt (see {@code docs/search/indexing.md}).
      *
      * @param collection Solr collection or core name (non-blank)
      * @param address optional repository address ({@code null} for unaddressed documents)
      * @param docId parent document identifier (non-blank)
-     * @param chunkDocuments replacement chunk document maps
+     * @param chunkDocuments replacement chunk document maps, each carrying a non-blank
+     *        {@code id} without commas, quotes, backslashes or whitespace
      * @param commit when {@code true}, commits the replacement before returning
-     * @throws IOException when deletion or indexing fails
+     * @throws IOException when Solr rejects the update or cannot be reached
+     * @throws IllegalArgumentException when a chunk lacks a usable {@code id} or carries
+     *         another document's {@link ChunkEvidences#DOC_ID_FIELD} or
+     *         {@link ChunkEvidences#SOURCE_KEY_FIELD}
      */
     public void replaceChunks(
             String collection,
@@ -251,40 +251,75 @@ public final class SolrSink implements AutoCloseable {
         requireNonBlank(collection, "collection");
         requireNonBlank(docId, "docId");
         Objects.requireNonNull(chunkDocuments, "chunkDocuments");
-        String expectedSourceKey = ChunkEvidences.sourceKey(address, docId);
+        String sourceKey = ChunkEvidences.sourceKey(address, docId);
+        List<String> ids = new ArrayList<>(chunkDocuments.size());
         for (Map<String, Object> chunk : chunkDocuments) {
             Objects.requireNonNull(chunk, "chunk document");
-            Object chunkDocId = chunk.get(ChunkEvidences.DOC_ID_FIELD);
-            if (!docId.equals(chunkDocId)) {
-                throw new IllegalArgumentException("Chunk '" + chunk.get("id") + "' carries "
-                        + ChunkEvidences.DOC_ID_FIELD + " '" + chunkDocId
-                        + "' instead of '" + docId + "'");
-            }
-            Object chunkSourceKey = chunk.get(ChunkEvidences.SOURCE_KEY_FIELD);
-            if (!expectedSourceKey.equals(chunkSourceKey)) {
-                throw new IllegalArgumentException("Chunk '" + chunk.get("id") + "' carries "
-                        + ChunkEvidences.SOURCE_KEY_FIELD + " '" + chunkSourceKey
-                        + "' instead of '" + expectedSourceKey + "'");
-            }
+            String id = requireIdTerm(chunk.get("id"));
+            ChunkEvidences.requireChunkIdentity(
+                    id,
+                    docId,
+                    chunk.get(ChunkEvidences.DOC_ID_FIELD),
+                    sourceKey,
+                    chunk.get(ChunkEvidences.SOURCE_KEY_FIELD));
+            ids.add(id);
         }
-        if (chunkDocuments.isEmpty()) {
-            deleteChunksBySourceKey(collection, expectedSourceKey, commit);
-            return;
+        postUpdate(collection, replaceCommands(chunkDocuments, staleChunkQuery(sourceKey, ids)),
+                commit);
+    }
+
+    /**
+     * Delete-by-query selecting the chunks of {@code sourceKey} except {@code keptIds}:
+     * {@code {!term}} on the source key alone when nothing is kept, otherwise a
+     * {@code {!bool}} query whose {@code must_not} is a {@code {!terms f=id}} list of the kept
+     * ids. Each id has passed {@link #requireIdTerm}, so the list needs no quoting.
+     */
+    static String staleChunkQuery(String sourceKey, List<String> keptIds) {
+        String bySourceKey = exactTermQuery(ChunkEvidences.SOURCE_KEY_FIELD, sourceKey);
+        if (keptIds.isEmpty()) {
+            return bySourceKey;
         }
-        deleteChunksBySourceKey(collection, expectedSourceKey, false);
-        write(collection, chunkDocuments, commit);
+        return "{!bool must='" + bySourceKey + "' must_not='{!terms f=id}"
+                + String.join(",", keptIds) + "'}";
+    }
+
+    /**
+     * Serializes a JSON update body with one {@code add} command per document followed by
+     * one {@code delete} command, in that order. Solr's JSON update format repeats the
+     * {@code add} key, which a {@link Map} cannot express.
+     */
+    private static String replaceCommands(List<Map<String, Object>> documents, String deleteQuery)
+            throws IOException {
+        StringWriter out = new StringWriter();
+        try (JsonGenerator json = JSON.createGenerator(out)) {
+            json.writeStartObject();
+            for (Map<String, Object> document : documents) {
+                json.writeFieldName("add");
+                json.writeStartObject();
+                json.writeFieldName("doc");
+                JSON.writeValue(json, document);
+                json.writeEndObject();
+            }
+            json.writeFieldName("delete");
+            json.writeStartObject();
+            json.writeStringField("query", deleteQuery);
+            json.writeEndObject();
+            json.writeEndObject();
+        }
+        return out.toString();
     }
 
     /**
      * Maps {@code request.document()} with {@code mapper} and {@code request.provenance()},
-     * deletes stale chunks scoped to {@code (provenance.address(), docId)}, and writes the
-     * projected chunks. Mapping and validation run before deletion so an invalid document
-     * leaves existing chunks intact.
+     * then hands the projected chunks to {@link #replaceChunks}, which adds them and deletes
+     * the stale chunks of {@code (provenance.address(), docId)} in one request. Mapping and
+     * validation run before any engine call, so an invalid document leaves the existing
+     * chunks intact.
      *
-     * @param mapper chunk mapper (validates bindings, spans, and vector hints before deletion)
+     * @param mapper chunk mapper (validates bindings, spans, and vector hints before any write)
      * @param request chunk index request parameters
      * @throws MappingException when document validation or chunk projection fails
-     * @throws IOException when stale-chunk deletion or indexing fails
+     * @throws IOException when Solr rejects the update or cannot be reached
      */
     public void indexChunks(SolrChunkMapper mapper, SolrChunkIndexRequest request)
             throws MappingException, IOException {
@@ -412,6 +447,27 @@ public final class SolrSink implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during " + method + " " + path, e);
         }
+    }
+
+    /**
+     * Returns {@code id} as the {@code id} field value of a chunk document, refusing values
+     * that the {@code {!terms f=id}} exclusion list or its enclosing {@code {!bool}} local
+     * params could not carry literally: non-strings, blanks, commas, quotes, backslashes and
+     * whitespace. Mapped chunks use {@link ChunkEvidences#storageKey} hex ids, which pass.
+     */
+    private static String requireIdTerm(Object id) {
+        if (!(id instanceof String value) || value.isBlank()) {
+            throw new IllegalArgumentException("Chunk document needs a non-blank string 'id'; got "
+                    + id);
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == ',' || ch == '\'' || ch == '"' || ch == '\\' || Character.isWhitespace(ch)) {
+                throw new IllegalArgumentException(
+                        "Unsupported character '" + ch + "' in chunk id '" + value + "'");
+            }
+        }
+        return value;
     }
 
     private static void requireSafeFieldName(String field) {

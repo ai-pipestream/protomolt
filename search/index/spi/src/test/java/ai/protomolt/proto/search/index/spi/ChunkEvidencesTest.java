@@ -315,4 +315,26 @@ class ChunkEvidencesTest {
         assertThatThrownBy(() -> ChunkEvidences.sourceKey((NodeAddress) null, " "))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+    @Test
+    void requireChunkIdentityAcceptsMatchingValuesAndNamesTheDisagreeingField() {
+        String sourceKey = ChunkEvidences.sourceKey((NodeAddress) null, "doc-1");
+
+        ChunkEvidences.requireChunkIdentity("key-0", "doc-1", "doc-1", sourceKey, sourceKey);
+
+        assertThatThrownBy(() -> ChunkEvidences.requireChunkIdentity(
+                "key-0", "doc-1", "doc-2", sourceKey, sourceKey))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("key-0")
+                .hasMessageContaining(ChunkEvidences.DOC_ID_FIELD)
+                .hasMessageContaining("doc-2");
+        assertThatThrownBy(() -> ChunkEvidences.requireChunkIdentity(
+                "key-0", "doc-1", "doc-1", sourceKey, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD)
+                .hasMessageContaining("null");
+        assertThatThrownBy(() -> ChunkEvidences.requireChunkIdentity(
+                "key-0", "doc-1", "doc-1", sourceKey, 42))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD);
+    }
 }

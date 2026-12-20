@@ -9,6 +9,8 @@ import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -17,6 +19,8 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -64,63 +68,116 @@ class SolrSinkTest {
     }
 
     @Test
-    void replaceChunksSendsSourceKeyTermDeleteBeforeAddingNewChunkDocumentsWithSingleCommit()
+    void replaceChunksSendsOneUpdateThatAddsTheNewChunksThenDeletesStaleChunksExceptTheirIds()
             throws IOException {
         String docId = "urn:tenant:alpha/2026 \"doc\" {brace} 1";
         NodeAddress address = NodeAddress.newBuilder()
                 .setAccountId("acct").setGraphId("g").setGraphAddressId("src-a").setDocId(docId)
                 .build();
         String sourceKey = ChunkEvidences.sourceKey(address, docId);
-        List<Map<String, Object>> chunks = List.of(Map.of(
-                "id", "key-0",
-                ChunkEvidences.DOC_ID_FIELD, docId,
-                ChunkEvidences.SOURCE_KEY_FIELD, sourceKey,
-                ChunkEvidences.CHUNK_ID_FIELD, docId + "#aaaaaaaaaaaa#0",
-                ChunkEvidences.CHUNK_TEXT_FIELD, "fresh chunk"));
+        List<Map<String, Object>> chunks = List.of(
+                chunk("key-0", docId, sourceKey, "fresh chunk"),
+                chunk("key-1", docId, sourceKey, "second chunk"));
 
         try (SolrSink sink = new SolrSink(baseUrl)) {
             sink.replaceChunks("protomolt", address, docId, chunks, true);
         }
 
-        assertThat(fake.requests).hasSize(2);
-        RecordingSolrHandler.RecordedRequest deleteReq = fake.requests.get(0);
-        assertThat(deleteReq.path()).isEqualTo("/solr/protomolt/update");
-        assertThat(deleteReq.query()).isNull();
-        JsonNode deleteJson = JSON.readTree(deleteReq.body());
-        assertThat(deleteJson.path("delete").path("query").asText())
-                .isEqualTo("{!term f=_protomolt_source_key}" + sourceKey);
-
-        RecordingSolrHandler.RecordedRequest addReq = fake.requests.get(1);
-        assertThat(addReq.path()).isEqualTo("/solr/protomolt/update");
-        assertThat(addReq.query()).isEqualTo("commit=true");
-        JsonNode addJson = JSON.readTree(addReq.body());
-        assertThat(addJson.isArray()).isTrue();
-        assertThat(addJson).hasSize(1);
-        assertThat(addJson.get(0).path(ChunkEvidences.DOC_ID_FIELD).asText()).isEqualTo(docId);
-        assertThat(addJson.get(0).path(ChunkEvidences.SOURCE_KEY_FIELD).asText())
-                .isEqualTo(sourceKey);
+        assertThat(fake.requests).singleElement().satisfies(req -> {
+            assertThat(req.path()).isEqualTo("/solr/protomolt/update");
+            assertThat(req.query()).isEqualTo("commit=true");
+            // Solr's JSON update format repeats the "add" key: read the commands in order.
+            List<String> commands = new ArrayList<>();
+            List<JsonNode> adds = new ArrayList<>();
+            JsonNode delete = null;
+            try (JsonParser parser = JSON.createParser(req.body())) {
+                assertThat(parser.nextToken()).isEqualTo(JsonToken.START_OBJECT);
+                while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                    String command = parser.currentName();
+                    commands.add(command);
+                    parser.nextToken();
+                    JsonNode value = JSON.readTree(parser);
+                    if (command.equals("add")) {
+                        adds.add(value.path("doc"));
+                    } else {
+                        delete = value;
+                    }
+                }
+            }
+            assertThat(commands).containsExactly("add", "add", "delete");
+            assertThat(adds).extracting(doc -> doc.path("id").asText())
+                    .containsExactly("key-0", "key-1");
+            assertThat(adds.get(0).path(ChunkEvidences.DOC_ID_FIELD).asText()).isEqualTo(docId);
+            assertThat(adds.get(0).path(ChunkEvidences.SOURCE_KEY_FIELD).asText())
+                    .isEqualTo(sourceKey);
+            assertThat(delete.path("query").asText()).isEqualTo(
+                    "{!bool must='{!term f=_protomolt_source_key}" + sourceKey
+                            + "' must_not='{!terms f=id}key-0,key-1'}");
+        });
     }
 
     @Test
-    void replaceChunksWithEmptyListCommitsSourceKeyDeleteWithoutSendingDocumentArray()
+    void replaceChunksSendsNothingWhenSolrRejectsTheUpdateAndReportsTheError() {
+        fake.status = 400;
+        fake.responseBody =
+                "{\"responseHeader\":{\"status\":400},\"error\":{\"msg\":\"bad doc\"}}";
+        String docId = "urn:rejected/doc:1";
+        String sourceKey = ChunkEvidences.sourceKey((NodeAddress) null, docId);
+        List<Map<String, Object>> chunks = List.of(chunk("key-0", docId, sourceKey, "chunk"));
+
+        try (SolrSink sink = new SolrSink(baseUrl)) {
+            assertThatThrownBy(() -> sink.replaceChunks("protomolt", null, docId, chunks, true))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("HTTP 400")
+                    .hasMessageContaining("bad doc");
+        }
+        assertThat(fake.requests).hasSize(1);
+    }
+
+    @Test
+    void replaceChunksWithEmptyListCommitsSourceKeyDeleteWithoutAddCommands()
             throws IOException {
         String docId = "urn:empty/doc:1";
         String expectedSourceKey = ChunkEvidences.sourceKey((NodeAddress) null, docId);
         try (SolrSink sink = new SolrSink(baseUrl)) {
-            sink.replaceChunks("protomolt", docId, List.of(), true);
+            sink.replaceChunks("protomolt", null, docId, List.of(), true);
         }
 
         assertThat(fake.requests).singleElement().satisfies(req -> {
             assertThat(req.path()).isEqualTo("/solr/protomolt/update");
             assertThat(req.query()).isEqualTo("commit=true");
             JsonNode body = JSON.readTree(req.body());
+            assertThat(body.has("add")).isFalse();
             assertThat(body.path("delete").path("query").asText())
                     .isEqualTo("{!term f=_protomolt_source_key}" + expectedSourceKey);
         });
     }
 
     @Test
-    void replaceChunksRefusesMismatchedDocIdOrSourceKeyBeforeIssuingDelete() {
+    void replaceChunksRefusesChunkIdsTheExclusionListCannotCarry() {
+        String docId = "urn:ids/doc:1";
+        String sourceKey = ChunkEvidences.sourceKey((NodeAddress) null, docId);
+        try (SolrSink sink = new SolrSink(baseUrl)) {
+            List<String> badIds = List.of("a,b", "it's", "has space", "back\\slash", "quo\"te", " ");
+            for (String badId : badIds) {
+                List<Map<String, Object>> chunks = List.of(chunk(badId, docId, sourceKey, "x"));
+                assertThatThrownBy(() ->
+                        sink.replaceChunks("protomolt", null, docId, chunks, true))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("id");
+            }
+            Map<String, Object> noId = new HashMap<>(chunk("x", docId, sourceKey, "x"));
+            noId.remove("id");
+            assertThatThrownBy(() ->
+                    sink.replaceChunks("protomolt", null, docId, List.of(noId), true))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("non-blank string 'id'");
+        }
+        assertThat(fake.requests).isEmpty();
+    }
+
+    @Test
+    void replaceChunksRefusesMismatchedDocIdOrSourceKeyBeforeAnyEngineCall() {
         List<Map<String, Object>> mismatchedDoc = List.of(Map.of(
                 "id", "key-0",
                 ChunkEvidences.DOC_ID_FIELD, "other-doc",
@@ -133,11 +190,11 @@ class SolrSinkTest {
 
         try (SolrSink sink = new SolrSink(baseUrl)) {
             assertThatThrownBy(() ->
-                    sink.replaceChunks("protomolt", "target-doc", mismatchedDoc, true))
+                    sink.replaceChunks("protomolt", null, "target-doc", mismatchedDoc, true))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining(ChunkEvidences.DOC_ID_FIELD);
             assertThatThrownBy(() ->
-                    sink.replaceChunks("protomolt", "target-doc", mismatchedSource, true))
+                    sink.replaceChunks("protomolt", null, "target-doc", mismatchedSource, true))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD);
         }
@@ -220,6 +277,16 @@ class SolrSinkTest {
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("not valid JSON");
         }
+    }
+
+    private static Map<String, Object> chunk(
+            String id, String docId, String sourceKey, String text) {
+        return Map.of(
+                "id", id,
+                ChunkEvidences.DOC_ID_FIELD, docId,
+                ChunkEvidences.SOURCE_KEY_FIELD, sourceKey,
+                ChunkEvidences.CHUNK_ID_FIELD, docId + "#aaaaaaaaaaaa#0",
+                ChunkEvidences.CHUNK_TEXT_FIELD, text);
     }
 
     private static final class RecordingSolrHandler implements HttpHandler {

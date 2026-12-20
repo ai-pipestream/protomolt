@@ -253,38 +253,28 @@ public final class OpenSearchSink implements AutoCloseable {
     }
 
     /**
-     * Replaces all unaddressed chunk documents for {@code docId} in {@code index}: deletes
-     * any existing unaddressed chunks matching {@code ChunkEvidences.sourceKey(null, docId)}
-     * before bulk-writing {@code chunksById}.
+     * Replaces all chunk documents for {@code (address, docId)} in {@code index}. The new
+     * chunks are bulk-written first, under their deterministic ids, and only then are the
+     * stale chunks removed: every document whose {@link ChunkEvidences#SOURCE_KEY_FIELD}
+     * equals {@code ChunkEvidences.sourceKey(address, docId)} and whose {@code _id} is not
+     * one of the ids just written. A failed write therefore leaves the previous chunks in
+     * place, and a search never observes the source without chunks in between. Sibling
+     * repository addresses sharing {@code docId} carry a different source key and stay
+     * intact. An empty {@code chunksById} map removes every chunk of that source without
+     * issuing a {@code _bulk} request.
      *
-     * @param index chunk index name (non-blank)
-     * @param docId parent document identifier (non-blank)
-     * @param chunksById new chunk document maps keyed by deterministic storage id
-     * @param refresh when {@code true}, refreshes both the delete and bulk write
-     * @throws IOException when deletion or bulk indexing fails
-     */
-    public void replaceChunks(
-            String index,
-            String docId,
-            Map<String, Map<String, Object>> chunksById,
-            boolean refresh) throws IOException {
-        replaceChunks(index, null, docId, chunksById, refresh);
-    }
-
-    /**
-     * Replaces all chunk documents for {@code (address, docId)} in {@code index}: deletes any
-     * existing chunks matching {@link ChunkEvidences#SOURCE_KEY_FIELD} {@code ==
-     * ChunkEvidences.sourceKey(address, docId)} before bulk-writing {@code chunksById}, so
-     * sibling repository addresses sharing {@code docId} stay intact. An empty
-     * {@code chunksById} map removes all existing chunks for that source without issuing a
-     * {@code _bulk} request.
+     * <p>Chunks indexed before the source key existed carry no
+     * {@link ChunkEvidences#SOURCE_KEY_FIELD} and are not matched; such indexes must be
+     * rebuilt (see {@code docs/search/indexing.md}).
      *
      * @param index chunk index name (non-blank)
      * @param address optional repository address ({@code null} for unaddressed documents)
      * @param docId parent document identifier (non-blank)
      * @param chunksById new chunk document maps keyed by deterministic storage id
-     * @param refresh when {@code true}, refreshes both the delete and bulk write
-     * @throws IOException when deletion or bulk indexing fails
+     * @param refresh when {@code true}, refreshes both the bulk write and the stale delete
+     * @throws IOException when bulk indexing or the stale-chunk deletion fails
+     * @throws IllegalArgumentException when a chunk carries another document's
+     *         {@link ChunkEvidences#DOC_ID_FIELD} or {@link ChunkEvidences#SOURCE_KEY_FIELD}
      */
     public void replaceChunks(
             String index,
@@ -295,37 +285,42 @@ public final class OpenSearchSink implements AutoCloseable {
         requireNonBlank(index, "index");
         requireNonBlank(docId, "docId");
         Objects.requireNonNull(chunksById, "chunksById");
-        String expectedSourceKey = ChunkEvidences.sourceKey(address, docId);
+        String sourceKey = ChunkEvidences.sourceKey(address, docId);
         for (Map.Entry<String, Map<String, Object>> entry : chunksById.entrySet()) {
             requireNonBlank(entry.getKey(), "chunk storage id");
             Map<String, Object> chunk = Objects.requireNonNull(entry.getValue(), "chunk document");
-            Object chunkDocId = chunk.get(ChunkEvidences.DOC_ID_FIELD);
-            if (!docId.equals(chunkDocId)) {
-                throw new IllegalArgumentException("Chunk '" + entry.getKey() + "' carries "
-                        + ChunkEvidences.DOC_ID_FIELD + " '" + chunkDocId
-                        + "' instead of '" + docId + "'");
-            }
-            Object chunkSourceKey = chunk.get(ChunkEvidences.SOURCE_KEY_FIELD);
-            if (!expectedSourceKey.equals(chunkSourceKey)) {
-                throw new IllegalArgumentException("Chunk '" + entry.getKey() + "' carries "
-                        + ChunkEvidences.SOURCE_KEY_FIELD + " '" + chunkSourceKey
-                        + "' instead of '" + expectedSourceKey + "'");
-            }
+            ChunkEvidences.requireChunkIdentity(
+                    entry.getKey(),
+                    docId,
+                    chunk.get(ChunkEvidences.DOC_ID_FIELD),
+                    sourceKey,
+                    chunk.get(ChunkEvidences.SOURCE_KEY_FIELD));
         }
-        deleteChunksBySourceKey(index, expectedSourceKey, refresh);
         bulkWrite(index, chunksById, refresh);
+        Map<String, Object> bySourceKey =
+                Map.of("term", Map.of(ChunkEvidences.SOURCE_KEY_FIELD, sourceKey));
+        Map<String, Object> staleQuery = chunksById.isEmpty()
+                ? bySourceKey
+                : Map.of("bool", Map.of(
+                        "filter", List.of(bySourceKey),
+                        "must_not", List.of(Map.of("ids",
+                                Map.of("values", List.copyOf(chunksById.keySet()))))));
+        deleteByQuery(index, staleQuery,
+                "stale chunks of " + ChunkEvidences.SOURCE_KEY_FIELD + " '" + sourceKey + "'",
+                refresh);
     }
 
     /**
      * Maps {@code request.document()} with {@code mapper} and {@code request.provenance()},
-     * deletes stale chunks scoped to {@code (provenance.address(), docId)}, and bulk-indexes
-     * the projected chunks. Mapping and validation run before deletion so an invalid document
-     * leaves existing chunks intact.
+     * then hands the projected chunks to {@link #replaceChunks}: the new chunks are written
+     * first and the stale chunks of {@code (provenance.address(), docId)} are deleted after.
+     * Mapping and validation run before any engine call, so an invalid document leaves the
+     * existing chunks intact.
      *
-     * @param mapper chunk mapper (validates bindings, spans, and vector hints before deletion)
+     * @param mapper chunk mapper (validates bindings, spans, and vector hints before any write)
      * @param request chunk index request parameters
      * @throws MappingException when document validation or chunk projection fails
-     * @throws IOException when stale-chunk deletion or bulk indexing fails
+     * @throws IOException when bulk indexing or stale-chunk deletion fails
      */
     public void indexChunks(OpenSearchChunkMapper mapper, OpenSearchChunkIndexRequest request)
             throws MappingException, IOException {
@@ -343,32 +338,48 @@ public final class OpenSearchSink implements AutoCloseable {
 
     private long deleteByTerm(String index, String field, String term, boolean refresh)
             throws IOException {
+        return deleteByQuery(
+                index,
+                Map.of("term", Map.of(field, term)),
+                field + " '" + term + "'",
+                refresh);
+    }
+
+    /**
+     * Runs {@code _delete_by_query?conflicts=abort} and refuses every anomaly the engine can
+     * report inside a 2xx response: a timeout, version conflicts, shard failures, or a body
+     * without the {@code deleted} count.
+     */
+    private long deleteByQuery(
+            String index, Map<String, Object> query, String what, boolean refresh)
+            throws IOException {
         requireNonBlank(index, "index");
         String path = "/" + index + "/_delete_by_query?conflicts=abort"
                 + (refresh ? "&refresh=true" : "");
-        Map<String, Object> query = Map.of("query", Map.of("term", Map.of(field, term)));
-        HttpResponse<String> response =
-                send("POST", path, "application/json", JSON.writeValueAsString(query));
+        String context = "Delete-by-query on index '" + index + "' for " + what;
+        HttpResponse<String> response = send(
+                "POST", path, "application/json", JSON.writeValueAsString(Map.of("query", query)));
         if (response.statusCode() / 100 != 2) {
-            throw new IOException("Delete-by-query on index '" + index + "' for " + field + " '"
-                    + term + "' returned HTTP " + response.statusCode() + ": " + response.body());
+            throw new IOException(context + " returned HTTP " + response.statusCode() + ": "
+                    + response.body());
         }
         JsonNode result = JSON.readTree(response.body());
         if (result.path("timed_out").asBoolean()) {
-            throw new IOException("Delete-by-query on index '" + index + "' for " + field + " '"
-                    + term + "' timed out");
+            throw new IOException(context + " timed out");
         }
         long conflicts = result.path("version_conflicts").asLong();
         if (conflicts > 0) {
-            throw new IOException("Delete-by-query on index '" + index + "' for " + field + " '"
-                    + term + "' encountered " + conflicts + " version conflicts");
+            throw new IOException(context + " encountered " + conflicts + " version conflicts");
         }
         JsonNode failures = result.path("failures");
         if (failures.isArray() && !failures.isEmpty()) {
-            throw new IOException("Delete-by-query on index '" + index + "' for " + field + " '"
-                    + term + "' reported failures: " + failures);
+            throw new IOException(context + " reported failures: " + failures);
         }
-        return result.path("deleted").asLong();
+        JsonNode deleted = result.path("deleted");
+        if (!deleted.isIntegralNumber()) {
+            throw new IOException(context + " returned no 'deleted' count: " + response.body());
+        }
+        return deleted.asLong();
     }
 
     /** Closes the underlying {@link HttpClient} when this sink created it. */

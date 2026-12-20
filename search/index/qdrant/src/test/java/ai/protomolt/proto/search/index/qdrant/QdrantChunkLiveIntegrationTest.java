@@ -219,6 +219,10 @@ class QdrantChunkLiveIntegrationTest {
 
         sink.indexChunks(collection, v2, mapper, mapping,
                 ChunkProvenance.repository(docAddress, 10L, SCHEMA_SHA));
+        // Indexing the same content again upserts the same point ids; the stale sweep that
+        // follows the upsert must leave them in place.
+        sink.indexChunks(collection, v2, mapper, mapping,
+                ChunkProvenance.repository(docAddress, 10L, SCHEMA_SHA));
 
         String expectedV2ChunkId = DOC_ID + "#" + DIGEST_V2.substring(0, 12) + "#0";
         String expectedSiblingChunkId = DOC_ID + "#" + SIBLING_DIGEST.substring(0, 12) + "#0";

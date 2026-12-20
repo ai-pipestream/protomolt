@@ -254,6 +254,11 @@ class SolrChunkLiveIntegrationTest {
         sink.indexChunks(chunkMapper, new SolrChunkIndexRequest(
                 COLLECTION, v2, mapping,
                 ChunkProvenance.repository(docAddress, 12L, SCHEMA_SHA), true));
+        // Indexing the same content again adds the same ids; the delete that follows the adds
+        // in the same request must leave them in place.
+        sink.indexChunks(chunkMapper, new SolrChunkIndexRequest(
+                COLLECTION, v2, mapping,
+                ChunkProvenance.repository(docAddress, 12L, SCHEMA_SHA), true));
 
         String expectedV2ChunkId = DOC_ID + "#" + DIGEST_V2.substring(0, 12) + "#0";
         String expectedSiblingChunkId = DOC_ID + "#" + SIBLING_DIGEST.substring(0, 12) + "#0";

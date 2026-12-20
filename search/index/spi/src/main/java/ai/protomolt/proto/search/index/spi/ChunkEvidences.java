@@ -111,6 +111,38 @@ public final class ChunkEvidences {
     }
 
     /**
+     * Refuses a chunk entry whose stored identity disagrees with the source it is being
+     * written for. Every sink calls this on each entry before touching the engine, so a
+     * mapper defect can neither write a chunk under another document's key nor delete
+     * another source's chunks.
+     *
+     * @param chunkRef engine identifier of the entry, for the error message
+     * @param expectedDocId the {@link #DOC_ID_FIELD} value the entry must carry
+     * @param actualDocId the entry's stored {@link #DOC_ID_FIELD} value, or {@code null}
+     * @param expectedSourceKey the {@link #SOURCE_KEY_FIELD} value the entry must carry
+     * @param actualSourceKey the entry's stored {@link #SOURCE_KEY_FIELD} value, or {@code null}
+     * @throws IllegalArgumentException when either stored value differs from the expected one
+     */
+    public static void requireChunkIdentity(
+            String chunkRef,
+            String expectedDocId,
+            Object actualDocId,
+            String expectedSourceKey,
+            Object actualSourceKey) {
+        Objects.requireNonNull(expectedDocId, "expectedDocId");
+        Objects.requireNonNull(expectedSourceKey, "expectedSourceKey");
+        if (!expectedDocId.equals(actualDocId)) {
+            throw new IllegalArgumentException("Chunk '" + chunkRef + "' carries " + DOC_ID_FIELD
+                    + " '" + actualDocId + "' instead of '" + expectedDocId + "'");
+        }
+        if (!expectedSourceKey.equals(actualSourceKey)) {
+            throw new IllegalArgumentException("Chunk '" + chunkRef + "' carries "
+                    + SOURCE_KEY_FIELD + " '" + actualSourceKey + "' instead of '"
+                    + expectedSourceKey + "'");
+        }
+    }
+
+    /**
      * Context for building {@link ChunkEvidence} from one {@link Segment} of a
      * retained {@link Segmentation}.
      *

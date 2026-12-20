@@ -227,6 +227,10 @@ class OpenSearchChunkLiveIntegrationTest {
 
         sink.indexChunks(chunkMapper, new OpenSearchChunkIndexRequest(
                 index, v2, mapping, ChunkProvenance.repository(docAddress, 6L, SCHEMA_SHA), true));
+        // Indexing the same content again writes the same ids; the stale sweep that follows
+        // the write must leave them in place.
+        sink.indexChunks(chunkMapper, new OpenSearchChunkIndexRequest(
+                index, v2, mapping, ChunkProvenance.repository(docAddress, 6L, SCHEMA_SHA), true));
 
         String expectedV2ChunkId = DOC_ID + "#" + DIGEST_V2.substring(0, 12) + "#0";
         String expectedSiblingChunkId = DOC_ID + "#" + SIBLING_DIGEST.substring(0, 12) + "#0";
