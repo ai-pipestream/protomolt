@@ -34,20 +34,20 @@
     <template v-if="profile">
       <v-card variant="flat" border class="mb-4">
         <v-card-text>
-          <v-row dense>
+          <v-row density="compact">
             <v-col cols="12" md="4">
               <v-text-field v-model="subject" label="Mapping subject" density="compact"
                             hide-details placeholder="orders-value"
                             @keydown.enter="describe" />
             </v-col>
             <v-col cols="12" md="2" class="d-flex align-center">
-              <v-btn variant="tonal" block :loading="describing" :disabled="!subject"
+              <v-btn variant="tonal" block :loading="describing" :disabled="!subject || querying"
                      @click="describe">
                 Describe
               </v-btn>
             </v-col>
           </v-row>
-          <v-row v-if="mapping" dense class="mt-1">
+          <v-row v-if="mapping" density="compact" class="mt-1">
             <v-col cols="12" md="4">
               <v-select v-model="chosenMeasures" :items="measureNames" label="Measures"
                         multiple chips closable-chips density="compact" hide-details />
@@ -61,7 +61,7 @@
                             density="compact" hide-details />
             </v-col>
             <v-col cols="6" md="2" class="d-flex align-center">
-              <v-btn color="primary" block :loading="querying" :disabled="!chosenMeasures.length"
+              <v-btn color="primary" block :loading="querying" :disabled="!chosenMeasures.length || describing"
                      @click="run">
                 Query
               </v-btn>
@@ -75,40 +75,13 @@
       </v-alert>
 
       <template v-if="result">
-        <p class="text-caption text-medium-emphasis mb-2">
-          {{ rowCaption }}
-        </p>
-        <v-card v-if="result.rows.length" variant="flat" border class="mb-2">
-          <v-table density="comfortable" class="metric-table">
-            <thead>
-              <tr>
-                <th v-for="dimension in result.dimensions" :key="dimension"
-                    class="text-caption">{{ dimension }}</th>
-                <th v-for="measure in result.measures" :key="measure"
-                    class="text-caption text-right">{{ measure }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, i) in result.rows" :key="i">
-                <td v-for="dimension in result.dimensions" :key="dimension" class="text-mono">
-                  {{ row.dimensions?.[dimension] ?? '' }}
-                </td>
-                <td v-for="measure in result.measures" :key="measure" class="measure-cell">
-                  <div class="measure">
-                    <span class="value tabular">{{
-                      renderMeasure(row.measures?.[measure] ?? 0) }}</span>
-                    <span class="bar" :style="{ width: barWidth(measure, row) }"
-                          aria-hidden="true" />
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </v-table>
-        </v-card>
-        <details v-if="result.physicalPlan" class="text-caption text-medium-emphasis mb-4">
-          <summary>How the engine ran it</summary>
-          <pre class="plan">{{ result.physicalPlan }}</pre>
-        </details>
+        <div class="d-flex align-center flex-wrap ga-3">
+          <v-btn variant="tonal" prepend-icon="mdi-download" @click="exportReport">
+            Export offline report (ZIP)
+          </v-btn>
+          <span class="text-body-2">Extract the ZIP and open <code>index.html</code> at its root.</span>
+        </div>
+        <MetricReportView v-model:plan-open="planOpen" :report="result" />
       </template>
     </template>
   </div>
@@ -116,6 +89,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
+import MetricReportView from '../components/metrics/MetricReport.vue'
+import { metricReport, type MetricReport } from '../components/metrics/metricReport'
+import { downloadMetricReport } from '../components/metrics/downloadMetricReport'
 import { errorMessage } from '../services/api'
 import {
   METRIC_SERVICE,
@@ -124,10 +100,7 @@ import {
   findMetricsProfile,
   measures,
   queryMetrics,
-  renderMeasure,
   type MetricMapping,
-  type MetricRow,
-  type MetricsResult,
 } from '../services/metrics'
 
 const profile = ref<string | null>(null)
@@ -140,20 +113,13 @@ const limit = ref(100)
 const describing = ref(false)
 const querying = ref(false)
 const error = ref('')
-// The rendered table's columns are the QUERIED members, frozen with the rows:
-// editing the pickers must not grow columns the engine never answered.
-const result = shallowRef<(MetricsResult
-    & { measures: string[]; dimensions: string[] }) | null>(null)
+const planOpen = ref(false)
+const result = shallowRef<MetricReport | null>(null)
 
 const measureNames = computed(() =>
   mapping.value ? measures(mapping.value).map((m) => m.name) : [])
 const dimensionNames = computed(() =>
   mapping.value ? dimensions(mapping.value).map((m) => m.name) : [])
-const rowCaption = computed(() => {
-  const count = result.value?.rows.length ?? 0
-  return count ? `${count} row${count === 1 ? '' : 's'}`
-      : 'No rows matched — the subject may be empty or entirely filtered.'
-})
 
 onMounted(async () => {
   try {
@@ -166,7 +132,7 @@ onMounted(async () => {
 })
 
 async function describe() {
-  if (!profile.value || !subject.value) return
+  if (!profile.value || !subject.value || querying.value || describing.value) return
   describing.value = true
   error.value = ''
   result.value = null
@@ -185,71 +151,35 @@ async function describe() {
 }
 
 async function run() {
-  if (!profile.value || !subject.value) return
+  if (!profile.value || !subject.value || querying.value || describing.value) return
   querying.value = true
   error.value = ''
+  result.value = null
+  planOpen.value = false
+  const profileName = profile.value
+  const query = {
+    mappingSubject: subject.value,
+    measures: [...chosenMeasures.value],
+    dimensions: [...chosenDimensions.value],
+    limit: limit.value,
+  }
   try {
-    const queried = await queryMetrics(profile.value, {
-      mappingSubject: subject.value,
-      measures: chosenMeasures.value,
-      dimensions: chosenDimensions.value,
-      limit: limit.value,
-    })
-    result.value = {
-      ...queried,
-      measures: [...chosenMeasures.value],
-      dimensions: [...chosenDimensions.value],
-    }
+    const answer = await queryMetrics(profileName, query)
+    result.value = metricReport(profileName, query, answer)
   } catch (e) {
-    result.value = null
     error.value = errorMessage(e)
   } finally {
     querying.value = false
   }
 }
 
-/** Data-bar width, proportional to the column's largest magnitude. */
-function barWidth(measure: string, row: MetricRow): string {
-  const rows = result.value?.rows ?? []
-  const largest = Math.max(...rows.map((r) => Math.abs(r.measures?.[measure] ?? 0)))
-  if (!largest) return '0%'
-  const share = Math.abs(row.measures?.[measure] ?? 0) / largest
-  return `${(share * 100).toFixed(1)}%`
+function exportReport() {
+  if (!result.value) return
+  error.value = ''
+  try {
+    downloadMetricReport(result.value, planOpen.value)
+  } catch (e) {
+    error.value = `Could not export the metrics report. ${errorMessage(e)}`
+  }
 }
 </script>
-
-<style scoped>
-/* One measure, one hue: the value is text in text ink; the bar behind it is
-   redundant magnitude, so it never has to pass a text-contrast bar. */
-.measure-cell {
-  min-width: 160px;
-}
-.measure {
-  display: grid;
-  grid-template-columns: 1fr;
-  align-items: center;
-  justify-items: end;
-  gap: 2px;
-}
-.measure .value {
-  font-family: var(--molt-mono);
-  font-size: 0.85rem;
-}
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-.measure .bar {
-  justify-self: end;
-  height: 4px;
-  border-radius: 2px;
-  background: rgb(var(--v-theme-primary));
-  opacity: 0.55;
-}
-.plan {
-  font-family: var(--molt-mono);
-  font-size: 0.75rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  margin-top: 4px;
-}
-</style>

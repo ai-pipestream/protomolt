@@ -41,11 +41,25 @@ final class DelegationReviewAction extends DelegationAction {
 
     @Override
     public Message execute(Message input, ActionContext context) throws ActionException {
-        // Which fields each decision needs is declared as message-level CEL on the request:
-        // an acceptance carries its verdict, a revision request carries its feedback, and
-        // failed checks belong only to a revision request.
         ReviewCandidateRequest request = CatalogContract.as(
                 input, ReviewCandidateRequest.getDefaultInstance(), name());
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+                committed -> {
+                    committedFrame(committed,
+                            entry -> entry.getCoordinatorFrame().hasAccepted()
+                                    || entry.getCoordinatorFrame().hasRevisionRequested(),
+                            "review verdict");
+                    return ReviewCandidateResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(request.getTaskId())
+                            .setDecision(request.getDecision())
+                            .build();
+                },
+                () -> executeReview(request));
+    }
+
+    private ReviewCandidateResponse executeReview(ReviewCandidateRequest request)
+            throws ActionException {
         CandidateReviewer.ReviewDecision review = switch (request.getDecision()) {
             case REVIEW_DECISION_ACCEPT ->
                     CandidateReviewer.ReviewDecision.accept(request.getVerdict());

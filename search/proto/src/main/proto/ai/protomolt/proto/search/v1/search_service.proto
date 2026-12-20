@@ -5,6 +5,7 @@ package ai.protomolt.proto.search.v1;
 import "ai/protomolt/proto/repo/v1/address.proto";
 import "ai/protomolt/proto/repo/semantic/v1/semantic.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
 option java_multiple_files = true;
@@ -83,8 +84,9 @@ message ParseAndIndexRequest {
 // Asks the service to remove one document from a mapping subject's index:
 // the parent and every chunk child, whatever policy digest they were
 // derived under. The request keys on the indexed identity directly rather
-// than an address because the repository copy is typically already gone —
-// that is why the delete is being called.
+// than requiring the repository copy to still exist. When address is set,
+// only that repository source's block is removed, so two sources that share
+// a doc_id stay independent.
 message DeleteDocumentRequest {
   // The mapping subject to delete from. Required; the service refuses unknown
   // subjects by name rather than assuming a default.
@@ -101,6 +103,18 @@ message DeleteDocumentRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {min_len: 1, max_len: 200}
+    }
+  ];
+  // Full repository address of the indexed source. When set, delete removes
+  // only that source's block. When unset, delete removes the unique live
+  // block for doc_id and refuses if more than one address shares that id.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      cel: {
+        id: "delete_document.address.complete"
+        message: "address requires non-blank account_id, graph_id, graph_address_id, and doc_id"
+        expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != '' && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+      }
     }
   ];
 }
@@ -211,9 +225,30 @@ message StoredValue {
   }
 }
 
-// Evidence for a chunk derived at index time. This is an index projection,
-// not a retained repository revision, schema identity, or source URI.
+// Evidence for a chunk projected into a search index, either derived at index
+// time from a chunking policy or mapped from a retained Segmentation.
 message ChunkEvidence {
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "chunk_evidence.segmentation_identity"
+    message: "a segmentation digest or derived-text identifier requires a segmentation identifier"
+    expression: "has(this.segmentation_id) || (!has(this.segmentation_digest) && !has(this.derived_text_id))"
+  };
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "chunk_evidence.text_origin"
+    message: "derived text and a source field path cannot identify the same chunk"
+    expression: "!has(this.derived_text_id) || !has(this.source_field_path)"
+  };
+  option (buf.validate.message).cel = {
+    id: "chunk_evidence.segmentation_identity"
+    message: "a segmentation digest or derived-text identifier requires a segmentation identifier"
+    expression: "has(this.segmentation_id) || (!has(this.segmentation_digest) && !has(this.derived_text_id))"
+  };
+  option (buf.validate.message).cel = {
+    id: "chunk_evidence.text_origin"
+    message: "derived text and a source field path cannot identify the same chunk"
+    expression: "!has(this.derived_text_id) || !has(this.source_field_path)"
+  };
+
   // Inclusive start offset (in offset_unit) within the exact text identified
   // by source_text_binding. Must be >= 0.
   int64 start_offset = 1;
@@ -228,16 +263,123 @@ message ChunkEvidence {
   // passed to the chunker. Consumers must verify this binding against their
   // source text before applying offsets.
   ai.protomolt.proto.repo.semantic.v1.SourceTextBinding source_text_binding = 4;
-  // Required non-blank index mapping field used by the chunk lane.
+  // Index mapping field used by an index-time chunk lane, or the mapped field
+  // corresponding to source_field_path when uniquely declared; empty when a
+  // retained Segmentation cuts unmapped or derived text.
   string source_field = 5;
-  // Protobuf field path on the source message, present only when a unique
-  // indexable mapping entry for source_field resolves to a string equal to the
-  // chunked text. Absent for computed/transformed sources; never infer it from
-  // source_field, and never blank when present.
-  optional string source_field_path = 6;
-  // Required chunker provenance carrying non-blank producer_id (strategy),
-  // producer_version (strategy version), and config_id (full policy digest).
+  // Protobuf field path on the source message, present only when the chunked
+  // text binds directly to a document field and the indexer verified the span
+  // against that field. Absent for computed callbacks, derived-text
+  // segmentations and fields the indexed read did not carry; never infer it
+  // from source_field, and never blank when present.
+  optional string source_field_path = 6 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.source_field_path.nonblank"
+      message: "source_field_path must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.source_field_path.nonblank"
+      message: "source_field_path must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
+  // Chunker or segmentation provenance; required for index-time chunking
+  // policies (carrying strategy, strategy version, and full policy digest),
+  // and preserved verbatim when recorded on a retained Segmentation.
   ai.protomolt.proto.repo.semantic.v1.Lineage lineage = 7;
+  // Original source URI of the document when known at index time (for example
+  // SearchMetadata.source_uri); absent when none is recorded, and never blank
+  // when present.
+  optional string source_uri = 8 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.source_uri.nonblank"
+      message: "source_uri must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.source_uri.nonblank"
+      message: "source_uri must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
+  // Exact positive repository revision (> 0) from which the indexed document
+  // was read; absent when indexing an unversioned in-memory message.
+  optional int64 revision = 9 [
+    (ai.protomolt.proto.validate.v1.field).int64 = {gt: 0},
+    (buf.validate.field).int64 = {gt: 0}
+  ];
+  // Retained schema identity or version for the indexed source (for example
+  // the retained fragment descriptor SHA-256 from RevisionValidation); absent
+  // when unversioned, and never blank when present.
+  optional string schema_version = 10 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.schema_version.nonblank"
+      message: "schema_version must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.schema_version.nonblank"
+      message: "schema_version must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
+  // Repository call number of the indexed document when indexed from an
+  // authorized repository read; absent for unaddressed messages.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 11 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.address.complete"
+      message: "address requires all four non-blank coordinates"
+      expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != ''"
+                  " && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.address.complete"
+      message: "address requires all four non-blank coordinates"
+      expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != ''"
+                  " && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+    }
+  ];
+  // Segmentation identifier (CHUNKS/<segmentation_id>) when the chunk comes
+  // from a retained Segmentation; absent for index-time chunk-lane projections,
+  // and never blank when present.
+  optional string segmentation_id = 12 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.segmentation_id.nonblank"
+      message: "segmentation_id must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.segmentation_id.nonblank"
+      message: "segmentation_id must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
+  // Content digest (SHA-256 hex) of the retained Segmentation when recorded;
+  // absent for index-time chunk-lane projections.
+  optional string segmentation_digest = 13 [
+    (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true},
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.segmentation_digest.sha256_hex"
+      message: "segmentation_digest must be 64 lowercase hexadecimal characters"
+      expression: "size(this) == 64 && this.split('').all(c, size(c) == 1 && '0123456789abcdef'.contains(c))"
+    }
+  ];
+  // Derived-text identifier (DerivedText.derivation_id) when the chunk was cut
+  // from TextSource.derived rather than a document field_path; mutually
+  // exclusive with source_field_path, and never blank when present.
+  optional string derived_text_id = 14 [
+    (ai.protomolt.proto.validate.v1.field).cel = {
+      id: "chunk_evidence.derived_text_id.nonblank"
+      message: "derived_text_id must not be blank"
+      expression: "this.trim() != ''"
+    },
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.derived_text_id.nonblank"
+      message: "derived_text_id must not be blank"
+      expression: "this.trim() != ''"
+    }
+  ];
 }
 
 // One search hit.
@@ -264,6 +406,17 @@ message SearchHit {
   // Reranker score; absent unless a reranker actually ran (distinct from a
   // measured zero).
   optional double rerank_score = 7;
+  // Repository address of the indexed source when the document was indexed
+  // from a complete NodeAddress; absent for unaddressed in-memory documents.
+  ai.protomolt.proto.repo.v1.NodeAddress address = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      cel: {
+        id: "search_hit.address.complete"
+        message: "address requires non-blank account_id, graph_id, graph_address_id, and doc_id"
+        expression: "this.doc_id.trim() != '' && this.graph_address_id.trim() != '' && this.account_id.trim() != '' && this.graph_id.trim() != ''"
+      }
+    }
+  ];
 }
 
 // Hits, best first.

@@ -9,6 +9,8 @@ dependencies {
     // The request contract dogfoods the house validate.v1 rules (required
     // identities, bounded k).
     api project(':protomolt-protobuf-validation')
+    // Chunk-evidence provenance also carries portable Buf validation rules.
+    api project(':protomolt-protobuf-validation-protovalidate')
     api libs.protobuf.java
     api libs.protobuf.java.util
     api libs.grpc.api

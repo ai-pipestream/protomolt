@@ -215,6 +215,12 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
         }
     }
 
+    @Override
+    public RepositoryServiceTranscriptRepository freshForRecovery() {
+        return new RepositoryServiceTranscriptRepository(
+                documents, driveName, objectKey, writeKeyReference, codec, rpcTimeout);
+    }
+
     private void requireActive() {
         if (failed) throw new IllegalStateException(
                 "transcript repository requires recovery through a new instance");

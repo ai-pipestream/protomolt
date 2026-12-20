@@ -141,6 +141,33 @@ public final class OpenSearchSearch implements AutoCloseable {
         return response.build();
     }
 
+    /**
+     * Returns chunk-level kNN hits from an {@link OpenSearchChunkMapper} index,
+     * decoding and validating binary {@code ChunkEvidence} and typed stored fields.
+     *
+     * @param index chunk index name
+     * @param vectorField {@code knn_vector} field name
+     * @param vector query vector
+     * @param k maximum hits to return
+     * @param mapping parent document mapping
+     * @return typed search response with validated chunk evidence
+     * @throws IOException when querying or evidence decoding fails
+     */
+    public SearchResponse knnChunks(
+            String index,
+            String vectorField,
+            List<Float> vector,
+            int k,
+            IndexMapping mapping) throws IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        for (OpenSearchHit hit : knn(index, vectorField, vector, k)) {
+            response.addHits(OpenSearchHitProjection.chunk(
+                    hit.id(), hit.source(), mapping, hit.score(), null));
+        }
+        return response.build();
+    }
+
     /** Closes the underlying {@link HttpClient} when this search created it. */
     @Override
     public void close() {

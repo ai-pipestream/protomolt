@@ -83,6 +83,18 @@ message OfferTaskRequest {
   // Resume point into a prior attempt's recorded checkpoints. Absent means
   // the attempt starts from the spec alone.
   CheckpointReference resume_from = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // What one accepted offer emitted.
@@ -124,6 +136,18 @@ message RouteTaskRequest {
   // Optional explicit poster RoutingPolicy for this call; omitted uses the
   // coordinator's registered poster RoutingPolicy.
   RoutingPolicy policy = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // What one policy-routed offer emitted.
@@ -171,6 +195,18 @@ message AcceptTaskRequest {
       string: {slug: true, max_len: 128}
     }
   ];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // What one acceptance took.
@@ -209,6 +245,18 @@ message RejectTaskRequest {
   }];
   // Advisory only: another worker may be suitable. Does not automatically retry.
   bool retryable = 5;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // A recorded rejection ends this attempt. A later offer uses a new attempt.
@@ -239,6 +287,18 @@ message CancelTaskRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {max_len: 2048}
+    }
+  ];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 3 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
     }
   ];
 }
@@ -276,9 +336,11 @@ message SubmitCandidateRequest {
   string model_used = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
-      string: {
-        max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      string: {max_len: 256}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
       }
     }
   ];
@@ -289,6 +351,18 @@ message SubmitCandidateRequest {
   // Host-measured output or completion tokens consumed while producing this candidate.
   int64 output_tokens = 6 [
     (ai.protomolt.proto.validate.v1.field).int64.gte = 0
+  ];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
   ];
 }
 
@@ -343,6 +417,18 @@ message RecordCheckpointRequest {
   // The checkpointed state as a content-addressed artifact, for state too
   // large for the token. Absent means the token carries everything.
   ai.protomolt.proto.grpc.workflow.v1.ArtifactReference state = 6;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // What one checkpoint recorded.
@@ -426,6 +512,18 @@ message SendTaskMessageRequest {
   ];
   // Optional structured token and model_used settlement note supplied by the host.
   TaskSettlement settlement = 8;
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 9 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
+  ];
 }
 
 // What one task message recorded.
@@ -466,6 +564,18 @@ message ReportProgressRequest {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {max_len: 4096}
+    }
+  ];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 5 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
     }
   ];
 }
@@ -544,6 +654,18 @@ message ReviewCandidateRequest {
   // when the worker has already submitted a newer revision.
   int32 revision = 7 [
     (ai.protomolt.proto.validate.v1.field).int32 = {gte: 1, lte: 1024}
+  ];
+  // Optional caller-supplied idempotency key for safe retries without duplicating events.
+  string idempotency_key = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
   ];
 }
 
@@ -736,6 +858,22 @@ message RegisterWorkerRequest {
   // Full ModelProfile declarations this worker host can serve.
   repeated ModelProfile profiles = 7 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64
+  ];
+  // Optional caller-supplied idempotency key. A retry with the same key and
+  // request returns the same registration only while that session is still
+  // open and admitted; a different request under the key is a conflict. Once
+  // the session has ended the key does not revive it, and the call registers
+  // again.
+  string idempotency_key = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {max_len: 128}
+      cel: {
+        id: "scoped-token"
+        message: "must start with an ASCII letter or digit and contain only letters, digits, '.', '_', ':', '/', or '-'"
+        expression: "this.isScopedToken()"
+      }
+    }
   ];
 }
 

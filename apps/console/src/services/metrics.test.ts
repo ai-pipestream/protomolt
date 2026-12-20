@@ -61,7 +61,8 @@ describe('metric calls through ServiceInvoke', () => {
       expect(request.limit).toBe(50)
       return {
         ok: true, status: 'OK',
-        responses: [{ rows: [{ dimensions: { region: 'EU' }, measures: { orders: 7 } }],
+        responses: [{ mappingSubject: 'orders-value', rowCount: 1,
+          rows: [{ dimensions: { region: 'EU' }, measures: { orders: 7 } }],
           physicalPlan: 'GROUP BY region' }],
       }
     })
@@ -70,6 +71,19 @@ describe('metric calls through ServiceInvoke', () => {
     }, fetchFn)
     expect(result.rows[0].measures).toEqual({ orders: 7 })
     expect(result.physicalPlan).toBe('GROUP BY region')
+  })
+
+  it.each([
+    { issue: 'no answer', responses: [] },
+    { issue: 'wrong subject', responses: [{ mappingSubject: 'other' }] },
+    { issue: 'missing rows', responses: [{ mappingSubject: 'orders-value', rowCount: 1 }] },
+    { issue: 'invalid rows', responses: [{ mappingSubject: 'orders-value', rowCount: 1, rows: null }] },
+    { issue: 'exceeded limit', responses: [{ mappingSubject: 'orders-value', rowCount: 2, rows: [{}, {}] }] },
+  ])('refuses an incomplete metrics result with $issue', async ({ responses }) => {
+    const fetchFn = bridge(() => ({ ok: true, responses }))
+    await expect(queryMetrics('lake',
+      { mappingSubject: 'orders-value', measures: ['orders'], limit: 1 }, fetchFn))
+      .rejects.toThrow('Incomplete metrics result')
   })
 
   it('surfaces a refusal by its description', async () => {

@@ -5,6 +5,7 @@ import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.OfferTaskRequest;
 import ai.protomolt.proto.delegation.v1.OfferTaskResponse;
@@ -54,22 +55,29 @@ final class DelegationOfferAction extends DelegationAction {
 
     @Override
     public Message execute(Message input, ActionContext context) throws ActionException {
-        // worker_id, spec and the lease bound are declared on the request message, so the
-        // contract check in parse refuses a malformed offer before it reaches here.
         OfferTaskRequest request = CatalogContract.as(
                 input, OfferTaskRequest.getDefaultInstance(), name());
-        // proto3 cannot distinguish an omitted task id from an empty one, and both mean the
-        // same thing here: a new task, whose id the coordinator generates.
-        String taskId = request.getTaskId().isEmpty()
-                ? UUID.randomUUID().toString()
-                : request.getTaskId();
-        // Likewise for the lease: an omitted lease arrives as 0, which the request's
-        // ignore_if_zero rule lets through precisely so this default can apply.
+        String scope = request.getTaskId().isEmpty() ? request.getWorkerId() : request.getTaskId();
+        return executeIdempotent(scope, request.getIdempotencyKey(), request,
+                committed -> {
+                    TranscriptEntry offer = committedFrame(committed,
+                            entry -> entry.getCoordinatorFrame().hasOffer(), "offer");
+                    return OfferTaskResponse.newBuilder()
+                            .setOk(true)
+                            .setTaskId(offer.getCoordinatorFrame().getTaskId())
+                            .setOffer(offer.getCoordinatorFrame().getOffer())
+                            .build();
+                },
+                () -> executeOffer(request, scope));
+    }
+
+    private OfferTaskResponse executeOffer(OfferTaskRequest request, String scope)
+            throws ActionException {
+        String idempotencyKey = request.getIdempotencyKey();
+        String taskId = resolveTaskId(request, scope, idempotencyKey);
         int leaseSeconds = request.getLeaseSeconds() == 0
                 ? DEFAULT_LEASE_SECONDS
                 : request.getLeaseSeconds();
-        // A contract is the caller's own input, so a set that does not link or does not
-        // declare the type it names is bad input rather than a coordinator failure.
         if (request.getSpec().hasContract()) {
             try {
                 DeliverableContracts.compile(request.getSpec().getContract());
@@ -80,10 +88,15 @@ final class DelegationOfferAction extends DelegationAction {
             }
         }
         CheckpointReference resumeFrom = request.hasResumeFrom() ? request.getResumeFrom() : null;
+        String startBinding = idempotencyKey.isEmpty()
+                ? ""
+                : DelegationIdempotency.fingerprint(request);
         TaskOffer offer;
         try {
-            offer = bridge.offer(request.getWorkerId(), taskId, request.getSpec(),
-                    Duration.ofSeconds(leaseSeconds), resumeFrom);
+            offer = bridge.offerIdempotent(request.getWorkerId(), taskId, request.getSpec(),
+                    Duration.ofSeconds(leaseSeconds), resumeFrom, startBinding);
+        } catch (TaskStartConflictException conflict) {
+            throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
         } catch (RuntimeException e) {
             throw failure(request.getWorkerId(), e);
         }
@@ -92,5 +105,15 @@ final class DelegationOfferAction extends DelegationAction {
                 .setTaskId(taskId)
                 .setOffer(offer)
                 .build();
+    }
+
+    private String resolveTaskId(OfferTaskRequest request, String scope, String idempotencyKey) {
+        if (!request.getTaskId().isEmpty()) {
+            return request.getTaskId();
+        }
+        if (!idempotencyKey.isEmpty()) {
+            return DelegationIdempotency.deterministicTaskId(name(), scope, idempotencyKey);
+        }
+        return UUID.randomUUID().toString();
     }
 }

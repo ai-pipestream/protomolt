@@ -6,19 +6,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link ExternalPublicationCoordinates}: bijective binary source keys,
+ * Unit tests for {@link ExternalPublicationCoordinates}: injective binary source keys,
  * collision-free ledger document IDs, circular-loop graph guards, and zero-regex
  * display URL / non-secret label sanitizers.
  */
 class ExternalPublicationCoordinatesTest {
 
     @Test
-    void logicalSourceKeyIsBijectiveAcrossDelimitersUnicodeAndNuls() {
+    void logicalSourceKeyEncodesVersionAndLengthDelimitedCoordinatesWithoutCollision() {
         List<NodeAddress> samples = List.of(
                 NodeAddress.newBuilder()
                         .setAccountId("tenant-alpha")
@@ -45,12 +46,30 @@ class ExternalPublicationCoordinatesTest {
                         .setDocId("")
                         .build());
 
-        for (NodeAddress address : samples) {
+        for (int i = 0; i < samples.size(); i++) {
+            NodeAddress address = samples.get(i);
             byte[] encoded = ExternalPublicationCoordinates.logicalSourceKey(address);
-            assertThat(encoded[0]).isEqualTo(ExternalPublicationCoordinates.LOGICAL_SOURCE_KEY_VERSION);
-            NodeAddress roundTrip = ExternalPublicationCoordinates.decodeLogicalSourceKey(encoded);
-            assertThat(roundTrip).isEqualTo(address);
+            ByteBuffer buffer = ByteBuffer.wrap(encoded);
+            assertThat(buffer.get()).isEqualTo(ExternalPublicationCoordinates.LOGICAL_SOURCE_KEY_VERSION);
+            assertSegment(buffer, address.getAccountId());
+            assertSegment(buffer, address.getGraphId());
+            assertSegment(buffer, address.getGraphAddressId());
+            assertSegment(buffer, address.getDocId());
+            assertThat(buffer.hasRemaining()).isFalse();
+            assertThat(ExternalPublicationCoordinates.decodeLogicalSourceKey(encoded)).isEqualTo(address);
+            for (int j = i + 1; j < samples.size(); j++) {
+                assertThat(encoded).isNotEqualTo(
+                        ExternalPublicationCoordinates.logicalSourceKey(samples.get(j)));
+            }
         }
+    }
+
+    private static void assertSegment(ByteBuffer buffer, String expectedCoordinate) {
+        byte[] expectedBytes = expectedCoordinate.getBytes(StandardCharsets.UTF_8);
+        assertThat(buffer.getInt()).isEqualTo(expectedBytes.length);
+        byte[] actualBytes = new byte[expectedBytes.length];
+        buffer.get(actualBytes);
+        assertThat(actualBytes).isEqualTo(expectedBytes);
     }
 
     @Test

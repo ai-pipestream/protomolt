@@ -76,7 +76,7 @@ final class ProtoMoltServeBootstrap {
                     WorkspaceMount.workflowRepositories(options.workflowWorkspace(), options.demo());
             ArtifactRepository artifacts = workspace.artifacts();
             RunEvidenceRepository runEvidence = workspace.runEvidence();
-            trust = ConfigLaneMount.trustSource(options.configLane(), options.apiToken());
+            trust = ConfigLaneMount.trustSource(options.configLane(), options.apiToken(), outboundPolicy);
 
             if (options.jobs() != null) {
                 JobsFleetMount.Prepared jobs = JobsFleetMount.prepare(

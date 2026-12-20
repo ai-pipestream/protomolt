@@ -38,6 +38,15 @@ final class McpHttpClient implements AutoCloseable {
                 .build();
     }
 
+    /**
+     * A second client for the same endpoint and credentials with its own MCP session, for a
+     * caller that must not wait behind this client's calls, such as a long poll that runs
+     * while a turn publishes progress.
+     */
+    McpHttpClient fork() {
+        return new McpHttpClient(endpoint, bearerToken);
+    }
+
     static McpHttpClient usingTokenEnvironment(URI endpoint, String tokenEnvironment) {
         if (tokenEnvironment != null
                 && !isTokenEnvironmentName(tokenEnvironment)) {

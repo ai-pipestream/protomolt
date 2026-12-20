@@ -114,7 +114,7 @@ public final class DocumentPlatform implements AutoCloseable {
                     config,
                     configRefreshSeconds,
                     security,
-                    new PlatformConfigLane.Targets(registry, parse, search.mounts()));
+                    new PlatformConfigLane.Targets(registry, parse, search.mounts()), outboundPolicy);
         } catch (RuntimeException | IOException e) {
             node.close();
             throw e;

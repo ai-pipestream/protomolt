@@ -112,7 +112,12 @@ class ChunkEvidenceTest {
             assertThat(reopened.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR)))
                     .allSatisfy(hit -> assertEvidence(hit, BODY));
             String replacement = "Replacement needle 🚀 text survives.";
-            reopened.index(SUBJECT, document(replacement));
+            reopened.index(SUBJECT, document(replacement),
+                    ai.protomolt.proto.search.index.spi.ChunkProvenance.repository(
+                            NodeAddress.newBuilder().setDocId("evidence")
+                                    .setGraphAddressId("ds").setAccountId("acct").setGraphId("g")
+                                    .build(),
+                            1L, null));
             var hits = reopened.search(SUBJECT, query(SearchLane.SEARCH_LANE_VECTOR));
             assertThat(hits).hasSize(1);
             assertEvidence(hits.getFirst(), replacement);
@@ -389,20 +394,28 @@ class ChunkEvidenceTest {
                 .hasMessage("hints must not be null");
 
         var block = new ArrayList<org.apache.lucene.document.Document>();
-        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                null, "doc-1", doc, null, mapper, block))
+        var writeWithoutEmbedder =
+                new ChunkEvidenceProjection.ChunkWrite(served, null, mapper, null);
+        assertThatThrownBy(() -> new ChunkEvidenceProjection.ChunkWrite(null, null, mapper, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("served mapping must not be null");
+        assertThatThrownBy(() -> new ChunkEvidenceProjection.ChunkWrite(served, null, null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("field mapper must not be null");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, " ", doc, null, mapper, block))
+                null, "doc-1", doc, block))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("chunk write context must not be null");
+        assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
+                writeWithoutEmbedder, " ", doc, block))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("docId must not be blank");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, "doc-1", doc, null, mapper, block))
+                writeWithoutEmbedder, "doc-1", doc, block))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("embedding provider must not be null");
         assertThatThrownBy(() -> ChunkEvidenceProjection.appendChunkChildren(
-                served, "doc-1", doc, null, mapper, null))
+                writeWithoutEmbedder, "doc-1", doc, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("block must not be null");
     }

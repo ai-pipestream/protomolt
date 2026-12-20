@@ -265,7 +265,7 @@ both.
 | `DOCUMENT_PLATFORM_METRICS_GRPC_PORT` | `9095` | integer |
 | `DOCUMENT_PLATFORM_METRICS_LAKE_DIR` | `/data/metrics-lake` | path; ignored when the Iceberg catalog family is set |
 | `DOCUMENT_PLATFORM_CONFIG_REFRESH_SECONDS` | unset = config lane off | integer |
-| `DOCUMENT_PLATFORM_CONFIG_URL` | unset | registry config source URL; mutually exclusive with the config Kafka family |
+| `DOCUMENT_PLATFORM_CONFIG_URL` | unset | Mutually exclusive with the config Kafka family. For HTTP pulls set `PROTOMOLT_GRPC_ALLOWED_CIDRS` to admit the co-mounted registry (`127.0.0.1/32`) or the private registry subnet. Redirects are refused. |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_BOOTSTRAP_SERVERS` | unset | text |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_TOPIC` | `protomolt-config` | topic name |
 | `DOCUMENT_PLATFORM_CONFIG_KAFKA_SCHEMA_REGISTRY_URL` | required with the config Kafka bootstrap | URL |
@@ -316,7 +316,7 @@ naming the variable on a malformed value.
 | Variable | Default | Accepted |
 |---|---|---|
 | `PROTOMOLT_GATHER_CACHE` | `~/.cache/protomolt/gather/git` | path |
-| `PROTOMOLT_CONFIG_URL` | unset = config lane off | registry config source URL |
+| `PROTOMOLT_CONFIG_URL` | unset = config lane off | Registry config source URL. Set `PROTOMOLT_GRPC_ALLOWED_CIDRS` to admit loopback (for example `127.0.0.1/32`) or the private subnet of a Compose registry. Use the final URL since config pulls refuse redirects. |
 | `PROTOMOLT_CONFIG_REFRESH_SECONDS` | `0` (off) | integer |
 | `PROTOMOLT_JOBS_JDBC` | unset = jobs lane off | JDBC URL |
 | `PROTOMOLT_JOBS_USER` | unset | text |
@@ -453,7 +453,7 @@ required set.
 | `PROTOMOLT_AGENT_MCP_ENDPOINT` | the coordinator MCP endpoint |
 | `PROTOMOLT_AGENT_ROLE` | `worker` or `coordinator` |
 | `PROTOMOLT_AGENT_ID` | the agent identity |
-| `PROTOMOLT_AGENT_PROVIDER` | provider name from `WorkerProviderRegistry` (`codex`, `kimi`, `openai`, `cursor`, `antigravity`, `muse`, `fixture`, or a `ServiceLoader` adapter) |
+| `PROTOMOLT_AGENT_PROVIDER` | provider name from `WorkerProviderRegistry` (`codex`, `kimi`, `openai`, `cursor`, `antigravity`, `muse`, `sidecar`, `fixture`, or a `ServiceLoader` adapter) |
 | `PROTOMOLT_AGENT_MODEL` | provider model |
 | `PROTOMOLT_AGENT_WORKSPACE` | workspace directory |
 | `PROTOMOLT_AGENT_STATE` | state directory |
@@ -463,6 +463,14 @@ required set.
 | `PROTOMOLT_AGENT_PROVIDER_TOKEN_ENV` | the NAME of another variable holding the OpenAI-compatible provider bearer token (`--provider-token-env`); resolved at call time and never stored or echoed |
 | `PROTOMOLT_AGENT_PROFILES` | path to a proto3-JSON `ModelProfileCatalog` (or single `ModelProfile`) file (`--profiles`) |
 | `PROTOMOLT_AGENT_ROUTING_POLICY` | path to a proto3-JSON `RoutingPolicy` file (`--routing-policy`) |
+| `PROTOMOLT_SIDECAR_TLS_CERT` | PEM certificate chain path used by `--provider sidecar` for mutual TLS to the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_TLS_KEY` | PEM private key path used by `--provider sidecar` for mutual TLS to the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_TLS_CA` | PEM CA trust bundle path used by `--provider sidecar` to verify the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_PEER_FINGERPRINT` | expected lowercase SHA-256 X.509 certificate fingerprint of the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_PEER_SUBJECT` | expected RFC 2253 X.509 subject DN of the local worker gRPC sidecar |
+| `PROTOMOLT_SIDECAR_ALLOWED_PATHS` | comma-separated relative workspace path prefixes allowed by `--provider sidecar` (defaults to `.`) |
+| `PROTOMOLT_SIDECAR_DENIED_PATHS` | comma-separated relative workspace path prefixes denied by `--provider sidecar` |
+| `PROTOMOLT_SIDECAR_READ_ONLY` | `true` or `false` (unset means `false`; any other value is refused): asks `--provider sidecar` for read-only workspace execution. The sidecar forwards it to the local executor as `WorkspacePathPolicy.read_only`, and the executor must enforce it |
 
 ## gRPC tools over MCP (`apps/grpc-mcp`)
 

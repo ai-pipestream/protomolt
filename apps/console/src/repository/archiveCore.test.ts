@@ -33,6 +33,7 @@ import {
   RenditionManifestEntrySchema,
   RenditionState,
   VersionManifestSchema,
+  VersionSummarySchema,
   WriteAttributionSchema,
 } from '@/gen/ai/protomolt/proto/repo/archive/v1/entry_pb'
 import { StatusSchema } from '@/gen/google/rpc/status_pb'
@@ -64,6 +65,7 @@ import {
   renditionDiff,
   renditionRows,
   sendRenditionUpload,
+  summaryRow,
   versionRow,
 } from './archiveCore'
 import { at, routerClients } from './repositoryTestKit'
@@ -209,6 +211,11 @@ describe('rows and labels', () => {
     expect(row).toMatchObject({ entryId: 'e-1', currentVersion: '3', classification: 'not recorded' })
     expect(() => entryRow(create(EntryInfoSchema))).toThrow('without an address')
     expect(versionRow(create(VersionManifestSchema, { version: 2n, totalBytes: 9n })).version).toBe(2n)
+    expect(summaryRow(create(VersionSummarySchema, { version: 2n }))).toMatchObject({
+      version: 2n,
+      renditions: null,
+      totalBytes: null,
+    })
   })
 
   it('needs every part of an entry address and a positive version', () => {

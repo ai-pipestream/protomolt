@@ -5,9 +5,13 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.RegisterWorkerRequest;
 import ai.protomolt.proto.delegation.v1.RegisterWorkerResponse;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
+
+import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Registers a worker on the delegation bridge: opens a real delegation stream, sends
@@ -49,8 +53,38 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
     public Message execute(Message input, ActionContext context) throws ActionException {
         RegisterWorkerRequest request = CatalogContract.as(
                 input, RegisterWorkerRequest.getDefaultInstance(), name());
-        // Omitted provider metadata arrives as the empty string, which is what an unset
-        // proto3 string already is, so it copies across unconditionally.
+        String idempotencyKey = request.getIdempotencyKey();
+        if (idempotencyKey.isEmpty()) {
+            return executeRegister(request, null);
+        }
+        RequestBinding binding = DelegationIdempotency.binding(
+                name(), request.getWorkerId(), idempotencyKey, request);
+        ReentrantLock lock = bridge.mutationLock();
+        lock.lock();
+        try {
+            // A registration is a live session, not a recorded result: the same key answers
+            // with the session it opened only while that session is still this worker's
+            // current, admitted, connected stream. After a restart or a dropped stream the
+            // same key opens a new session instead of returning a dead one.
+            Optional<DelegationBridge.KeyedRegistration> live =
+                    bridge.liveKeyedRegistration(request.getWorkerId());
+            if (live.isPresent()
+                    && live.get().binding().getIdempotencyKey().equals(idempotencyKey)) {
+                if (!live.get().binding().getRequestSha256()
+                        .equals(binding.getRequestSha256())) {
+                    throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);
+                }
+                return response(live.get().registration());
+            }
+            return executeRegister(request, binding);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private RegisterWorkerResponse executeRegister(RegisterWorkerRequest request,
+                                                   RequestBinding binding)
+            throws ActionException {
         WorkerHello hello = WorkerHello.newBuilder()
                 .setWorkerId(request.getWorkerId())
                 .setProtocolVersion(PROTOCOL_VERSION)
@@ -63,10 +97,15 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
                 .build();
         DelegationBridge.WorkerRegistration registration;
         try {
-            registration = bridge.registerWorker(hello);
+            registration = bridge.registerWorker(hello, binding);
         } catch (RuntimeException e) {
             throw failure(hello.getWorkerId(), e);
         }
+        return response(registration);
+    }
+
+    private static RegisterWorkerResponse response(
+            DelegationBridge.WorkerRegistration registration) {
         RegisterWorkerResponse.Builder response = RegisterWorkerResponse.newBuilder()
                 .setOk(true)
                 .setWorkerId(registration.workerId())

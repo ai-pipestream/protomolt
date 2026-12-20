@@ -167,6 +167,7 @@ import {
   entryCallNumber,
   parseVersion,
   renditionRows,
+  summaryRow,
   versionRow,
   type RenditionRow,
   type VersionRow,
@@ -436,7 +437,9 @@ async function loadVersions(first: boolean) {
       { signal },
     )
     if (signal.aborted) return
-    const rows = page.versions.map(versionRow)
+    const rows = page.versions.length > 0
+      ? page.versions.map(versionRow)
+      : page.summaries.map(summaryRow)
     versions.value = first ? rows : [...versions.value, ...rows]
     versionsNext.value = page.nextContinuationToken
   } catch (error) {

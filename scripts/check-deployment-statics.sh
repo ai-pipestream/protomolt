@@ -620,21 +620,47 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
-say "Apicurio registry image agrees across the catalog, Compose, and Java test fixtures"
+say "Apicurio registry image in Compose agrees with the catalog"
+# The Java suites are covered by ApicurioImagePinTest, which compares the image
+# they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
+def apicurio_gap(versions, compose):
+    image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
+    pins = []
+    for line in compose.splitlines():
+        entry = line.split(" #")[0].strip()
+        if "apicurio/apicurio-registry" in entry and not entry.startswith("#"):
+            key, _, value = entry.partition(":")
+            pins.append((key, value.strip().strip("\"'")))
+    if not pins or any(pin != ("image", image) for pin in pins):
+        return f"every Apicurio registry in Compose must use {image}"
+    return None
+
 with open("gradle/libs.versions.toml", "rb") as catalog:
-    version = tomllib.load(catalog)["versions"]["apicurio"]
-image = f"apicurio/apicurio-registry:{version}"
-compose = Path("docker-compose.integration.yml")
-if not any(line.strip() == f"image: {image}" for line in compose.read_text().splitlines()):
-    raise SystemExit(f"{compose} must use {image}")
-for module in ("schema/apicurio/runtime", "schema/confluent"):
-    fixture, = Path(module, "src/test/java").rglob("ApicurioRegistryContainer.java")
-    if f'"{image}"' not in fixture.read_text():
-        raise SystemExit(f"{fixture} must default to {image}")
+    versions = tomllib.load(catalog)["versions"]
+gap = apicurio_gap(versions, Path("docker-compose.integration.yml").read_text())
+if gap:
+    raise SystemExit(gap)
+
+# Self-tests on small inputs, so they do not depend on how the tree is laid out.
+catalogued = {"apicurio-image": "1.0.0"}
+pin = "    image: apicurio/apicurio-registry:1.0.0\n"
+stale = pin.replace("1.0.0", "0.0.0")
+if apicurio_gap(catalogued, '    image:  "apicurio/apicurio-registry:1.0.0" # registry\n') is not None:
+    raise SystemExit("self-test refused a quoted, commented Compose pin")
+for label, compose in (("a stale pin", stale), ("a second pin", pin + stale), ("no pin", "")):
+    if apicurio_gap(catalogued, compose) is None:
+        raise SystemExit(f"self-test accepted {label}")
+try:
+    apicurio_gap({"apicurio": "1.0.0"}, pin)
+except KeyError as missing:
+    if missing.args != ("apicurio-image",):
+        raise
+else:
+    raise SystemExit("self-test accepted a catalog without apicurio-image")
 PYEOF
 
 say "environment variables documented"

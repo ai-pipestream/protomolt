@@ -161,6 +161,9 @@ final class DocumentArchiveWrites {
                 current,
                 update,
                 new CoreFacts(declaredAndOrigin.declared(), declaredAndOrigin.origin(), classification));
+        if (request.hasSecurity()) {
+            document.getOwnershipBuilder().setSecurity(request.getSecurity());
+        }
         if (blobsChange || (filenameChange && !written.containsKey(ArchiveCoordinates.ORIGINAL))) {
             document.setBlobBag(BlobBag.newBuilder().setBlobs(blobs(currentBlobs, written, request.getFilename())));
         }

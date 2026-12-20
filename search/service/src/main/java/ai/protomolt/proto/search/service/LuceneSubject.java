@@ -29,8 +29,8 @@ import org.apache.lucene.index.Terms;
 import org.apache.lucene.index.TermsEnum;
 import org.apache.lucene.search.DocIdSetIterator;
 import org.apache.lucene.search.IndexSearcher;
-import org.apache.lucene.search.PrefixQuery;
 import org.apache.lucene.search.Query;
+import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.store.ByteBuffersDirectory;
@@ -302,56 +302,144 @@ final class LuceneSubject {
     }
 
     /**
-     * Atomically replaces every block member matching {@code docId} with {@code block}
+     * Atomically replaces every block member matching {@code blockId} with {@code block}
      * (children first, parent last) and runs post-write visibility and commit tracking.
      *
-     * @param docId document identity value
+     * @param blockId physical block identity
      * @param block ordered Lucene block (chunk children followed by mapped parent)
      * @param maxPending writes accumulated before forcing a durability commit
      */
-    void replaceBlock(String docId, List<Document> block, int maxPending) {
+    void replaceBlock(String blockId, List<Document> block, int maxPending) {
         requireWritable();
         try {
-            writer.updateDocuments(new Term(served.docIdField(), docId), block);
+            writer.updateDocuments(new Term(LuceneSearchStore.BLOCK_ID_FIELD, blockId), block);
             afterWrite(maxPending);
         } catch (IOException e) {
             throw new UncheckedIOException(
-                    "cannot index '" + docId + "' under '" + name + "'", e);
+                    "cannot index '" + blockId + "' under '" + name + "'", e);
         }
     }
 
     /**
-     * Counts chunk children matching {@code docId}, deletes the parent and chunk
-     * block by identity term, and runs post-write visibility and commit tracking.
-     *
-     * @param docId non-blank document identity to remove
-     * @param maxPending writes accumulated before forcing a durability commit
-     * @return number of chunk children removed across all policy digests
+     * Deletes the unique live block for {@code docId}. Refuses when more than
+     * one repository address shares that id.
      */
-    int deleteBlock(String docId, int maxPending) {
+    int deleteByDocId(String docId, int maxPending) {
         requireWritable();
         if (docId == null || docId.isBlank()) {
             throw new IllegalArgumentException(
                     "doc_id is required; cannot delete from '" + name + "'");
         }
+        Set<String> blockIds = blockIdsForDocId(docId);
+        boolean legacy = hasLegacyDocId(docId);
+        if (blockIds.isEmpty() && !legacy) {
+            return 0;
+        }
+        if (blockIds.size() > 1 || (blockIds.size() == 1 && legacy
+                && !blockIds.contains(docId))) {
+            throw new IllegalArgumentException(
+                    "doc_id '" + docId + "' matches more than one repository address under '"
+                            + name + "'; delete by address");
+        }
+        int chunks = 0;
+        if (blockIds.size() == 1) {
+            chunks += deleteBlock(blockIds.iterator().next(), maxPending);
+        }
+        if (legacy) {
+            chunks += deleteLegacyDocId(docId, maxPending);
+        }
+        return chunks;
+    }
+
+    boolean hasLegacyDocId(String docId) {
+        SearcherManager current = searchers;
+        try {
+            IndexSearcher searcher = current.acquire();
+            try {
+                return LuceneBlockLookup.hasLegacyDocId(searcher, served.docIdField(), docId);
+            } finally {
+                current.release(searcher);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot resolve legacy '" + docId + "' under '" + name + "'", e);
+        }
+    }
+
+    int deleteLegacyDocId(String docId, int maxPending) {
+        requireWritable();
         SearcherManager current = searchers;
         IndexSearcher searcher = null;
         try {
-            // Chunk identity is <doc_id>#<digest12>#<ordinal>: the prefix counts
-            // this document's chunk children whatever digest they were derived under.
             searcher = current.acquire();
-            int chunks = searcher.count(
-                    new PrefixQuery(new Term(LuceneSearchStore.CHUNK_ID_FIELD, docId + "#")));
-            // The parent and its chunk children all carry the identity term,
-            // so one term delete removes the whole block.
-            writer.deleteDocuments(new Term(served.docIdField(), docId));
+            int chunks = LuceneBlockLookup.countLegacyChunks(searcher, served.docIdField(), docId);
+            writer.deleteDocuments(LuceneBlockLookup.legacyDocIdQuery(served.docIdField(), docId));
             afterWrite(maxPending);
             return chunks;
         } catch (IOException e) {
             throw new UncheckedIOException(
-                    "cannot delete '" + docId + "' from '" + name + "'", e);
+                    "cannot delete legacy '" + docId + "' from '" + name + "'", e);
         } finally {
             releaseSearcher(current, searcher);
+        }
+    }
+
+    /**
+     * Counts chunk children matching {@code blockId}, deletes the parent and chunk
+     * block by identity term, and runs post-write visibility and commit tracking.
+     *
+     * @param blockId non-blank physical block identity to remove
+     * @param maxPending writes accumulated before forcing a durability commit
+     * @return number of chunk children removed across all policy digests
+     */
+    int deleteBlock(String blockId, int maxPending) {
+        requireWritable();
+        if (blockId == null || blockId.isBlank()) {
+            throw new IllegalArgumentException(
+                    "block identity is required; cannot delete from '" + name + "'");
+        }
+        SearcherManager current = searchers;
+        IndexSearcher searcher = null;
+        try {
+            searcher = current.acquire();
+            int members = searcher.count(
+                    new TermQuery(new Term(LuceneSearchStore.BLOCK_ID_FIELD, blockId)));
+            int chunks = members > 0 ? members - 1 : 0;
+            writer.deleteDocuments(new Term(LuceneSearchStore.BLOCK_ID_FIELD, blockId));
+            afterWrite(maxPending);
+            return chunks;
+        } catch (IOException e) {
+            throw new UncheckedIOException(
+                    "cannot delete '" + blockId + "' from '" + name + "'", e);
+        } finally {
+            releaseSearcher(current, searcher);
+        }
+    }
+
+    Set<String> blockIdsForDocId(String docId) {
+        SearcherManager current = searchers;
+        try {
+            IndexSearcher searcher = current.acquire();
+            try {
+                return LuceneBlockLookup.blockIdsForDocId(searcher, served.docIdField(), docId);
+            } finally {
+                current.release(searcher);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot resolve '" + docId + "' under '" + name + "'", e);
+        }
+    }
+
+    Set<ai.protomolt.proto.repo.v1.NodeAddress> liveAddresses() {
+        SearcherManager current = searchers;
+        try {
+            IndexSearcher searcher = current.acquire();
+            try {
+                return LuceneBlockLookup.liveAddresses(searcher);
+            } finally {
+                current.release(searcher);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot enumerate addresses of '" + name + "'", e);
         }
     }
 

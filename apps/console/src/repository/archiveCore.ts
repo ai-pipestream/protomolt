@@ -20,6 +20,7 @@ import {
   type EntryInfo,
   type RenditionDescriptor,
   type VersionManifest,
+  type VersionSummary,
 } from '@/gen/ai/protomolt/proto/repo/archive/v1/entry_pb'
 import { NodeAddressSchema, type NodeAddress } from '@/gen/ai/protomolt/proto/repo/v1/address_pb'
 import { DriveStatusSchema, DriveTypeSchema, type Drive } from '@/gen/ai/protomolt/proto/repo/v1/drive_pb'
@@ -342,8 +343,8 @@ export function sendRenditionUpload(
 export interface VersionRow {
   version: bigint
   createdAt: string | null
-  totalBytes: bigint
-  renditions: number
+  totalBytes: bigint | null
+  renditions: number | null
   rootChecksum: string
 }
 
@@ -354,6 +355,17 @@ export function versionRow(manifest: VersionManifest): VersionRow {
     totalBytes: manifest.totalBytes,
     renditions: manifest.renditions.length,
     rootChecksum: manifest.rootChecksum,
+  }
+}
+
+/** A v2 archive lists version summaries in place of full manifests. */
+export function summaryRow(summary: VersionSummary): VersionRow {
+  return {
+    version: summary.version,
+    createdAt: instant(summary.createdAt),
+    totalBytes: null,
+    renditions: null,
+    rootChecksum: '',
   }
 }
 

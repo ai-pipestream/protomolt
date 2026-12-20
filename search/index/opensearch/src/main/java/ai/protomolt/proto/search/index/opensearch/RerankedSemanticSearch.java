@@ -120,6 +120,35 @@ public final class RerankedSemanticSearch {
         return response.build();
     }
 
+    /**
+     * Returns reranked chunk hits from an {@link OpenSearchChunkMapper} index,
+     * preserving both {@code engine_score} (kNN recall) and {@code rerank_score}
+     * alongside validated {@code ChunkEvidence}.
+     *
+     * @param request chunk query parameters
+     * @param mapping parent document mapping
+     * @return reranked search response with validated chunk evidence
+     * @throws IOException when recall or evidence decoding fails
+     */
+    public SearchResponse searchChunks(OpenSearchChunkQuery request, IndexMapping mapping)
+            throws IOException {
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        List<RankedHit> ranked = search(
+                request.index(),
+                request.vectorField(),
+                request.textField(),
+                request.query(),
+                request.k(),
+                request.candidates());
+        for (RankedHit hit : ranked) {
+            response.addHits(OpenSearchHitProjection.chunk(
+                    hit.id(), hit.source(), mapping, hit.knnScore(), hit.relevanceScore()));
+        }
+        return response.build();
+    }
+
     private List<Float> embedQueryVector(String query) {
         float[] embedding = embedder.embedQuery(query);
         if (embedding == null || embedding.length == 0) {

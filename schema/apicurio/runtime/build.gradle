@@ -46,5 +46,12 @@ tasks.withType(Test).configureEach {
     }
 }
 
+// ApicurioImagePinTest reads the catalog, so a catalog edit must rerun it.
+tasks.withType(Test).configureEach {
+    inputs.file(rootProject.file('gradle/libs.versions.toml'))
+            .withPropertyName('versionCatalog')
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 // Opt-in suites (root build.gradle optInSuite): left out of the plain test task unless their environment is set.
 optInSuite('**/*IntegrationTest*', ['PROTOMOLT_INTEGRATION_REGISTRIES=true'])
