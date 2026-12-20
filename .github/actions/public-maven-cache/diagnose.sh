@@ -26,6 +26,36 @@ if [[ ! -f "$log" ]]; then
   exit 0
 fi
 
+# Reposilite stores what upstream serves but not what it lacks, so every run
+# asks again for a path that no upstream holds. Behind a throttled upstream
+# that question gets a 429, which Gradle treats as fatal. Listing each such
+# path once, with the statuses it got, shows which requests the build should
+# stop making before one of them fails a run.
+echo "=== Paths upstream did not serve (count, statuses, URL) ==="
+misses=$(
+  awk '
+    /HttpRemoteClient \| .* responded with / {
+      if ($0 ~ / responded with 200 /) next
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^https?:\/\//) url = $i
+        if ($i == "with") status = $(i + 1)
+      }
+      count[url]++
+      if (index(" " statuses[url] " ", " " status " ") == 0) {
+        statuses[url] = statuses[url] (statuses[url] == "" ? "" : " ") status
+      }
+    }
+    END {
+      for (url in count) printf "%6d  %-9s %s\n", count[url], statuses[url], url
+    }
+  ' "$log" | sort -k3
+)
+if [[ -n "$misses" ]]; then
+  printf '%s\n' "$misses"
+else
+  echo "none recorded"
+fi
+
 echo "=== Upstream HTTP failures and mirror errors ==="
 anomalies=$(
   awk '
