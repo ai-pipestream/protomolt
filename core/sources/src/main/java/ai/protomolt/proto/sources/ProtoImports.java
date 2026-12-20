@@ -26,6 +26,18 @@ public final class ProtoImports {
      * quoted path and the terminating {@code ;} reads as whitespace.</p>
      */
     public static List<String> of(String protoContent) {
+        return scanImports(protoContent, true);
+    }
+
+    /**
+     * Package-private variant of {@link #of(String)} that omits {@code import weak} declarations,
+     * used when checking whether any required external imports remain unresolved.
+     */
+    static List<String> nonWeakImportsOf(String protoContent) {
+        return scanImports(protoContent, false);
+    }
+
+    private static List<String> scanImports(String protoContent, boolean includeWeak) {
         List<String> imports = new ArrayList<>();
         int i = 0;
         int length = protoContent.length();
@@ -54,7 +66,7 @@ public final class ProtoImports {
                 // Without a terminator the comment never forms; the '/' is plain text.
             }
             if (lineStart && c == 'i') {
-                int end = parseImport(protoContent, i, imports);
+                int end = parseImport(protoContent, i, imports, includeWeak);
                 if (end > i) {
                     i = end;
                     lineStart = false;
@@ -72,7 +84,7 @@ public final class ProtoImports {
      * at a line start) and appends its path to {@code out}. Returns the index just past the
      * terminating {@code ;}, or -1 when the text at {@code start} is no well-formed import.
      */
-    private static int parseImport(String text, int start, List<String> out) {
+    private static int parseImport(String text, int start, List<String> out, boolean includeWeak) {
         if (!text.startsWith("import", start)) {
             return -1;
         }
@@ -80,6 +92,7 @@ public final class ProtoImports {
         if (i < 0) {
             return -1;
         }
+        boolean weak = false;
         if (text.startsWith("public", i)) {
             int after = skipRequiredGap(text, i + 6);
             if (after >= 0) {
@@ -89,6 +102,7 @@ public final class ProtoImports {
             int after = skipRequiredGap(text, i + 4);
             if (after >= 0) {
                 i = after;
+                weak = true;
             }
         }
         if (i >= text.length() || text.charAt(i) != '"') {
@@ -102,7 +116,9 @@ public final class ProtoImports {
         if (end >= text.length() || text.charAt(end) != ';') {
             return -1;
         }
-        out.add(text.substring(i + 1, close));
+        if (!weak || includeWeak) {
+            out.add(text.substring(i + 1, close));
+        }
         return end + 1;
     }
 

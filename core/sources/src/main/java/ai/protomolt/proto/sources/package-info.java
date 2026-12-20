@@ -16,6 +16,11 @@
  * import path; failures surface as {@link ProtoCompilationException}. This is
  * the single compilation pipeline behind every text-based descriptor source.</p>
  *
+ * <p>{@link ImportMap} and {@link ImportMapEntry} bind {@code .proto} import paths and
+ * schema/ontology IRIs to local files with optional confined-root enforcement and SHA-256
+ * digest locks, failing closed with {@link ImportMapException} when a mapped target is missing
+ * or fails verification.</p>
+ *
  * <p>Descriptors produced here are consumed through
  * {@link ai.protomolt.proto.descriptors.DescriptorRegistry} like any other.</p>
  *

@@ -13,7 +13,7 @@ generation. These modules are the runtime, framework-free equivalent.
 
 | Artifact | Provides |
 |---|---|
-| `protomolt-acquire-gather` | The `ProtoGatherer` SPI; filesystem and jar gatherers; composition; the `DescriptorLoader` adapter |
+| `protomolt-acquire-gather` | The `ProtoGatherer` SPI; filesystem, jar, and import-map gatherers; composition; the `DescriptorLoader` adapter |
 | `protomolt-acquire-gather-git` | Git repositories via JGit, with persistent clone caching |
 | `protomolt-acquire-gather-maven` | Maven artifacts by coordinate, via Maven Resolver |
 
@@ -120,6 +120,79 @@ repository at `~/.m2/repository` unless overridden) and their jars are
 scanned with the same extraction rules as `JarProtoGatherer`. A local
 `file:` repository needs `allowLocalFileRepositories(true)`; that also
 admits `file:` repositories declared inside fetched POMs.
+
+## Offline import maps
+
+`ImportMap` (in `protomolt-sources`) binds `.proto` import paths and
+schema/ontology IRIs to local files so schemas resolve and compile offline
+with deterministic SHA-256 integrity checks.
+
+```json
+{
+  "imports": {
+    "acme/common/v1/types.proto": {
+      "path": "vendor/acme/common/v1/types.proto",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "https://schemas.example.org/v1/taxonomy.proto": {
+      "path": "vendor/ontology/v1/taxonomy.proto",
+      "sha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
+    },
+    "acme/common/v1/unlocked.proto": "vendor/acme/common/v1/unlocked.proto"
+  }
+}
+```
+
+Format and validation rules:
+
+- The root JSON object contains only `"imports"`. Unknown or duplicate fields
+  at the root or inside an entry fail closed with `ImportMapException`.
+- Each key under `"imports"` is the exact string written in `.proto` `import`
+  statements (such as `"acme/common/v1/types.proto"` or
+  `"https://schemas.example.org/v1/taxonomy.proto"`).
+- Each entry value is either an object with required `"path"` and optional
+  `"sha256"`, or a string shorthand for an unlocked `"path"`.
+- `"path"` resolves relative to the import-map's base directory (for
+  `ImportMap.load(Path)`, the JSON file's parent directory). Passing a
+  `confinedRoot` rejects any relative path or symlink target that escapes that
+  directory. NUL bytes and blank keys or paths are rejected.
+- `"sha256"` must be 64 lowercase hexadecimal digits. When present, resolving
+  the entry hashes the file bytes and fails closed with `ImportMapException`
+  naming the import key, expected digest, and actual digest on any mismatch.
+- Missing, unreadable, non-regular, or oversized mapped files (default cap
+  16 MiB per file) always throw `ImportMapException` immediately and never fall
+  back to remote gatherers.
+
+Direct in-memory compilation with `ProtoSourceCompiler`:
+
+```java
+ImportMap importMap = ImportMap.load(
+    Path.of("schemas/import-map.json"),
+    Path.of("schemas"));
+
+CompiledProtos compiled = new ProtoSourceCompiler().compile(sources, importMap);
+```
+
+Offline gathering with `ImportMapProtoGatherer` and `GatheringDescriptorLoader`:
+
+```java
+ImportMap importMap = ImportMap.load(Path.of("schemas/import-map.json"), Path.of("schemas"));
+
+ProtoGatherer gatherer = ImportMapProtoGatherer.builder()
+    .source(FilesystemProtoGatherer.builder().root(Path.of("src/main/proto")).build())
+    .importMap(importMap)
+    .fallback(remoteGitGatherer) // consulted only when unmapped imports remain unresolved
+    .build();
+
+var loader = new GatheringDescriptorLoader(gatherer);
+```
+
+When every required import is satisfied by the primary gatherer and the
+`ImportMap`, the `fallback` gatherer is never invoked. `GatheringDescriptorLoader`
+also provides direct `ImportMap` factories
+(`GatheringDescriptorLoader.fromImportMap(importMap)`,
+`GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap)`, and
+`GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap, fallbackGatherer)`).
 
 ## Composition and descriptors
 

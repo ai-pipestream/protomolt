@@ -11,6 +11,10 @@
  * than once only with identical content, otherwise a {@link GatherException} names both
  * origins.</p>
  *
+ * <p>{@link ImportMapProtoGatherer} resolves {@code .proto} import paths and schema/ontology IRIs
+ * offline from a digest-locked {@link ai.protomolt.proto.sources.ImportMap}, consulting an
+ * optional fallback gatherer only when unmapped dependencies remain unresolved.</p>
+ *
  * <p>{@link GatheringDescriptorLoader} bridges to the descriptor layer, adapting any gatherer
  * to {@link ai.protomolt.proto.descriptors.DescriptorLoader} so gathered types resolve on
  * demand through a {@link ai.protomolt.proto.descriptors.DescriptorRegistry}. Compilation of

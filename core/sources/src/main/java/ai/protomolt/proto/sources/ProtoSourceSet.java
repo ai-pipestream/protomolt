@@ -164,6 +164,83 @@ public final class ProtoSourceSet {
         return builder.build();
     }
 
+    /**
+     * Resolves transitive imports declared by sources in this set against {@code importMap},
+     * returning an expanded immutable {@link ProtoSourceSet}.
+     *
+     * <p>Every mapped key encountered directly or transitively is verified on disk (including its
+     * optional SHA-256 lock and confined root). Unmapped imports (such as compiler-supplied
+     * {@code google/protobuf/*} types) are left untouched for downstream compilation or fallback
+     * gathering.</p>
+     *
+     * @param importMap offline import map to resolve against
+     * @return expanded set containing this set's sources plus all reachable mapped dependencies
+     * @throws ImportMapException    if any referenced mapped file is missing, invalid, or tampered
+     * @throws IllegalStateException if a mapped file conflicts with a source already in this set
+     */
+    public ProtoSourceSet resolveImports(ImportMap importMap) {
+        Objects.requireNonNull(importMap, "importMap");
+        if (sources.isEmpty() || importMap.isEmpty()) {
+            return this;
+        }
+        Builder builder = builder();
+        Set<String> resolvedPaths = new LinkedHashSet<>(sources.keySet());
+        Deque<String> frontier = new ArrayDeque<>();
+        for (ProtoSource source : sources.values()) {
+            builder.add(source);
+            if (importMap.contains(source.path())) {
+                builder.add(importMap.resolveRequired(source.path()));
+            }
+            for (String imported : declaredImports(source, true)) {
+                frontier.addLast(imported);
+            }
+        }
+        while (!frontier.isEmpty()) {
+            String candidate = frontier.removeFirst();
+            if (resolvedPaths.contains(candidate)) {
+                continue;
+            }
+            Optional<ProtoSource> resolved = importMap.resolve(candidate);
+            if (resolved.isPresent()) {
+                ProtoSource mappedSource = resolved.orElseThrow();
+                resolvedPaths.add(candidate);
+                builder.add(mappedSource);
+                for (String transitive : declaredImports(mappedSource, true)) {
+                    frontier.addLast(transitive);
+                }
+            }
+        }
+        return builder.build();
+    }
+
+    /**
+     * Returns all non-weak imports declared by files in this set that are neither present in this
+     * set nor supplied directly by {@link ProtoSourceCompiler}.
+     *
+     * @return unmodifiable insertion-ordered set of unresolved import keys
+     */
+    public Set<String> unresolvedImports() {
+        if (sources.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> unresolved = new LinkedHashSet<>();
+        for (ProtoSource source : sources.values()) {
+            for (String imported : declaredImports(source, false)) {
+                if (!sources.containsKey(imported)
+                        && !ProtoSourceCompiler.isCompilerSuppliedImport(imported)) {
+                    unresolved.add(imported);
+                }
+            }
+        }
+        return Collections.unmodifiableSet(unresolved);
+    }
+
+    private static List<String> declaredImports(ProtoSource source, boolean includeWeak) {
+        return includeWeak
+                ? ProtoImports.of(source.content())
+                : ProtoImports.nonWeakImportsOf(source.content());
+    }
+
     @Override
     public String toString() {
         return "ProtoSourceSet" + sources.keySet();
