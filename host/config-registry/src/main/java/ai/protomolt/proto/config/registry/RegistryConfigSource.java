@@ -1,13 +1,13 @@
 package ai.protomolt.proto.config.registry;
 
 import ai.protomolt.proto.config.ConfigSource;
+import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -28,43 +28,57 @@ public final class RegistryConfigSource implements ConfigSource {
 
     private final URI base;
     private final String apiToken;
-    private final HttpClient http;
+    private final OutboundHttpClient http;
+    private volatile boolean closed;
 
     /**
+     * Direct callers get no special-use address allowance. Pass an explicit policy
+     * to admit a private registry. The hosts build that policy from
+     * {@code PROTOMOLT_GRPC_ALLOWED_CIDRS}.
+     *
      * @param baseUrl the registry's native route prefix, e.g.
      *        {@code http://registry:8081/protomolt}
      * @param apiToken the registry's shared secret, or null when the
      *        registry runs open
      */
     public RegistryConfigSource(String baseUrl, String apiToken) {
+        this(baseUrl, apiToken, OutboundAllowedCidrs.policy(null,
+                "the RegistryConfigSource policy argument (hosts use "
+                        + OutboundAllowedCidrs.ENVIRONMENT_VARIABLE + ")"));
+    }
+
+    /** Uses the host policy for each pull, including DNS resolution and proxy selection. */
+    public RegistryConfigSource(String baseUrl, String apiToken, OutboundChannelPolicy policy) {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("baseUrl must not be blank");
         }
         this.base = URI.create(baseUrl.endsWith("/")
                 ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl);
         this.apiToken = apiToken;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.http = new OutboundHttpClient(policy);
     }
 
     @Override
     public Optional<Fetched> fetch(String subject) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + "/configs/"
-                        + URLEncoder.encode(subject, StandardCharsets.UTF_8)))
-                .timeout(Duration.ofSeconds(30))
-                .GET();
+        if (closed) {
+            throw new IllegalStateException("registry config source is closed");
+        }
+        URI uri = URI.create(base + "/configs/" + URLEncoder.encode(subject, StandardCharsets.UTF_8));
+        // A redirect must not change the authority supplying trust or access policy documents.
+        var request = OutboundHttpClient.Request.builder("GET", uri)
+                .followRedirects(false)
+                .connectTimeout(Duration.ofSeconds(10))
+                .defaultTimeout(Duration.ofSeconds(30));
         if (apiToken != null) {
             request.header("api_token", apiToken);
         }
-        HttpResponse<String> response =
-                http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        OutboundHttpClient.Response response = http.execute(request.build());
         if (response.statusCode() == 404) {
             return Optional.empty();
         }
         if (response.statusCode() != 200) {
             throw new IllegalStateException("the registry answered " + response.statusCode()
-                    + " for config '" + subject + "': " + response.body());
+                    + " for config '" + subject + "'");
         }
         JsonNode body = JSON.readTree(response.body());
         return Optional.of(new Fetched(
@@ -74,6 +88,6 @@ public final class RegistryConfigSource implements ConfigSource {
 
     @Override
     public void close() {
-        http.close();
+        closed = true;
     }
 }

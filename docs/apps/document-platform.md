@@ -141,6 +141,11 @@ node without one) on that interval, verify-then-swap, refusing it on a
 node with no config consumer or no registry to pull from. Absent means
 environment-only configuration, exactly as before.
 
+Registry pulls use the host outbound policy. Include `127.0.0.1/32` in
+`PROTOMOLT_GRPC_ALLOWED_CIDRS` for the co-mounted registry. For a private
+Compose registry, admit its address or subnet instead. Supply the final
+URL because the client refuses redirects for config documents.
+
 The first consumer is the parse role's routing rules: the routing
 contract publishes to the registry at boot beside the document model,
 so the registry's config gate checks a `parse-routing` document (an

@@ -1,9 +1,12 @@
 package ai.protomolt.proto.config.registry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.config.ConfigSource;
 import ai.protomolt.proto.config.DistributedConfig;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.registry.ConfigSupport;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.registry.SchemaReference;
@@ -11,6 +14,8 @@ import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.DynamicMessage;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -55,6 +62,8 @@ class RegistryConfigSourceTest {
 
     static GitSchemaRegistryStore store;
     static SchemaRegistryServer server;
+    private static final OutboundChannelPolicy LOCAL = OutboundChannelPolicy.builder()
+            .allowCidr("127.0.0.1/32").build();
     static String base;
     static HttpClient http;
 
@@ -78,6 +87,70 @@ class RegistryConfigSourceTest {
         int port = server.start();
         base = "http://127.0.0.1:" + port + "/protomolt";
         http = HttpClient.newHttpClient();
+    }
+
+    @Test
+    void defaultPolicyRefusesLoopbackBeforeSendingTheToken() {
+        try (var source = new RegistryConfigSource(base, "test-secret")) {
+            assertThatThrownBy(() -> source.fetch("missing"))
+                    .isInstanceOf(OutboundChannelPolicyException.class)
+                    .hasMessageContaining("PROTOMOLT_GRPC_ALLOWED_CIDRS")
+                    .hasMessageNotContaining("test-secret");
+        }
+    }
+
+    @Test
+    void policyChecksPrecedeDispatchAndRedirectsCannotSupplyConfig() throws Exception {
+        var origin = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var other = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var requests = new AtomicInteger();
+        var redirected = new AtomicInteger();
+        var token = new AtomicReference<String>();
+        var path = new AtomicReference<String>();
+        String url = "http://127.0.0.1:" + origin.getAddress().getPort();
+        other.createContext("/", exchange -> {
+            redirected.incrementAndGet();
+            try (exchange) {
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        origin.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            token.set(exchange.getRequestHeaders().getFirst("api_token"));
+            path.set(exchange.getRequestURI().getRawPath());
+            try (exchange) {
+                exchange.getResponseHeaders().set("Location",
+                        "http://127.0.0.1:" + other.getAddress().getPort() + "/replacement");
+                exchange.sendResponseHeaders(302, -1);
+            }
+        });
+        origin.start();
+        other.start();
+        var tlsOnly = OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").allowPlaintext(false).build();
+        try (var denied = new RegistryConfigSource(url, "test-secret");
+             var secure = new RegistryConfigSource(url, "test-secret", tlsOnly);
+             var allowed = new RegistryConfigSource(url + "/protomolt/", "test-secret", LOCAL)) {
+            assertThatThrownBy(() -> denied.fetch("x")).isInstanceOf(OutboundChannelPolicyException.class);
+            assertThatThrownBy(() -> secure.fetch("x")).isInstanceOf(OutboundChannelPolicyException.class);
+            assertThat(requests.get()).isZero();
+
+            assertThatThrownBy(() -> allowed.fetch("a/b")).hasMessageContaining("302")
+                    .hasMessageNotContaining("test-secret");
+            assertThat(requests.get()).isOne();
+            assertThat(token.get()).isEqualTo("test-secret");
+            assertThat(path.get()).isEqualTo("/protomolt/configs/a%2Fb");
+            assertThat(redirected.get()).isZero();
+        } finally {
+            origin.stop(0);
+            other.stop(0);
+        }
+    }
+
+    @Test
+    void closingPreventsFurtherPulls() {
+        var source = new RegistryConfigSource(base, null, LOCAL);
+        source.close();
+        assertThatThrownBy(() -> source.fetch("missing")).isInstanceOf(IllegalStateException.class);
     }
 
     @AfterAll
@@ -125,7 +198,7 @@ class RegistryConfigSourceTest {
         assertThat(accepted.statusCode()).isEqualTo(200);
         assertThat(accepted.body()).contains("version");
 
-        RegistryConfigSource source = new RegistryConfigSource(base, null);
+        RegistryConfigSource source = new RegistryConfigSource(base, null, LOCAL);
         Optional<ConfigSource.Fetched> fetched = source.fetch("parse-throttle");
         assertThat(fetched).isPresent();
         assertThat(fetched.orElseThrow().version()).isNotBlank();
@@ -160,7 +233,7 @@ class RegistryConfigSourceTest {
 
     @Test
     void aMissingDocumentIsEmptinessNeverAnError() throws Exception {
-        try (RegistryConfigSource source = new RegistryConfigSource(base, null)) {
+        try (RegistryConfigSource source = new RegistryConfigSource(base, null, LOCAL)) {
             assertThat(source.fetch("no-such-config")).isEmpty();
         }
     }
@@ -177,7 +250,7 @@ class RegistryConfigSourceTest {
                 HttpResponse.BodyHandlers.ofString());
         assertThat(served.statusCode()).isEqualTo(422);
         assertThat(served.body()).contains("no longer gates");
-        try (RegistryConfigSource source = new RegistryConfigSource(base, null)) {
+        try (RegistryConfigSource source = new RegistryConfigSource(base, null, LOCAL)) {
             org.assertj.core.api.Assertions
                     .assertThatThrownBy(() -> source.fetch("hand-edited"))
                     .hasMessageContaining("422");
