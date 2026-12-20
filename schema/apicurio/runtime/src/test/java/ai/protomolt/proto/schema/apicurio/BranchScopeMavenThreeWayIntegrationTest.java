@@ -70,7 +70,9 @@ class BranchScopeMavenThreeWayIntegrationTest {
 
     @Container
     static final RedpandaContainer CONFLUENT = new RedpandaContainer(
-            DockerImageName.parse("docker.redpanda.com/redpandadata/redpanda:v26.3.1"))
+            DockerImageName.parse(System.getProperty(
+                    "protomolt.test.redpanda.image",
+                    "docker.redpanda.com/redpandadata/redpanda:v26.3.2")))
             .waitingFor(Wait.forHttp("/subjects").forPort(8081).forStatusCode(200));
 
     private static final OutboundChannelPolicy LOOPBACK_POLICY =
