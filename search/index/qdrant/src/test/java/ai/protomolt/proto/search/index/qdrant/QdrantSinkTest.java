@@ -1,5 +1,7 @@
 package ai.protomolt.proto.search.index.qdrant;
 
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.Server;
@@ -21,6 +23,8 @@ import qdrant.Collections.CreateCollection;
 import qdrant.Collections.Distance;
 import qdrant.CollectionsGrpc;
 import qdrant.Common.PointId;
+import qdrant.JsonWithInt.Value;
+import qdrant.Points.DeletePoints;
 import qdrant.Points.DenseVector;
 import qdrant.Points.NamedVectors;
 import qdrant.Points.PointStruct;
@@ -242,6 +246,74 @@ class QdrantSinkTest {
         assertThat(shutdownNowCalled).isTrue();
     }
 
+    @Test
+    void replaceChunksDeletesBySourceKeyFilterBeforeUpsertingNewPoints() {
+        String docId = "urn:qdrant:corpus/2026:doc \"1\"";
+        NodeAddress address = NodeAddress.newBuilder()
+                .setAccountId("acct").setGraphId("g").setGraphAddressId("src-a").setDocId(docId)
+                .build();
+        String sourceKey = ChunkEvidences.sourceKey(address, docId);
+        PointStruct replacement = point("00000000-0000-0000-0000-000000000001", "mini", 2)
+                .toBuilder()
+                .putPayload(ChunkEvidences.DOC_ID_FIELD,
+                        Value.newBuilder().setStringValue(docId).build())
+                .putPayload(ChunkEvidences.SOURCE_KEY_FIELD,
+                        Value.newBuilder().setStringValue(sourceKey).build())
+                .build();
+
+        sink.replaceChunks("chunks", address, docId, List.of(replacement));
+
+        assertThat(points.operations).containsExactly("delete", "upsert");
+        assertThat(points.deletes).singleElement().satisfies(del -> {
+            assertThat(del.getCollectionName()).isEqualTo("chunks");
+            assertThat(del.getWait()).isTrue();
+            var must = del.getPoints().getFilter().getMustList();
+            assertThat(must).singleElement();
+            assertThat(must.getFirst().getField().getKey())
+                    .isEqualTo(ChunkEvidences.SOURCE_KEY_FIELD);
+            assertThat(must.getFirst().getField().getMatch().getKeyword()).isEqualTo(sourceKey);
+        });
+        assertThat(points.upserts).singleElement()
+                .satisfies(up -> assertThat(up.getPointsList()).containsExactly(replacement));
+    }
+
+    @Test
+    void replaceChunksWithEmptyListDeletesStalePointsWithoutUpserting() {
+        sink.replaceChunks("chunks", "doc-empty-1", List.of());
+
+        assertThat(points.operations).containsExactly("delete");
+        assertThat(points.upserts).isEmpty();
+    }
+
+    @Test
+    void replaceChunksRefusesMismatchedDocIdOrSourceKeyBeforeIssuingDelete() {
+        PointStruct mismatchedDoc = point("00000000-0000-0000-0000-000000000002", "mini", 2)
+                .toBuilder()
+                .putPayload(ChunkEvidences.DOC_ID_FIELD,
+                        Value.newBuilder().setStringValue("other-doc").build())
+                .putPayload(ChunkEvidences.SOURCE_KEY_FIELD,
+                        Value.newBuilder().setStringValue(
+                                ChunkEvidences.sourceKey((NodeAddress) null, "target-doc")).build())
+                .build();
+        PointStruct mismatchedSource = point("00000000-0000-0000-0000-000000000003", "mini", 2)
+                .toBuilder()
+                .putPayload(ChunkEvidences.DOC_ID_FIELD,
+                        Value.newBuilder().setStringValue("target-doc").build())
+                .putPayload(ChunkEvidences.SOURCE_KEY_FIELD,
+                        Value.newBuilder().setStringValue("wrong-source-key").build())
+                .build();
+
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", "target-doc", List.of(mismatchedDoc)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.DOC_ID_FIELD);
+        assertThatThrownBy(() ->
+                sink.replaceChunks("chunks", "target-doc", List.of(mismatchedSource)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD);
+        assertThat(points.deletes).isEmpty();
+        assertThat(points.upserts).isEmpty();
+    }
+
     private static PointStruct point(String uuid, String vectorName, int dims) {
         DenseVector.Builder dense = DenseVector.newBuilder();
         for (int i = 0; i < dims; i++) {
@@ -289,12 +361,24 @@ class QdrantSinkTest {
     }
 
     private static final class FakePoints extends PointsGrpc.PointsImplBase {
+        final List<String> operations = new ArrayList<>();
+        final List<DeletePoints> deletes = new ArrayList<>();
         final List<UpsertPoints> upserts = new ArrayList<>();
         final List<SearchPoints> searches = new ArrayList<>();
 
         @Override
+        public void delete(DeletePoints request,
+                           StreamObserver<PointsOperationResponse> observer) {
+            operations.add("delete");
+            deletes.add(request);
+            observer.onNext(PointsOperationResponse.newBuilder().build());
+            observer.onCompleted();
+        }
+
+        @Override
         public void upsert(UpsertPoints request,
                            StreamObserver<PointsOperationResponse> observer) {
+            operations.add("upsert");
             upserts.add(request);
             observer.onNext(PointsOperationResponse.newBuilder().build());
             observer.onCompleted();

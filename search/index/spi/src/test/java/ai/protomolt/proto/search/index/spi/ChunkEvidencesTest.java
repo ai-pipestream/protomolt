@@ -279,4 +279,40 @@ class ChunkEvidencesTest {
             assertThat(evidence.getSourceTextBinding().getUtf8Length()).isEqualTo(9L);
         }
     }
+
+    @Test
+    void sourceKeyIsolatesRepositoryAddressesUnaddressedDocsAndReservesFieldName() {
+        assertThat(ChunkEvidences.isReservedField(ChunkEvidences.SOURCE_KEY_FIELD)).isTrue();
+        IndexMapping colliding = new IndexMapping(Document.getDescriptor().getFullName(), List.of(
+                new IndexMapping.IndexedField("doc_id", ChunkEvidences.SOURCE_KEY_FIELD,
+                        ResolvedFieldHint.of(IndexFieldKind.KEYWORD))));
+        assertThatThrownBy(() -> ChunkEvidences.requireUnreserved(colliding))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD);
+
+        NodeAddress addrA = NodeAddress.newBuilder()
+                .setAccountId("acct").setGraphId("g1")
+                .setGraphAddressId("src-a").setDocId("shared-doc")
+                .build();
+        NodeAddress addrB = addrA.toBuilder().setGraphAddressId("src-b").build();
+
+        String keyA = ChunkEvidences.sourceKey(addrA, "shared-doc");
+        String keyB = ChunkEvidences.sourceKey(addrB, "shared-doc");
+        String keyUnaddressed = ChunkEvidences.sourceKey((NodeAddress) null, "shared-doc");
+
+        assertThat(keyA).hasSize(64)
+                .isEqualTo(ChunkEvidences.sourceKey(
+                        ChunkProvenance.repository(addrA, 3L, SHA_A), "shared-doc"))
+                .isNotEqualTo(keyB)
+                .isNotEqualTo(keyUnaddressed);
+        assertThat(keyUnaddressed)
+                .isEqualTo(ChunkEvidences.sourceKey(NodeAddress.getDefaultInstance(), "shared-doc"))
+                .isEqualTo(ChunkEvidences.sourceKey(ChunkProvenance.NONE, "shared-doc"));
+
+        assertThatThrownBy(() -> ChunkEvidences.sourceKey(addrA, "different-doc"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("does not match");
+        assertThatThrownBy(() -> ChunkEvidences.sourceKey((NodeAddress) null, " "))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

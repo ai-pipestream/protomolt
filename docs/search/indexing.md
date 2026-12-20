@@ -369,31 +369,41 @@ across OpenSearch, Solr, and Qdrant through shared `ChunkEvidences` and
 
 - **OpenSearch**: `OpenSearchMappingGenerator.generateChunkMappings` adds
   non-indexed binary `_protomolt_chunk_evidence` alongside `_protomolt_doc_id`,
-  `_protomolt_chunk_id`, and `chunk_text`. `OpenSearchChunkMapper` validates
-  live `SourceTextBinding` digests and spans, and `OpenSearchSearch.knnChunks`
-  plus `RerankedSemanticSearch.searchChunks` decode `SearchHit` results with
-  `chunk_id`, validated `ChunkEvidence`, `engine_score`, and optional
-  `rerank_score`. Plain document queries (`OpenSearchSearch.knn`,
-  `RerankedSemanticSearch.search`) never fabricate chunk or repository lineage
-  from `_source` fields.
-- **Solr**: `SolrSchemaGenerator.generateChunkSchema` and `SolrChunkMapper`
-  emit per-chunk documents carrying base64 binary `_protomolt_chunk_evidence`.
-  `SolrSearch.knnChunks` and `SolrSearch.rerankChunks` return validated chunk
-  `SearchHit` records with `engine_score` and `rerank_score`, while
-  `SolrSearch.select` and `SolrSearch.knn` project whole-document hits without
-  inventing chunk metadata.
+  `_protomolt_source_key`, `_protomolt_chunk_id`, and `chunk_text`.
+  `OpenSearchChunkMapper` validates live `SourceTextBinding` digests and spans,
+  `OpenSearchSink.indexChunks` (and `replaceChunks`) deletes prior chunks
+  matching `_protomolt_source_key` via `_delete_by_query?conflicts=abort` before
+  bulk-indexing replacement chunks (with `deleteChunksByDocId` available for
+  bare `doc_id` removal), and `OpenSearchSearch.knnChunks`,
+  `OpenSearchSearch.searchChunks`, plus `RerankedSemanticSearch.searchChunks`
+  decode `SearchHit` results with `chunk_id`, validated `ChunkEvidence`,
+  `engine_score`, and optional `rerank_score`. Plain document queries
+  (`OpenSearchSearch.knn`, `RerankedSemanticSearch.search`) never fabricate
+  chunk or repository lineage from `_source` fields.
+- **Solr**: `SolrSchemaGenerator.generateChunkSchema`, `SolrSink`, and
+  `SolrChunkMapper` emit per-chunk documents carrying base64 binary
+  `_protomolt_chunk_evidence` and `_protomolt_source_key`, removing stale chunks
+  for the indexed source coordinate with `{!term f=_protomolt_source_key}` (and
+  supporting `{!term f=_protomolt_doc_id}` via `deleteChunksByDocId`).
+  `SolrSearch.searchChunks`, `SolrSearch.knnChunks`, and
+  `SolrSearch.rerankChunks` return validated chunk `SearchHit` records with
+  `engine_score` and `rerank_score`, while `SolrSearch.select` and
+  `SolrSearch.knn` project whole-document hits without inventing chunk metadata.
 - **Qdrant**: `QdrantPointMapper` embeds validated `_protomolt_chunk_evidence`
-  in every point payload alongside `doc_id`, `segmentation_id`, `segment_id`,
-  `chunk_number`, `chunk_text`, and `_protomolt_chunk_id`, the same
-  `<doc_id>#<digest12>#<ordinal>` chunk id OpenSearch and Solr store (from
-  `ChunkEvidences.uniqueChunkId`). The legacy `chunk_id` payload key keeps the
-  bare segment id for existing filters; hits read `_protomolt_chunk_id`, so
-  `SearchHit.chunk_id` is identical across engines. `QdrantSink.searchHits` and
-  `QdrantSink.rerankHits` project recall and cross-encoder reranked points into
-  `SearchResponse` with `ChunkEvidence`, `engine_score`, and `rerank_score`.
-  A stored repeated field is written as a payload list (filterable) but has no
-  `StoredValue` arm, so it is left out of `SearchHit.stored` rather than failing
-  the hit.
+  in every point payload alongside `_protomolt_doc_id`, `_protomolt_source_key`,
+  `doc_id`, `segmentation_id`, `segment_id`, `chunk_number`, `chunk_text`, and
+  `_protomolt_chunk_id`, the same `<doc_id>#<digest12>#<ordinal>` chunk id
+  OpenSearch and Solr store (from `ChunkEvidences.uniqueChunkId`). The legacy
+  `chunk_id` payload key keeps the bare segment id for existing filters; hits
+  read `_protomolt_chunk_id`, so `SearchHit.chunk_id` is identical across
+  engines. `QdrantSink.indexChunks` (and `replaceChunks`) deletes existing
+  points matching `_protomolt_source_key` before upserting replacement points
+  (with `deleteChunksByDocId` available for bare `doc_id` removal).
+  `QdrantSink.searchHits` and `QdrantSink.rerankHits` project recall and
+  cross-encoder reranked points into `SearchResponse` with `ChunkEvidence`,
+  `engine_score`, and `rerank_score`. A stored repeated field is written as a
+  payload list (filterable) but has no `StoredValue` arm, so it is left out of
+  `SearchHit.stored` rather than failing the hit.
 
 Across all engines, `ChunkEvidence` preserves the explicit `OffsetUnit`,
 root-source `SourceTextBinding`, `segmentation_id`, `segmentation_digest`,
