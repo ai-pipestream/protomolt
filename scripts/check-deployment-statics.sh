@@ -620,76 +620,47 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
-say "Apicurio registry image agrees across the catalog, Compose, and Java test fixtures"
+say "Apicurio registry image in Compose agrees with the catalog"
+# The Java suites are covered by ApicurioImagePinTest, which compares the image
+# they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
-def apicurio_gap(versions, gradle, compose, fixtures):
-    # build.gradle reads the apicurio-image key, so a catalog without it must
-    # fail here even when the SDK version equals the image tag.
+def apicurio_gap(versions, compose):
     image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
-    def code(text):
-        stripped = (line.strip() for line in text.splitlines())
-        return [line for line in stripped if not line.startswith(("//", "/*", "*", "#"))]
-    injected = '"apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"'
-    # One assignment only: a later one would override the image under test.
-    name = "protomolt.test.apicurio.image"
-    lines = code(gradle)
-    assigned = [i for i, line in enumerate(lines) if name in line]
-    if len(assigned) != 1 or injected not in "".join(lines[assigned[0]:assigned[0] + 2]):
-        return f"build.gradle must set '{name}' once, to {injected}"
-    pins = [line for line in code(compose) if "apicurio/apicurio-registry" in line]
-    if not pins or any(pin != f"image: {image}" for pin in pins):
+    pins = []
+    for line in compose.splitlines():
+        entry = line.split(" #")[0].strip()
+        if "apicurio/apicurio-registry" in entry and not entry.startswith("#"):
+            key, _, value = entry.partition(":")
+            pins.append((key, value.strip().strip("\"'")))
+    if not pins or any(pin != ("image", image) for pin in pins):
         return f"every Apicurio registry in Compose must use {image}"
-    default = f'System.getProperty("protomolt.test.apicurio.image", "{image}")'
-    for path, text in fixtures.items():
-        head, *blocks = text.split("/*")
-        uncommented = head + "".join(block.partition("*/")[2] for block in blocks)
-        if not any(default in line for line in code(uncommented)):
-            return f"{path} must default to {image}"
     return None
 
 with open("gradle/libs.versions.toml", "rb") as catalog:
     versions = tomllib.load(catalog)["versions"]
-gradle = Path("build.gradle").read_text()
-compose = Path("docker-compose.integration.yml").read_text()
-fixtures = {}
-for module in ("schema/apicurio/runtime", "schema/confluent"):
-    fixture, = Path(module, "src/test/java").rglob("ApicurioRegistryContainer.java")
-    fixtures[fixture] = fixture.read_text()
-gap = apicurio_gap(versions, gradle, compose, fixtures)
+gap = apicurio_gap(versions, Path("docker-compose.integration.yml").read_text())
 if gap:
     raise SystemExit(gap)
 
-# Negative self-tests: each kind of drift must be refused.
+# Self-tests on small inputs, so they do not depend on how the tree is laid out.
+catalogued = {"apicurio-image": "1.0.0"}
+pin = "    image: apicurio/apicurio-registry:1.0.0\n"
+stale = pin.replace("1.0.0", "0.0.0")
+if apicurio_gap(catalogued, '    image:  "apicurio/apicurio-registry:1.0.0" # registry\n') is not None:
+    raise SystemExit("self-test refused a quoted, commented Compose pin")
+for label, compose in (("a stale pin", stale), ("a second pin", pin + stale), ("no pin", "")):
+    if apicurio_gap(catalogued, compose) is None:
+        raise SystemExit(f"self-test accepted {label}")
 try:
-    apicurio_gap({"apicurio": versions["apicurio-image"]}, gradle, compose, fixtures)
+    apicurio_gap({"apicurio": "1.0.0"}, pin)
 except KeyError as missing:
     if missing.args != ("apicurio-image",):
         raise
 else:
-    raise SystemExit("negative fixture accepted a catalog without apicurio-image")
-tag = versions["apicurio-image"]
-sdk_keyed = gradle.replace("libs.versions.apicurio.image.get()", "libs.versions.apicurio.get()")
-assignment = 'systemProperty "protomolt.test.apicurio.image", "other"\n'
-second_assignment = gradle + assignment
-renamed = gradle.replace("'protomolt.test.apicurio.image'", "'protomolt.test.apicurio.other'")
-first_default = f'System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:{versions["apicurio-image"]}")'
-commented = fixtures[next(iter(fixtures))].replace(first_default, f"/*\n{first_default}\n*/")
-second_pin = compose + "    image: apicurio/apicurio-registry:0.0.0\n"
-first = next(iter(fixtures))
-stale = fixtures[first].replace(f':{tag}")', f':0.0.0"); // "apicurio/apicurio-registry:{tag}"')
-for label, changed, arguments in (
-    ("build.gradle reading the SDK key", sdk_keyed != gradle, (sdk_keyed, compose, fixtures)),
-    ("a second Gradle assignment", True, (second_assignment, compose, fixtures)),
-    ("a renamed system property", renamed != gradle, (renamed, compose, fixtures)),
-    ("a default inside a block comment", commented != fixtures[first], (gradle, compose, {**fixtures, first: commented})),
-    ("a second Compose pin", second_pin != compose, (gradle, second_pin, fixtures)),
-    ("a stale fixture default", stale != fixtures[first], (gradle, compose, {**fixtures, first: stale})),
-):
-    if not changed or apicurio_gap(versions, *arguments) is None:
-        raise SystemExit(f"negative fixture accepted {label}")
+    raise SystemExit("self-test accepted a catalog without apicurio-image")
 PYEOF
 
 say "environment variables documented"

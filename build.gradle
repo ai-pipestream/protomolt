@@ -146,8 +146,8 @@ subprojects {
                 showStackTraces = true
             }
             // One source of truth for the integration-suite container images:
-            // the version catalog. The test classes read these properties and
-            // keep a matching literal only as the fallback for IDE runs.
+            // the version catalog. The test classes read these properties. The
+            // Apicurio fixtures require theirs; others keep a fallback for IDE runs.
             systemProperty 'protomolt.test.apicurio.image',
                     "apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"
             systemProperty 'protomolt.test.localstack.catalogImage',
