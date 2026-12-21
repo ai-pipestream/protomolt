@@ -7,6 +7,7 @@ import "ai/protomolt/proto/delegation/v1/review.proto";
 import "ai/protomolt/proto/delegation/v1/routing.proto";
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
 import "buf/validate/validate.proto";
 
 option java_multiple_files = true;
@@ -59,7 +60,7 @@ message OfferTaskRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The task the offer belongs to. Omitted means a new task: the coordinator
@@ -110,7 +111,7 @@ message OfferTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -176,7 +177,7 @@ message RouteTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -205,7 +206,7 @@ message AcceptTaskRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The offered task.
@@ -239,7 +240,7 @@ message AcceptTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // Optional caller-supplied idempotency key for safe retries without duplicating events.
@@ -255,7 +256,7 @@ message AcceptTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -281,7 +282,7 @@ message RejectTaskRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The offered task.
@@ -333,7 +334,7 @@ message RejectTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -401,7 +402,7 @@ message CancelTaskRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -424,7 +425,7 @@ message SubmitCandidateRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The task the candidate completes.
@@ -457,7 +458,7 @@ message SubmitCandidateRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 256, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
   // Host-measured input or prompt tokens consumed while producing this candidate.
@@ -483,7 +484,7 @@ message SubmitCandidateRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -510,7 +511,7 @@ message RecordCheckpointRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The task being checkpointed.
@@ -569,7 +570,7 @@ message RecordCheckpointRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -632,7 +633,7 @@ message SendTaskMessageRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // Who the message is for. A coordinator message must name its worker. A
@@ -645,7 +646,7 @@ message SendTaskMessageRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // What the message is: question, answer, guidance, or note. UNSPECIFIED is
@@ -705,7 +706,7 @@ message SendTaskMessageRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -729,7 +730,7 @@ message ReportProgressRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The task being worked.
@@ -779,7 +780,7 @@ message ReportProgressRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -878,7 +879,7 @@ message ReviewCandidateRequest {
     (buf.validate.field).repeated = {
       max_items: 64
       items: {
-        string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+        string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
       }
     }
   ];
@@ -907,7 +908,7 @@ message ReviewCandidateRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }
@@ -1090,7 +1091,7 @@ message RegisterWorkerRequest {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     }
   ];
   // The provider the worker drives (for example "kimi" or "codex"). Absent
@@ -1128,7 +1129,7 @@ message RegisterWorkerRequest {
       max_items: 64
       unique: true
       items: {
-        string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}
+        string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
       }
     }
   ];
@@ -1154,7 +1155,7 @@ message RegisterWorkerRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     }
   ];
 }

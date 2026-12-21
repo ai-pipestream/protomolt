@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.delegation.v1;
 
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -22,7 +23,7 @@ message CandidateReviewIdentity {
   // Original assigned worker for this candidate.
   string worker_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}},
-    (buf.validate.field) = {required: true, string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}}
+    (buf.validate.field) = {required: true, string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}}
   ];
   // Current task attempt at review creation.
   int32 attempt = 3 [
@@ -37,21 +38,26 @@ message CandidateReviewIdentity {
   // Server-generated canonical UUID for one reviewer invocation.
   string invocation_id = 5 [
     (ai.protomolt.proto.validate.v1.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
     },
     (buf.validate.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     }
   ];
   // Digest of the selected original offer entry, including its contract/context.
   string offer_entry_sha256 = 6 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {sha256_hex: true}},
-    (buf.validate.field) = {required: true, string: {pattern: "^[0-9a-f]{64}$"}}
+    (buf.validate.field) = {required: true, string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}}
   ];
   // Digest of the exact candidate entry, including result and evidence.
   string candidate_entry_sha256 = 7 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {sha256_hex: true}},
-    (buf.validate.field) = {required: true, string: {pattern: "^[0-9a-f]{64}$"}}
+    (buf.validate.field) = {required: true, string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}}
   ];
 }
 
@@ -108,19 +114,29 @@ message ReviewStarted {
   // Empty on initial start; otherwise the exact invocation targeted by retry.
   string previous_invocation_id = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore_if_zero: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
     },
     (buf.validate.field) = {
-      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     }
   ];
   // Empty on initial start; otherwise the caller's canonical idempotency UUID.
   string retry_id = 5 [
     (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore_if_zero: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
     },
     (buf.validate.field) = {
-      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     }
   ];
 }
@@ -183,19 +199,29 @@ message RetryCandidateReviewRequest {
   // Latest failed/interrupted invocation, checked atomically before dispatch.
   string expected_invocation_id = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
     },
     (buf.validate.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     }
   ];
   // Stable canonical UUID for this exact retry request, including lost replies.
   string retry_id = 5 [
     (ai.protomolt.proto.validate.v1.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
     },
     (buf.validate.field) = {
-      required: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      required: true, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     }
   ];
 }

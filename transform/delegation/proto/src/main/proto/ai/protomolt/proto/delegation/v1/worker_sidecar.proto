@@ -6,6 +6,7 @@ import "ai/protomolt/proto/delegation/v1/delegation.proto";
 import "ai/protomolt/proto/grpc/workflow/v1/grpc_workflow.proto";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
 import "buf/validate/validate.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -154,7 +155,7 @@ message ExecuteWorkspaceTaskRequest {
   // Optional selected ModelProfile identifier for multi-profile worker hosts.
   string profile_id = 6 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {slug: true, max_len: 128}},
-    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Mandatory workspace root and path confinement policy.
@@ -266,7 +267,7 @@ message WorkspaceTaskResult {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {max_len: 256, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"}
+      string: {max_len: 256, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -301,7 +302,7 @@ message WorkspaceTaskFailure {
   // Bounded slug failure category.
   string code = 1 [
     (ai.protomolt.proto.validate.v1.field) = {required: true, string: {slug: true, max_len: 128}},
-    (buf.validate.field) = {required: true, string: {pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$", max_len: 128}},
+    (buf.validate.field) = {required: true, string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded sanitized error explanation.

@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.delegation.receipt.v1;
 
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
 import "buf/validate/validate.proto";
 
 option java_multiple_files = true;
@@ -60,7 +61,7 @@ message ExportDelegationWorkRecordRequest {
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
       string: {
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
         max_len: 128
       }
     }
@@ -74,7 +75,7 @@ message ExportDelegationWorkRecordRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {pattern: "^[0-9a-f]{64}$"}
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
     }
   ];
 
@@ -109,7 +110,7 @@ message ExportDelegationWorkRecordRequest {
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
-      string: {pattern: "^[0-9a-f]{64}$"}
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
     }
   ];
 }
@@ -130,7 +131,7 @@ message ExportDelegationWorkRecordResponse {
       required: true
       string: {
         min_len: 1
-        pattern: "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}(==)?|[A-Za-z0-9+/]{3}=?)?$"
+        [ai.protomolt.proto.delegation.v1.standard_base64]: true
       }
     }
   ];
@@ -149,7 +150,7 @@ message ExportDelegationWorkRecordResponse {
       required: true
       string: {
         min_len: 1
-        pattern: "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}(==)?|[A-Za-z0-9+/]{3}=?)?$"
+        [ai.protomolt.proto.delegation.v1.standard_base64]: true
       }
     }
   ];
@@ -162,7 +163,7 @@ message ExportDelegationWorkRecordResponse {
     },
     (buf.validate.field) = {
       required: true
-      string: {pattern: "^[0-9a-f]{64}$"}
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
     }
   ];
 
@@ -178,7 +179,7 @@ message ExportDelegationWorkRecordResponse {
     (buf.validate.field) = {
       required: true
       string: {
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
         max_len: 128
       }
     }

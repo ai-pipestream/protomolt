@@ -1,6 +1,9 @@
 package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordRequest;
+import ai.protomolt.proto.delegation.receipt.v1.ExportDelegationWorkRecordResponse;
+import ai.protomolt.proto.delegation.v1.CommitReference;
+import ai.protomolt.proto.delegation.v1.RoutingContractMetadata;
 import ai.protomolt.proto.delegation.storage.v1.EncryptedRepositoryState;
 import ai.protomolt.proto.delegation.storage.v1.RepositoryStateEncryptionAlgorithm;
 import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
@@ -12,6 +15,7 @@ import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.WorkspaceResourceLimits;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskResult;
 import ai.protomolt.proto.validate.ProtoValidator;
+import ai.protomolt.proto.validate.model.FieldConstraints;
 import ai.protomolt.proto.validate.protovalidate.ProtovalidateRuleSource;
 import ai.protomolt.proto.validate.source.ProtomoltRuleSource;
 import com.google.protobuf.ByteString;
@@ -43,9 +47,19 @@ class DelegationDialectTest {
                 for (var field : message.getFields()) {
                     assertThat(BUF.fieldConstraints(field).isPresent()).as(field.getFullName())
                             .isEqualTo(HOUSE.fieldConstraints(field).isPresent());
+                    for (var rules : List.of(HOUSE, BUF)) {
+                        rules.fieldConstraints(field).ifPresent(c -> checkNoPattern(field.getFullName(), c));
+                    }
                 }
             }
         }
+    }
+
+    private static void checkNoPattern(String name, FieldConstraints constraints) {
+        constraints.string().ifPresent(s -> assertThat(s.pattern()).as(name).isEmpty());
+        constraints.repeated().flatMap(r -> r.items()).ifPresent(item -> checkNoPattern(name, item));
+        constraints.map().flatMap(m -> m.keys()).ifPresent(key -> checkNoPattern(name, key));
+        constraints.map().flatMap(m -> m.values()).ifPresent(value -> checkNoPattern(name, value));
     }
 
     @Test
@@ -94,6 +108,11 @@ class DelegationDialectTest {
                     limits.toBuilder().clearTimeout().build(),
                     result.toBuilder().setModelUsed("bad model").build(),
                     receipt.toBuilder().addMaskClasses("pii").build(),
+                    review.toBuilder().setIdentity(review.getIdentity().toBuilder()
+                            .setInvocationId("AAAAAAAA-0000-4000-8000-000000000002")).build(),
+                    envelope.toBuilder().setKeyRef("env:1key").build(),
+                    envelope.toBuilder().setKeyRef("env:S:K").build(),
+                    envelope.toBuilder().setKeyRef("a".repeat(33) + ":K").build(),
                     review.toBuilder().setDeadline(Timestamps.fromSeconds(3602)).build(),
                     review.toBuilder().setRetryId(review.getIdentity().getInvocationId()).build(),
                     envelope.toBuilder().setNonce(ByteString.copyFrom(new byte[11])).build(),
@@ -101,6 +120,37 @@ class DelegationDialectTest {
                     envelope.toBuilder().setAlgorithmValue(0).build())) {
                 check(validator, invalid, false);
             }
+        }
+    }
+
+    @Test
+    void portableFormatsMatchTheNativeRulesAtTheirBoundaries() throws Exception {
+        var receipt = ExportDelegationWorkRecordResponse.newBuilder()
+                .setRecordId("task.1_a-b").setRecordBase64("YQ==").setTranscriptBase64("YWI")
+                .setManifestDigest("a".repeat(64)).build();
+        var commit = CommitReference.newBuilder().setRepository("repo").setCommit("a".repeat(40)).build();
+        var contract = RoutingContractMetadata.newBuilder().setTypeName("_a.B2").build();
+        var offer = OfferTaskRequest.newBuilder().setWorkerId("a".repeat(128))
+                .setSpec(spec("test")).setIdempotencyKey("offer-req:1").build();
+        for (var rules : List.of(HOUSE, BUF)) {
+            var validator = ProtoValidator.create(List.of(rules));
+            for (var valid : List.of(receipt, commit, contract, offer,
+                    receipt.toBuilder().setTranscriptBase64("YWFh".repeat(4096)).build())) {
+                check(validator, valid, true);
+            }
+            for (String invalid : List.of("a..b", "a-_b", "A", "_x", "x.", "a".repeat(129))) {
+                check(validator, offer.toBuilder().setWorkerId(invalid).build(), false);
+            }
+            for (String invalid : List.of("A", "AB=", "=A==", "AA=A", "A===", "A?==", "😀==")) {
+                check(validator, receipt.toBuilder().setRecordBase64(invalid).build(), false);
+            }
+            for (String invalid : List.of(".a", "a.", "a..b", "a.1x", "na-me", "é")) {
+                check(validator, contract.toBuilder().setTypeName(invalid).build(), false);
+            }
+            for (String invalid : List.of("", "a".repeat(63), "g".repeat(64), "A".repeat(64))) {
+                check(validator, receipt.toBuilder().setManifestDigest(invalid).build(), false);
+            }
+            check(validator, commit.toBuilder().setCommit("F".repeat(40)).build(), false);
         }
     }
 
