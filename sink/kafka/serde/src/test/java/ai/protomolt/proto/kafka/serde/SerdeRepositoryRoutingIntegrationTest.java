@@ -22,9 +22,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,8 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * End-to-end check that {@code gradle/public-maven.init.gradle} rewrites {@code mavenCentral()} to
  * {@code PROTOMOLT_PUBLIC_MAVEN_URL} while leaving {@code :protomolt-kafka-serde}'s exclusive
- * Confluent repository intact. A nested {@code ./gradlew} build resolves every configuration of the
- * module against two loopback stubs: one stands in for Central's mirror and answers 429 for any
+ * Confluent repository intact. A nested {@code ./gradlew} build resolves the dependency graph of
+ * every resolvable configuration of the module, without downloading artifacts, against two loopback stubs: one stands in for Central's mirror and answers 429 for any
  * Confluent path, the other for {@code packages.confluent.io}. The stubs' addresses change every
  * run and Gradle caches module metadata per repository, so the real dependency graph is looked up
  * anew even from a warm Gradle home.
@@ -50,9 +53,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>The stubs serve what the module cache under {@code GRADLE_USER_HOME} (or {@code ~/.gradle})
  * already holds and fetch the rest live: from Confluent's repository, and from Maven Central and
  * the Plugin Portal (or {@code PROTOMOLT_PUBLIC_MAVEN_URL} when the outer build was given a
- * mirror). The check therefore needs a warm Gradle cache or network access, within a fixed 180
- * second budget, which is why it runs under {@code integrationTest} and not the default
- * {@code test} task.
+ * mirror). The outer build does not cache everything this check resolves, so it needs network
+ * access even from a warm Gradle home, within a fixed 180 second budget. That is why it runs
+ * under {@code integrationTest} and not the default {@code test} task.
  */
 class SerdeRepositoryRoutingIntegrationTest {
 
@@ -206,22 +209,44 @@ class SerdeRepositoryRoutingIntegrationTest {
     }
 
     @Test
-    void stopsEverythingTheNestedBuildStarted() throws Exception {
-        Process parent = new ProcessBuilder("bash", "-c", "sleep 60 & echo started; wait").start();
-        List<ProcessHandle> children = List.of();
+    void stopsEverythingATimedOutBuildStarted() throws Exception {
+        assertStopsChildren("sleep 60 & wait", Duration.ofSeconds(1), false);
+    }
+
+    @Test
+    void stopsChildrenThatOutliveTheNestedBuild() throws Exception {
+        assertStopsChildren("sleep 60 & sleep 1", Duration.ofSeconds(30), true);
+    }
+
+    private static void assertStopsChildren(String script, Duration budget, boolean exitsByItself) throws Exception {
+        Process parent = new ProcessBuilder("bash", "-c", script).start();
+        Set<ProcessHandle> started = new HashSet<>();
         try {
-            assertThat(parent.inputReader().readLine()).isEqualTo("started");
-            children = parent.descendants().toList();
-            assertThat(children).as("child processes before the stop").isNotEmpty();
-
-            destroyTree(parent);
-
-            for (ProcessHandle child : children) {
-                assertThat(child.onExit().get(10, TimeUnit.SECONDS).isAlive()).isFalse();
-            }
+            assertThat(awaitExit(parent, budget, started)).isEqualTo(exitsByItself);
+            assertThat(started).as("a child still running").anyMatch(
+                    handle -> handle.isAlive() && handle.pid() != parent.pid());
         } finally {
-            parent.destroyForcibly();
-            children.forEach(ProcessHandle::destroyForcibly);
+            stopAll(started);
+        }
+        assertThat(started).noneMatch(ProcessHandle::isAlive);
+    }
+
+    @Test
+    void asksAThrottledUpstreamAgain() throws Exception {
+        List<Integer> answers = new CopyOnWriteArrayList<>(List.of(429, 503, 200));
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            upstream.createContext("/", exchange -> respondEmpty(exchange, answers.removeFirst()));
+            upstream.start();
+            URI uri = URI.create("http://127.0.0.1:" + upstream.getAddress().getPort() + "/throttled.pom");
+
+            assertThat(fetch(client, uri, Duration.ofMillis(1)).statusCode()).isEqualTo(200);
+            assertThat(answers).as("answers not asked for").isEmpty();
+
+            answers.addAll(List.of(404, 200));
+            assertThat(fetch(client, uri, Duration.ofMillis(1)).statusCode()).as("a missing file is final").isEqualTo(404);
+        } finally {
+            upstream.stop(0);
         }
     }
 
@@ -280,11 +305,14 @@ class SerdeRepositoryRoutingIntegrationTest {
             }
         });
         boolean finished;
+        Set<ProcessHandle> started = new HashSet<>();
         try {
-            finished = process.waitFor(180, TimeUnit.SECONDS);
+            finished = awaitExit(process, Duration.ofSeconds(180), started);
+            if (finished) {
+                reader.join(5_000);
+            }
         } finally {
-            // Also reached when the wait is interrupted; destroying an exited process does nothing.
-            destroyTree(process);
+            stopAll(started);
         }
         reader.join(5_000);
         String diagnostics = "upstream fetch failures: " + upstreamFailures
@@ -294,17 +322,43 @@ class SerdeRepositoryRoutingIntegrationTest {
             throw new AssertionError("Gradle routing verification timed out; " + diagnostics);
         }
         assertNoMisroutedRequest(centralRequests, confluentRequests, diagnostics);
+        assertThat(outputFailure.get()).as("reading the nested build's output").isNull();
         assertThat(process.exitValue())
                 .as("Gradle routing verification exit code; %s", diagnostics)
                 .isZero();
     }
 
-    /** Destroys the process and everything it started, such as the single-use daemon of {@code --no-daemon}. */
-    private static void destroyTree(Process process) {
-        // Collected first: once the parent is gone its children are no longer its descendants.
-        List<ProcessHandle> descendants = process.descendants().toList();
-        process.destroyForcibly();
-        descendants.forEach(ProcessHandle::destroyForcibly);
+    /**
+     * Waits for the process and records it and every descendant seen meanwhile. They must be recorded
+     * while it runs: once it is gone, a surviving child such as the single-use daemon of
+     * {@code --no-daemon} is no longer its descendant.
+     */
+    private static boolean awaitExit(Process process, Duration budget, Set<ProcessHandle> started)
+            throws InterruptedException {
+        started.add(process.toHandle());
+        long deadline = System.nanoTime() + budget.toNanos();
+        do {
+            process.descendants().forEach(started::add);
+            if (process.waitFor(100, TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+        } while (System.nanoTime() < deadline);
+        process.descendants().forEach(started::add);
+        return false;
+    }
+
+    /** Asks the processes to exit, since they share the Gradle user home, and kills any that have not after ten seconds. */
+    private static void stopAll(Set<ProcessHandle> processes) {
+        processes.forEach(ProcessHandle::destroy);
+        awaitAll(processes);
+        processes.forEach(ProcessHandle::destroyForcibly);
+        awaitAll(processes);
+    }
+
+    private static void awaitAll(Set<ProcessHandle> processes) {
+        CompletableFuture.allOf(processes.stream().map(ProcessHandle::onExit).toArray(CompletableFuture[]::new))
+                .completeOnTimeout(null, 10, TimeUnit.SECONDS)
+                .join();
     }
 
     /** Runs before the exit code check, since a misrouted request also fails the nested build. */
@@ -357,12 +411,7 @@ class SerdeRepositoryRoutingIntegrationTest {
         for (String base : context.upstreamBases()) {
             URI upstream = URI.create(base + "/" + relativePath);
             try {
-                HttpRequest request = HttpRequest.newBuilder(upstream)
-                        .timeout(Duration.ofSeconds(20))
-                        .GET()
-                        .build();
-                HttpResponse<byte[]> response = context.upstreamClient()
-                        .send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<byte[]> response = fetch(context.upstreamClient(), upstream, Duration.ofSeconds(2));
                 if (response.statusCode() == 200) {
                     respondBytes(exchange, 200, response.body());
                     return;
@@ -385,6 +434,25 @@ class SerdeRepositoryRoutingIntegrationTest {
         // Every upstream answered 404: the file does not exist. Anything else is a fetch failure,
         // and 502 makes the nested build name it instead of reporting "could not find".
         respondEmpty(exchange, upstreamFailed ? 502 : 404);
+    }
+
+    /** Asks a throttled or failing upstream up to three times; the last answer stands. */
+    private static HttpResponse<byte[]> fetch(HttpClient client, URI upstream, Duration backoff)
+            throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(upstream)
+                .timeout(Duration.ofSeconds(20))
+                .GET()
+                .build();
+        HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        for (int retry = 1; retry <= 2 && isTransient(response.statusCode()); retry++) {
+            Thread.sleep(backoff.multipliedBy(retry));
+            response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        }
+        return response;
+    }
+
+    private static boolean isTransient(int status) {
+        return status == 429 || status >= 500;
     }
 
     private static byte[] readFromLocalGradleCache(Path filesCache, String relativePath) throws IOException {
@@ -500,6 +568,9 @@ class SerdeRepositoryRoutingIntegrationTest {
 
             @Override
             public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                if (exc != null) {
+                    throw exc;
+                }
                 Files.deleteIfExists(dir);
                 return FileVisitResult.CONTINUE;
             }
