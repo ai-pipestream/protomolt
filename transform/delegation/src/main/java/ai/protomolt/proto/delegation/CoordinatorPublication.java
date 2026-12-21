@@ -156,10 +156,20 @@ final class CoordinatorPublication {
         // next stream for this worker continues the coordinator sequence past it.
     }
 
+    boolean matchesRequest(TranscriptEntry entry) {
+        return Objects.equals(activeBinding.get(), entry.hasRequestBinding() ? entry.getRequestBinding() : null);
+    }
+
     /** Review identity must hash the exact entry that the keyed request will commit. */
     TranscriptEntry bind(TranscriptEntry entry) {
         RequestBinding binding = activeBinding.get();
         if (binding == null || binding == entry.getRequestBinding()) {
+            return entry;
+        }
+        // Settling an expired review can precede a retry. Its failure frame commits
+        // independently and must never satisfy a retry whose start was not saved.
+        if (DelegationReviewRetryAction.NAME.equals(binding.getOperation())
+                && !entry.getCoordinatorFrame().hasReviewStarted()) {
             return entry;
         }
         return entry.toBuilder().setRequestBinding(binding).build();

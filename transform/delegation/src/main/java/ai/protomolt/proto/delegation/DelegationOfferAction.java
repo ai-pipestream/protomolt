@@ -42,7 +42,9 @@ final class DelegationOfferAction extends DelegationAction {
                 + "serialized FileDescriptorSet as base64 bytes plus the full name of the "
                 + "message the candidate must produce. The returned offer carries that "
                 + "contract's JSON schema, rendered from the descriptor set. Returns the "
-                + "emitted offer. The coordinator owns the lifecycle; this only adapts.";
+                + "emitted offer. For workflow author assignments omit idempotency_key. "
+                + "Author discovery needs the exact offer entry and cannot "
+                + "expose a private request binding or routing policy.";
     }
 
     @Override

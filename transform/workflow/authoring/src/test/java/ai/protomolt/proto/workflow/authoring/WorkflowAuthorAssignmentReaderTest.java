@@ -67,7 +67,21 @@ class WorkflowAuthorAssignmentReaderTest {
         snapshot.getEntriesBuilder(indexOfOffer(original, AUTHOR_TASK))
                 .getCoordinatorFrameBuilder().getOfferBuilder()
                 .setRoutingPolicy(RoutingPolicy.newBuilder().setPolicyId("poster-only"));
-        var reader = reader(readOnly(snapshot.build()));
+        assertPrivateOfferHidden(original, snapshot.build());
+    }
+
+    @Test
+    void keyedOfferAloneIsPrivateEvenWithoutRoutingRules() throws Exception {
+        Transcript original = offeredTranscript();
+        var snapshot = original.toBuilder();
+        snapshot.getEntriesBuilder(indexOfOffer(original, AUTHOR_TASK)).getRequestBindingBuilder()
+                .setPrincipal("poster").setOperation("delegation-offer").setScope("global")
+                .setIdempotencyKey("publish:1").setRequestSha256("a".repeat(64));
+        assertPrivateOfferHidden(original, snapshot.build());
+    }
+
+    private static void assertPrivateOfferHidden(Transcript original, Transcript snapshot) throws Exception {
+        var reader = reader(readOnly(snapshot));
         assertThat(reader.assignments(request(0), CALLER).getAssignmentsList()).isEmpty();
         var context = GetWorkflowAuthorContextRequest.newBuilder()
                 .setTaskId(AUTHOR_TASK).setAttempt(1).build();

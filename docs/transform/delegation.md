@@ -179,6 +179,11 @@ MCP session. A scoped principal named `operator` and the process credential
 have separate key spaces. Credentials and session IDs stay out of the
 binding, so rotating credentials for the same principal preserves retries.
 
+For `delegation-review-retry`, the required `retry_id` serves as the key.
+The UUID identifies one retry across all tasks. Only the originating caller
+can replay its result. A deadline failure recorded before the retry starts
+is a separate coordinator event.
+
 Every entry appended by a keyed request includes a `RequestBinding` with
 that identity and the SHA-256 of the deterministic request encoding. The
 compare-and-set write commits the binding with the effect. A binding without
@@ -509,9 +514,11 @@ work-record export that contains either private field discloses a projected
 transcript and records the masked paths and source manifest digest. The
 original entries remain available to the coordinator for replay and review.
 
-Workflow authoring requires the exact offer bytes and digest. Only offers
-without those private fields qualify for author assignment and context
-reads. Author event reads use the same worker projection.
+For workflow authoring, omit `idempotency_key` on `delegation-offer` and
+`delegation-route`. Also omit the `policy` override on `delegation-route`. A key alone adds a private request binding. Even if the
+coordinator accepts the offer, assignment discovery omits it and context reads
+return `INACTIVE`. Both need the exact offer bytes and digest, which cannot be
+disclosed with private fields. Event reads use the worker projection.
 
 On completion or settlement, workers record `TaskSettlement` (`profile_id`,
 concrete `model_used`, `input_tokens`, and `output_tokens`) on candidate frames
