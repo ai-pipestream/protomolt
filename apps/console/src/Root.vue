@@ -12,7 +12,7 @@
       </template>
       <v-spacer />
       <v-chip
-        v-if="!taskRoute"
+        v-if="!hideRegistry"
         class="text-mono mr-2"
         size="small"
         variant="tonal"
@@ -55,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from 'vuetify'
 import ArchiveDeleteReceiptBanner from './components/repository/ArchiveDeleteReceiptBanner.vue'
@@ -77,16 +77,17 @@ const sections = [
   { to: '/services', icon: 'mdi-connection', title: 'Services', hint: 'Registered gRPC services as verbs' },
   { to: '/search', icon: 'mdi-magnify', title: 'Search', hint: 'Query indexed subjects' },
   { to: '/metrics', icon: 'mdi-chart-box-outline', title: 'Metrics', hint: 'Measures over indexed rows' },
+  { to: '/validation-report', icon: 'mdi-chart-bar-stacked', title: 'Validation report', hint: 'Kafka and gRPC snapshots' },
   { to: '/receipts', icon: 'mdi-file-certificate-outline', title: 'Receipts', hint: 'Verify signed work records' },
   { to: '/repository', icon: 'mdi-archive-outline', title: 'Repository', hint: 'Documents, revisions and files' },
 ]
 
 const theme = useTheme()
 const route = useRoute()
-// Task and repository screens are served by hosts without the schema registry,
-// so the registry chip and its probe stay off there.
-const taskRoute = computed(
-  () => route.path.startsWith('/tasks') || route.path.startsWith('/start') || route.path.startsWith('/repository'),
+// Local reports and hosts without a registry need neither the chip nor the probe.
+const hideRegistry = computed(
+  () => !route.matched.length || route.name === 'validation-report' ||
+    route.path.startsWith('/tasks') || route.path.startsWith('/start') || route.path.startsWith('/repository'),
 )
 const isDark = computed(() => theme.global.current.value.dark)
 
@@ -96,19 +97,20 @@ function toggleTheme() {
   localStorage.setItem('protomolt-theme', next === 'moltLight' ? 'light' : 'dark')
 }
 
-// A single startup probe labels the connection chip; the views surface
-// request-level failures themselves.
+// Probe once when a route that displays the chip becomes active.
 const registryUp = ref<boolean | null>(null)
 const registryLabel = computed(() =>
   registryUp.value === false ? 'registry unreachable' : '/api/protomolt')
 
-onMounted(async () => {
-  if (taskRoute.value) return
+let probed = false
+watch(hideRegistry, async hidden => {
+  if (hidden || probed) return
+  probed = true
   try {
     await registryApi.listSubjects()
     registryUp.value = true
   } catch {
     registryUp.value = false
   }
-})
+}, { immediate: true })
 </script>
