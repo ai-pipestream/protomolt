@@ -21,6 +21,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -28,6 +29,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,18 +38,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * End-to-end check that {@code gradle/public-maven.init.gradle} rewrites {@code mavenCentral()} to
  * {@code PROTOMOLT_PUBLIC_MAVEN_URL} while leaving {@code :protomolt-kafka-serde}'s exclusive
- * Confluent repository intact, so Confluent-only coordinates never hit the Central mirror and stock
- * {@code org.apache.kafka:kafka-clients} coordinates never hit {@code packages.confluent.io}.
- * Confluent's {@code -ccs} fork of {@code kafka-clients} is never looked up anywhere: every
- * configuration that sees Confluent's artifacts must force the stock version.
+ * Confluent repository intact. A nested {@code ./gradlew} build resolves every configuration of the
+ * module against two loopback stubs: one stands in for Central's mirror and answers 429 for any
+ * Confluent path, the other for {@code packages.confluent.io}. The stubs' addresses change every
+ * run and Gradle caches module metadata per repository, so the real dependency graph is looked up
+ * anew even from a warm Gradle home.
  *
- * <p>The check runs a nested {@code ./gradlew} build against two loopback stubs. The nested build
- * shares the outer build's Gradle user home ({@code GRADLE_USER_HOME} or {@code ~/.gradle}); the
- * Central stub serves whatever that home's module cache already holds and fetches everything else
- * live from Maven Central and the Plugin Portal (or from {@code PROTOMOLT_PUBLIC_MAVEN_URL} when
- * the outer build was given a mirror). It therefore needs a warm Gradle cache or network access,
- * within a fixed 180 second budget, which is why it runs under {@code integrationTest} and not the
- * default {@code test} task.
+ * <p>Each configuration that sees an {@code io.confluent} module must select the stock
+ * {@code kafka-clients} version, and Confluent's {@code -ccs} fork must never be requested.
+ *
+ * <p>The stubs serve what the module cache under {@code GRADLE_USER_HOME} (or {@code ~/.gradle})
+ * already holds and fetch the rest live: from Confluent's repository, and from Maven Central and
+ * the Plugin Portal (or {@code PROTOMOLT_PUBLIC_MAVEN_URL} when the outer build was given a
+ * mirror). The check therefore needs a warm Gradle cache or network access, within a fixed 180
+ * second budget, which is why it runs under {@code integrationTest} and not the default
+ * {@code test} task.
  */
 class SerdeRepositoryRoutingIntegrationTest {
 
@@ -55,10 +61,13 @@ class SerdeRepositoryRoutingIntegrationTest {
     private static final String PROBE_VERSION_ENV = "PROTOMOLT_TEST_ROUTING_PROBE_VERSION";
     private static final String MAVEN_CENTRAL_URL = "https://repo.maven.apache.org/maven2";
     private static final String GRADLE_PLUGINS_URL = "https://plugins.gradle.org/m2";
+    private static final String CONFLUENT_URL = "https://packages.confluent.io/maven";
     private static final Path INIT_SCRIPT = Path.of("gradle", "public-maven.init.gradle");
     private static final Path SERDE_BUILD = Path.of("sink", "kafka", "serde", "build.gradle");
 
     private static final String PROBE_INIT_SCRIPT = """
+            import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
             gradle.projectsEvaluated { g ->
                 def serde = g.rootProject.project(':protomolt-kafka-serde')
                 serde.tasks.register('verifyConfluentRepositoryRouting') {
@@ -82,24 +91,42 @@ class SerdeRepositoryRoutingIntegrationTest {
 
                         def expectedKafka = g.rootProject.extensions.getByType(VersionCatalogsExtension)
                                 .named('libs').findVersion('kafka').orElseThrow().requiredVersion
-                        ['testCompileClasspath', 'testRuntimeClasspath', 'testCompileProtoPath'].each { cfgName ->
-                            def forced = serde.configurations.getByName(cfgName).resolutionStrategy.forcedModules
-                            if (!forced.any {
-                                it.group == 'org.apache.kafka' && it.name == 'kafka-clients' && it.version == expectedKafka
-                            }) {
+                        confluentMatches[0].url = stubConfluent
+
+                        def confluentConfigurations = [] as Set
+                        serde.configurations.findAll { it.canBeResolved }.each { cfg ->
+                            def graph = cfg.incoming.resolutionResult
+                            def unresolved = graph.allDependencies.findAll { it instanceof UnresolvedDependencyResult }
+                            if (!unresolved.isEmpty()) {
                                 throw new GradleException(
-                                        cfgName + ' must force stock org.apache.kafka:kafka-clients:' + expectedKafka
-                                        + ', saw ' + forced)
+                                        cfg.name + ' has unresolved dependencies: ' + unresolved*.failure*.message,
+                                        unresolved.first().failure)
+                            }
+                            def modules = graph.allComponents*.moduleVersion
+                            if (!modules.any { it.group.startsWith('io.confluent') }) {
+                                return
+                            }
+                            confluentConfigurations << cfg.name
+                            def kafka = modules.findAll { it.group == 'org.apache.kafka' && it.name == 'kafka-clients' }
+                            if (kafka*.version != [expectedKafka]) {
+                                throw new GradleException(
+                                        cfg.name + ' must select stock org.apache.kafka:kafka-clients:' + expectedKafka
+                                        + ', saw ' + kafka)
                             }
                         }
-
-                        confluentMatches[0].url = stubConfluent
+                        def expectedConfigurations =
+                                ['testCompileClasspath', 'testRuntimeClasspath', 'testCompileProtoPath'] as Set
+                        if (!confluentConfigurations.containsAll(expectedConfigurations)) {
+                            throw new GradleException('Expected io.confluent modules on ' + expectedConfigurations
+                                    + ', saw them on ' + confluentConfigurations)
+                        }
 
                         [
                             "io.confluent:kafka-protobuf-serializer:${probeVersion}",
                             "io.confluent:kafka-schema-registry-client:${probeVersion}",
                             "io.confluent.networking:cc-custom-dns-resolver:${probeVersion}",
-                            "org.apache.kafka:kafka-clients:${probeVersion}"
+                            "org.apache.kafka:kafka-clients:${probeVersion}",
+                            "org.example.unrelated:routing-probe:${probeVersion}"
                         ].each { coord ->
                             def dep = serde.dependencies.create(coord)
                             def cfg = serde.configurations.detachedConfiguration(dep)
@@ -121,7 +148,10 @@ class SerdeRepositoryRoutingIntegrationTest {
             }
             """;
 
-    private record CentralMirrorContext(
+    private record StubContext(
+            String pathPrefix,
+            Predicate<String> refused,
+            int refusedStatus,
             List<String> recordedRequests,
             String probeVersion,
             Path gradleFilesCache,
@@ -145,45 +175,64 @@ class SerdeRepositoryRoutingIntegrationTest {
         List<String> centralRequests = new CopyOnWriteArrayList<>();
         List<String> confluentRequests = new CopyOnWriteArrayList<>();
         List<String> upstreamFailures = new CopyOnWriteArrayList<>();
-        CentralMirrorContext centralContext = new CentralMirrorContext(
-                centralRequests,
-                probeVersion,
-                resolveGradleFilesCache(),
-                HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(15))
-                        .followRedirects(HttpClient.Redirect.NORMAL)
-                        .build(),
-                resolveUpstreamBases(),
-                upstreamFailures);
+        HttpClient upstreamClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
+        StubContext centralContext = new StubContext("/releases/",
+                SerdeRepositoryRoutingIntegrationTest::isConfluentOnlyPath, 429,
+                centralRequests, probeVersion, resolveGradleFilesCache(), upstreamClient,
+                resolveUpstreamBases(), upstreamFailures);
+        StubContext confluentContext = new StubContext("/maven/",
+                path -> !path.startsWith("/maven/io/confluent/"), 500,
+                confluentRequests, probeVersion, resolveGradleFilesCache(), upstreamClient,
+                List.of(CONFLUENT_URL), upstreamFailures);
 
-        ExecutorService httpPool = Executors.newCachedThreadPool();
-        HttpServer centralMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        HttpServer confluentMirror = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         Path tempDir = Files.createTempDirectory("serde-repo-routing-");
+        ExecutorService httpPool = Executors.newCachedThreadPool();
+        List<HttpServer> stubs = new ArrayList<>();
         try {
-            centralMirror.setExecutor(httpPool);
-            centralMirror.createContext("/releases", exchange -> handleCentralRequest(exchange, centralContext));
-            centralMirror.start();
-
-            confluentMirror.setExecutor(httpPool);
-            confluentMirror.createContext("/maven", exchange -> {
-                String path = exchange.getRequestURI().getPath();
-                confluentRequests.add(path);
-                respondEmpty(exchange, isConfluentOnlyPath(path) ? 404 : 500);
-            });
-            confluentMirror.start();
-
-            String centralUrl = "http://127.0.0.1:" + centralMirror.getAddress().getPort() + "/releases";
-            String confluentUrl = "http://127.0.0.1:" + confluentMirror.getAddress().getPort() + "/maven/";
+            String centralUrl = startStub(stubs, httpPool, centralContext) + "/releases";
+            String confluentUrl = startStub(stubs, httpPool, confluentContext) + "/maven/";
             runRoutingVerificationBuild(new RoutingRunConfig(
-                    repoRoot, tempDir, centralUrl, confluentUrl, probeVersion), upstreamFailures);
+                    repoRoot, tempDir, centralUrl, confluentUrl, probeVersion),
+                    centralRequests, confluentRequests, upstreamFailures);
             assertRecordedRouting(probeVersion, centralRequests, confluentRequests);
         } finally {
-            centralMirror.stop(0);
-            confluentMirror.stop(0);
+            stubs.forEach(stub -> stub.stop(0));
             httpPool.shutdownNow();
             deleteRecursively(tempDir);
         }
+    }
+
+    @Test
+    void stopsEverythingTheNestedBuildStarted() throws Exception {
+        Process parent = new ProcessBuilder("bash", "-c", "sleep 60 & echo started; wait").start();
+        List<ProcessHandle> children = List.of();
+        try {
+            assertThat(parent.inputReader().readLine()).isEqualTo("started");
+            children = parent.descendants().toList();
+            assertThat(children).as("child processes before the stop").isNotEmpty();
+
+            destroyTree(parent);
+
+            for (ProcessHandle child : children) {
+                assertThat(child.onExit().get(10, TimeUnit.SECONDS).isAlive()).isFalse();
+            }
+        } finally {
+            parent.destroyForcibly();
+            children.forEach(ProcessHandle::destroyForcibly);
+        }
+    }
+
+    private static String startStub(List<HttpServer> stubs, ExecutorService httpPool, StubContext context)
+            throws IOException {
+        HttpServer stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        stubs.add(stub);
+        stub.setExecutor(httpPool);
+        stub.createContext("/", exchange -> handleRequest(exchange, context));
+        stub.start();
+        return "http://127.0.0.1:" + stub.getAddress().getPort();
     }
 
     private static List<String> resolveUpstreamBases() {
@@ -193,8 +242,11 @@ class SerdeRepositoryRoutingIntegrationTest {
                 : List.of(MAVEN_CENTRAL_URL, GRADLE_PLUGINS_URL);
     }
 
-    private static void runRoutingVerificationBuild(RoutingRunConfig config, List<String> upstreamFailures)
-            throws Exception {
+    private static void runRoutingVerificationBuild(
+            RoutingRunConfig config,
+            List<String> centralRequests,
+            List<String> confluentRequests,
+            List<String> upstreamFailures) throws Exception {
         Path probeInit = config.tempDir().resolve("routing-probe.init.gradle");
         Path projectCache = config.tempDir().resolve("project-cache");
         Path emptyMavenLocal = config.tempDir().resolve("empty-m2");
@@ -219,63 +271,83 @@ class SerdeRepositoryRoutingIntegrationTest {
 
         Process process = builder.start();
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        AtomicReference<IOException> outputFailure = new AtomicReference<>();
         Thread reader = Thread.ofVirtual().start(() -> {
             try (var in = process.getInputStream()) {
                 in.transferTo(stdout);
-            } catch (IOException ignored) {
-                // Stream closes when the subprocess exits.
+            } catch (IOException e) {
+                outputFailure.set(e);
             }
         });
-        boolean finished = process.waitFor(180, TimeUnit.SECONDS);
-        if (!finished) {
-            process.destroyForcibly();
-            reader.join(5_000);
-            throw new AssertionError(
-                    "Gradle routing verification timed out; upstream fetch failures: " + upstreamFailures
-                    + "\n" + stdout.toString(StandardCharsets.UTF_8));
+        boolean finished;
+        try {
+            finished = process.waitFor(180, TimeUnit.SECONDS);
+        } finally {
+            // Also reached when the wait is interrupted; destroying an exited process does nothing.
+            destroyTree(process);
         }
         reader.join(5_000);
-        String output = stdout.toString(StandardCharsets.UTF_8);
+        String diagnostics = "upstream fetch failures: " + upstreamFailures
+                + "; output read failure: " + outputFailure.get()
+                + "; output:\n" + stdout.toString(StandardCharsets.UTF_8);
+        if (!finished) {
+            throw new AssertionError("Gradle routing verification timed out; " + diagnostics);
+        }
+        assertNoMisroutedRequest(centralRequests, confluentRequests, diagnostics);
         assertThat(process.exitValue())
-                .as("Gradle routing verification exit code; upstream fetch failures: %s; output:\n%s",
-                        upstreamFailures, output)
+                .as("Gradle routing verification exit code; %s", diagnostics)
                 .isZero();
+    }
+
+    /** Destroys the process and everything it started, such as the single-use daemon of {@code --no-daemon}. */
+    private static void destroyTree(Process process) {
+        // Collected first: once the parent is gone its children are no longer its descendants.
+        List<ProcessHandle> descendants = process.descendants().toList();
+        process.destroyForcibly();
+        descendants.forEach(ProcessHandle::destroyForcibly);
+    }
+
+    /** Runs before the exit code check, since a misrouted request also fails the nested build. */
+    private static void assertNoMisroutedRequest(
+            List<String> centralRequests, List<String> confluentRequests, String diagnostics) {
+        assertThat(centralRequests.stream().filter(SerdeRepositoryRoutingIntegrationTest::isConfluentOnlyPath))
+                .as("Central mirror requests must never include Confluent or -ccs coordinates; %s", diagnostics)
+                .isEmpty();
+        assertThat(confluentRequests.stream().filter(path -> !path.startsWith("/maven/io/confluent/")))
+                .as("Confluent repository must receive io.confluent lookups only; %s", diagnostics)
+                .isEmpty();
     }
 
     private static void assertRecordedRouting(
             String probeVersion,
             List<String> centralRequests,
             List<String> confluentRequests) {
-        String stockPathPrefix = "/releases/org/apache/kafka/kafka-clients/" + probeVersion + "/";
-        String serializerPrefix = "/maven/io/confluent/kafka-protobuf-serializer/" + probeVersion + "/";
-        String registryPrefix = "/maven/io/confluent/kafka-schema-registry-client/" + probeVersion + "/";
-        String subgroupPrefix = "/maven/io/confluent/networking/cc-custom-dns-resolver/" + probeVersion + "/";
-
+        String probe = "/" + probeVersion + "/";
         assertThat(centralRequests)
-                .as("Central mirror requests must never include Confluent or -ccs coordinates")
-                .noneMatch(SerdeRepositoryRoutingIntegrationTest::isConfluentOnlyPath)
-                .anyMatch(path -> path.startsWith(stockPathPrefix));
-
+                .as("Central mirror must be asked for stock kafka-clients and the unrelated probe")
+                .anyMatch(path -> path.startsWith("/releases/org/apache/kafka/kafka-clients" + probe))
+                .anyMatch(path -> path.startsWith("/releases/org/example/unrelated/routing-probe" + probe));
         assertThat(confluentRequests)
-                .as("Confluent repository must receive io.confluent lookups and nothing else")
-                .anyMatch(path -> path.startsWith(serializerPrefix))
-                .anyMatch(path -> path.startsWith(registryPrefix))
-                .anyMatch(path -> path.startsWith(subgroupPrefix))
-                .allMatch(path -> path.startsWith("/maven/io/confluent/"));
+                .as("Confluent repository must be asked for the probes and the real interop artifacts")
+                .anyMatch(path -> path.startsWith("/maven/io/confluent/kafka-protobuf-serializer" + probe))
+                .anyMatch(path -> path.startsWith("/maven/io/confluent/kafka-schema-registry-client" + probe))
+                .anyMatch(path -> path.startsWith("/maven/io/confluent/networking/cc-custom-dns-resolver" + probe))
+                .anyMatch(path -> path.startsWith("/maven/io/confluent/kafka-protobuf-serializer/")
+                        && !path.contains(probe));
     }
 
-    private static void handleCentralRequest(HttpExchange exchange, CentralMirrorContext context) throws IOException {
+    private static void handleRequest(HttpExchange exchange, StubContext context) throws IOException {
         String path = exchange.getRequestURI().getPath();
         context.recordedRequests().add(path);
-        if (isConfluentOnlyPath(path)) {
-            respondEmpty(exchange, 429);
+        if (context.refused().test(path)) {
+            respondEmpty(exchange, context.refusedStatus());
             return;
         }
-        if (path.contains("/" + context.probeVersion() + "/") || !path.startsWith("/releases/")) {
+        if (path.contains("/" + context.probeVersion() + "/") || !path.startsWith(context.pathPrefix())) {
             respondEmpty(exchange, 404);
             return;
         }
-        String relativePath = path.substring("/releases/".length());
+        String relativePath = path.substring(context.pathPrefix().length());
         byte[] cached = readFromLocalGradleCache(context.gradleFilesCache(), relativePath);
         if (cached != null) {
             respondBytes(exchange, 200, cached);

@@ -13,11 +13,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.StringTokenizer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Verifies that test configurations keep stock Apache {@code kafka-clients} while still resolving
+ * Verifies that the test runtime classpath keeps stock Apache {@code kafka-clients} alongside
  * Confluent's reference protobuf serializer and schema registry client for interop suites.
  */
 class SerdeClasspathResolutionTest {
@@ -78,7 +79,9 @@ class SerdeClasspathResolutionTest {
 
     private static List<String> runtimeClasspathJarNames() {
         List<String> names = new ArrayList<>();
-        for (String entry : System.getProperty("java.class.path", "").split(File.pathSeparator, -1)) {
+        var entries = new StringTokenizer(System.getProperty("java.class.path", ""), File.pathSeparator);
+        while (entries.hasMoreTokens()) {
+            String entry = entries.nextToken();
             if (entry.isBlank()) {
                 continue;
             }
