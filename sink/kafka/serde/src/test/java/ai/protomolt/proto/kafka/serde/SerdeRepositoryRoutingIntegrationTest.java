@@ -37,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code PROTOMOLT_PUBLIC_MAVEN_URL} while leaving {@code :protomolt-kafka-serde}'s exclusive
  * Confluent repository intact, so Confluent-only coordinates never hit the Central mirror and stock
  * {@code org.apache.kafka:kafka-clients} coordinates never hit {@code packages.confluent.io}.
+ * Confluent's {@code -ccs} fork of {@code kafka-clients} is never looked up anywhere: every
+ * configuration that sees Confluent's artifacts must force the stock version.
  *
  * <p>The check runs a nested {@code ./gradlew} build against two loopback stubs. The nested build
  * shares the outer build's Gradle user home ({@code GRADLE_USER_HOME} or {@code ~/.gradle}); the
@@ -80,7 +82,7 @@ class SerdeRepositoryRoutingIntegrationTest {
 
                         def expectedKafka = g.rootProject.extensions.getByType(VersionCatalogsExtension)
                                 .named('libs').findVersion('kafka').orElseThrow().requiredVersion
-                        ['testCompileClasspath', 'testRuntimeClasspath'].each { cfgName ->
+                        ['testCompileClasspath', 'testRuntimeClasspath', 'testCompileProtoPath'].each { cfgName ->
                             def forced = serde.configurations.getByName(cfgName).resolutionStrategy.forcedModules
                             if (!forced.any {
                                 it.group == 'org.apache.kafka' && it.name == 'kafka-clients' && it.version == expectedKafka
@@ -97,7 +99,6 @@ class SerdeRepositoryRoutingIntegrationTest {
                             "io.confluent:kafka-protobuf-serializer:${probeVersion}",
                             "io.confluent:kafka-schema-registry-client:${probeVersion}",
                             "io.confluent.networking:cc-custom-dns-resolver:${probeVersion}",
-                            "org.apache.kafka:kafka-clients:${probeVersion}-ccs",
                             "org.apache.kafka:kafka-clients:${probeVersion}"
                         ].each { coord ->
                             def dep = serde.dependencies.create(coord)
@@ -246,7 +247,6 @@ class SerdeRepositoryRoutingIntegrationTest {
             List<String> centralRequests,
             List<String> confluentRequests) {
         String stockPathPrefix = "/releases/org/apache/kafka/kafka-clients/" + probeVersion + "/";
-        String ccsPathPrefix = "/maven/org/apache/kafka/kafka-clients/" + probeVersion + "-ccs/";
         String serializerPrefix = "/maven/io/confluent/kafka-protobuf-serializer/" + probeVersion + "/";
         String registryPrefix = "/maven/io/confluent/kafka-schema-registry-client/" + probeVersion + "/";
         String subgroupPrefix = "/maven/io/confluent/networking/cc-custom-dns-resolver/" + probeVersion + "/";
@@ -257,12 +257,11 @@ class SerdeRepositoryRoutingIntegrationTest {
                 .anyMatch(path -> path.startsWith(stockPathPrefix));
 
         assertThat(confluentRequests)
-                .as("Confluent repository must receive Confluent and -ccs lookups and never stock kafka-clients")
+                .as("Confluent repository must receive io.confluent lookups and nothing else")
                 .anyMatch(path -> path.startsWith(serializerPrefix))
                 .anyMatch(path -> path.startsWith(registryPrefix))
                 .anyMatch(path -> path.startsWith(subgroupPrefix))
-                .anyMatch(path -> path.startsWith(ccsPathPrefix))
-                .noneMatch(path -> path.startsWith("/maven/org/apache/kafka/kafka-clients/" + probeVersion + "/"));
+                .allMatch(path -> path.startsWith("/maven/io/confluent/"));
     }
 
     private static void handleCentralRequest(HttpExchange exchange, CentralMirrorContext context) throws IOException {
