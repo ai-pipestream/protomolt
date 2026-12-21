@@ -2,15 +2,23 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.AutoReofferPolicy;
+import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.LatencyClass;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.ReadTranscriptRequest;
+import ai.protomolt.proto.delegation.v1.ReadTranscriptResponse;
 import ai.protomolt.proto.delegation.v1.RecordCheckpointRequest;
+import ai.protomolt.proto.delegation.v1.RouteTaskRequest;
+import ai.protomolt.proto.delegation.v1.RouteTaskResponse;
 import ai.protomolt.proto.delegation.v1.RoutingAction;
 import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.RoutingRule;
@@ -19,7 +27,11 @@ import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import ai.protomolt.proto.delegation.v1.WatchEventsRequest;
+import ai.protomolt.proto.delegation.v1.WatchEventsResponse;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
+import com.google.protobuf.util.Timestamps;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,7 +41,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -405,6 +419,57 @@ class CoordinatorCheckpointReofferAndConflictTest {
     }
 
     @Test
+    void workerStreamAndReplayedEventsCarryProfileSelectionWithoutThePosterPolicy() throws Exception {
+        var clock = new MutableClock(START);
+        var store = new InMemoryTranscriptRepository();
+        var profile = profile("enforced", "openai", "model", StructuredOutput.STRUCTURED_OUTPUT_ENFORCED);
+        var route = RouteTaskRequest.newBuilder().setSpec(spec("routed task"))
+                .setPolicy(enforcedOnlyPolicy()).setIdempotencyKey("route-1").build();
+        var poster = Caller.scoped("poster", Set.of(Scopes.WORKER_COORDINATE));
+        var other = Caller.scoped("other", Set.of(Scopes.WORKER_COORDINATE));
+        var frames = new ArrayList<DelegateResponse>();
+        RouteTaskResponse first;
+        try (var coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             var bridge = new DelegationBridge(coordinator)) {
+            coordinator.delegate(new StreamObserver<>() {
+                @Override public void onNext(DelegateResponse value) { frames.add(value); }
+                @Override public void onError(Throwable error) { throw new AssertionError(error); }
+                @Override public void onCompleted() { }
+            }).onNext(DelegateRequest.newBuilder().setFrameId(UUID.randomUUID().toString())
+                    .setSeq(1).setSentAt(Timestamps.fromMillis(START.toEpochMilli()))
+                    .setHello(helloWithProfile(WORKER_A, profile)).build());
+            var catalog = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            first = (RouteTaskResponse) catalog.execute("delegation-route", route, poster);
+            var saved = latestOffer(coordinator.transcript(), first.getTaskId());
+            assertThat(saved.getRoutingPolicy()).isEqualTo(route.getPolicy());
+            assertThat(saved.getAllowedProfileIdsList()).containsExactly(profile.getProfileId());
+            assertThat(first.getOffer()).isEqualTo(saved.toBuilder().clearRoutingPolicy().build());
+            assertThat(frames.getLast().getOffer()).isEqualTo(first.getOffer());
+            var second = (RouteTaskResponse) catalog.execute("delegation-route", route, other);
+            assertThat(second.getTaskId()).isNotEqualTo(first.getTaskId());
+            assertThat(frames.getLast().getOffer()).isEqualTo(second.getOffer());
+            assertThat(second.getOffer().hasRoutingPolicy()).isFalse();
+        }
+        try (var coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             var bridge = new DelegationBridge(coordinator)) {
+            var catalog = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            assertThat(catalog.execute("delegation-route", route, poster)).isEqualTo(first);
+            var watch = (WatchEventsResponse) catalog.execute("delegation-watch",
+                    WatchEventsRequest.newBuilder().setTaskId(first.getTaskId()).setTimeoutMs(0).build(), other);
+            var read = (ReadTranscriptResponse) catalog.execute("delegation-transcript",
+                    ReadTranscriptRequest.newBuilder().setTaskId(first.getTaskId()).build(), other);
+            assertThat(read.getEventsList()).isEqualTo(watch.getEventsList()).singleElement().satisfies(event -> {
+                assertThat(event.getEntry().hasRequestBinding()).isFalse();
+                assertThat(event.getEntry().getCoordinatorFrame().getOffer()).isEqualTo(first.getOffer());
+            });
+            assertThat(latestOffer(coordinator.transcript(), first.getTaskId()).getRoutingPolicy())
+                    .isEqualTo(route.getPolicy());
+        }
+    }
+
+    @Test
     void perOfferRoutingPolicyOverrideRejectsPromptedFallbackOnLiveCheckpointReoffer() {
         MutableClock clock = new MutableClock(START);
         String taskId = UUID.randomUUID().toString();
@@ -499,6 +564,8 @@ class CoordinatorCheckpointReofferAndConflictTest {
             assertThat(attempt2.getAllowedProfileIdsList())
                     .containsExactly(enforced.getProfileId());
             assertThat(attempt2.getRoutingPolicy()).isEqualTo(enforcedOnly);
+            var visible = restarted.eventsAfter(taskId, 0).getLast().entry().getCoordinatorFrame().getOffer();
+            assertThat(visible).isEqualTo(attempt2.toBuilder().clearRoutingPolicy().build());
             assertThat(restarted.state().clean()).isTrue();
         }
     }
