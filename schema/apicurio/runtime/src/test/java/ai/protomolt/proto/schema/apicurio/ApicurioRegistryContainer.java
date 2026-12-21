@@ -16,20 +16,29 @@ import java.util.function.Consumer;
  */
 final class ApicurioRegistryContainer extends GenericContainer<ApicurioRegistryContainer> {
 
-    // The root build injects the catalog's apicurio-image version as a system property;
-    // the literal is only the fallback for IDE runs outside Gradle.
-    static final String IMAGE =
-            System.getProperty("protomolt.test.apicurio.image", "apicurio/apicurio-registry:3.4.1");
-
     private static final int REGISTRY_PORT = 8080; // inside the container
     private final BoundedLogTail logTail = new BoundedLogTail(64 * 1024);
 
     ApicurioRegistryContainer() {
-        super(DockerImageName.parse(IMAGE));
+        super(DockerImageName.parse(image()));
         withExposedPorts(REGISTRY_PORT);
         withEnv("QUARKUS_PROFILE", "prod");
         waitingFor(Wait.forHttp("/apis/registry/v3/system/info").forPort(REGISTRY_PORT));
         withLogConsumer(logTail);
+    }
+
+    /**
+     * The image to boot, which the root build supplies from {@code apicurio-image} in the
+     * version catalog. There is no fallback, so a run without it cannot test some other
+     * registry; set the property by hand when running outside Gradle.
+     */
+    static String image() {
+        String image = System.getProperty("protomolt.test.apicurio.image");
+        if (image == null || image.isBlank()) {
+            throw new IllegalStateException("system property protomolt.test.apicurio.image is not set; "
+                    + "it is apicurio/apicurio-registry:<apicurio-image in gradle/libs.versions.toml>");
+        }
+        return image;
     }
 
     /** Base URL on the host; append {@code /apis/registry/v3} or {@code /apis/ccompat/v7}. */

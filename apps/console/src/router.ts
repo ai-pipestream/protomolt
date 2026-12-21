@@ -40,6 +40,11 @@ export const router = createRouter({
       component: () => import('./views/MetricsView.vue'),
     },
     {
+      path: '/validation-report',
+      name: 'validation-report',
+      component: () => import('./views/ValidationReportView.vue'),
+    },
+    {
       path: '/receipts',
       name: 'receipts',
       component: () => import('./views/ReceiptsView.vue'),
