@@ -1,3 +1,23 @@
+buildscript {
+    dependencies {
+        components {
+            // axion-release depends on junixsocket-core without <type>pom</type>, but that
+            // module is an aggregator pom with no jar. Naming the pom as its file keeps its
+            // dependencies and stops Gradle asking the repositories for the missing jar;
+            // removing the files alone does not, as Gradle still tries the jar.
+            withModule('com.kohlschutter.junixsocket:junixsocket-core') { module ->
+                def pom = "junixsocket-core-${module.id.version}.pom"
+                allVariants {
+                    withFiles {
+                        removeAllFiles()
+                        addFile(pom)
+                    }
+                }
+            }
+        }
+    }
+}
+
 plugins {
     alias(libs.plugins.axion.release)
     alias(libs.plugins.nmcp.aggregation)

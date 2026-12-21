@@ -28,30 +28,56 @@ fi
 
 # Reposilite stores what upstream serves but not what it lacks, so every run
 # asks again for a path that no upstream holds. Behind a throttled upstream
-# that question gets a 429, which Gradle treats as fatal. Listing each such
-# path once, with the statuses it got, shows which requests the build should
-# stop making before one of them fails a run.
-echo "=== Paths upstream did not serve (count, statuses, URL) ==="
+# that question gets a 429, which Gradle treats as fatal. Warn once per path
+# that no proxied repository served, with the answers it got, to show which
+# requests the build should stop making.
+echo "=== Paths no upstream served ==="
+action_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+upstreams=$(jq -r '.maven.repositories[].proxied[].reference' "$action_dir/repositories.json")
 misses=$(
-  awk '
-    /HttpRemoteClient \| .* responded with / {
-      if ($0 ~ / responded with 200 /) next
-      for (i = 1; i <= NF; i++) {
-        if ($i ~ /^https?:\/\//) url = $i
-        if ($i == "with") status = $(i + 1)
+  UPSTREAMS="$upstreams" awk '
+    BEGIN { upstream_count = split(ENVIRON["UPSTREAMS"], upstreams, "\n") }
+    index($0, "HttpRemoteClient | ") && index($0, " responded with ") {
+      for (i = 2; i < NF - 1; i++) {
+        if ($i == "responded" && $(i + 1) == "with") {
+          url = $(i - 1)
+          status = $(i + 2)
+          break
+        }
       }
-      count[url]++
-      if (index(" " statuses[url] " ", " " status " ") == 0) {
-        statuses[url] = statuses[url] (statuses[url] == "" ? "" : " ") status
+      path = url
+      source = "unknown upstream"
+      for (u = 1; u <= upstream_count; u++) {
+        if (index(url, upstreams[u] "/") == 1) {
+          path = substr(url, length(upstreams[u]) + 2)
+          source = upstreams[u]
+        }
+      }
+      if (status == "200") {
+        served[path] = 1
+        next
+      }
+      requests[path]++
+      answer = status " from " source
+      if (!((path, answer) in seen)) {
+        seen[path, answer] = 1
+        answers[path] = answers[path] (answers[path] == "" ? "" : ", ") answer
       }
     }
     END {
-      for (url in count) printf "%6d  %-9s %s\n", count[url], statuses[url], url
+      for (path in requests) {
+        if (!(path in served)) {
+          printf "%s (%d requests: %s)\n", path, requests[path], answers[path]
+        }
+      }
     }
-  ' "$log" | sort -k3
+  ' "$log" | sort
 )
 if [[ -n "$misses" ]]; then
-  printf '%s\n' "$misses"
+  while IFS= read -r miss; do
+    # A workflow command decodes percent escapes, which a URL may contain.
+    printf '::warning title=Not served by any Maven upstream::%s\n' "${miss//'%'/%25}"
+  done <<< "$misses"
 else
   echo "none recorded"
 fi
