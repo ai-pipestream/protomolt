@@ -26,6 +26,70 @@ if [[ ! -f "$log" ]]; then
   exit 0
 fi
 
+# Reposilite stores what upstream serves but not what it lacks, so every run
+# asks again for a path that no upstream holds. Behind a throttled upstream
+# that question gets a 429, which Gradle treats as fatal. Warn once per path
+# that no proxied repository served, with the answers it got, to show which
+# requests the build should stop making. The log alone cannot tell: it names the
+# URL that answered, and the Plugin Portal redirects some artifacts to a host
+# with another layout. The mirror stores what it serves, so a stored path is no miss.
+echo "=== Paths no upstream served ==="
+action_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+upstreams=$(jq -r '.maven.repositories[].proxied[].reference' "$action_dir/repositories.json")
+misses=$(
+  UPSTREAMS="$upstreams" awk '
+    BEGIN { upstream_count = split(ENVIRON["UPSTREAMS"], upstreams, "\n") }
+    index($0, "HttpRemoteClient | ") && index($0, " responded with ") {
+      for (i = 2; i < NF - 1; i++) {
+        if ($i == "responded" && $(i + 1) == "with") {
+          url = $(i - 1)
+          status = $(i + 2)
+          break
+        }
+      }
+      path = url
+      source = "unknown upstream"
+      for (u = 1; u <= upstream_count; u++) {
+        if (index(url, upstreams[u] "/") == 1) {
+          path = substr(url, length(upstreams[u]) + 2)
+          source = upstreams[u]
+        }
+      }
+      if (status == "200") {
+        served[path] = 1
+        next
+      }
+      count[path]++
+      answer = status " from " source
+      if (!((path, answer) in seen)) {
+        seen[path, answer] = 1
+        answers[path] = answers[path] (answers[path] == "" ? "" : ", ") answer
+      }
+    }
+    END {
+      for (path in count) {
+        if (!(path in served)) {
+          printf "%s\t%d upstream answers: %s\n", path, count[path], answers[path]
+        }
+      }
+    }
+  ' "$log" | sort
+)
+warned=0
+while IFS=$'\t' read -r path answers; do
+  # URLs may be percent-encoded; stored file names are not.
+  printf -v stored '%b' "${path//'%'/\\x}"
+  if [[ -z "$path" || -f "$data/repositories/releases/$stored" ]]; then
+    continue
+  fi
+  # A workflow command decodes percent escapes, which a URL may contain.
+  printf '::warning title=Not served by any Maven upstream::%s (%s)\n' "${path//'%'/%25}" "$answers"
+  warned=1
+done <<< "$misses"
+if (( warned == 0 )); then
+  echo "none recorded"
+fi
+
 echo "=== Upstream HTTP failures and mirror errors ==="
 anomalies=$(
   awk '
