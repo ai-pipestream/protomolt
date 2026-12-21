@@ -268,6 +268,27 @@ class BinaryDescriptorRenderingTest {
     }
 
     @Test
+    void undecodableExtensionRangeOptionsAreRefusedAtRender() throws Exception {
+        UnknownFieldSet stray = UnknownFieldSet.newBuilder()
+                .addField(9999, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                .build();
+        FileDescriptorProto file = extensionRangeOptionsFile().toBuilder()
+                .setMessageType(1, DescriptorProto.newBuilder().setName("Extensible")
+                        .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                                .setStart(100).setEnd(201)
+                                .setOptions(extensionRangeOptionsFile()
+                                        .getMessageType(1).getExtensionRange(0).getOptions()
+                                        .toBuilder().setUnknownFields(stray))))
+                .build();
+        var linked = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                file,
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        assertThatThrownBy(() -> DescriptorProtoPrinter.print(linked, List.of(linked)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("do not define");
+    }
+
+    @Test
     void unknownFieldsOnRangesAndSourceInfoAreRefused() {
         UnknownFieldSet stray = UnknownFieldSet.newBuilder()
                 .addField(999, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
