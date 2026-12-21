@@ -36,15 +36,16 @@ is available to every other caller the moment it appears.
 
 ## The shape of the application
 
-A rail on the left lists the sections — Tasks, Schemas, Workflows, Services,
-Search, Metrics, Receipts — collapsed to icons and expanding on hover to show
-each section's name and a one-line hint. The application bar carries the
-wordmark, a light and dark theme toggle whose choice persists in browser
-storage, and, outside the tasks section, a chip reporting the registry bridge:
-labelled `/api/protomolt` when a startup probe reaches the registry, and
-`registry unreachable` when it does not. The chip is a single startup probe and
-nothing more; every page surfaces its own request failures inline, in an alert
-that names what could not be loaded and offers a retry.
+The left rail lists Start, Tasks, Schemas, Workflows, Services, Search,
+Metrics, Validation report, Receipts and Repository. Hover over the icons to
+see each section’s name and a short hint. The application bar includes a
+theme toggle that saves your choice in browser storage.
+
+Start, Tasks, Repository and Validation report hide the registry status chip.
+The first time you open a section that shows the chip, the console probes
+the registry once. The chip reads `/api/protomolt` on success or
+`registry unreachable` on failure. Individual views report request failures
+inline.
 
 The root path redirects to `/tasks`. Views that answer a question worth sharing
 put their state in the URL: a subject's active tab and version, a workflow's
@@ -244,9 +245,11 @@ Open **Validation report** in the console rail (`/console/validation-report`).
 Choose a UTF-8 Prometheus text scrape from an application that has registered
 a Prometheus meter registry with Micrometer and uses
 `protomolt-kafka-serde-micrometer` or `protomolt-grpc-validation-micrometer`.
-Save the application's metrics response as text or write the result of
+Request Prometheus text format (`Accept: text/plain; version=0.0.4`) and
+save the response, or write the result of
 `PrometheusMeterRegistry.scrape()` to a file. The console reads that file
-locally. It does not poll an endpoint or store the scrape.
+locally. It does not poll an endpoint or store the scrape. OpenMetrics
+exemplars and fractional timestamps on validation counters will stop the import.
 
 | Counter family | Success | Rejection | Violation |
 |---|---|---|---|
