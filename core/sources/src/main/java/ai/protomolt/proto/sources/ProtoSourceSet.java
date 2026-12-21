@@ -15,7 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * An immutable set of {@code .proto} sources keyed by import path — the unit of work shared by
+ * An immutable set of {@code .proto} sources keyed by import path: the unit of work shared by
  * gatherers (which produce one), the compiler (which turns one into descriptors) and schema
  * publishers (which register one with a registry).
  *
@@ -84,8 +84,8 @@ public final class ProtoSourceSet {
 
     /**
      * Paths in reverse-topological order: every file appears after all of its imports that are
-     * present in this set. This is the registration order schema registries require —
-     * references first. Fails on import cycles within the set.
+     * present in this set. This is the registration order schema registries require (references
+     * first). Fails on import cycles within the set.
      *
      * @throws IllegalStateException on an import cycle, naming the cycle members
      */
@@ -155,7 +155,7 @@ public final class ProtoSourceSet {
      * Merges this set with another. The same path may appear in both only with identical
      * content (first origin wins); differing content is a conflict.
      *
-     * @throws IllegalStateException when both sets define a path with different content
+     * @throws ProtoSourceConflictException when both sets define a path with different content
      */
     public ProtoSourceSet merge(ProtoSourceSet other) {
         Builder builder = builder();
@@ -175,8 +175,8 @@ public final class ProtoSourceSet {
      *
      * @param importMap offline import map to resolve against
      * @return expanded set containing this set's sources plus all reachable mapped dependencies
-     * @throws ImportMapException    if any referenced mapped file is missing, invalid, or tampered
-     * @throws IllegalStateException if a mapped file conflicts with a source already in this set
+     * @throws ImportMapException           if any referenced mapped file is missing, invalid, or tampered
+     * @throws ProtoSourceConflictException if a mapped file conflicts with a source already in this set
      */
     public ProtoSourceSet resolveImports(ImportMap importMap) {
         Objects.requireNonNull(importMap, "importMap");
@@ -255,7 +255,7 @@ public final class ProtoSourceSet {
             ProtoSource existing = sources.get(source.path());
             if (existing != null) {
                 if (!existing.content().equals(source.content())) {
-                    throw new IllegalStateException("Conflicting content for path "
+                    throw new ProtoSourceConflictException("Conflicting content for path "
                             + source.path() + " (origins: " + existing.origin()
                             + " vs " + source.origin() + ")");
                 }

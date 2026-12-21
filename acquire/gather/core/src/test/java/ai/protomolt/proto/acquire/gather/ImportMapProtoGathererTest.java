@@ -1,5 +1,6 @@
 package ai.protomolt.proto.acquire.gather;
 
+import ai.protomolt.proto.descriptors.DescriptorLoader.DescriptorLoadException;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.sources.ImportMap;
 import ai.protomolt.proto.sources.ImportMapException;
@@ -126,7 +127,7 @@ class ImportMapProtoGathererTest {
         FilesystemProtoGatherer localPrimary = FilesystemProtoGatherer.builder()
                 .root(appProtoRoot)
                 .build();
-        ImportMap importMap = ImportMap.load(mapFile, offlineBundle);
+        ImportMap importMap = ImportMap.load(mapFile);
 
         try (GatheringDescriptorLoader loader = GatheringDescriptorLoader.withImportMap(
                 localPrimary, importMap, networkDisabledFallback)) {
@@ -152,7 +153,7 @@ class ImportMapProtoGathererTest {
                     .containsExactly(
                             "acme/billing/v1/invoice.proto",
                             MONEY_KEY,
-                             TAXONOMY_IRI,
+                            TAXONOMY_IRI,
                             CURRENCY_KEY,
                             CONCEPT_IRI);
 
@@ -217,7 +218,7 @@ class ImportMapProtoGathererTest {
         byte[] runOne;
         try (GatheringDescriptorLoader loaderOne = new GatheringDescriptorLoader(
                 ImportMapProtoGatherer.withFallback(
-                        ImportMap.load(mapFile, bundle), failingFallback))) {
+                        ImportMap.load(mapFile), failingFallback))) {
             runOne = loaderOne.loadDescriptorSet().toByteArray();
             loaderOne.refresh();
             assertThat(loaderOne.loadDescriptorSet().toByteArray()).isEqualTo(runOne);
@@ -225,7 +226,7 @@ class ImportMapProtoGathererTest {
 
         byte[] runTwo;
         try (GatheringDescriptorLoader loaderTwo = GatheringDescriptorLoader.fromImportMap(
-                ImportMap.load(mapFile, bundle))) {
+                ImportMap.load(mapFile))) {
             runTwo = loaderTwo.loadDescriptorSet().toByteArray();
         }
 
@@ -234,7 +235,7 @@ class ImportMapProtoGathererTest {
     }
 
     @Test
-    void missingMappedFileFailsClosedWithoutTouchingFallbackGatherer() throws Exception {
+    void missingMappedFileWrapsImportMapExceptionInGatherAndDescriptorLoadException() throws Exception {
         Path appRoot = Files.createDirectories(tempDir.resolve("missing-app"));
         writeUtf8(appRoot.resolve("acme/billing/v1/invoice.proto"), INVOICE_PROTO);
 
@@ -250,7 +251,7 @@ class ImportMapProtoGathererTest {
                     }
                   }
                 }
-                """, bundle, bundle);
+                """, bundle);
 
         AtomicInteger fallbackCalls = new AtomicInteger();
         ProtoGatherer fallback = failingOfflineFallback(fallbackCalls);
@@ -261,23 +262,49 @@ class ImportMapProtoGathererTest {
                 .build();
 
         assertThatThrownBy(gatherer::gather)
-                .isInstanceOf(ImportMapException.class)
+                .isInstanceOf(GatherException.class)
+                .hasCauseInstanceOf(ImportMapException.class)
                 .hasMessageContaining(MONEY_KEY);
         assertThat(fallbackCalls.get()).isZero();
 
-        try (GatheringDescriptorLoader loader = new GatheringDescriptorLoader(gatherer)) {
-            DescriptorRegistry registry = DescriptorRegistry.create();
-            registry.addLoader(loader);
+        try (GatheringDescriptorLoader loader = GatheringDescriptorLoader.withImportMap(
+                FilesystemProtoGatherer.builder().root(appRoot).build(),
+                brokenMap,
+                fallback)) {
+            assertThatThrownBy(loader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> {
+                        assertThat(err.getCause().getCause()).isInstanceOf(ImportMapException.class);
+                        assertThat(err.getCause().getCause().getMessage())
+                                .contains(MONEY_KEY)
+                                .contains("does not exist");
+                    });
 
-            assertThatThrownBy(() -> registry.findDescriptorByFullName("acme.billing.v1.Invoice"))
-                    .isInstanceOf(ImportMapException.class)
-                    .hasMessageContaining(MONEY_KEY);
+            DescriptorRegistry registry = DescriptorRegistry.create();
+            assertThatThrownBy(() -> registry.loadFrom(loader))
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> assertThat(err.getCause().getCause())
+                            .isInstanceOf(ImportMapException.class));
+
+            // DescriptorRegistry.findDescriptorByFullName catches DescriptorLoadException per SPI.
+            registry.addLoader(loader);
+            assertThat(registry.findDescriptorByFullName("acme.billing.v1.Invoice")).isNull();
+        }
+
+        try (GatheringDescriptorLoader standaloneLoader = GatheringDescriptorLoader.fromImportMap(brokenMap)) {
+            assertThatThrownBy(standaloneLoader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> assertThat(err.getCause().getCause())
+                            .isInstanceOf(ImportMapException.class));
         }
         assertThat(fallbackCalls.get()).isZero();
     }
 
     @Test
-    void tamperedMappedFileFailsClosedWithoutTouchingFallbackGatherer() throws Exception {
+    void tamperedMappedFileAndSymlinkRootEscapeSurfaceDescriptorLoadExceptionCauseChain() throws Exception {
         Path appRoot = Files.createDirectories(tempDir.resolve("tamper-app"));
         writeUtf8(appRoot.resolve("app.proto"), """
                 syntax = "proto3";
@@ -299,7 +326,7 @@ class ImportMapProtoGathererTest {
                     }
                   }
                 }
-                """.formatted(expectedSha), bundle, bundle);
+                """.formatted(expectedSha), bundle);
 
         String tampered = CURRENCY_PROTO + "\n// tampered\n";
         writeUtf8(currencyFile, tampered);
@@ -308,97 +335,185 @@ class ImportMapProtoGathererTest {
         AtomicInteger fallbackCalls = new AtomicInteger();
         ProtoGatherer fallback = failingOfflineFallback(fallbackCalls);
 
-        try (GatheringDescriptorLoader loader = GatheringDescriptorLoader.withImportMap(
+        try (GatheringDescriptorLoader withLoader = GatheringDescriptorLoader.withImportMap(
                 FilesystemProtoGatherer.builder().root(appRoot).build(),
                 lockedMap,
                 fallback)) {
-            assertThatThrownBy(loader::loadDescriptors)
-                    .isInstanceOf(ImportMapException.class)
-                    .hasMessageContaining(CURRENCY_KEY)
-                    .hasMessageContaining(expectedSha)
-                    .hasMessageContaining(actualSha);
+            assertThatThrownBy(withLoader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> {
+                        assertThat(err.getCause().getCause()).isInstanceOf(ImportMapException.class);
+                        assertThat(err.getCause().getCause().getMessage())
+                                .contains(CURRENCY_KEY)
+                                .contains(expectedSha)
+                                .contains(actualSha);
+                    });
+        }
+
+        try (GatheringDescriptorLoader fromLoader = GatheringDescriptorLoader.fromImportMap(lockedMap)) {
+            assertThatThrownBy(fromLoader::loadDescriptorSet)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> assertThat(err.getCause().getCause())
+                            .isInstanceOf(ImportMapException.class));
+        }
+
+        // Symlink inside bundle pointing outside bundle fails default confinement at gather time.
+        Path outside = writeUtf8(tempDir.resolve("outside-secret.proto"), CURRENCY_PROTO);
+        Files.createSymbolicLink(bundle.resolve("escape-link.proto"), outside);
+        ImportMap symlinkMap = ImportMap.parse("""
+                {
+                  "imports": {
+                    "acme/common/v1/currency.proto": "escape-link.proto"
+                  }
+                }
+                """, bundle);
+
+        try (GatheringDescriptorLoader escapeWithLoader = GatheringDescriptorLoader.withImportMap(
+                FilesystemProtoGatherer.builder().root(appRoot).build(),
+                symlinkMap,
+                fallback)) {
+            assertThatThrownBy(escapeWithLoader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> {
+                        assertThat(err.getCause().getCause()).isInstanceOf(ImportMapException.class);
+                        assertThat(err.getCause().getCause().getMessage())
+                                .contains("escapes confined root");
+                    });
+        }
+
+        try (GatheringDescriptorLoader escapeFromLoader = GatheringDescriptorLoader.fromImportMap(symlinkMap)) {
+            assertThatThrownBy(escapeFromLoader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> {
+                        assertThat(err.getCause().getCause()).isInstanceOf(ImportMapException.class);
+                        assertThat(err.getCause().getCause().getMessage())
+                                .contains("escapes confined root");
+                    });
         }
         assertThat(fallbackCalls.get()).isZero();
     }
 
     @Test
-    void consultsFallbackOnlyForUnmappedImportsAndKeepsImportMapAuthoritative() throws Exception {
-        Path appRoot = Files.createDirectories(tempDir.resolve("hybrid-app"));
-        writeUtf8(appRoot.resolve("hybrid.proto"), """
+    void mergesOnlyNeededUnresolvedClosureFromFallbackAndEnforcesMappedTransitiveLocks()
+            throws Exception {
+        Path appRoot = Files.createDirectories(tempDir.resolve("closure-app"));
+        writeUtf8(appRoot.resolve("app.proto"), """
                 syntax = "proto3";
-                package hybrid;
-                import "acme/common/v1/money.proto";
-                import "remote/audit/v1/event.proto";
-                message HybridRecord {
-                  acme.common.v1.Money amount = 1;
-                  remote.audit.v1.AuditEvent audit = 2;
+                package app.v1;
+                import "unmapped/extra.proto";
+                message AppRoot {
+                  string primary_field = 1;
+                  unmapped.v1.ExtraInfo extra = 2;
                 }
                 """);
 
-        Path bundle = Files.createDirectories(tempDir.resolve("hybrid-bundle"));
-        Path currencyFile = writeUtf8(bundle.resolve("currency.proto"), CURRENCY_PROTO);
-        Path moneyFile = writeUtf8(bundle.resolve("money.proto"), MONEY_PROTO);
+        Path bundle = Files.createDirectories(tempDir.resolve("closure-bundle"));
+        Path leafFile = writeUtf8(bundle.resolve("leaf.proto"), """
+                syntax = "proto3";
+                package mapped.v1;
+                message Leaf {
+                  string verified_leaf_id = 1;
+                }
+                """);
         Path mapFile = writeUtf8(bundle.resolve("import-map.json"), """
                 {
                   "imports": {
-                    "acme/common/v1/currency.proto": {
-                      "path": "currency.proto",
-                      "sha256": "%s"
-                    },
-                    "acme/common/v1/money.proto": {
-                      "path": "money.proto",
+                    "mapped/leaf.proto": {
+                      "path": "leaf.proto",
                       "sha256": "%s"
                     }
                   }
                 }
-                """.formatted(sha256(currencyFile), sha256(moneyFile)));
+                """.formatted(sha256(leafFile)));
 
         AtomicInteger fallbackCalls = new AtomicInteger();
-        ProtoGatherer fallback = new ProtoGatherer() {
-            @Override
-            public ProtoSourceSet gather() {
-                fallbackCalls.incrementAndGet();
-                return ProtoSourceSet.builder()
-                        // Stale copy of money.proto in remote repo must not override importMap.
-                        .add(MONEY_KEY, """
-                                syntax = "proto3";
-                                package acme.common.v1;
-                                message Money { string stale = 1; }
-                                """, "remote:stale")
-                        // Remote file itself imports mapped currency.proto.
-                        .add("remote/audit/v1/event.proto", """
-                                syntax = "proto3";
-                                package remote.audit.v1;
-                                import "acme/common/v1/currency.proto";
-                                message AuditEvent {
-                                  string actor = 1;
-                                  acme.common.v1.CurrencyCode settlement_currency = 2;
-                                }
-                                """, "remote:audit")
-                        .build();
-            }
-
-            @Override
-            public String origin() {
-                return "remote:test";
-            }
-        };
+        ProtoGatherer fallback = closureFallbackGatherer(fallbackCalls);
 
         ImportMapProtoGatherer gatherer = ImportMapProtoGatherer.builder()
                 .source(FilesystemProtoGatherer.builder().root(appRoot).build())
-                .importMap(mapFile, bundle)
+                .importMap(mapFile)
                 .fallback(fallback)
                 .build();
 
         assertThat(gatherer.origin()).contains("import-map[");
         try (GatheringDescriptorLoader loader = new GatheringDescriptorLoader(gatherer)) {
-            FileDescriptor hybrid = loader.loadDescriptor("hybrid.proto");
-            assertThat(hybrid).isNotNull();
-            Descriptor money = loader.loadDescriptor(MONEY_KEY).findMessageTypeByName("Money");
-            assertThat(money.findFieldByName("units")).isNotNull();
-            assertThat(money.findFieldByName("stale")).isNull();
+            List<FileDescriptor> loaded = loader.loadDescriptors();
+            assertThat(loaded)
+                    .extracting(FileDescriptor::getName)
+                    .containsExactly("app.proto", "unmapped/extra.proto", "mapped/leaf.proto");
+
+            Descriptor appRootDesc = loader.loadDescriptor("app.proto").findMessageTypeByName("AppRoot");
+            assertThat(appRootDesc.findFieldByName("primary_field")).isNotNull();
+            assertThat(appRootDesc.findFieldByName("conflicting_fallback_copy")).isNull();
+
+            Descriptor leafDesc = loader.loadDescriptor("mapped/leaf.proto").findMessageTypeByName("Leaf");
+            assertThat(leafDesc.findFieldByName("verified_leaf_id")).isNotNull();
+            assertThat(leafDesc.findFieldByName("stale_unverified")).isNull();
             assertThat(fallbackCalls.get()).isEqualTo(1);
+
+            // Tampering with mapped/leaf.proto (only reached via fallback's unmapped/extra.proto)
+            // must fail closed on refresh rather than falling back to remote:stale-leaf.
+            writeUtf8(leafFile, """
+                    syntax = "proto3";
+                    package mapped.v1;
+                    message Leaf { string tampered = 1; }
+                    """);
+            loader.refresh();
+            assertThatThrownBy(loader::loadDescriptors)
+                    .isInstanceOf(DescriptorLoadException.class)
+                    .hasCauseInstanceOf(GatherException.class)
+                    .satisfies(err -> {
+                        assertThat(err.getCause().getCause()).isInstanceOf(ImportMapException.class);
+                        assertThat(err.getCause().getCause().getMessage())
+                                .contains("mapped/leaf.proto");
+                    });
         }
+    }
+
+    private static ProtoGatherer closureFallbackGatherer(AtomicInteger fallbackCalls) {
+        return new ProtoGatherer() {
+            @Override
+            public ProtoSourceSet gather() {
+                fallbackCalls.incrementAndGet();
+                return ProtoSourceSet.builder()
+                        .add("app.proto", """
+                                syntax = "proto3";
+                                package app.v1;
+                                message AppRoot { string conflicting_fallback_copy = 99; }
+                                """, "remote:conflicting-app")
+                        .add("unrelated/noise.proto", """
+                                syntax = "proto3";
+                                package unrelated.v1;
+                                import "nonexistent/broken.proto";
+                                message Noise {}
+                                """, "remote:unrelated")
+                        .add("mapped/leaf.proto", """
+                                syntax = "proto3";
+                                package mapped.v1;
+                                message Leaf { string stale_unverified = 1; }
+                                """, "remote:stale-leaf")
+                        .add("unmapped/extra.proto", """
+                                syntax = "proto3";
+                                package unmapped.v1;
+                                import "mapped/leaf.proto";
+                                import "google/protobuf/timestamp.proto";
+                                message ExtraInfo {
+                                  mapped.v1.Leaf leaf = 1;
+                                  google.protobuf.Timestamp fetched_at = 2;
+                                }
+                                """, "remote:extra")
+                        .build();
+            }
+
+            @Override
+            public String origin() {
+                return "remote:closure-test";
+            }
+        };
     }
 
     private static ProtoGatherer failingOfflineFallback(AtomicInteger calls) {

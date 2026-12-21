@@ -153,22 +153,29 @@ Format and validation rules:
 - Each entry value is either an object with required `"path"` and optional
   `"sha256"`, or a string shorthand for an unlocked `"path"`.
 - `"path"` resolves relative to the import-map's base directory (for
-  `ImportMap.load(Path)`, the JSON file's parent directory). Passing a
-  `confinedRoot` rejects any relative path or symlink target that escapes that
-  directory. NUL bytes and blank keys or paths are rejected.
+  `ImportMap.load(Path)`, the JSON file's parent directory). By default,
+  `ImportMap.load(Path)`, `ImportMap.parse(String, Path)`, and
+  `ImportMap.builder(Path)` confine every resolved target (including symlink
+  targets) to that base directory. Pass an explicit `confinedRoot` to widen or
+  narrow the boundary, or call `ImportMap.loadUnconfined(Path)` /
+  `ImportMap.Builder.unconfined()` to opt out when mapped files intentionally
+  live outside the base directory. NUL bytes and blank keys or paths are
+  rejected.
 - `"sha256"` must be 64 lowercase hexadecimal digits. When present, resolving
   the entry hashes the file bytes and fails closed with `ImportMapException`
   naming the import key, expected digest, and actual digest on any mismatch.
-- Missing, unreadable, non-regular, or oversized mapped files (default cap
-  16 MiB per file) always throw `ImportMapException` immediately and never fall
-  back to remote gatherers.
+- Missing, unreadable, non-regular, root-escaping, or oversized mapped files
+  (default cap 16 MiB per file) always fail closed immediately and never fall
+  back to remote gatherers. Direct `ImportMap` and `ProtoSourceCompiler` calls
+  throw `ImportMapException`; `ImportMapProtoGatherer.gather()` wraps
+  resolution-time `ImportMapException` failures in `GatherException` (preserving
+  `ImportMapException` as `getCause()`), which `GatheringDescriptorLoader`
+  surfaces as `DescriptorLoadException`.
 
 Direct in-memory compilation with `ProtoSourceCompiler`:
 
 ```java
-ImportMap importMap = ImportMap.load(
-    Path.of("schemas/import-map.json"),
-    Path.of("schemas"));
+ImportMap importMap = ImportMap.load(Path.of("schemas/import-map.json"));
 
 CompiledProtos compiled = new ProtoSourceCompiler().compile(sources, importMap);
 ```
@@ -176,7 +183,7 @@ CompiledProtos compiled = new ProtoSourceCompiler().compile(sources, importMap);
 Offline gathering with `ImportMapProtoGatherer` and `GatheringDescriptorLoader`:
 
 ```java
-ImportMap importMap = ImportMap.load(Path.of("schemas/import-map.json"), Path.of("schemas"));
+ImportMap importMap = ImportMap.load(Path.of("schemas/import-map.json"));
 
 ProtoGatherer gatherer = ImportMapProtoGatherer.builder()
     .source(FilesystemProtoGatherer.builder().root(Path.of("src/main/proto")).build())
@@ -188,9 +195,12 @@ var loader = new GatheringDescriptorLoader(gatherer);
 ```
 
 When every required import is satisfied by the primary gatherer and the
-`ImportMap`, the `fallback` gatherer is never invoked. `GatheringDescriptorLoader`
-also provides direct `ImportMap` factories
-(`GatheringDescriptorLoader.fromImportMap(importMap)`,
+`ImportMap`, the `fallback` gatherer is never invoked. When unmapped imports do
+remain, `ImportMapProtoGatherer` pulls only the needed transitive closure of
+unresolved imports from `fallback` (ignoring unrelated files in the fallback
+set) and keeps `ImportMap` authoritative for any mapped dependency transitively
+imported by a fallback file. `GatheringDescriptorLoader` also provides direct
+`ImportMap` factories (`GatheringDescriptorLoader.fromImportMap(importMap)`,
 `GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap)`, and
 `GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap, fallbackGatherer)`).
 

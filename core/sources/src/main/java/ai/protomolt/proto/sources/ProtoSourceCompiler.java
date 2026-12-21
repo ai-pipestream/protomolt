@@ -1,23 +1,22 @@
 package ai.protomolt.proto.sources;
 
 import ai.protomolt.proto.descriptors.GoogleDescriptorLoader;
+import com.google.common.jimfs.Configuration;
+import com.google.common.jimfs.Jimfs;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
-import com.squareup.wire.schema.CoreLoader;
 import com.squareup.wire.schema.CoreLoaderKt;
-import com.squareup.wire.schema.ErrorCollector;
-import com.squareup.wire.schema.Linker;
-import com.squareup.wire.schema.Loader;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.ProtoFile;
 import com.squareup.wire.schema.Schema;
+import com.squareup.wire.schema.SchemaLoader;
 import com.squareup.wire.schema.internal.SchemaEncoder;
-import com.squareup.wire.schema.internal.parser.ProtoFileElement;
-import com.squareup.wire.schema.internal.parser.ProtoParser;
 
 import java.io.IOException;
-import java.util.ArrayList;
+import java.nio.file.FileSystem;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,13 +24,16 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Compiles a {@link ProtoSourceSet} to runtime descriptors using Square Wire's schema library —
- * no {@code protoc} binary involved.
+ * Compiles a {@link ProtoSourceSet} to runtime descriptors using Square Wire's schema library,
+ * with no {@code protoc} binary required.
  *
- * <p>Sources are staged on an in-memory filesystem — compilation never touches disk — and
- * linked with Wire (which supplies the bundled {@code google/protobuf} imports;
- * {@code field_mask.proto}, which Wire does not bundle, is supplied here). The pipeline then
- * splits structure from options:</p>
+ * <p>Standard relative {@code .proto} sets are staged on an in-memory filesystem so compilation
+ * never touches disk, and linked with Wire's {@link SchemaLoader} (which supplies the bundled
+ * {@code google/protobuf} imports; {@code field_mask.proto}, which Wire does not bundle, is
+ * supplied here). Source sets that declare schema or ontology IRI paths or imports (containing
+ * {@code "://"}) link in memory through {@link IriProtoSourceLinker} so IRI keys are preserved
+ * verbatim rather than collapsed by path normalization. Both paths then split structure from
+ * options:</p>
  *
  * <ul>
  *   <li><b>Structure</b> is encoded by Wire's {@code SchemaEncoder} from an option-free twin of
@@ -39,8 +41,8 @@ import java.util.Objects;
  *   it keys an intermediate map by the option field's simple name (same-named extension families
  *   collide and only the last survives), and its option-value coercion has no map branch, so a
  *   single map-valued option (e.g. {@code labels} on the meta annotation family) aborts the
- *   whole encode with {@code "not implemented: map<...>"}. With options stripped it does the one
- *   job it is good at — message structure — and neither defect can fire.</li>
+ *   whole encode with {@code "not implemented: map<...>"}. With options stripped it handles
+ *   message structure cleanly and neither defect can fire.</li>
  *   <li><b>Options</b> are re-encoded from the linked model of the original sources
  *   ({@link LinkedOptionsRepair} + {@link LinkedOptionsEncoder}), whose {@code Options} maps are
  *   keyed by {@code ProtoMember} and fully intact.</li>
@@ -56,22 +58,18 @@ import java.util.Objects;
 public final class ProtoSourceCompiler {
 
     /** {@code field_mask.proto} is a well-known import that Wire does not bundle. */
-    private static final String FIELD_MASK_PATH = "google/protobuf/field_mask.proto";
+    static final String FIELD_MASK_PATH = "google/protobuf/field_mask.proto";
 
-    /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
-    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
-
-    private static final String SYNTHETIC_SOURCE_BASE = "/protos";
-    private static final String SYNTHETIC_STRUCTURAL_BASE = "/structural";
-    private static final String IRI_AUTHORITY_PREFIX = "://";
-
-    private static final String FIELD_MASK_PROTO = """
+    static final String FIELD_MASK_PROTO = """
             syntax = "proto3";
             package google.protobuf;
             message FieldMask {
               repeated string paths = 1;
             }
             """;
+
+    /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
+    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
 
     /**
      * Returns {@code true} when {@code importPath} names a well-known runtime {@code .proto}
@@ -105,7 +103,7 @@ public final class ProtoSourceCompiler {
         ProtoSourceSet resolved;
         try {
             resolved = sources.resolveImports(importMap);
-        } catch (IllegalStateException e) {
+        } catch (ProtoSourceConflictException e) {
             throw new ProtoCompilationException(
                     "Conflicting proto sources while resolving import map: " + e.getMessage(), e);
         }
@@ -115,6 +113,8 @@ public final class ProtoSourceCompiler {
     /**
      * Compiles every file in the set plus the imports Wire can supply.
      *
+     * @param sources {@code .proto} source set to compile
+     * @return compiled descriptor set and linked runtime file descriptors
      * @throws ProtoCompilationException on parse or link failure, unresolvable imports,
      *         or unsafe source paths
      */
@@ -123,10 +123,28 @@ public final class ProtoSourceCompiler {
         if (sources.isEmpty()) {
             return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
         }
-        List<ProtoFile> originalFiles = parseSources(sources, SYNTHETIC_SOURCE_BASE, false);
-        Schema linked = linkProtoFiles(originalFiles);
-        List<ProtoFile> structuralFiles = parseSources(sources, SYNTHETIC_STRUCTURAL_BASE, true);
-        Schema structural = linkProtoFiles(structuralFiles);
+        if (IriProtoSourceLinker.requiresIriResolution(sources)) {
+            Schema linked = IriProtoSourceLinker.link(sources, false);
+            Schema structural = IriProtoSourceLinker.link(sources, true);
+            return encodeAndLinkDescriptors(sources, linked, structural);
+        }
+        try (FileSystem memory = Jimfs.newFileSystem(Configuration.unix())) {
+            Path dir = memory.getPath("/protos");
+            writeSources(sources, dir);
+            Schema linked = link(memory, dir);
+            Path structuralDir = memory.getPath("/structural");
+            writeStructuralSources(sources, structuralDir);
+            Schema structural = link(memory, structuralDir);
+            return encodeAndLinkDescriptors(sources, linked, structural);
+        } catch (IOException e) {
+            throw new ProtoCompilationException("Failed to stage sources in memory", e);
+        }
+    }
+
+    private static CompiledProtos encodeAndLinkDescriptors(
+            ProtoSourceSet sources,
+            Schema linked,
+            Schema structural) throws ProtoCompilationException {
         Map<String, FileDescriptorProto> protos = new LinkedHashMap<>();
         SchemaEncoder encoder = new SchemaEncoder(structural);
         for (String path : sources.paths()) {
@@ -136,219 +154,65 @@ public final class ProtoSourceCompiler {
         return linkDescriptors(sources, set);
     }
 
-    private static List<ProtoFile> parseSources(
-            ProtoSourceSet sources,
-            String base,
-            boolean stripOptions) throws ProtoCompilationException {
-        boolean needsFieldMask = !sources.contains(FIELD_MASK_PATH);
-        List<ProtoFile> files = new ArrayList<>(sources.size() + (needsFieldMask ? 1 : 0));
-        for (ProtoSource source : sources.sources()) {
-            validateSourcePath(source);
-            String text = stripOptions
-                    ? OptionStrippingRewriter.strip(source.path(), source.content())
-                    : source.content();
-            files.add(parseProtoFile(base, source.path(), text, source.content()));
-        }
-        if (needsFieldMask) {
-            files.add(parseProtoFile(base, FIELD_MASK_PATH, FIELD_MASK_PROTO, FIELD_MASK_PROTO));
-        }
-        return files;
-    }
-
-    private static ProtoFile parseProtoFile(
-            String base,
-            String path,
-            String content,
-            String originalContent) throws ProtoCompilationException {
-        try {
-            Location location = Location.get(base, path);
-            ProtoFileElement element = restoreAuthoredImports(
-                    ProtoParser.Companion.parse(location, content),
-                    originalContent);
-            return ProtoFile.Companion.get(element);
-        } catch (RuntimeException e) {
-            throw new ProtoCompilationException(
-                    "Failed to parse " + path + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
-        }
-    }
-
     /**
-     * Wire's {@code ProtoParser} passes import strings through {@code okio.Path}, which collapses
-     * {@code "://"} in IRI imports to {@code ":/"}. Restores exact authored import strings before
-     * linking so IRI-keyed sources match verbatim.
+     * Writes the option-free twin of every source: same structure, no option statements, so
+     * {@code SchemaEncoder} never sees an option payload. Standard options
+     * ({@code java_package}, {@code deprecated}, ...) are stripped too; they are restored from
+     * the linked model by the repair pass like every other option.
      */
-    private static ProtoFileElement restoreAuthoredImports(
-            ProtoFileElement element,
-            String originalContent) {
-        if (originalContent.indexOf(IRI_AUTHORITY_PREFIX) < 0) {
-            return element;
-        }
-        List<String> authored = ProtoImports.of(originalContent);
-        if (authored.isEmpty()) {
-            return element;
-        }
-        Map<String, String> collapsedToAuthored = HashMap.newHashMap(authored.size());
-        for (String imp : authored) {
-            collapsedToAuthored.putIfAbsent(collapseConsecutiveSlashes(imp), imp);
-        }
-        return new ProtoFileElement(
-                element.getLocation(),
-                element.getPackageName(),
-                element.getSyntax(),
-                remapImports(element.getImports(), collapsedToAuthored),
-                remapImports(element.getPublicImports(), collapsedToAuthored),
-                remapImports(element.getWeakImports(), collapsedToAuthored),
-                element.getTypes(),
-                element.getServices(),
-                element.getExtendDeclarations(),
-                element.getOptions());
-    }
-
-    private static List<String> remapImports(
-            List<String> parsedImports,
-            Map<String, String> collapsedToAuthored) {
-        if (parsedImports.isEmpty()) {
-            return parsedImports;
-        }
-        List<String> remapped = new ArrayList<>(parsedImports.size());
-        for (String imp : parsedImports) {
-            remapped.add(collapsedToAuthored.getOrDefault(imp, imp));
-        }
-        return remapped;
-    }
-
-    private static String collapseConsecutiveSlashes(String value) {
-        StringBuilder out = new StringBuilder(value.length());
-        boolean prevSlash = false;
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c == '/') {
-                if (!prevSlash) {
-                    out.append(c);
-                }
-                prevSlash = true;
-            } else {
-                out.append(c);
-                prevSlash = false;
-            }
-        }
-        return out.toString();
-    }
-
-    private static Schema linkProtoFiles(List<ProtoFile> files) throws ProtoCompilationException {
+    private static void writeStructuralSources(ProtoSourceSet sources, Path dir)
+            throws ProtoCompilationException {
+        boolean needsFieldMask = !sources.contains(FIELD_MASK_PATH);
         try {
-            ErrorCollector errors = new ErrorCollector();
-            Linker linker = new Linker(new RuntimeProtoLoader(errors), errors, false, true);
-            Schema schema = linker.link(files);
-            errors.throwIfNonEmpty();
-            return schema;
+            for (ProtoSource source : sources.sources()) {
+                Path target = dir.resolve(source.path()).normalize();
+                if (!target.startsWith(dir)) {
+                    throw new ProtoCompilationException("Unsafe source path: " + source.path()
+                            + " (origin: " + source.origin() + ")");
+                }
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, OptionStrippingRewriter.strip(source.path(), source.content()));
+            }
+            if (needsFieldMask) {
+                Path fieldMask = dir.resolve(FIELD_MASK_PATH);
+                Files.createDirectories(fieldMask.getParent());
+                Files.writeString(fieldMask, FIELD_MASK_PROTO);
+            }
+        } catch (IOException e) {
+            throw new ProtoCompilationException("Failed to stage sources for compilation", e);
+        }
+    }
+
+    private static void writeSources(ProtoSourceSet sources, Path dir) throws ProtoCompilationException {
+        boolean needsFieldMask = !sources.contains(FIELD_MASK_PATH);
+        try {
+            for (ProtoSource source : sources.sources()) {
+                Path target = dir.resolve(source.path()).normalize();
+                if (!target.startsWith(dir)) {
+                    throw new ProtoCompilationException("Unsafe source path: " + source.path()
+                            + " (origin: " + source.origin() + ")");
+                }
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, source.content());
+            }
+            if (needsFieldMask) {
+                Path fieldMask = dir.resolve(FIELD_MASK_PATH);
+                Files.createDirectories(fieldMask.getParent());
+                Files.writeString(fieldMask, FIELD_MASK_PROTO);
+            }
+        } catch (IOException e) {
+            throw new ProtoCompilationException("Failed to stage sources for compilation", e);
+        }
+    }
+
+    private static Schema link(FileSystem fileSystem, Path dir) throws ProtoCompilationException {
+        try {
+            SchemaLoader loader = new SchemaLoader(fileSystem);
+            loader.setLoadExhaustively(true);
+            loader.initRoots(List.of(Location.get(dir.toString())), List.of());
+            return loader.loadSchema();
         } catch (Exception e) {
             throw new ProtoCompilationException("Failed to link proto sources: " + e.getMessage(), e);
-        }
-    }
-
-    private static void validateSourcePath(ProtoSource source) throws ProtoCompilationException {
-        String path = source.path();
-        if (!isSafeImportKey(path)) {
-            throw new ProtoCompilationException(
-                    "Unsafe source path: " + path + " (origin: " + source.origin() + ")");
-        }
-    }
-
-    private static boolean isSafeImportKey(String path) {
-        if (path.isBlank()
-                || path.indexOf('\0') >= 0
-                || path.indexOf('\\') >= 0
-                || path.startsWith("/")
-                || path.endsWith("/")) {
-            return false;
-        }
-        int schemeSep = path.indexOf(IRI_AUTHORITY_PREFIX);
-        if (schemeSep > 0) {
-            if (!isValidScheme(path, schemeSep)) {
-                return false;
-            }
-            int authorityStart = schemeSep + IRI_AUTHORITY_PREFIX.length();
-            if (authorityStart >= path.length()) {
-                return false;
-            }
-            int firstSlash = path.indexOf('/', authorityStart);
-            String authority = firstSlash < 0
-                    ? path.substring(authorityStart)
-                    : path.substring(authorityStart, firstSlash);
-            if (authority.isEmpty() || ".".equals(authority) || "..".equals(authority)) {
-                return false;
-            }
-            if (firstSlash < 0) {
-                return true;
-            }
-            return hasSafeSlashSegments(path, firstSlash + 1);
-        }
-        return hasSafeSlashSegments(path, 0);
-    }
-
-    private static boolean isValidScheme(String text, int end) {
-        char first = text.charAt(0);
-        if (!isAsciiLetter(first)) {
-            return false;
-        }
-        for (int i = 1; i < end; i++) {
-            char c = text.charAt(i);
-            boolean valid = isAsciiLetter(c)
-                    || (c >= '0' && c <= '9')
-                    || c == '+'
-                    || c == '-'
-                    || c == '.';
-            if (!valid) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isAsciiLetter(char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-    }
-
-    private static boolean hasSafeSlashSegments(String text, int start) {
-        if (start >= text.length()) {
-            return false;
-        }
-        int segStart = start;
-        for (int i = start; i <= text.length(); i++) {
-            if (i == text.length() || text.charAt(i) == '/') {
-                int segLen = i - segStart;
-                if (segLen == 0) {
-                    return false;
-                }
-                if (segLen == 1 && text.charAt(segStart) == '.') {
-                    return false;
-                }
-                if (segLen == 2
-                        && text.charAt(segStart) == '.'
-                        && text.charAt(segStart + 1) == '.') {
-                    return false;
-                }
-                segStart = i + 1;
-            }
-        }
-        return true;
-    }
-
-    private record RuntimeProtoLoader(ErrorCollector errors) implements Loader {
-
-        @Override
-        public ProtoFile load(String path) {
-            if (CoreLoaderKt.isWireRuntimeProto(path)) {
-                return CoreLoader.INSTANCE.load(path);
-            }
-            errors.plusAssign("unable to find " + path);
-            return ProtoFile.Companion.get(ProtoFileElement.Companion.empty(path));
-        }
-
-        @Override
-        public Loader withErrors(ErrorCollector nextErrors) {
-            return new RuntimeProtoLoader(nextErrors);
         }
     }
 
@@ -388,7 +252,7 @@ public final class ProtoSourceCompiler {
      *
      * <p>The structural encode carries no options at all (see
      * {@link OptionStrippingRewriter}), so this pass is the single source of every option
-     * payload in the compiled set — standard options ({@code java_package},
+     * payload in the compiled set: standard options ({@code java_package},
      * {@code deprecated}, ...) and custom extensions alike. The linked {@code Options} maps are
      * keyed by {@code ProtoMember} and fully intact; {@link LinkedOptionsRepair} walks the
      * model and the encoded tree in parallel and sets each non-empty options payload with bytes
@@ -458,5 +322,4 @@ public final class ProtoSourceCompiler {
         }
         return new CompiledProtos(set, descriptors, byPath);
     }
-
 }

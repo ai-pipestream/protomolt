@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ProtoSourceSetTest {
@@ -40,13 +39,15 @@ class ProtoSourceSetTest {
 
     @Test
     void conflictingContentFails() {
-        assertThatIllegalStateException().isThrownBy(() -> ProtoSourceSet.builder()
+        assertThatThrownBy(() -> ProtoSourceSet.builder()
                         .add(new ProtoSource("a.proto", "syntax = \"proto3\"; message A {}", "one"))
                         .add(new ProtoSource("a.proto", "syntax = \"proto3\"; message B {}", "two"))
                         .build())
-                .withMessageContaining("a.proto")
-                .withMessageContaining("one")
-                .withMessageContaining("two");
+                .isInstanceOf(ProtoSourceConflictException.class)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("a.proto")
+                .hasMessageContaining("one")
+                .hasMessageContaining("two");
     }
 
     @Test
@@ -108,6 +109,7 @@ class ProtoSourceSetTest {
 
         ProtoSourceSet conflicting = ProtoSourceSet.of(List.of(
                 new ProtoSource("a.proto", "syntax = \"proto3\"; message Other {}", "elsewhere")));
-        assertThatIllegalStateException().isThrownBy(() -> left.merge(conflicting));
+        assertThatThrownBy(() -> left.merge(conflicting))
+                .isInstanceOf(ProtoSourceConflictException.class);
     }
 }

@@ -10,6 +10,8 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,11 +21,16 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Immutable offline import map binding {@code .proto} import paths and schema/ontology IRIs
- * to local files, with optional confined-root enforcement and SHA-256 digest locking.
+ * to local files, with default confined-root enforcement and optional SHA-256 digest locking.
+ *
+ * <p>By default, every factory ({@link #builder(Path)}, {@link #parse(String, Path)}, and
+ * {@link #load(Path)}) confines resolved target files to {@link #baseDir()} (for
+ * {@link #load(Path)}, the JSON file's parent directory). Callers that intentionally map files
+ * outside {@code baseDir} must either supply an explicit wider {@code confinedRoot} or opt out
+ * with {@link Builder#unconfined()} or {@link #loadUnconfined(Path)}.</p>
  *
  * <p>Mapped entries resolve fail-closed: a missing, non-regular, unreadable, oversized,
  * root-escaping, or digest-mismatched target immediately throws {@link ImportMapException}
@@ -48,6 +55,9 @@ public final class ImportMap {
     private final long maxFileBytes;
     private final Map<String, ImportMapEntry> entries;
 
+    private record LoadedJson(Path parentDir, String json) {
+    }
+
     private ImportMap(
             Path baseDir,
             Path confinedRoot,
@@ -59,15 +69,20 @@ public final class ImportMap {
         this.entries = entries;
     }
 
-    /** Returns an empty import map. */
+    /**
+     * Returns an empty import map.
+     *
+     * @return immutable empty import map
+     */
     public static ImportMap empty() {
         return EMPTY;
     }
 
     /**
-     * Creates a builder resolving relative mapped paths against {@code baseDir}.
+     * Creates a builder resolving relative mapped paths against {@code baseDir} and confining
+     * resolved targets to {@code baseDir} by default.
      *
-     * @param baseDir base directory for relative target paths
+     * @param baseDir base directory for relative target paths and default confined root
      * @return new builder
      */
     public static Builder builder(Path baseDir) {
@@ -75,72 +90,98 @@ public final class ImportMap {
     }
 
     /**
-     * Parses a JSON import-map document, resolving relative target paths against {@code baseDir}.
+     * Parses a JSON import-map document, resolving relative target paths against {@code baseDir}
+     * and confining every resolved target path to {@code baseDir}.
      *
      * @param json    JSON import-map text
-     * @param baseDir base directory for relative target paths
+     * @param baseDir base directory for relative target paths and confined root
      * @return immutable import map
-     * @throws ImportMapException on malformed JSON, unknown fields, invalid keys/paths, or invalid digests
+     * @throws ImportMapException on malformed JSON, unknown fields, root escape, or invalid digests
      */
     public static ImportMap parse(String json, Path baseDir) {
-        return parse(json, baseDir, null);
+        Objects.requireNonNull(json, "json");
+        Objects.requireNonNull(baseDir, "baseDir");
+        Builder builder = builder(baseDir);
+        ImportMapJsonParser.parseInto(json, builder);
+        return builder.build();
     }
 
     /**
      * Parses a JSON import-map document, resolving relative target paths against {@code baseDir}
-     * and rejecting any resolved path that escapes {@code confinedRoot} (when non-null).
+     * and rejecting any resolved path that escapes {@code confinedRoot}.
      *
      * @param json         JSON import-map text
      * @param baseDir      base directory for relative target paths
-     * @param confinedRoot optional root directory every resolved target path must stay within
+     * @param confinedRoot required root directory every resolved target path must stay within
      * @return immutable import map
      * @throws ImportMapException on malformed JSON, unknown fields, root escape, or invalid digests
      */
     public static ImportMap parse(String json, Path baseDir, Path confinedRoot) {
         Objects.requireNonNull(json, "json");
         Objects.requireNonNull(baseDir, "baseDir");
-        Builder builder = builder(baseDir);
-        if (confinedRoot != null) {
-            builder.confinedRoot(confinedRoot);
-        }
+        Objects.requireNonNull(confinedRoot, "confinedRoot");
+        Builder builder = builder(baseDir).confinedRoot(confinedRoot);
         ImportMapJsonParser.parseInto(json, builder);
         return builder.build();
     }
 
     /**
      * Loads and parses a JSON import-map file from disk, resolving relative target paths against
-     * the import-map file's parent directory.
+     * the import-map file's parent directory and confining targets to that parent directory.
      *
      * @param importMapFile path to the JSON import-map file
-     * @return immutable import map
+     * @return immutable import map confined to the file's parent directory
      * @throws ImportMapException if the file cannot be read or fails strict validation
      */
     public static ImportMap load(Path importMapFile) {
-        return load(importMapFile, null);
+        Objects.requireNonNull(importMapFile, "importMapFile");
+        LoadedJson loaded = readImportMapJson(importMapFile);
+        return parse(loaded.json(), loaded.parentDir(), loaded.parentDir());
     }
 
     /**
      * Loads and parses a JSON import-map file from disk, resolving relative target paths against
-     * the import-map file's parent directory and confining targets to {@code confinedRoot}
-     * (when non-null).
+     * the import-map file's parent directory and confining targets to {@code confinedRoot}.
      *
      * @param importMapFile path to the JSON import-map file
-     * @param confinedRoot  optional root directory every resolved target path must stay within
+     * @param confinedRoot  required root directory every resolved target path must stay within
      * @return immutable import map
      * @throws ImportMapException if the file cannot be read or fails strict validation
      */
     public static ImportMap load(Path importMapFile, Path confinedRoot) {
         Objects.requireNonNull(importMapFile, "importMapFile");
+        Objects.requireNonNull(confinedRoot, "confinedRoot");
+        LoadedJson loaded = readImportMapJson(importMapFile);
+        return parse(loaded.json(), loaded.parentDir(), confinedRoot);
+    }
+
+    /**
+     * Loads and parses a JSON import-map file from disk without root confinement, allowing mapped
+     * entries to reference targets outside the import-map file's parent directory.
+     *
+     * @param importMapFile path to the JSON import-map file
+     * @return unconfined immutable import map
+     * @throws ImportMapException if the file cannot be read or fails strict syntax/digest validation
+     */
+    public static ImportMap loadUnconfined(Path importMapFile) {
+        Objects.requireNonNull(importMapFile, "importMapFile");
+        LoadedJson loaded = readImportMapJson(importMapFile);
+        Builder builder = builder(loaded.parentDir()).unconfined();
+        ImportMapJsonParser.parseInto(loaded.json(), builder);
+        return builder.build();
+    }
+
+    private static LoadedJson readImportMapJson(Path importMapFile) {
         validatePathObject(importMapFile);
         Path normalized = importMapFile.toAbsolutePath().normalize();
         Path parent = normalized.getParent();
         if (parent == null) {
             throw new ImportMapException("Import map file has no parent directory: " + normalized);
         }
-        verifyExistingReadableRegularFile(IMPORT_MAP_DOCUMENT_LABEL, normalized);
-        byte[] bytes = readBoundedBytes(IMPORT_MAP_DOCUMENT_LABEL, normalized, DEFAULT_MAX_FILE_BYTES);
-        String json = decodeUtf8(IMPORT_MAP_DOCUMENT_LABEL, normalized, bytes);
-        return parse(json, parent, confinedRoot);
+        Path realFile = resolveVerifiedRealFile(IMPORT_MAP_DOCUMENT_LABEL, normalized, null);
+        byte[] bytes = readBoundedBytes(IMPORT_MAP_DOCUMENT_LABEL, realFile, DEFAULT_MAX_FILE_BYTES);
+        String json = decodeUtf8(IMPORT_MAP_DOCUMENT_LABEL, realFile, bytes);
+        return new LoadedJson(parent, json);
     }
 
     /**
@@ -159,51 +200,42 @@ public final class ImportMap {
         }
     }
 
-    /** Base directory against which relative target paths were resolved. */
+    /**
+     * Base directory against which relative target paths were resolved.
+     *
+     * @return normalized absolute base directory
+     */
     public Path baseDir() {
         return baseDir;
     }
 
-    /** Optional confined root directory that every resolved target must remain inside. */
+    /**
+     * Optional confined root directory that every resolved target must remain inside.
+     *
+     * @return confined root directory, or empty when explicitly configured as unconfined
+     */
     public Optional<Path> confinedRoot() {
         return Optional.ofNullable(confinedRoot);
     }
 
-    /** Maximum permitted byte size of a single mapped {@code .proto} file. */
-    public long maxFileBytes() {
-        return maxFileBytes;
-    }
-
-    /** Whether this map contains zero entries. */
+    /**
+     * Whether this map contains zero entries.
+     *
+     * @return {@code true} if no imports are mapped
+     */
     public boolean isEmpty() {
         return entries.isEmpty();
     }
 
-    /** Number of mapped import keys. */
-    public int size() {
-        return entries.size();
-    }
-
-    /** Whether {@code key} is mapped in this import map. */
+    /**
+     * Whether {@code key} is mapped in this import map.
+     *
+     * @param key import path or schema IRI
+     * @return {@code true} if {@code key} is mapped
+     */
     public boolean contains(String key) {
         Objects.requireNonNull(key, "key");
         return entries.containsKey(key);
-    }
-
-    /** Mapped import keys in deterministic insertion order. */
-    public Set<String> keys() {
-        return entries.keySet();
-    }
-
-    /** Unmodifiable view of all entries keyed by import path or IRI in insertion order. */
-    public Map<String, ImportMapEntry> entries() {
-        return entries;
-    }
-
-    /** Looks up the raw entry metadata for {@code key} without touching the filesystem. */
-    public Optional<ImportMapEntry> entry(String key) {
-        Objects.requireNonNull(key, "key");
-        return Optional.ofNullable(entries.get(key));
     }
 
     /**
@@ -211,7 +243,7 @@ public final class ImportMap {
      * import map, or returns {@link Optional#empty()} when {@code key} is unmapped.
      *
      * <p>When {@code key} is mapped, resolution is fail-closed: missing files, non-regular files,
-     * symlink escapes outside {@link #confinedRoot()}, files exceeding {@link #maxFileBytes()},
+     * symlink escapes outside {@link #confinedRoot()}, files exceeding the configured byte cap,
      * invalid UTF-8, and SHA-256 mismatches throw {@link ImportMapException}.</p>
      *
      * @param key import path or schema IRI
@@ -228,13 +260,13 @@ public final class ImportMap {
     }
 
     /**
-     * Resolves a required mapped {@code key} to a verified {@link ProtoSource}.
+     * Package-private helper resolving a required mapped {@code key} to a verified {@link ProtoSource}.
      *
      * @param key import path or schema IRI that must exist in this map
      * @return verified source
      * @throws ImportMapException if {@code key} is unmapped or its target fails verification
      */
-    public ProtoSource resolveRequired(String key) {
+    ProtoSource resolveRequired(String key) {
         Objects.requireNonNull(key, "key");
         ImportMapEntry entry = entries.get(key);
         if (entry == null) {
@@ -260,70 +292,73 @@ public final class ImportMap {
     private ProtoSource readAndVerify(ImportMapEntry entry) {
         String key = entry.key();
         Path target = entry.path();
-        verifyExistingReadableRegularFile(key, target);
-        if (confinedRoot != null) {
-            verifyRealPathConfinement(key, target, confinedRoot);
-        }
-        byte[] bytes = readBoundedBytes(key, target, maxFileBytes);
+        Path realTarget = resolveVerifiedRealFile(key, target, confinedRoot);
+        byte[] bytes = readBoundedBytes(key, realTarget, maxFileBytes);
         if (entry.sha256().isPresent()) {
             String expected = entry.sha256().orElseThrow();
             String actual = sha256Hex(bytes);
             if (!expected.equals(actual)) {
                 throw new ImportMapException(
-                        "SHA-256 digest mismatch for mapped import '" + key + "' (" + target
+                        "SHA-256 digest mismatch for mapped import '" + key + "' (" + realTarget
                                 + "): expected " + expected + ", actual " + actual);
             }
         }
-        String content = decodeUtf8(key, target, bytes);
-        return new ProtoSource(key, content, ORIGIN_PREFIX + target);
+        String content = decodeUtf8(key, realTarget, bytes);
+        return new ProtoSource(key, content, ORIGIN_PREFIX + realTarget);
     }
 
-    private static void verifyExistingReadableRegularFile(String key, Path target) {
-        if (!Files.exists(target)) {
-            throw new ImportMapException(
-                    "Mapped proto file for import '" + key + "' does not exist: " + target);
-        }
-        if (!Files.isRegularFile(target)) {
-            throw new ImportMapException(
-                    "Mapped path for import '" + key + "' is not a regular file: " + target);
-        }
-        if (!Files.isReadable(target)) {
-            throw new ImportMapException(
-                    "Mapped proto file for import '" + key + "' is not readable: " + target);
-        }
-    }
-
-    private static void verifyRealPathConfinement(String key, Path target, Path confinedRoot) {
+    private static Path resolveVerifiedRealFile(String key, Path target, Path confinedRoot) {
         Path realTarget;
-        Path realRoot;
         try {
             realTarget = target.toRealPath();
-            realRoot = Files.exists(confinedRoot) ? confinedRoot.toRealPath() : confinedRoot;
+        } catch (NoSuchFileException e) {
+            throw new ImportMapException(
+                    "Mapped proto file for import '" + key + "' does not exist: " + target, e);
         } catch (IOException e) {
             throw new ImportMapException(
                     "Failed to resolve real path for mapped import '" + key + "': " + target, e);
         }
-        if (!realTarget.startsWith(realRoot)) {
-            throw new ImportMapException(
-                    "Mapped path for import '" + key + "' escapes confined root "
-                            + realRoot + ": " + realTarget);
+        if (confinedRoot != null) {
+            Path realRoot;
+            try {
+                realRoot = confinedRoot.toRealPath();
+            } catch (IOException e) {
+                throw new ImportMapException(
+                        "Failed to resolve confined root " + confinedRoot
+                                + " for mapped import '" + key + "'",
+                        e);
+            }
+            if (!realTarget.startsWith(realRoot)) {
+                throw new ImportMapException(
+                        "Mapped path for import '" + key + "' escapes confined root "
+                                + realRoot + ": " + realTarget);
+            }
         }
+        if (!Files.isRegularFile(realTarget, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ImportMapException(
+                    "Mapped path for import '" + key + "' is not a regular file: " + realTarget);
+        }
+        if (!Files.isReadable(realTarget)) {
+            throw new ImportMapException(
+                    "Mapped proto file for import '" + key + "' is not readable: " + realTarget);
+        }
+        return realTarget;
     }
 
-    private static byte[] readBoundedBytes(String key, Path target, long maxBytes) {
+    private static byte[] readBoundedBytes(String key, Path realTarget, long maxBytes) {
         try {
-            long declaredSize = Files.size(target);
+            long declaredSize = Files.size(realTarget);
             if (declaredSize > maxBytes) {
                 throw new ImportMapException(
                         "Mapped proto file for import '" + key + "' (" + declaredSize
                                 + " bytes) exceeds maximum allowed size of " + maxBytes
-                                + " bytes: " + target);
+                                + " bytes: " + realTarget);
             }
-            ByteArrayOutputStream out = new ByteArrayOutputStream(
-                    (int) Math.min(Math.max(declaredSize, 64L), READ_BUFFER_BYTES));
+            int initialCapacity = (int) Math.min(Math.max(declaredSize, 64L), READ_BUFFER_BYTES);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(initialCapacity);
             byte[] buffer = new byte[READ_BUFFER_BYTES];
             long total = 0L;
-            try (InputStream in = Files.newInputStream(target)) {
+            try (InputStream in = Files.newInputStream(realTarget, LinkOption.NOFOLLOW_LINKS)) {
                 int read;
                 while ((read = in.read(buffer)) != -1) {
                     total += read;
@@ -331,7 +366,7 @@ public final class ImportMap {
                         throw new ImportMapException(
                                 "Mapped proto file for import '" + key
                                         + "' exceeds maximum allowed size of " + maxBytes
-                                        + " bytes: " + target);
+                                        + " bytes: " + realTarget);
                     }
                     out.write(buffer, 0, read);
                 }
@@ -339,11 +374,11 @@ public final class ImportMap {
             return out.toByteArray();
         } catch (IOException e) {
             throw new ImportMapException(
-                    "Failed reading mapped proto file for import '" + key + "': " + target, e);
+                    "Failed reading mapped proto file for import '" + key + "': " + realTarget, e);
         }
     }
 
-    private static String decodeUtf8(String key, Path target, byte[] bytes) {
+    private static String decodeUtf8(String key, Path realTarget, byte[] bytes) {
         CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -351,7 +386,7 @@ public final class ImportMap {
             return decoder.decode(ByteBuffer.wrap(bytes)).toString();
         } catch (CharacterCodingException e) {
             throw new ImportMapException(
-                    "Mapped proto file for import '" + key + "' is not valid UTF-8: " + target, e);
+                    "Mapped proto file for import '" + key + "' is not valid UTF-8: " + realTarget, e);
         }
     }
 
@@ -409,7 +444,7 @@ public final class ImportMap {
         }
     }
 
-    /** Builder for {@link ImportMap}. */
+    /** Builder for {@link ImportMap}, confined to {@code baseDir} by default. */
     public static final class Builder {
 
         private final Path baseDir;
@@ -424,6 +459,7 @@ public final class ImportMap {
             }
             this.baseDir = baseDir.toAbsolutePath().normalize();
             validatePathObject(this.baseDir);
+            this.confinedRoot = this.baseDir;
         }
 
         /**
@@ -443,6 +479,16 @@ public final class ImportMap {
         }
 
         /**
+         * Disables root confinement so mapped entries may reference files outside {@code baseDir}.
+         *
+         * @return this builder
+         */
+        public Builder unconfined() {
+            this.confinedRoot = null;
+            return this;
+        }
+
+        /**
          * Sets the maximum allowed byte size for each mapped {@code .proto} file.
          *
          * @param maxFileBytes positive byte ceiling
@@ -456,45 +502,34 @@ public final class ImportMap {
             return this;
         }
 
-        /** Maps {@code key} to {@code rawPath} resolved relative to {@code baseDir} without a digest lock. */
+        /**
+         * Maps {@code key} to {@code rawPath} resolved relative to {@code baseDir} without a
+         * digest lock.
+         *
+         * @param key     import path or schema IRI
+         * @param rawPath local target file path (relative to {@code baseDir} or absolute)
+         * @return this builder
+         */
         public Builder put(String key, String rawPath) {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(rawPath, "rawPath");
             return putResolved(key, resolveRawPath(key, rawPath), Optional.empty());
         }
 
-        /** Maps {@code key} to {@code rawPath} resolved relative to {@code baseDir} with a SHA-256 lock. */
+        /**
+         * Maps {@code key} to {@code rawPath} resolved relative to {@code baseDir} with a
+         * 64-character lowercase hexadecimal SHA-256 lock.
+         *
+         * @param key     import path or schema IRI
+         * @param rawPath local target file path (relative to {@code baseDir} or absolute)
+         * @param sha256  expected 64-character lowercase hexadecimal SHA-256 digest
+         * @return this builder
+         */
         public Builder put(String key, String rawPath, String sha256) {
             Objects.requireNonNull(key, "key");
             Objects.requireNonNull(rawPath, "rawPath");
             Objects.requireNonNull(sha256, "sha256");
             return putResolved(key, resolveRawPath(key, rawPath), Optional.of(sha256));
-        }
-
-        /** Maps {@code key} to {@code path} (resolved against {@code baseDir} when relative). */
-        public Builder put(String key, Path path) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(path, "path");
-            validatePathObject(path);
-            return putResolved(key, baseDir.resolve(path).normalize(), Optional.empty());
-        }
-
-        /** Maps {@code key} to {@code path} with a SHA-256 lock. */
-        public Builder put(String key, Path path, String sha256) {
-            Objects.requireNonNull(key, "key");
-            Objects.requireNonNull(path, "path");
-            Objects.requireNonNull(sha256, "sha256");
-            validatePathObject(path);
-            return putResolved(key, baseDir.resolve(path).normalize(), Optional.of(sha256));
-        }
-
-        /** Adds a pre-built {@link ImportMapEntry}, resolving relative paths against {@code baseDir}. */
-        public Builder put(ImportMapEntry entry) {
-            Objects.requireNonNull(entry, "entry");
-            return putResolved(
-                    entry.key(),
-                    baseDir.resolve(entry.path()).normalize(),
-                    entry.sha256());
         }
 
         private Path resolveRawPath(String key, String rawPath) {
@@ -518,8 +553,8 @@ public final class ImportMap {
         }
 
         /**
-         * Builds the immutable {@link ImportMap}, verifying root confinement for every entry when
-         * {@link #confinedRoot(Path)} is configured.
+         * Builds the immutable {@link ImportMap}, verifying root confinement for every entry
+         * unless {@link #unconfined()} was selected.
          *
          * @return immutable import map
          * @throws ImportMapException if any entry escapes the configured {@code confinedRoot}

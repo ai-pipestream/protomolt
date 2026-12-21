@@ -20,7 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * A {@link DescriptorLoader} backed by a {@link ProtoGatherer}: sources are gathered and
  * compiled lazily on first use, and the compiled result is cached until {@link #refresh()}.
  *
- * <p>This is the bridge between the gathering layer and the descriptor SPI — wire it into a
+ * <p>This is the bridge between the gathering layer and the descriptor SPI: wire it into a
  * {@code DescriptorRegistry} via {@code addLoader} and gathered types resolve on demand.
  * {@link #loadDescriptors()} returns descriptors for the gathered files only, not the
  * {@code google/protobuf/*} imports the compiler supplies. Instances are thread-safe.</p>

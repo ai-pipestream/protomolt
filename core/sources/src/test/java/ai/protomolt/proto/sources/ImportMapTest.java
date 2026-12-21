@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -92,7 +93,7 @@ class ImportMapTest {
         Path currencyFile = writeUtf8(schemasDir.resolve("vendor/acme/currency.proto"), CURRENCY_PROTO);
         Path moneyFile = writeUtf8(schemasDir.resolve("vendor/acme/money.proto"), MONEY_PROTO);
         Path conceptFile = writeUtf8(schemasDir.resolve("vendor/ontology/concept.proto"), CONCEPT_PROTO);
-        Path taxonomyFile = writeUtf8(schemasDir.resolve("vendor/ontology/taxonomy.proto"), TAXONOMY_PROTO);
+        writeUtf8(schemasDir.resolve("vendor/ontology/taxonomy.proto"), TAXONOMY_PROTO);
 
         String json = """
                 {
@@ -118,14 +119,17 @@ class ImportMapTest {
                 sha256(conceptFile));
 
         Path mapFile = writeUtf8(schemasDir.resolve("import-map.json"), json);
-        ImportMap importMap = ImportMap.load(mapFile, schemasDir);
+        ImportMap importMap = ImportMap.load(mapFile);
 
-        assertThat(importMap.size()).isEqualTo(4);
-        assertThat(importMap.keys()).containsExactly(
-                CURRENCY_KEY, MONEY_KEY, CONCEPT_IRI, TAXONOMY_IRI);
-        assertThat(importMap.entry(TAXONOMY_IRI).orElseThrow().path())
-                .isEqualTo(taxonomyFile.toAbsolutePath().normalize());
-        assertThat(importMap.entry(TAXONOMY_IRI).orElseThrow().sha256()).isEmpty();
+        assertThat(importMap.isEmpty()).isFalse();
+        assertThat(importMap.baseDir()).isEqualTo(schemasDir.toAbsolutePath().normalize());
+        assertThat(importMap.confinedRoot()).contains(schemasDir.toAbsolutePath().normalize());
+        assertThat(importMap.contains(CURRENCY_KEY)).isTrue();
+        assertThat(importMap.contains(MONEY_KEY)).isTrue();
+        assertThat(importMap.contains(CONCEPT_IRI)).isTrue();
+        assertThat(importMap.contains(TAXONOMY_IRI)).isTrue();
+        assertThat(importMap.resolveAll().paths())
+                .containsExactly(CURRENCY_KEY, MONEY_KEY, CONCEPT_IRI, TAXONOMY_IRI);
 
         ProtoSourceSet rootOnly = ProtoSourceSet.builder()
                 .add("acme/order/v1/order.proto", ORDER_PROTO, "test:order")
@@ -176,7 +180,7 @@ class ImportMapTest {
                     }
                   }
                 }
-                """, base, base);
+                """, base);
 
         assertThatThrownBy(() -> importMap.resolve(MONEY_KEY))
                 .isInstanceOf(ImportMapException.class)
@@ -211,7 +215,7 @@ class ImportMapTest {
                     }
                   }
                 }
-                """.formatted(expectedSha), base, base);
+                """.formatted(expectedSha), base);
 
         String tamperedContent = CURRENCY_PROTO + "\n// unauthorized edit\n";
         writeUtf8(target, tamperedContent);
@@ -282,7 +286,7 @@ class ImportMapTest {
     @Test
     void rejectsBlankKeysBlankPathsNulBytesAndInvalidSha256Hex() {
         String validSha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-        String upperSha = validSha.toUpperCase(java.util.Locale.ROOT);
+        String upperSha = validSha.toUpperCase(Locale.ROOT);
         String shortSha = validSha.substring(0, 63);
         String longSha = validSha + "0";
         String nonHexSha = "g3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -314,53 +318,125 @@ class ImportMapTest {
     }
 
     @Test
-    void rejectsLexicalAndSymlinkEscapesOutsideConfinedRoot() throws Exception {
+    void confinesToBaseDirByDefaultAndRejectsNullConfinedRoot() throws Exception {
         Path confined = Files.createDirectories(tempDir.resolve("workspace/schemas"));
         Path outside = writeUtf8(tempDir.resolve("workspace/outside.proto"), CURRENCY_PROTO);
+        Path insideTarget = writeUtf8(confined.resolve("real/currency.proto"), CURRENCY_PROTO);
 
-        assertThatThrownBy(() -> ImportMap.parse("""
+        String relativeEscapeJson = """
                 {
                   "imports": {
                     "acme/common/v1/currency.proto": "../outside.proto"
                   }
                 }
-                """, confined, confined))
-                .isInstanceOf(ImportMapException.class)
-                .hasMessageContaining("escapes confined root");
-
-        assertThatThrownBy(() -> ImportMap.parse("""
+                """;
+        String passwdEscapeJson = """
                 {
                   "imports": {
-                    "acme/common/v1/currency.proto": "%s"
+                    "acme/common/v1/currency.proto": "/etc/passwd"
                   }
                 }
-                """.formatted(outside.toAbsolutePath().toString()), confined, confined))
+                """;
+
+        assertThatThrownBy(() -> ImportMap.parse(relativeEscapeJson, confined))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("escapes confined root");
+        assertThatThrownBy(() -> ImportMap.parse(passwdEscapeJson, confined))
                 .isInstanceOf(ImportMapException.class)
                 .hasMessageContaining("escapes confined root");
 
-        Path symlinkInside = confined.resolve("escape-link.proto");
-        Files.createSymbolicLink(symlinkInside, outside);
+        Path escapeMapFile = writeUtf8(confined.resolve("escape-map.json"), relativeEscapeJson);
+        assertThatThrownBy(() -> ImportMap.load(escapeMapFile))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("escapes confined root");
 
-        ImportMap symlinkMap = ImportMap.parse("""
+        Path passwdMapFile = writeUtf8(confined.resolve("passwd-map.json"), passwdEscapeJson);
+        assertThatThrownBy(() -> ImportMap.load(passwdMapFile))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("escapes confined root");
+
+        assertThatThrownBy(() -> ImportMap.parse("{\"imports\": {}}", confined, null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("confinedRoot");
+        assertThatThrownBy(() -> ImportMap.load(escapeMapFile, null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("confinedRoot");
+        assertThatThrownBy(() -> ImportMap.builder(confined).confinedRoot(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("confinedRoot");
+
+        // Symlink inside baseDir pointing outside baseDir fails closed on resolve by default.
+        Files.createSymbolicLink(confined.resolve("escape-link.proto"), outside);
+        ImportMap symlinkEscapeMap = ImportMap.parse("""
                 {
                   "imports": {
                     "acme/common/v1/currency.proto": "escape-link.proto"
                   }
                 }
-                """, confined, confined);
-
-        assertThatThrownBy(() -> symlinkMap.resolve(CURRENCY_KEY))
+                """, confined);
+        assertThatThrownBy(() -> symlinkEscapeMap.resolve(CURRENCY_KEY))
                 .isInstanceOf(ImportMapException.class)
                 .hasMessageContaining("escapes confined root");
+
+        // Legitimate symlink remaining inside confinedRoot resolves cleanly.
+        Files.createSymbolicLink(confined.resolve("in-root-link.proto"), insideTarget);
+        ImportMap inRootSymlinkMap = ImportMap.builder(confined)
+                .put(CURRENCY_KEY, "in-root-link.proto", sha256(insideTarget))
+                .build();
+        assertThat(inRootSymlinkMap.resolve(CURRENCY_KEY).orElseThrow().content())
+                .isEqualTo(CURRENCY_PROTO);
     }
 
     @Test
-    void enforcesRegularFileMaxBytesAndStrictUtf8OnResolve() throws Exception {
+    void explicitUnconfinedOptOutAllowsExternalRelativeAndAbsoluteTargets() throws Exception {
+        Path mapDir = Files.createDirectories(tempDir.resolve("project/config"));
+        Path sharedExternal = writeUtf8(tempDir.resolve("shared-cache/currency.proto"), CURRENCY_PROTO);
+        Path absExternal = writeUtf8(tempDir.resolve("abs-vendor/money.proto"), MONEY_PROTO);
+
+        Path mapFile = writeUtf8(mapDir.resolve("import-map.json"), """
+                {
+                  "imports": {
+                    "acme/common/v1/currency.proto": {
+                      "path": "../../shared-cache/currency.proto",
+                      "sha256": "%s"
+                    },
+                    "acme/common/v1/money.proto": {
+                      "path": "%s",
+                      "sha256": "%s"
+                    }
+                  }
+                }
+                """.formatted(
+                sha256(sharedExternal),
+                absExternal.toAbsolutePath(),
+                sha256(absExternal)));
+
+        assertThatThrownBy(() -> ImportMap.load(mapFile))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("escapes confined root");
+
+        ImportMap unconfinedFromFile = ImportMap.loadUnconfined(mapFile);
+        assertThat(unconfinedFromFile.confinedRoot()).isEmpty();
+        assertThat(unconfinedFromFile.resolveAll().paths())
+                .containsExactly(CURRENCY_KEY, MONEY_KEY);
+
+        ImportMap unconfinedFromBuilder = ImportMap.builder(mapDir)
+                .unconfined()
+                .put(CURRENCY_KEY, "../../shared-cache/currency.proto", sha256(sharedExternal))
+                .build();
+        assertThat(unconfinedFromBuilder.confinedRoot()).isEmpty();
+        assertThat(unconfinedFromBuilder.resolve(CURRENCY_KEY).orElseThrow().content())
+                .isEqualTo(CURRENCY_PROTO);
+    }
+
+    @Test
+    void enforcesRegularFileMaxBytesStrictUtf8AndConflictException() throws Exception {
         Path base = Files.createDirectories(tempDir.resolve("guards"));
         Files.createDirectories(base.resolve("a-directory.proto"));
-        Path bigFile = writeUtf8(base.resolve("big.proto"), CURRENCY_PROTO);
+        writeUtf8(base.resolve("big.proto"), CURRENCY_PROTO);
         Path invalidUtf8 = base.resolve("binary.proto");
         Files.write(invalidUtf8, new byte[]{(byte) 0xFF, (byte) 0xFE, 0x00, 0x41});
+        Path validCurrency = writeUtf8(base.resolve("currency.proto"), CURRENCY_PROTO);
 
         ImportMap dirMap = ImportMap.builder(base)
                 .put("dir.proto", "a-directory.proto")
@@ -369,16 +445,23 @@ class ImportMapTest {
                 .isInstanceOf(ImportMapException.class)
                 .hasMessageContaining("not a regular file");
 
+        assertThatThrownBy(() -> ImportMap.load(base.resolve("a-directory.proto")))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("not a regular file");
+        assertThatThrownBy(() -> ImportMap.load(base.resolve("missing-map.json")))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("does not exist");
+
         ImportMap cappedMap = ImportMap.builder(base)
                 .maxFileBytes(16L)
-                .put("big.proto", bigFile)
+                .put("big.proto", "big.proto")
                 .build();
         assertThatThrownBy(() -> cappedMap.resolve("big.proto"))
                 .isInstanceOf(ImportMapException.class)
                 .hasMessageContaining("exceeds maximum allowed size of 16 bytes");
 
         ImportMap badUtf8Map = ImportMap.builder(base)
-                .put("binary.proto", invalidUtf8)
+                .put("binary.proto", "binary.proto")
                 .build();
         assertThatThrownBy(() -> badUtf8Map.resolve("binary.proto"))
                 .isInstanceOf(ImportMapException.class)
@@ -388,6 +471,20 @@ class ImportMapTest {
         assertThatThrownBy(() -> cappedMap.resolveRequired("unmapped.proto"))
                 .isInstanceOf(ImportMapException.class)
                 .hasMessageContaining("not mapped");
+
+        // Conflicting content between initial sources and importMap surfaces ProtoSourceConflictException.
+        ImportMap conflictMap = ImportMap.builder(base)
+                .put(CURRENCY_KEY, "currency.proto", sha256(validCurrency))
+                .build();
+        ProtoSourceSet conflictingInitial = ProtoSourceSet.builder()
+                .add(CURRENCY_KEY, "syntax = \"proto3\"; package acme.common.v1; message Other {}", "caller")
+                .build();
+        assertThatThrownBy(() -> conflictingInitial.resolveImports(conflictMap))
+                .isInstanceOf(ProtoSourceConflictException.class)
+                .hasMessageContaining(CURRENCY_KEY);
+        assertThatThrownBy(() -> new ProtoSourceCompiler().compile(conflictingInitial, conflictMap))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasCauseInstanceOf(ProtoSourceConflictException.class);
 
         FileDescriptorSet emptyCompiled = new ProtoSourceCompiler()
                 .compile(ProtoSourceSet.empty(), ImportMap.empty())

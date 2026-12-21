@@ -1,7 +1,7 @@
 /**
  * The proto gatherer SPI and its local sources: filesystem trees and jars.
  *
- * <p>{@link ProtoGatherer} is the extension point — an implementation collects {@code .proto}
+ * <p>{@link ProtoGatherer} is the extension point: an implementation collects {@code .proto}
  * sources from one kind of origin into a self-contained
  * {@link ai.protomolt.proto.sources.ProtoSourceSet} whose import paths resolve against each
  * other. {@link FilesystemProtoGatherer} and {@link JarProtoGatherer} cover local directories
