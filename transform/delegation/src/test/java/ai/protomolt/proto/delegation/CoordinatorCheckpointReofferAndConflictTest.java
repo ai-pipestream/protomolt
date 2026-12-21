@@ -141,6 +141,82 @@ class CoordinatorCheckpointReofferAndConflictTest {
     }
 
     @Test
+    void manualOfferAfterAutoReofferIsRefusedNamingTheOpenAttempt() {
+        MutableClock clock = new MutableClock(START);
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        String taskId = UUID.randomUUID().toString();
+
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, taskId, reofferingSpec("raced task", false),
+                    Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, taskId, 1);
+            bridge.checkpoint(WORKER_A, taskId, 1, "saved-token", "saved", null);
+        }
+
+        clock.advance(Duration.ofSeconds(60));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
+            // The reconnect sweep commits the automatic re-offer first.
+            restartedBridge.registerWorker(hello(WORKER_A));
+            assertThat(restarted.state().tasks().get(taskId).attempt()).isEqualTo(2);
+
+            assertThatThrownBy(() -> restartedBridge.offer(WORKER_A, taskId,
+                    reofferingSpec("raced task", false), Duration.ofSeconds(30), null))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("attempt 2")
+                    .hasMessageContaining(WORKER_A);
+            assertThat(restarted.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void cancellingAnExpiredTaskKeepsItFromAutoReofferOnReconnect() {
+        MutableClock clock = new MutableClock(START);
+        InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();
+        String taskId = UUID.randomUUID().toString();
+
+        try (InProcessDelegationCoordinator first = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge bridge = new DelegationBridge(first)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, taskId, reofferingSpec("held task", false),
+                    Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, taskId, 1);
+            bridge.checkpoint(WORKER_A, taskId, 1, "saved-token", "saved", null);
+        }
+
+        clock.advance(Duration.ofSeconds(60));
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
+            assertThat(restarted.expireLeases(clock.instant())).isEqualTo(1);
+            assertThat(restarted.state().tasks().get(taskId).phase())
+                    .isEqualTo(DelegationReducer.Phase.EXPIRED);
+
+            restartedBridge.cancel(taskId, "poster holds this task");
+            restartedBridge.registerWorker(hello(WORKER_A));
+
+            var held = restarted.state().tasks().get(taskId);
+            assertThat(held.phase()).isEqualTo(DelegationReducer.Phase.CANCELLED);
+            assertThat(held.attempt()).isEqualTo(1);
+            assertThat(latestOffer(restarted.transcript(), taskId).getAttempt()).isEqualTo(1);
+            assertThat(restarted.state().clean()).isTrue();
+
+            // The hold is not terminal for the task: an explicit offer resumes it.
+            restartedBridge.offer(WORKER_A, taskId, reofferingSpec("held task", false),
+                    Duration.ofSeconds(30), null);
+            var resumed = restarted.state().tasks().get(taskId);
+            assertThat(resumed.attempt()).isEqualTo(2);
+            assertThat(resumed.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(restarted.state().clean()).isTrue();
+        }
+    }
+
+    @Test
     void restartRecoveringElapsedLeaseAutoReoffersUponWorkerReconnect() {
         MutableClock clock = new MutableClock(START);
         InMemoryTranscriptRepository store = new InMemoryTranscriptRepository();

@@ -146,7 +146,7 @@ final class CoordinatorTaskDispatch {
             Session session = state.requireAdmittedSession(workerId);
             TaskRuntime existing = state.tasks.get(taskId);
             if (existing != null && !existing.attemptTerminal()) {
-                throw new IllegalStateException("task already has an open attempt");
+                throw openAttempt(existing);
             }
             int attempt = existing == null ? 1 : existing.attempt + 1;
             List<String> allowedProfiles = routing.evaluateAllowedProfilesForWorker(
@@ -193,7 +193,7 @@ final class CoordinatorTaskDispatch {
             }
             TaskRuntime existing = state.tasks.get(request.taskId());
             if (existing != null && !existing.attemptTerminal()) {
-                throw new IllegalStateException("task already has an open attempt");
+                throw openAttempt(existing);
             }
             int attempt = existing == null ? 1 : existing.attempt + 1;
             CoordinatorRoutingRuntime.SelectedTarget selected = routing.selectWorkerAndProfile(
@@ -299,7 +299,21 @@ final class CoordinatorTaskDispatch {
         }
     }
 
-    /** Cancels the current offer, lease, or candidate attempt. */
+    /**
+     * The refusal for an offer that lost to the attempt already open. The first
+     * offer committed under the coordinator lock wins, whether a poster or the
+     * automatic re-offer committed it, and the refusal names that attempt.
+     */
+    private static IllegalStateException openAttempt(TaskRuntime existing) {
+        return new IllegalStateException("task already has an open attempt: attempt "
+                + existing.attempt + " with worker '" + existing.workerId + "'");
+    }
+
+    /**
+     * Cancels the current offer, lease, or candidate attempt. An expired
+     * attempt can also be cancelled: that holds the task so an automatic
+     * re-offer never resumes it, until a poster offers it explicitly.
+     */
     void cancel(String taskId, String reason) {
         publication.lock().lock();
         try {
@@ -308,7 +322,8 @@ final class CoordinatorTaskDispatch {
             TaskRuntime task = state.requireTask(taskId);
             if (task.phase != DelegationReducer.Phase.OFFERED
                     && task.phase != DelegationReducer.Phase.LEASED
-                    && task.phase != DelegationReducer.Phase.CANDIDATE) {
+                    && task.phase != DelegationReducer.Phase.CANDIDATE
+                    && task.phase != DelegationReducer.Phase.EXPIRED) {
                 throw new IllegalStateException("task has no open attempt to cancel");
             }
             Cancellation cancellation = Cancellation.newBuilder()
