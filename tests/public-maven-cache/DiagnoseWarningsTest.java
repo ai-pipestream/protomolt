@@ -1,6 +1,7 @@
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 
 class DiagnoseWarningsTest {
@@ -15,9 +16,13 @@ class DiagnoseWarningsTest {
         expect(List.of(), response(CENTRAL, "p/p.pom", 404), response(PORTAL, "p/p.pom", 200));
         // Throttled until a retry succeeded.
         expect(List.of(), response(CENTRAL, "r/r.pom", 429), response(CENTRAL, "r/r.pom", 200));
+        // The Portal redirected to a host with another layout, so only the store shows the path was served.
+        expectWithStored(List.of("q/1+b/q.jar"), List.of(),
+                response(CENTRAL, "q/1%2Bb/q.jar", 404),
+                response("https://plugins-artifacts.gradle.org", "q/1%2Bb/0a1b/q.jar", 200));
         expect(List.of(
-                        WARNING + "m/m%252B1.jar (3 requests: 429 from " + CENTRAL + ", 404 from " + PORTAL + ")",
-                        WARNING + "n/n.module (1 requests: 404 from " + CENTRAL + ")"),
+                        WARNING + "m/m%252B1.jar (3 upstream answers: 429 from " + CENTRAL + ", 404 from " + PORTAL + ")",
+                        WARNING + "n/n.module (1 upstream answers: 404 from " + CENTRAL + ")"),
                 response(CENTRAL, "n/n.module", 404),
                 response(CENTRAL, "m/m%2B1.jar", 429),
                 response(PORTAL, "m/m%2B1.jar", 404),
@@ -30,10 +35,19 @@ class DiagnoseWarningsTest {
     }
 
     private static void expect(List<String> expected, String... log) throws Exception {
+        expectWithStored(List.of(), expected, log);
+    }
+
+    private static void expectWithStored(List<String> stored, List<String> expected, String... log) throws Exception {
         var directory = Files.createTempDirectory("maven-diagnose-test");
         var serverLog = directory.resolve("server.log");
         try {
             Files.write(serverLog, List.of(log));
+            for (String path : stored) {
+                var file = directory.resolve("repositories/releases").resolve(path);
+                Files.createDirectories(file.getParent());
+                Files.createFile(file);
+            }
             var process = new ProcessBuilder("bash", diagnoseScript().toString(), directory.toString())
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -45,8 +59,11 @@ class DiagnoseWarningsTest {
                 throw new AssertionError("expected " + expected + " but diagnose.sh printed " + warnings);
             }
         } finally {
-            Files.deleteIfExists(serverLog);
-            Files.delete(directory);
+            try (var files = Files.walk(directory)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(file);
+                }
+            }
         }
     }
 

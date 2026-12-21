@@ -30,7 +30,9 @@ fi
 # asks again for a path that no upstream holds. Behind a throttled upstream
 # that question gets a 429, which Gradle treats as fatal. Warn once per path
 # that no proxied repository served, with the answers it got, to show which
-# requests the build should stop making.
+# requests the build should stop making. The log alone cannot tell: it names the
+# URL that answered, and the Plugin Portal redirects some artifacts to a host
+# with another layout. The mirror stores what it serves, so a stored path is no miss.
 echo "=== Paths no upstream served ==="
 action_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 upstreams=$(jq -r '.maven.repositories[].proxied[].reference' "$action_dir/repositories.json")
@@ -57,7 +59,7 @@ misses=$(
         served[path] = 1
         next
       }
-      requests[path]++
+      count[path]++
       answer = status " from " source
       if (!((path, answer) in seen)) {
         seen[path, answer] = 1
@@ -65,20 +67,26 @@ misses=$(
       }
     }
     END {
-      for (path in requests) {
+      for (path in count) {
         if (!(path in served)) {
-          printf "%s (%d requests: %s)\n", path, requests[path], answers[path]
+          printf "%s\t%d upstream answers: %s\n", path, count[path], answers[path]
         }
       }
     }
   ' "$log" | sort
 )
-if [[ -n "$misses" ]]; then
-  while IFS= read -r miss; do
-    # A workflow command decodes percent escapes, which a URL may contain.
-    printf '::warning title=Not served by any Maven upstream::%s\n' "${miss//'%'/%25}"
-  done <<< "$misses"
-else
+warned=0
+while IFS=$'\t' read -r path answers; do
+  # URLs may be percent-encoded; stored file names are not.
+  printf -v stored '%b' "${path//'%'/\\x}"
+  if [[ -z "$path" || -f "$data/repositories/releases/$stored" ]]; then
+    continue
+  fi
+  # A workflow command decodes percent escapes, which a URL may contain.
+  printf '::warning title=Not served by any Maven upstream::%s (%s)\n' "${path//'%'/%25}" "$answers"
+  warned=1
+done <<< "$misses"
+if (( warned == 0 )); then
   echo "none recorded"
 fi
 
