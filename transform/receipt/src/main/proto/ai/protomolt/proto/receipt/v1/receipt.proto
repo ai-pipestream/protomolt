@@ -532,6 +532,20 @@ message WorkRecordLogEntry {
       items: {string: {min_len: 1, max_len: 128}}
     }
   ];
+  // Identity of the signing key at issuance, including across key rotation.
+  string signing_key_id = 7 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {slug: true, max_len: 128}
+    }
+  ];
+  // Commits the private projection even when an explicit mask hides changed fields.
+  string unmasked_manifest_sha256 = 8 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {sha256_hex: true}
+    }
+  ];
 }
 
 // Key states.

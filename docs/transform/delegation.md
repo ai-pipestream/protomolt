@@ -193,7 +193,7 @@ a principal cannot identify a caller and cannot satisfy a retry.
   from the committed entries and appends nothing.
 - Changing the request within the same key space yields
   `idempotency-conflict`.
-- Two callers can reuse a key independently. Generated task IDs include
+- Two callers can reuse an optional `idempotency_key` independently. Generated task IDs include
   caller identity. Explicit task IDs still name one task across all callers.
 - After a lost acknowledgement, fenced publication or restart, the
   coordinator reloads the authoritative transcript to find the committed

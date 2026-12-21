@@ -142,12 +142,17 @@ class DelegationFencingAndIntegrityReceiptTest {
         assertThatThrownBy(() -> wrongSource.export(masked.setDiscloseOf(custom.getManifestDigest()).build()))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disclose_of");
         assertThat(log.load()).isEqualTo(before);
-        var restarted = new DelegationReceiptPipeline(source, ISSUER, signer(), log);
+        assertThatThrownBy(() -> logged.export(masked.setDiscloseOf(exported.getManifestDigest()).build()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disclose_of");
+        var rotated = new RecordSigner("rotated-key", RecordKeys.privateKey(SEED));
+        var restarted = new DelegationReceiptPipeline(source, ISSUER, rotated, log);
         var first = restarted.export(masked.setDiscloseOf(custom.getManifestDigest()).build());
         assertThat(first.getLogAppended()).isTrue();
         var chain = masked.setDiscloseOf(first.getManifestDigest()).setRecordId("second-disclosure");
         var next = new DelegationReceiptPipeline(source, ISSUER, signer(), log);
         var published = log.load();
+        assertThatThrownBy(() -> wrongSource.export(chain.build()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disclose_of");
         assertThatThrownBy(() -> next.export(chain.clone().clearMaskClasses().addMaskClasses("pii").build()))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source masks");
         assertThat(log.load()).isEqualTo(published);

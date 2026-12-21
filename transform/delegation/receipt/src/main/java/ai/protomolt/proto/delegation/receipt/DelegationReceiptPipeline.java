@@ -106,6 +106,7 @@ public final class DelegationReceiptPipeline {
 
         Projection projection = DelegationRecordProjector.projectDetailed(
                 transcript, request.getTaskId(), issuance);
+        String unmaskedDigest = WorkRecords.sha256Hex(WorkRecords.canonicalBytes(projection.manifest()));
         boolean privateFields = projection.taskTranscript().getEntriesList().stream()
                 .anyMatch(DelegationWorkerView::hasPrivateFields);
         var classes = new ArrayList<>(request.getMaskClassesList());
@@ -117,7 +118,7 @@ public final class DelegationReceiptPipeline {
         }
         if (!classes.isEmpty()) {
             String source = request.getMaskClassesCount() > 0 ? request.getDiscloseOf()
-                    : WorkRecords.sha256Hex(WorkRecords.canonicalBytes(projection.manifest()));
+                    : unmaskedDigest;
             projection = DelegationRecordProjector.disclose(
                     transcript, request.getTaskId(), issuance, classes, source);
         }
@@ -125,7 +126,7 @@ public final class DelegationReceiptPipeline {
         SignedWorkRecord signed = signer.sign(projection.manifest());
         String manifestDigest = WorkRecords.sha256Hex(signed.getManifest().toByteArray());
         boolean appended = publishToTransparencyLog(
-                recordId, manifestDigest, request, classes);
+                recordId, manifestDigest, request, classes, unmaskedDigest);
 
         byte[] transcriptBytes = WorkRecords.deterministicBytes(projection.taskTranscript());
         Base64.Encoder encoder = Base64.getEncoder();
@@ -150,10 +151,12 @@ public final class DelegationReceiptPipeline {
         WorkRecordLogEntry entry = transparencyLog == null ? null : transparencyLog.load().stream()
                 .flatMap(log -> log.getEntriesList().stream())
                 .filter(item -> issuer.equals(item.getIssuer()) && digest.equals(item.getManifestSha256()))
-                .findFirst().orElse(null);
+                .findFirst().orElseThrow(() -> new IllegalArgumentException(
+                        "disclose_of is not published by this issuer"));
         // Without a log, the original task export has a deterministic default identity.
         Issuance source = new Issuance(entry == null ? "record-" + taskId : entry.getRecordId(),
-                issuer, signer.keyId(), child.issuedAt(), entry == null ? "" : entry.getPriorManifestSha256());
+                issuer, entry == null || entry.getSigningKeyId().isEmpty() ? signer.keyId() : entry.getSigningKeyId(),
+                child.issuedAt(), entry == null ? "" : entry.getPriorManifestSha256());
         Projection original = DelegationRecordProjector.projectDetailed(transcript, taskId, source);
         String originalDigest = WorkRecords.sha256Hex(WorkRecords.canonicalBytes(original.manifest()));
         if (digest.equals(originalDigest)) {
@@ -161,6 +164,9 @@ public final class DelegationReceiptPipeline {
         }
         Projection projected;
         if (entry != null && !entry.getDisclosureSourceSha256().isEmpty()) {
+            if (!originalDigest.equals(entry.getUnmaskedManifestSha256())) {
+                throw new IllegalArgumentException("disclose_of refers to a different task projection");
+            }
             var inherited = entry.getDisclosureMaskClassesList();
             if (!masks.containsAll(inherited)) {
                 throw new IllegalArgumentException("disclose_of requires retaining all source masks");
@@ -179,7 +185,8 @@ public final class DelegationReceiptPipeline {
     }
 
     private boolean publishToTransparencyLog(String recordId, String manifestDigest,
-                                             ExportDelegationWorkRecordRequest request, List<String> classes) {
+                                             ExportDelegationWorkRecordRequest request, List<String> classes,
+                                             String unmaskedDigest) {
         String priorManifestSha256 = request.getPriorManifestSha256();
         if (transparencyLog == null) {
             return false;
@@ -203,9 +210,11 @@ public final class DelegationReceiptPipeline {
                 }
             }
             var entry = WorkRecordLogEntry.newBuilder().setRecordId(recordId).setIssuer(issuer)
+                    .setSigningKeyId(signer.keyId())
                     .setManifestSha256(manifestDigest).setPriorManifestSha256(priorManifestSha256);
             if (!request.getDiscloseOf().isEmpty()) {
-                entry.setDisclosureSourceSha256(request.getDiscloseOf()).addAllDisclosureMaskClasses(classes);
+                entry.setDisclosureSourceSha256(request.getDiscloseOf()).addAllDisclosureMaskClasses(classes)
+                        .setUnmaskedManifestSha256(unmaskedDigest);
             }
             WorkRecordLog updated = current.toBuilder().addEntries(entry).build();
             ValidationResult validated = VALIDATOR.validate(updated);
