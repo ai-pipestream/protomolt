@@ -514,6 +514,14 @@ work-record export that contains either private field discloses a projected
 transcript and records the masked paths and source manifest digest. The
 original entries remain available to the coordinator for replay and review.
 
+For explicit disclosures, pass the source export’s manifest digest as
+`disclose_of`. The issuer checks that it can reproduce that digest for the
+same task before signing. A transparency log retains the record identity,
+prior digest and explicit masking inputs needed to check chained exports
+after restart. Keep every inherited mask when adding new ones. Without a
+log, use the default source record ID and no prior digest so the issuer can
+reconstruct the original export, including automatic coordinator masking.
+
 For workflow authoring, omit `idempotency_key` on `delegation-offer` and
 `delegation-route`. Also omit the `policy` override on `delegation-route`. A key alone adds a private request binding. Even if the
 coordinator accepts the offer, assignment discovery omits it and context reads

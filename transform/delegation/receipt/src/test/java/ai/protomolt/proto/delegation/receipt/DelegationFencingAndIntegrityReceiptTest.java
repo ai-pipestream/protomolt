@@ -126,6 +126,32 @@ class DelegationFencingAndIntegrityReceiptTest {
                 .isEqualTo(WorkRecords.sha256Hex(WorkRecords.canonicalBytes(original)));
         assertThat(source.load()).contains(snapshot);
         assertThat(pipeline.export(request)).isEqualTo(exported);
+        var log = new InMemoryWorkRecordLogSink();
+        var logged = new DelegationReceiptPipeline(source, ISSUER, signer(), log);
+        var custom = logged.export(request.toBuilder().setRecordId("custom-source").build());
+        var before = log.load();
+        var masked = request.toBuilder().addMaskClasses("internal").setRecordId("custom-public");
+        assertThatThrownBy(() -> logged.export(masked.setDiscloseOf("0".repeat(64)).build()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disclose_of");
+        assertThat(log.load()).isEqualTo(before);
+        var changed = snapshot.toBuilder();
+        changed.getEntriesBuilder(2).getRequestBindingBuilder().setPrincipal("different-poster");
+        var unrelated = new InMemoryTranscriptRepository();
+        unrelated.save(changed.build());
+        var wrongSource = new DelegationReceiptPipeline(unrelated, ISSUER, signer(), log);
+        assertThatThrownBy(() -> wrongSource.export(masked.setDiscloseOf(custom.getManifestDigest()).build()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("disclose_of");
+        assertThat(log.load()).isEqualTo(before);
+        var restarted = new DelegationReceiptPipeline(source, ISSUER, signer(), log);
+        var first = restarted.export(masked.setDiscloseOf(custom.getManifestDigest()).build());
+        assertThat(first.getLogAppended()).isTrue();
+        var chain = masked.setDiscloseOf(first.getManifestDigest()).setRecordId("second-disclosure");
+        var next = new DelegationReceiptPipeline(source, ISSUER, signer(), log);
+        var published = log.load();
+        assertThatThrownBy(() -> next.export(chain.clone().clearMaskClasses().addMaskClasses("pii").build()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source masks");
+        assertThat(log.load()).isEqualTo(published);
+        assertThat(next.export(chain.addMaskClasses("pii").build()).getLogAppended()).isTrue();
         var additional = pipeline.export(request.toBuilder().addMaskClasses("internal")
                 .setDiscloseOf(exported.getManifestDigest()).build());
         assertThat(additional.getMaskedPathsList()).containsAll(exported.getMaskedPathsList());

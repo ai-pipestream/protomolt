@@ -17,6 +17,7 @@ import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Timestamp;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -107,11 +108,14 @@ public final class DelegationReceiptPipeline {
                 transcript, request.getTaskId(), issuance);
         boolean privateFields = projection.taskTranscript().getEntriesList().stream()
                 .anyMatch(DelegationWorkerView::hasPrivateFields);
-        if (privateFields || request.getMaskClassesCount() > 0) {
-            var classes = new ArrayList<>(request.getMaskClassesList());
-            if (privateFields && !classes.contains(DelegationTranscriptDisclosure.CLASS_COORDINATOR)) {
-                classes.add(DelegationTranscriptDisclosure.CLASS_COORDINATOR);
-            }
+        var classes = new ArrayList<>(request.getMaskClassesList());
+        if (privateFields && !classes.contains(DelegationTranscriptDisclosure.CLASS_COORDINATOR)) {
+            classes.add(DelegationTranscriptDisclosure.CLASS_COORDINATOR);
+        }
+        if (request.getMaskClassesCount() > 0) {
+            verifySource(transcript, request, issuance, privateFields, classes);
+        }
+        if (!classes.isEmpty()) {
             String source = request.getMaskClassesCount() > 0 ? request.getDiscloseOf()
                     : WorkRecords.sha256Hex(WorkRecords.canonicalBytes(projection.manifest()));
             projection = DelegationRecordProjector.disclose(
@@ -121,7 +125,7 @@ public final class DelegationReceiptPipeline {
         SignedWorkRecord signed = signer.sign(projection.manifest());
         String manifestDigest = WorkRecords.sha256Hex(signed.getManifest().toByteArray());
         boolean appended = publishToTransparencyLog(
-                recordId, manifestDigest, projection.manifest().getPriorManifestSha256());
+                recordId, manifestDigest, request, classes);
 
         byte[] transcriptBytes = WorkRecords.deterministicBytes(projection.taskTranscript());
         Base64.Encoder encoder = Base64.getEncoder();
@@ -135,8 +139,48 @@ public final class DelegationReceiptPipeline {
                 .build();
     }
 
+    /**
+     * A digest in the log identifies issuance parameters, not a task. Rebuild the
+     * source from the current task before trusting the link or signing a child.
+     */
+    private void verifySource(Transcript transcript, ExportDelegationWorkRecordRequest request,
+                              Issuance child, boolean privateFields, List<String> masks) {
+        String digest = request.getDiscloseOf();
+        String taskId = request.getTaskId();
+        WorkRecordLogEntry entry = transparencyLog == null ? null : transparencyLog.load().stream()
+                .flatMap(log -> log.getEntriesList().stream())
+                .filter(item -> issuer.equals(item.getIssuer()) && digest.equals(item.getManifestSha256()))
+                .findFirst().orElse(null);
+        // Without a log, the original task export has a deterministic default identity.
+        Issuance source = new Issuance(entry == null ? "record-" + taskId : entry.getRecordId(),
+                issuer, signer.keyId(), child.issuedAt(), entry == null ? "" : entry.getPriorManifestSha256());
+        Projection original = DelegationRecordProjector.projectDetailed(transcript, taskId, source);
+        String originalDigest = WorkRecords.sha256Hex(WorkRecords.canonicalBytes(original.manifest()));
+        if (digest.equals(originalDigest)) {
+            return;
+        }
+        Projection projected;
+        if (entry != null && !entry.getDisclosureSourceSha256().isEmpty()) {
+            var inherited = entry.getDisclosureMaskClassesList();
+            if (!masks.containsAll(inherited)) {
+                throw new IllegalArgumentException("disclose_of requires retaining all source masks");
+            }
+            projected = DelegationRecordProjector.disclose(transcript, taskId, source, inherited,
+                    entry.getDisclosureSourceSha256());
+        } else if (privateFields) {
+            projected = DelegationRecordProjector.disclose(transcript, taskId, source,
+                    List.of(DelegationTranscriptDisclosure.CLASS_COORDINATOR), originalDigest);
+        } else {
+            throw new IllegalArgumentException("disclose_of does not identify this task's source manifest");
+        }
+        if (!digest.equals(WorkRecords.sha256Hex(WorkRecords.canonicalBytes(projected.manifest())))) {
+            throw new IllegalArgumentException("disclose_of does not identify this task's source manifest");
+        }
+    }
+
     private boolean publishToTransparencyLog(String recordId, String manifestDigest,
-                                             String priorManifestSha256) {
+                                             ExportDelegationWorkRecordRequest request, List<String> classes) {
+        String priorManifestSha256 = request.getPriorManifestSha256();
         if (transparencyLog == null) {
             return false;
         }
@@ -158,13 +202,12 @@ public final class DelegationReceiptPipeline {
                                     + " to re-issue");
                 }
             }
-            WorkRecordLog updated = current.toBuilder()
-                    .addEntries(WorkRecordLogEntry.newBuilder()
-                            .setRecordId(recordId)
-                            .setIssuer(issuer)
-                            .setManifestSha256(manifestDigest)
-                            .setPriorManifestSha256(priorManifestSha256))
-                    .build();
+            var entry = WorkRecordLogEntry.newBuilder().setRecordId(recordId).setIssuer(issuer)
+                    .setManifestSha256(manifestDigest).setPriorManifestSha256(priorManifestSha256);
+            if (!request.getDiscloseOf().isEmpty()) {
+                entry.setDisclosureSourceSha256(request.getDiscloseOf()).addAllDisclosureMaskClasses(classes);
+            }
+            WorkRecordLog updated = current.toBuilder().addEntries(entry).build();
             ValidationResult validated = VALIDATOR.validate(updated);
             if (!validated.valid()) {
                 throw new IllegalArgumentException(
