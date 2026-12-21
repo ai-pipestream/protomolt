@@ -188,6 +188,80 @@ class PolicyDerivationTest {
         }
     }
 
+    /** Counts every text it embeds, across single and batched document calls. */
+    private static final class CountingProvider implements EmbeddingProvider {
+        private final List<String> embedded = new java.util.ArrayList<>();
+
+        @Override
+        public String providerId() {
+            return "fake";
+        }
+
+        @Override
+        public int dimension() {
+            return 3;
+        }
+
+        @Override
+        public float[] embed(String text) {
+            embedded.add(text);
+            return new float[] {text.length(), text.length() % 7, 1};
+        }
+    }
+
+    @Test
+    void cachedChunksAreNotEmbeddedAgainUnderTheSamePolicy() {
+        var provider = new CountingProvider();
+        var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(16));
+        String text = "First sentence here now. Second sentence here too. Third one closes it.";
+
+        var first = derivation.derive(text, policy(false));
+        var embeddedOnce = List.copyOf(provider.embedded);
+        var second = derivation.derive(text, policy(false));
+
+        assertThat(provider.embedded).isEqualTo(embeddedOnce);
+        assertThat(second).hasSameSizeAs(first);
+        for (int i = 0; i < first.size(); i++) {
+            assertThat(second.get(i).vector()).containsExactly(first.get(i).vector());
+            assertThat(second.get(i).vector()).isNotSameAs(first.get(i).vector());
+        }
+    }
+
+    @Test
+    void aDifferentPolicyMissesTheCacheAndAMutatedVectorCannotPoisonIt() {
+        var provider = new CountingProvider();
+        var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(16));
+
+        var plain = derivation.derive("One short sentence.", policy(false));
+        plain.getFirst().vector()[0] = -1;
+        var again = derivation.derive("One short sentence.", policy(false));
+        assertThat(again.getFirst().vector()[0]).isNotEqualTo(-1);
+        assertThat(provider.embedded).hasSize(1);
+
+        var normalized = derivation.derive("One short sentence.", policy(true));
+        assertThat(provider.embedded).hasSize(2);
+        double norm = 0;
+        for (float component : normalized.getFirst().vector()) {
+            norm += (double) component * component;
+        }
+        assertThat(Math.sqrt(norm)).isCloseTo(1.0, within(1e-6));
+    }
+
+    @Test
+    void aBoundedCacheEvictsTheOldestEntry() {
+        var provider = new CountingProvider();
+        var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(1));
+
+        derivation.derive("One short sentence.", policy(false));
+        derivation.derive("Another short one.", policy(false));
+        derivation.derive("One short sentence.", policy(false));
+
+        assertThat(provider.embedded)
+                .containsExactly("One short sentence.", "Another short one.", "One short sentence.");
+        assertThatThrownBy(() -> EmbeddingCache.inMemory(0))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void discoverResolvesThePolicysProviderThroughTheServiceLoader() {
         ChunkingPolicy discovered = new ChunkingPolicy(
