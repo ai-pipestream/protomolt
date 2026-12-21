@@ -80,6 +80,15 @@ final class OptionStrippingRewriter {
     }
 
     private static MessageElement stripMessage(MessageElement message) throws ProtoCompilationException {
+        for (var extensions : message.getExtensions()) {
+            if (!extensions.getOptions().isEmpty()) {
+                // The linked model carries no extension range options, so the repair
+                // pass could not restore these. Refuse instead of dropping them.
+                throw new ProtoCompilationException("extension range options are not supported"
+                        + " on message " + message.getName() + " in "
+                        + message.getLocation().getPath());
+            }
+        }
         List<TypeElement> nested = new ArrayList<>();
         for (TypeElement type : message.getNestedTypes()) {
             nested.add(stripType(type));

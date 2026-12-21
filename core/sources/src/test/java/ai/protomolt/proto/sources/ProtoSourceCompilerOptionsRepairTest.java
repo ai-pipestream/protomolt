@@ -28,6 +28,38 @@ class ProtoSourceCompilerOptionsRepairTest {
     }
 
     @Test
+    void extensionRangeOptionsAreRefusedInsteadOfDropped() {
+        assertThatThrownBy(() -> compiler.compile(ProtoSourceSet.builder()
+                .add("ranges.proto", """
+                        syntax = "proto2";
+                        package test.repair;
+                        message MyType {}
+                        message Extensible {
+                          extensions 100 to 200 [
+                            declaration = { number: 110 full_name: ".test.repair.my_ext" type: ".test.repair.MyType" },
+                            verification = DECLARATION
+                          ];
+                        }
+                        extend Extensible { optional MyType my_ext = 110; }
+                        """, "test")
+                .build()))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasMessageContaining("extension range options");
+    }
+
+    @Test
+    void extensionRangesWithoutOptionsCompile() throws Exception {
+        FileDescriptor file = compileSingle("ranges.proto", """
+                syntax = "proto2";
+                package test.repair;
+                message MyType {}
+                message Extensible { extensions 100 to 200; }
+                extend Extensible { optional MyType my_ext = 110; }
+                """);
+        assertThat(file.findExtensionByName("my_ext").getNumber()).isEqualTo(110);
+    }
+
+    @Test
     void enumAndEnumValueOptionsSurviveRepair() throws Exception {
         FileDescriptor file = compileSingle("status.proto", """
                 syntax = "proto3";

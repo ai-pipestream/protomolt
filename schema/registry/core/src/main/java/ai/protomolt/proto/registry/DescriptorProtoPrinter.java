@@ -161,7 +161,7 @@ public final class DescriptorProtoPrinter {
 
         appendOptionStatements(out, inner, proto.getOptions(), registry, Set.of("map_entry"));
         appendMessageReserved(out, inner, proto);
-        appendExtensionRanges(out, inner, proto);
+        appendExtensionRanges(out, inner, proto, registry);
 
         for (EnumDescriptor nestedEnum : message.getEnumTypes()) {
             appendEnum(out, inner, nestedEnum, registry);
@@ -375,7 +375,8 @@ public final class DescriptorProtoPrinter {
     private static void appendExtensionRanges(
             StringBuilder out,
             String indent,
-            DescriptorProto proto) {
+            DescriptorProto proto,
+            ExtensionRegistry registry) {
         for (DescriptorProto.ExtensionRange range : proto.getExtensionRangeList()) {
             int inclusiveEnd = range.getEnd() - 1;
             out.append(indent).append("extensions ").append(range.getStart());
@@ -384,6 +385,11 @@ public final class DescriptorProtoPrinter {
                         .append(inclusiveEnd >= PROTO_MAX_FIELD_NUMBER
                                 ? "max"
                                 : Integer.toString(inclusiveEnd));
+            }
+            List<String> assignments =
+                    formatOptionAssignments(range.getOptions(), registry, Set.of());
+            if (!assignments.isEmpty()) {
+                out.append(" [").append(String.join(", ", assignments)).append("]");
             }
             out.append(";\n");
         }
@@ -454,6 +460,12 @@ public final class DescriptorProtoPrinter {
                     targetDescriptor.getFullName()
                             + " does not decode against the set's extensions: " + e.getMessage(),
                     e);
+        }
+        if (!decoded.getUnknownFields().isEmpty()) {
+            throw new IllegalArgumentException(
+                    targetDescriptor.getFullName()
+                            + " carries options the set's extensions do not define; "
+                            + "rendering would drop them");
         }
         List<String> out = new ArrayList<>();
         for (Map.Entry<FieldDescriptor, Object> entry : decoded.getAllFields().entrySet()) {

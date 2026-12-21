@@ -370,6 +370,13 @@ public final class BinaryDescriptorValidator {
                         subject,
                         "disallowed unknown fields on extension range in '" + fileName + "'");
             }
+            if (!range.getOptions().toByteString().isEmpty()) {
+                // The text compiler carries no extension range options, so a text
+                // registration would drop them without a word. Refuse here instead.
+                throw new InvalidSchemaException(
+                        subject,
+                        "extension range options are not supported in '" + fileName + "'");
+            }
         }
         for (DescriptorProto.ReservedRange range : message.getReservedRangeList()) {
             if (!range.getUnknownFields().isEmpty()) {

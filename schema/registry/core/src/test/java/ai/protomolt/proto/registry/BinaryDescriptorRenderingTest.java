@@ -218,6 +218,55 @@ class BinaryDescriptorRenderingTest {
                 .hasMessageContaining("over the limit of " + BinaryDescriptorValidator.MAX_FILES);
     }
 
+    private static FileDescriptorProto extensionRangeOptionsFile() {
+        var rangeOptions = DescriptorProtos.ExtensionRangeOptions.newBuilder()
+                .addDeclaration(DescriptorProtos.ExtensionRangeOptions.Declaration.newBuilder()
+                        .setNumber(110)
+                        .setFullName(".ranges.my_ext")
+                        .setType(".ranges.MyType"))
+                .setVerification(
+                        DescriptorProtos.ExtensionRangeOptions.VerificationState.DECLARATION)
+                .build();
+        return FileDescriptorProto.newBuilder()
+                .setName("ranges.proto")
+                .setPackage("ranges")
+                .setSyntax("proto2")
+                .addMessageType(DescriptorProto.newBuilder().setName("MyType"))
+                .addMessageType(DescriptorProto.newBuilder()
+                        .setName("Extensible")
+                        .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                                .setStart(100).setEnd(201).setOptions(rangeOptions)))
+                .addExtension(FieldDescriptorProto.newBuilder()
+                        .setName("my_ext")
+                        .setNumber(110)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".ranges.MyType")
+                        .setExtendee(".ranges.Extensible"))
+                .build();
+    }
+
+    @Test
+    void extensionRangeOptionsArePreservedInRenderedText() throws Exception {
+        var linked = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                extensionRangeOptionsFile(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        assertThat(DescriptorProtoPrinter.print(linked, List.of(linked)))
+                .contains("extensions 100 to 200")
+                .contains("declaration = { number: 110")
+                .contains(".ranges.my_ext")
+                .contains("verification = DECLARATION");
+    }
+
+    @Test
+    void extensionRangeOptionsAreRefusedBeforeWriting() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(extensionRangeOptionsFile()).build().toByteString();
+        assertThatThrownBy(() -> BinaryDescriptorValidator.validate("ranges", set, "ranges.proto"))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasMessageContaining("extension range options");
+    }
+
     @Test
     void unknownFieldsOnRangesAndSourceInfoAreRefused() {
         UnknownFieldSet stray = UnknownFieldSet.newBuilder()
