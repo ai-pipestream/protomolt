@@ -199,6 +199,8 @@ final class ChunkEvidenceProjection {
         ChunkEvidence built = sourceEvidence.toBuilder()
                 .setStartOffset(chunk.startOffset())
                 .setEndOffset(chunk.endOffset())
+                .setContentDigest(ChunkEvidences.sha256Hex(
+                        chunk.text().getBytes(StandardCharsets.UTF_8)))
                 .build();
         try {
             return checked(built);

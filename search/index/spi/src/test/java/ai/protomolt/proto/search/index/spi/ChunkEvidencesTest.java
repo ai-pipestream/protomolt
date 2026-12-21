@@ -182,6 +182,42 @@ class ChunkEvidencesTest {
                 .hasMessageContaining("does not match source span");
     }
 
+    private static ChunkEvidence derivedEvidence(String docId, String text) throws Exception {
+        byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+        var segmentation = Segmentation.newBuilder()
+                .setSegmentationId("seg-content")
+                .setContentDigest(SHA_A)
+                .setKind(SegmentationKind.SEGMENTATION_KIND_SENTENCE)
+                .setOffsetUnit(OffsetUnit.OFFSET_UNIT_UTF8_BYTE)
+                .setSource(TextSource.newBuilder()
+                        .setDerived(DerivedText.newBuilder().setDerivationId("d-1").setText(text))
+                        .setBinding(SourceTextBinding.newBuilder()
+                                .setResolvedTextSha256(ChunkEvidences.sha256Hex(utf8))
+                                .setUtf8Length(utf8.length)))
+                .addSegments(Segment.newBuilder()
+                        .setSegmentId("s-0").setOrdinal(0).setText(text).setStart(0).setEnd(utf8.length))
+                .build();
+        var doc = Document.newBuilder()
+                .setDocId(docId)
+                .setSearchMetadata(SearchMetadata.newBuilder().addSegmentations(segmentation))
+                .build();
+        return evidenceFor(doc, segmentation);
+    }
+
+    @Test
+    void contentDigestIsTheSha256OfTheChunkTextAcrossDocuments() throws Exception {
+        String sha256OfAbc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assertThat(derivedEvidence("doc-a", "abc").getContentDigest()).isEqualTo(sha256OfAbc);
+        assertThat(derivedEvidence("doc-b", "abc").getContentDigest()).isEqualTo(sha256OfAbc);
+        assertThat(derivedEvidence("doc-a", "abd").getContentDigest()).isNotEqualTo(sha256OfAbc);
+
+        var malformed = derivedEvidence("doc-a", "abc").toBuilder()
+                .setContentDigest("A".repeat(64)).build();
+        assertThatThrownBy(() -> ChunkEvidences.checked(malformed))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("content_digest");
+    }
+
     @Test
     void provenanceAndCheckedRefuseInvalidRevisionsBlankFieldsAndIncompleteAddresses() {
         assertThatThrownBy(() -> new ChunkProvenance(null, 0L, null, null))
