@@ -272,6 +272,111 @@ class SelectiveRegistryFederationTest {
         assertThat(destination.subjects()).containsExactly("orders");
     }
 
+    @Test
+    void aLeafOnlyChangeReachesTheTextPeerThroughUnchangedMiddleAndRoot() {
+        try (SchemaRegistryStore source = new InMemorySchemaRegistryStore()) {
+            FakePeer destination = new FakePeer("destination");
+            var options = SelectiveRegistryFederation.Options.forSubjects(Set.of("root-subject"));
+
+            source.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "root-subject", transitiveSet(false), "root.proto", "op-v1"));
+            SyncReport first = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"), destination, options);
+            assertThat(first.hasConflicts()).isFalse();
+            assertThat(destination.history("leaf.proto")).hasSize(1);
+            assertThat(destination.history("middle.proto")).hasSize(1);
+
+            source.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "root-subject", transitiveSet(true), "root.proto", "op-v2"));
+            SyncReport second = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"), destination, options);
+            assertThat(second.hasConflicts()).isFalse();
+            assertThat(destination.history("leaf.proto")).hasSize(2);
+            assertThat(destination.history("middle.proto")).hasSize(2);
+            assertThat(destination.history("root-subject")).hasSize(2);
+
+            FederatedVersion rootV2 = destination.history("root-subject").get(1);
+            FederatedVersion middle = resolve(destination, rootV2.references().get(0));
+            FederatedVersion leaf = resolve(destination, middle.references().get(0));
+            assertThat(leaf.schemaText()).contains("extra");
+
+            SyncReport repeat = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"), destination, options);
+            assertThat(repeat.hasConflicts()).isFalse();
+            assertThat(repeat.totalVersionsMirrored()).isZero();
+            assertThat(destination.history("leaf.proto")).hasSize(2);
+            assertThat(destination.history("middle.proto")).hasSize(2);
+            assertThat(destination.history("root-subject")).hasSize(2);
+        }
+    }
+
+    @Test
+    void conflictingDuplicateSourceCoordinatesAreRefused() {
+        FakePeer source = new FakePeer("source");
+        source.addLabelledVersion("orders", "1", ORDERS_V1);
+        source.addLabelledVersion("orders", "1", ORDERS_V2);
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("orders")));
+
+        assertThat(report.hasConflicts()).isTrue();
+        assertThat(report.subjects())
+                .anySatisfy(subject -> assertThat(subject.conflicts())
+                        .anySatisfy(conflict -> assertThat(conflict).contains("conflicting")));
+        assertThat(destination.subjects()).isEmpty();
+    }
+
+    private static FederatedVersion resolve(FakePeer peer, FederatedReference ref) {
+        return peer.history(ref.subject()).stream()
+                .filter(version -> version.versionLabel().equals(ref.versionLabel()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    /** {@code root.proto -> middle.proto -> leaf.proto}; the leaf optionally gains a field. */
+    private static ByteString transitiveSet(boolean leafHasExtraField) {
+        DescriptorProto.Builder leaf = DescriptorProto.newBuilder()
+                .setName("Leaf")
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("a").setNumber(1)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_STRING));
+        if (leafHasExtraField) {
+            leaf.addField(FieldDescriptorProto.newBuilder()
+                    .setName("extra").setNumber(2)
+                    .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                    .setType(FieldDescriptorProto.Type.TYPE_STRING));
+        }
+        return FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("leaf.proto").setPackage("chain").setSyntax("proto3")
+                        .addMessageType(leaf))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("middle.proto").setPackage("chain").setSyntax("proto3")
+                        .addDependency("leaf.proto")
+                        .addMessageType(DescriptorProto.newBuilder()
+                                .setName("Middle")
+                                .addField(FieldDescriptorProto.newBuilder()
+                                        .setName("leaf").setNumber(1)
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                        .setTypeName(".chain.Leaf"))))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("root.proto").setPackage("chain").setSyntax("proto3")
+                        .addDependency("middle.proto")
+                        .addMessageType(DescriptorProto.newBuilder()
+                                .setName("Root")
+                                .addField(FieldDescriptorProto.newBuilder()
+                                        .setName("middle").setNumber(1)
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                        .setTypeName(".chain.Middle"))))
+                .build()
+                .toByteString();
+    }
+
     /** {@code entry.proto} imports {@code dep.proto}; {@code stray.proto} is never imported. */
     private static ByteString closureWithStraySet() {
         return FileDescriptorSet.newBuilder()
@@ -323,6 +428,11 @@ class SelectiveRegistryFederationTest {
                     histories.computeIfAbsent(subject, key -> new ArrayList<>());
             versions.add(new FederatedVersion(
                     subject, Integer.toString(versions.size() + 1), "", List.of(), artifact));
+        }
+
+        private void addLabelledVersion(String subject, String label, String schemaText) {
+            histories.computeIfAbsent(subject, key -> new ArrayList<>())
+                    .add(new FederatedVersion(subject, label, schemaText, List.of(), null));
         }
 
         private void addVersion(String subject, String schemaText) {

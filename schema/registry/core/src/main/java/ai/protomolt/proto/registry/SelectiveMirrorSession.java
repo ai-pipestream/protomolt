@@ -178,7 +178,12 @@ final class SelectiveMirrorSession {
                                 + "' for the text-only destination: " + e.getMessage()));
                 continue;
             }
-            appendPlannedVersions(subject, effectiveHistory);
+            try {
+                appendPlannedVersions(subject, effectiveHistory);
+            } catch (RegistryStoreException e) {
+                preFailures.put(subject, List.of("cannot plan '" + subject + "': " + e.getMessage()));
+                continue;
+            }
             for (FederatedVersion v : effectiveHistory) {
                 for (FederatedReference ref : v.references()) {
                     if (!visited.contains(ref.subject())) {
@@ -215,13 +220,24 @@ final class SelectiveMirrorSession {
     }
 
     private void appendPlannedVersions(String subject, List<FederatedVersion> versions) {
-        List<FederatedVersion> bucket =
-                sourcePlan.computeIfAbsent(subject, key -> new ArrayList<>());
+        // Check the whole batch first, so a conflicting coordinate plans nothing.
+        Map<VersionCoord, FederatedVersion> batch = new LinkedHashMap<>();
         for (FederatedVersion v : versions) {
             VersionCoord coord = new VersionCoord(subject, v.versionLabel());
-            if (!sourceLookup.containsKey(coord)) {
-                sourceLookup.put(coord, v);
-                bucket.add(v);
+            FederatedVersion existing = sourceLookup.getOrDefault(coord, batch.get(coord));
+            if (existing != null && !existing.equals(v)) {
+                throw new InvalidSchemaException(subject,
+                        "conflicting duplicate source coordinate " + subject
+                                + "@" + v.versionLabel());
+            }
+            batch.putIfAbsent(coord, v);
+        }
+        List<FederatedVersion> bucket =
+                sourcePlan.computeIfAbsent(subject, key -> new ArrayList<>());
+        for (Map.Entry<VersionCoord, FederatedVersion> entry : batch.entrySet()) {
+            if (!sourceLookup.containsKey(entry.getKey())) {
+                sourceLookup.put(entry.getKey(), entry.getValue());
+                bucket.add(entry.getValue());
             }
         }
     }

@@ -103,22 +103,13 @@ final class FederationSchemaIdentity {
         Map<String, FileDescriptor> linked = validated.linkedFiles();
         String entryFile = artifact.entryFile();
 
+        // Label each file after its imports, so a file's label covers its own
+        // text and the labels it directly references. A change anywhere below
+        // a file changes that file's label, even when its text is unchanged.
         List<FederatedVersion> deps = new ArrayList<>();
         Map<String, String> depLabels = new LinkedHashMap<>();
-        for (Map.Entry<String, FileDescriptor> entry : linked.entrySet()) {
-            String path = entry.getKey();
-            if (path.equals(entryFile) || isBundledWellKnown(path)) {
-                continue;
-            }
-            FileDescriptor fd = entry.getValue();
-            String text = validated.renderedFiles().get(path);
-            String syntheticLabel = "sha256:" + DescriptorSetArtifacts.sha256(
-                    ByteString.copyFromUtf8(text)).substring(0, 16);
-            depLabels.put(path, syntheticLabel);
-            List<FederatedReference> depRefs = directNonWktReferences(
-                    fd, depLabels, binaryVersion.versionLabel());
-            deps.add(new FederatedVersion(path, syntheticLabel, text, depRefs, null));
-        }
+        labelDependenciesFirst(
+                entryFile, linked, validated, depLabels, deps, new HashSet<>(), binaryVersion);
 
         FileDescriptor rootFd = linked.get(entryFile);
         List<FederatedReference> rootRefs = directNonWktReferences(
@@ -131,6 +122,61 @@ final class FederationSchemaIdentity {
                 rootRefs,
                 null);
         return new DecomposedBinary(List.copyOf(deps), rewrittenRoot);
+    }
+
+    private static String labelDependenciesFirst(
+            String path,
+            Map<String, FileDescriptor> linked,
+            BinaryDescriptorValidator.ValidatedDescriptorSet validated,
+            Map<String, String> labels,
+            List<FederatedVersion> deps,
+            Set<String> visiting,
+            FederatedVersion binaryVersion) {
+        if (isBundledWellKnown(path) || labels.containsKey(path)) {
+            return labels.get(path);
+        }
+        FileDescriptor fd = linked.get(path);
+        if (fd == null) {
+            return null;
+        }
+        if (!visiting.add(path)) {
+            throw new InvalidSchemaException(
+                    binaryVersion.subject(), "cyclic import at '" + path + "'");
+        }
+        try {
+            for (String dependency : fd.toProto().getDependencyList()) {
+                labelDependenciesFirst(
+                        dependency, linked, validated, labels, deps, visiting, binaryVersion);
+            }
+        } finally {
+            visiting.remove(path);
+        }
+        if (path.equals(binaryVersion.binaryArtifact().entryFile())) {
+            return null;
+        }
+        String text = validated.renderedFiles().get(path);
+        StringBuilder framed = new StringBuilder();
+        frame(framed, text);
+        for (String dependency : fd.toProto().getDependencyList()) {
+            if (!isBundledWellKnown(dependency)) {
+                frame(framed, dependency);
+                frame(framed, labels.getOrDefault(dependency, binaryVersion.versionLabel()));
+            }
+        }
+        String label = "sha256:" + DescriptorSetArtifacts.sha256(
+                ByteString.copyFromUtf8(framed.toString())).substring(0, 16);
+        labels.put(path, label);
+        deps.add(new FederatedVersion(
+                path,
+                label,
+                text,
+                directNonWktReferences(fd, labels, binaryVersion.versionLabel()),
+                null));
+        return label;
+    }
+
+    private static void frame(StringBuilder out, String value) {
+        out.append(value.length()).append(':').append(value);
     }
 
     private static CompiledIdentity compileBinary(FederatedVersion version) {
