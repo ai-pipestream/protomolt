@@ -220,6 +220,33 @@ class WorkerSidecarTerminationIT {
     }
 
     @Test
+    void cleanupFailureStillTerminatesTheRpcAndReleasesTheAttempt() {
+        String taskId = UUID.randomUUID().toString();
+
+        onCleanup.set(() -> {
+            throw new IllegalStateException("cleanup broke");
+        });
+        executor.set((req, emitter, cancelled) -> {
+            throw new AssertionError("executor invariant failed");
+        });
+        var failed = client.executeTask(request(taskId, "fail", GENEROUS), event -> { });
+        assertThat(failed.getFailed().getCode()).isEqualTo("cleanup-failed");
+        assertThat(deadlines.armedCount()).isZero();
+
+        onCleanup.set(() -> {
+            throw new AssertionError("cleanup invariant failed");
+        });
+        executor.set((req, emitter, cancelled) ->
+                WorkspaceTaskResult.newBuilder().setResponseText("ok").build());
+        var cleanupFailed = client.executeTask(request(taskId, "retry", GENEROUS), event -> { });
+        assertThat(cleanupFailed.getFailed().getCode()).isEqualTo("cleanup-failed");
+
+        onCleanup.set(() -> { });
+        assertThat(client.executeTask(request(taskId, "retry", GENEROUS), event -> { })
+                .getCompleted().getResponseText()).isEqualTo("ok");
+    }
+
+    @Test
     void aNormalReturnIsCleanedUpBeforeItsResultSoTheAttemptCanRunAgainAtOnce() {
         executor.set((req, emitter, cancelled) ->
                 WorkspaceTaskResult.newBuilder().setResponseText("ok").build());

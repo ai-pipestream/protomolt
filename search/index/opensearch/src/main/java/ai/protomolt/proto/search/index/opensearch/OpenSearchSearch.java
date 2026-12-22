@@ -98,35 +98,34 @@ public final class OpenSearchSearch implements AutoCloseable {
             throw new IOException("kNN search on index '" + index + "' returned HTTP "
                     + response.statusCode() + ": " + response.body());
         }
-        JsonNode hits = JSON.readTree(response.body()).path("hits").path("hits");
-        if (!hits.isArray()) {
-            throw new IOException("OpenSearch response for '" + index + "' has no hits.hits array");
+        return parseHits(index, response.body());
+    }
+
+    /**
+     * Executes an OpenSearch query object against {@code index} and parses up to {@code k}
+     * hits from {@code hits.hits[]}.
+     *
+     * @param index index name (non-blank)
+     * @param query OpenSearch query DSL map (for example {@code match} or {@code term})
+     * @param k maximum hits to return ({@code > 0})
+     * @return hits in engine order
+     * @throws IOException when the HTTP request fails or the response body is malformed
+     */
+    public List<OpenSearchHit> search(String index, Map<String, Object> query, int k)
+            throws IOException {
+        requireNonBlank(index, "index");
+        Objects.requireNonNull(query, "query");
+        if (k <= 0) {
+            throw new IllegalArgumentException("k must be > 0, got " + k);
         }
-        List<OpenSearchHit> results = new ArrayList<>(hits.size());
-        for (JsonNode hit : hits) {
-            JsonNode id = hit.path("_id");
-            JsonNode score = hit.path("_score");
-            if (!id.isTextual() || id.textValue().isBlank()) {
-                throw new IOException("OpenSearch hit in '" + index + "' requires a nonblank string _id");
-            }
-            if (!score.isNumber() || !Double.isFinite(score.doubleValue())) {
-                throw new IOException("OpenSearch hit '" + id.textValue() + "' requires a finite numeric _score");
-            }
-            JsonNode source = hit.path("_source");
-            Map<String, Object> fields = null;
-            if (!source.isMissingNode() && !source.isNull()) {
-                try {
-                    if (!source.isObject()) {
-                        throw new IllegalArgumentException("Expected a JSON object, found " + source.getNodeType());
-                    }
-                    fields = JSON.convertValue(source, new TypeReference<>() {});
-                } catch (IllegalArgumentException e) {
-                    throw new IOException("Invalid _source on OpenSearch hit '" + id.textValue() + "'", e);
-                }
-            }
-            results.add(new OpenSearchHit(id.textValue(), score.doubleValue(), fields));
+        Map<String, Object> body = Map.of("size", k, "query", query);
+        HttpResponse<String> response = send("POST", "/" + index + "/_search",
+                "application/json", JSON.writeValueAsString(body));
+        if (response.statusCode() / 100 != 2) {
+            throw new IOException("Search on index '" + index + "' returned HTTP "
+                    + response.statusCode() + ": " + response.body());
         }
-        return results;
+        return parseHits(index, response.body());
     }
 
     /** Returns document-level kNN hits with scalar stored fields from the supplied index mapping. */
@@ -168,11 +167,102 @@ public final class OpenSearchSearch implements AutoCloseable {
         return response.build();
     }
 
+    /**
+     * Executes an OpenSearch query DSL clause against an {@link OpenSearchChunkMapper} index,
+     * decoding and validating binary {@code ChunkEvidence} and typed stored fields on each hit.
+     *
+     * @param index chunk index name (non-blank)
+     * @param query OpenSearch query DSL map
+     * @param k maximum hits to return ({@code > 0})
+     * @param mapping parent document mapping
+     * @return typed search response with validated chunk evidence
+     * @throws IOException when querying or evidence decoding fails
+     */
+    public SearchResponse searchChunks(
+            String index,
+            Map<String, Object> query,
+            int k,
+            IndexMapping mapping) throws IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        for (OpenSearchHit hit : search(index, query, k)) {
+            response.addHits(OpenSearchHitProjection.chunk(
+                    hit.id(), hit.source(), mapping, hit.score(), null));
+        }
+        return response.build();
+    }
+
+    /**
+     * Executes a lexical {@code match} query on {@code field} against an
+     * {@link OpenSearchChunkMapper} index, decoding and validating binary {@code ChunkEvidence}.
+     *
+     * @param index chunk index name (non-blank)
+     * @param field analyzed text field name (for example {@code chunk_text})
+     * @param queryText lexical query text (non-blank)
+     * @param k maximum hits to return ({@code > 0})
+     * @param mapping parent document mapping
+     * @return typed search response with validated chunk evidence
+     * @throws IOException when querying or evidence decoding fails
+     */
+    public SearchResponse searchChunks(
+            String index,
+            String field,
+            String queryText,
+            int k,
+            IndexMapping mapping) throws IOException {
+        requireNonBlank(field, "field");
+        requireNonBlank(queryText, "queryText");
+        return searchChunks(index, Map.of("match", Map.of(field, queryText)), k, mapping);
+    }
+
     /** Closes the underlying {@link HttpClient} when this search created it. */
     @Override
     public void close() {
         if (ownsClient) {
             client.close();
+        }
+    }
+
+    private static List<OpenSearchHit> parseHits(String index, String responseBody)
+            throws IOException {
+        JsonNode hits = JSON.readTree(responseBody).path("hits").path("hits");
+        if (!hits.isArray()) {
+            throw new IOException("OpenSearch response for '" + index + "' has no hits.hits array");
+        }
+        List<OpenSearchHit> results = new ArrayList<>(hits.size());
+        for (JsonNode hit : hits) {
+            JsonNode id = hit.path("_id");
+            JsonNode score = hit.path("_score");
+            if (!id.isTextual() || id.textValue().isBlank()) {
+                throw new IOException("OpenSearch hit in '" + index + "' requires a nonblank string _id");
+            }
+            if (!score.isNumber() || !Double.isFinite(score.doubleValue())) {
+                throw new IOException("OpenSearch hit '" + id.textValue()
+                        + "' requires a finite numeric _score");
+            }
+            JsonNode source = hit.path("_source");
+            Map<String, Object> fields = null;
+            if (!source.isMissingNode() && !source.isNull()) {
+                try {
+                    if (!source.isObject()) {
+                        throw new IllegalArgumentException(
+                                "Expected a JSON object, found " + source.getNodeType());
+                    }
+                    fields = JSON.convertValue(source, new TypeReference<>() {});
+                } catch (IllegalArgumentException e) {
+                    throw new IOException(
+                            "Invalid _source on OpenSearch hit '" + id.textValue() + "'", e);
+                }
+            }
+            results.add(new OpenSearchHit(id.textValue(), score.doubleValue(), fields));
+        }
+        return results;
+    }
+
+    private static void requireNonBlank(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
         }
     }
 

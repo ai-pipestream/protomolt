@@ -27,8 +27,8 @@ import java.util.Objects;
  *
  * <p>Document queries ({@link #knn(String, String, List, int, IndexMapping)})
  * project scalar stored fields without fabricating chunk or repository lineage.
- * Chunk queries ({@link #knnChunks} and {@link #rerankChunks}) decode and
- * validate binary {@code _protomolt_chunk_evidence} and preserve separate
+ * Chunk queries ({@link #searchChunks}, {@link #knnChunks}, and {@link #rerankChunks})
+ * decode and validate binary {@code _protomolt_chunk_evidence} and preserve separate
  * {@code engine_score} and {@code rerank_score} values.
  */
 public final class SolrSearch implements AutoCloseable {
@@ -162,6 +162,32 @@ public final class SolrSearch implements AutoCloseable {
         for (SolrHit hit : knn(collection, vectorField, vector, k)) {
             response.addHits(
                     SolrHitProjection.document(hit.id(), hit.fields(), mapping, hit.score(), null));
+        }
+        return response.build();
+    }
+
+    /**
+     * Executes a Solr query expression against a {@link SolrChunkMapper} collection,
+     * decoding and validating binary {@code ChunkEvidence} on every returned hit.
+     *
+     * @param collection Solr collection or core name (non-blank)
+     * @param query Solr query string (for example {@code chunk_text:needle} or
+     *        {@link SolrSink#exactTermQuery})
+     * @param k maximum hits to return ({@code > 0})
+     * @param mapping parent document mapping
+     * @return typed search response with validated chunk evidence
+     * @throws IOException when querying or evidence decoding fails
+     */
+    public SearchResponse searchChunks(
+            String collection,
+            String query,
+            int k,
+            IndexMapping mapping) throws IOException {
+        Objects.requireNonNull(mapping, "mapping");
+        SearchResponse.Builder response = SearchResponse.newBuilder();
+        for (SolrHit hit : select(collection, query, k)) {
+            response.addHits(
+                    SolrHitProjection.chunk(hit.id(), hit.fields(), mapping, hit.score(), null));
         }
         return response.build();
     }
