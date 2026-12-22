@@ -459,7 +459,11 @@ export function taskRecovery(task: TaskSummary): { reason: string; actor: string
     reason: 'A validated candidate is waiting for review.', actor: 'Reviewer',
     action: 'Inspect the result and evidence, then accept or request a revision.', retry: false, cancel: true,
   }
-  if (['rejected', 'blocked', 'failed', 'cancelled', 'expired'].includes(task.phase)) return {
+  if (task.phase === 'expired') return {
+    reason: `Attempt ${task.attempt} ended as expired.`, actor: 'Coordinator',
+    action: 'With automatic re-offer enabled, an eligible worker can resume from a saved checkpoint within the time and attempt limits. Cancel to prevent automatic recovery, or offer a new attempt.', retry: true, cancel: true,
+  }
+  if (['rejected', 'blocked', 'failed', 'cancelled'].includes(task.phase)) return {
     reason: `Attempt ${task.attempt} ended as ${task.phase}.`, actor: 'Coordinator',
     action: 'Inspect the recorded reason and offer a new attempt, optionally from a checkpoint.', retry: true, cancel: false,
   }
