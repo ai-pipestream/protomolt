@@ -207,8 +207,10 @@ tests, the compose stack's `rustfs` for live runs on a laptop or server,
 and real S3 on AWS. The Apicurio lanes self-provision the same way: the
 `:protomolt-schema-apicurio` suites and the confluent module's two ccompat
 suites each boot an `apicurio/apicurio-registry` container whose tag comes
-from the `apicurio` version in `gradle/libs.versions.toml` (the ccompat
-suites hit its `/apis/ccompat/v7` facade). They need Docker and fail
+from the `apicurio-image` version in `gradle/libs.versions.toml` (the ccompat
+suites hit its `/apis/ccompat/v7` facade). Gradle passes it as
+`protomolt.test.apicurio.image`; when running these suites without Gradle, set
+that property yourself. They need Docker and fail
 without it, so the compose stack's `apicurio` service is not needed for tests:
 
 ```shell

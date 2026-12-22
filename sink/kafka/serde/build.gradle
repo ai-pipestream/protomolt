@@ -6,12 +6,19 @@ description = 'Kafka protobuf serde: the Confluent wire format, with the schema\
 
 repositories {
     // Test-scoped interop verification only: the Confluent serde artifacts are not on Maven Central.
-    maven { url = 'https://packages.confluent.io/maven/' }
+    // Exclusive both ways: io.confluent is looked up only here, and nothing else is.
+    exclusiveContent {
+        forRepository {
+            maven { url = 'https://packages.confluent.io/maven/' }
+        }
+        filter { includeGroupAndSubgroups 'io.confluent' }
+    }
 }
 
 // Confluent's serde artifacts pull their forked kafka-clients (the -ccs fork); the interop tests
-// must run against the kafka-clients this project ships.
-configurations.matching { it.name in ['testCompileClasspath', 'testRuntimeClasspath'] }
+// must run against the kafka-clients this project ships. testCompileProtoPath is the protobuf
+// plugin's own resolution of the test dependencies: unforced, it alone would fetch the fork.
+configurations.matching { it.name in ['testCompileClasspath', 'testRuntimeClasspath', 'testCompileProtoPath'] }
         .configureEach {
             resolutionStrategy.force "org.apache.kafka:kafka-clients:${libs.versions.kafka.get()}"
         }

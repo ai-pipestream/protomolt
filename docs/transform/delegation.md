@@ -173,24 +173,35 @@ reordered frames to advance task state.
 ### Caller idempotency keys
 
 The MCP mutation verbs take an optional `idempotency_key`. The coordinator
-binds the key to the operation, its scope (the task, or the whole coordinator
-for an offer), and a SHA-256 of the request's deterministic encoding. It writes
-that `RequestBinding` onto every `TranscriptEntry` the call appends, in the
-same compare-and-set save as the entries themselves. There is no separate
-ledger, so a binding exists exactly when its effect was committed:
+scopes a key to the authenticated caller, operation and target (a task,
+a worker or the whole coordinator). The caller comes from the authenticated
+MCP session. A scoped principal named `operator` and the process credential
+have separate key spaces. Credentials and session IDs stay out of the
+binding, so rotating credentials for the same principal preserves retries.
 
-- a retry with the same key and request returns a response rebuilt from the
-  committed entries and appends nothing;
-- the same key with a different request fails with `idempotency-conflict`;
-- a retry after a lost acknowledgement, a fenced publication or a restart
-  reloads the authoritative transcript first, so it finds the committed write
-  instead of repeating it; a reload that cannot reach the transcript fails the
-  call rather than guessing.
+For `delegation-review-retry`, the required `retry_id` serves as the key.
+The UUID identifies one retry across all tasks. Only the originating caller
+can replay its result. A deadline failure recorded before the retry starts
+is a separate coordinator event.
 
-`delegation-worker-register` is the exception, because a registration is a live
-session and not a transcript fact. A keyed retry returns the same registration
-only while that session is still open and admitted. Once the session has ended,
-the key does not revive it: the call registers again.
+Every entry appended by a keyed request includes a `RequestBinding` with
+that identity and the SHA-256 of the deterministic request encoding. The
+compare-and-set write commits the binding with the effect. A binding without
+a principal cannot identify a caller and cannot satisfy a retry.
+
+- A retry by the same caller with the same request reconstructs the response
+  from the committed entries and appends nothing.
+- Changing the request within the same key space yields
+  `idempotency-conflict`.
+- Two callers can reuse an optional `idempotency_key` independently. Generated task IDs include
+  caller identity. Explicit task IDs still name one task across all callers.
+- After a lost acknowledgement, fenced publication or restart, the
+  coordinator reloads the authoritative transcript to find the committed
+  write. An unavailable transcript fails the call.
+
+A worker registration lasts only for the admitted session. A keyed
+`delegation-worker-register` retry by the same caller returns the same live
+registration. Once the session ends, the call registers again.
 
 ### Automatic re-offer
 
@@ -219,7 +230,9 @@ changes. It reports findings for:
   a rule the task's contract declares.
 
 The reducer never repairs input. `DelegationValidation` handles structural
-contract validation before lifecycle replay.
+contract validation before lifecycle replay. The delegation, review, worker
+sidecar, storage, and receipt schemas pair native `validate.v1` constraints
+with portable `buf.validate` rules.
 
 ## Durable transcripts
 
@@ -492,6 +505,28 @@ policy (or a per-call `RoutingPolicy` override), dispatches the `TaskOffer` with
 `selected_profile_id` and `allowed_profile_ids`, and `verifyAcceptance` checks
 the worker's `TaskAccept.profile_id` against the poster policy before accepting
 the bid.
+
+The coordinator retains the per-task override in the authoritative transcript
+so it can check bids and re-offer a checkpoint after a restart. Worker streams,
+catalog replies and event reads carry the selected and allowed profile IDs
+without the poster's rules. Event reads also omit request bindings. A signed
+work-record export that contains either private field discloses a projected
+transcript and records the masked paths and source manifest digest. The
+original entries remain available to the coordinator for replay and review.
+
+For explicit disclosures, pass the source export’s manifest digest as
+`disclose_of`. The issuer checks that it can reproduce that digest for the
+same task before signing. A transparency log retains the record identity,
+prior digest and explicit masking inputs needed to check chained exports
+after restart. Keep every inherited mask when adding new ones. Without a
+log, use the default source record ID and no prior digest so the issuer can
+reconstruct the original export, including automatic coordinator masking.
+
+For workflow authoring, omit `idempotency_key` on `delegation-offer` and
+`delegation-route`. Also omit the `policy` override on `delegation-route`. A key alone adds a private request binding. Even if the
+coordinator accepts the offer, assignment discovery omits it and context reads
+return `INACTIVE`. Both need the exact offer bytes and digest, which cannot be
+disclosed with private fields. Event reads use the worker projection.
 
 On completion or settlement, workers record `TaskSettlement` (`profile_id`,
 concrete `model_used`, `input_tokens`, and `output_tokens`) on candidate frames

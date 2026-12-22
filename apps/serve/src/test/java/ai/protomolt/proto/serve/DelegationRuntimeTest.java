@@ -2,6 +2,8 @@ package ai.protomolt.proto.serve;
 
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.delegation.DelegationActions;
 import ai.protomolt.proto.delegation.DelegationBridge;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
@@ -49,6 +51,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -293,6 +296,49 @@ class DelegationRuntimeTest {
     }
 
     @Test
+    void eachPosterReplaysOnlyItsOwnMessageOnTheSameTaskAfterRestart() {
+        var options = options();
+        var alice = Caller.scoped("poster-a", Set.of(Scopes.WORKER_COORDINATE));
+        var bob = Caller.scoped("poster-b", Set.of(Scopes.WORKER_COORDINATE));
+        String task = UUID.randomUUID().toString();
+        var args = MAPPER.createObjectNode().put("taskId", task)
+                .put("sender", "coordinator").put("recipient", WORKER)
+                .put("kind", "TASK_MESSAGE_KIND_GUIDANCE").put("text", "build")
+                .put("idempotencyKey", "note");
+        String first;
+        String second;
+        int entries;
+        try (var runtime = DelegationRuntime.open(options, KEYS);
+             var a = openMcpSession(runtime.bridge(), alice);
+             var b = openMcpSession(runtime.bridge(), bob)) {
+            runtime.bridge().registerWorker(hello());
+            runtime.bridge().offer(WORKER, task, spec(), Duration.ofMinutes(5), null);
+            first = messageId(a, 2, args);
+            documents.dropNextSaveAckForDoc(options.objectKey());
+            second = messageId(b, 2, args);
+            assertThat(second).isNotEqualTo(first);
+            entries = runtime.bridge().coordinator().transcript().getEntriesCount();
+        }
+        try (var restarted = DelegationRuntime.open(options, KEYS);
+             var a = openMcpSession(restarted.bridge(), alice);
+             var b = openMcpSession(restarted.bridge(), bob)) {
+            assertThat(messageId(b, 2, args)).isEqualTo(second);
+            assertThat(messageId(a, 2, args)).isEqualTo(first);
+            var changed = callTool(a, 3, "delegation-message", args.deepCopy().put("text", "other"));
+            assertThat(changed.at("/result/structuredContent/error").asText())
+                    .isEqualTo("idempotency-conflict");
+            assertThat(restarted.bridge().coordinator().transcript().getEntriesCount()).isEqualTo(entries);
+        }
+    }
+
+    private static String messageId(McpServer.Session session, int id, ObjectNode args) {
+        var result = callTool(session, id, "delegation-message", args);
+        String messageId = result.at("/result/structuredContent/message/messageId").asText();
+        assertThat(messageId).as(result.toString()).isNotBlank();
+        return messageId;
+    }
+
+    @Test
     void mcpIdempotentOfferSurvivesCleanRestartOfRepositoryBackedRuntime() {
         ProtoMoltServe.DelegationOptions options = options();
         ObjectNode offerArgs = offerArgs("survive clean serve restart", "offer-restart-1");
@@ -373,12 +419,16 @@ class DelegationRuntimeTest {
     }
 
     private static McpServer.Session openMcpSession(DelegationBridge bridge) {
+        return openMcpSession(bridge, Caller.operator());
+    }
+
+    private static McpServer.Session openMcpSession(DelegationBridge bridge, Caller caller) {
         ActionCatalog catalog = DelegationActions.register(
                 ActionCatalog.defaults(ActionContext.create()), bridge);
         McpServer server = new McpServer(catalog,
                 CompositeResources.of(new DelegationResources(bridge)),
                 "protomolt-serve-test", "0.0-test");
-        McpServer.Session session = server.openSession();
+        McpServer.Session session = server.openSession(caller);
         ObjectNode init = MAPPER.createObjectNode();
         init.put("jsonrpc", "2.0");
         init.put("id", 1);

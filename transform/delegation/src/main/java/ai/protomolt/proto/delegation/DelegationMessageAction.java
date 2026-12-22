@@ -4,6 +4,7 @@ import ai.protomolt.proto.delegation.contract.DelegationValidation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.SendTaskMessageRequest;
@@ -45,10 +46,11 @@ final class DelegationMessageAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         SendTaskMessageRequest request = CatalogContract.as(
                 input, SendTaskMessageRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> {
                     TranscriptEntry sent = committedFrame(committed,
                             entry -> entry.getWorkerFrame().hasTaskMessage()
@@ -61,7 +63,7 @@ final class DelegationMessageAction extends DelegationAction {
                                     : sent.getCoordinatorFrame().getTaskMessage())
                             .build();
                 },
-                () -> executeSend(request));
+                ignored -> executeSend(request));
     }
 
     private SendTaskMessageResponse executeSend(SendTaskMessageRequest request)

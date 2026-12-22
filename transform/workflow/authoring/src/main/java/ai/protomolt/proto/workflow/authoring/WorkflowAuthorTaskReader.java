@@ -6,6 +6,7 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.actions.SchemaResolver;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
@@ -86,6 +87,11 @@ public final class WorkflowAuthorTaskReader {
             throw failure(WorkflowPreparationException.Kind.PERMISSION_DENIED, "author is not lease holder");
         }
         requireSupportedOffer(offer);
+        // Authors verify the exact entry digest. A projection cannot satisfy that contract.
+        if (DelegationWorkerView.hasPrivateFields(offer)) {
+            throw failure(WorkflowPreparationException.Kind.INACTIVE,
+                    "author context requires an offer without coordinator-only fields");
+        }
         Timestamp expiry = expiry(transcript, offer, request.getTaskId(), request.getAttempt());
         var now = clock.instant();
         Timestamp current = Timestamp.newBuilder().setSeconds(now.getEpochSecond())
@@ -146,7 +152,7 @@ public final class WorkflowAuthorTaskReader {
                 validateReturnedAny(entry);
                 var event = ObservedEvent.newBuilder().setCursor(cursor)
                         .setWorkerId(entry.getWorkerId()).setTaskId(request.getTaskId())
-                        .setLane(entry.getLane()).setEntry(entry).build();
+                        .setLane(entry.getLane()).setEntry(DelegationWorkerView.entry(entry)).build();
                 var candidate = response.clone().setCursor(cursor).addEvents(event).build();
                 if (response.getEventsCount() == request.getMaxEvents()
                         || candidate.getSerializedSize() > RESPONSE_MAX) {
@@ -195,7 +201,7 @@ public final class WorkflowAuthorTaskReader {
             long cursor = position + 1;
             if (entry.hasCoordinatorFrame() && entry.getCoordinatorFrame().hasOffer()
                     && seenOffers.add(entry) && entry.getWorkerId().equals(caller.name())
-                    && supportedAssignment(entry)) {
+                    && supportedAssignment(entry) && !DelegationWorkerView.hasPrivateFields(entry)) {
                 var assignment = WorkflowAuthorAssignment.newBuilder().setCursor(cursor)
                         .setTaskId(entry.getCoordinatorFrame().getTaskId())
                         .setAttempt(entry.getCoordinatorFrame().getOffer().getAttempt())
