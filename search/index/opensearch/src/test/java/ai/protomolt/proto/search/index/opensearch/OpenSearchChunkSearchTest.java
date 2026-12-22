@@ -76,13 +76,106 @@ class OpenSearchChunkSearchTest {
     @Test
     void chunkMapperRecallAndRerankingPreserveExactUtf8SpansProvenanceAndSeparateScores()
             throws Exception {
-        byte[] utf8 = BODY.getBytes(StandardCharsets.UTF_8);
         String c0Text = "Intro \uD83E\uDDEA first chunk.";
         String c1Text = "Second \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66 puppy span!";
         int c0End = c0Text.getBytes(StandardCharsets.UTF_8).length;
         int c1Start = c0End + 1;
-        int c1End = utf8.length;
+        int c1End = BODY.getBytes(StandardCharsets.UTF_8).length;
 
+        Document doc = buildUnicodeDocument(c0Text, c1Text, c0End, c1Start, c1End);
+        NodeAddress address = NodeAddress.newBuilder()
+                .setAccountId("acct").setGraphId("intake:acct")
+                .setGraphAddressId("ds").setDocId("doc-os-1")
+                .build();
+        ChunkProvenance provenance = ChunkProvenance.repository(address, 5L, SCHEMA_SHA);
+        IndexMapping mapping = unicodeMapping();
+
+        Map<String, Object> generated = new OpenSearchMappingGenerator()
+                .generateChunkMappings(mapping, "chunk_vec", 2, VectorSimilarity.COSINE);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> props = (Map<String, Object>) generated.get("properties");
+        assertThat(props).containsKeys(
+                ChunkEvidences.DOC_ID_FIELD,
+                ChunkEvidences.SOURCE_KEY_FIELD,
+                ChunkEvidences.CHUNK_ID_FIELD,
+                ChunkEvidences.EVIDENCE_FIELD,
+                ChunkEvidences.CHUNK_TEXT_FIELD,
+                "chunk_vec");
+
+        OpenSearchChunkMapper chunkMapper =
+                new OpenSearchChunkMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
+        Map<String, Map<String, Object>> mapped =
+                chunkMapper.mapChunks(doc, mapping, provenance);
+        assertThat(mapped).hasSize(2);
+        assertMultiAddressIsolation(chunkMapper, doc, mapping, address, mapped);
+
+        List<String> hitJson = new ArrayList<>();
+        double[] engineScores = {0.88, 0.72};
+        int idx = 0;
+        for (var entry : mapped.entrySet()) {
+            hitJson.add(JSON.writeValueAsString(Map.of(
+                    "_id", entry.getKey(),
+                    "_score", engineScores[idx++],
+                    "_source", entry.getValue())));
+        }
+        responseBody = "{\"hits\":{\"hits\":[" + String.join(",", hitJson) + "]}}";
+
+        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
+            SearchResponse recalled =
+                    engine.knnChunks("chunks", "chunk_vec", List.of(1f, 0f), 2, mapping);
+            assertThat(recalled.getHitsCount()).isEqualTo(2);
+            assertThat(recalled.getHits(0).hasRerankScore()).isFalse();
+            assertThat(recalled.getHits(0).getEngineScore()).isEqualTo(0.88);
+
+            SearchResponse lexical =
+                    engine.searchChunks("chunks", ChunkEvidences.CHUNK_TEXT_FIELD, "puppy", 2, mapping);
+            assertThat(lexical.getHitsCount()).isEqualTo(2);
+            assertThat(lexical.getHits(0).getDocId()).isEqualTo("doc-os-1");
+            assertThat(lexical.getHits(0).hasChunkEvidence()).isTrue();
+
+            RerankedSemanticSearch reranked = new RerankedSemanticSearch(
+                    engine, fixedEmbedder(), puppyFirstReranker());
+            SearchResponse response = reranked.searchChunks(
+                    new OpenSearchChunkQuery("chunks", "chunk_vec", "puppy", 2, 2), mapping);
+
+            SearchHit top = response.getHits(0);
+            assertThat(top.getDocId()).isEqualTo("doc-os-1");
+            assertThat(top.getChunkId()).isEqualTo("doc-os-1#cccccccccccc#1");
+            assertThat(top.getEngineScore()).isEqualTo(0.72);
+            assertThat(top.hasRerankScore()).isTrue();
+            assertThat(top.getRerankScore()).isEqualTo(0.97);
+            assertThat(top.getScore()).isEqualTo(0.97f);
+            assertThat(top.getStoredMap())
+                    .doesNotContainKeys(
+                            ChunkEvidences.EVIDENCE_FIELD,
+                            ChunkEvidences.DOC_ID_FIELD,
+                            ChunkEvidences.SOURCE_KEY_FIELD,
+                            ChunkEvidences.CHUNK_ID_FIELD)
+                    .containsKeys("title", "body", "chunk_text");
+            assertThat(top.getStoredOrThrow("chunk_text").getStringValue()).isEqualTo(c1Text);
+
+            var evidence = top.getChunkEvidence();
+            assertThat(evidence.getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
+            assertThat(evidence.getStartOffset()).isEqualTo(c1Start);
+            assertThat(evidence.getEndOffset()).isEqualTo(c1End);
+            assertThat(evidence.getSourceFieldPath()).isEqualTo("search_metadata.body");
+            assertThat(evidence.getSourceField()).isEqualTo("body");
+            assertThat(evidence.getSourceUri()).isEqualTo("s3://corpus/unicode.md");
+            assertThat(evidence.getRevision()).isEqualTo(5L);
+            assertThat(evidence.getSchemaVersion()).isEqualTo(SCHEMA_SHA);
+            assertThat(evidence.getAddress()).isEqualTo(address);
+            assertThat(evidence.getSegmentationId()).isEqualTo("seg-utf8");
+            assertThat(ChunkEvidences.sliceSpan(
+                    BODY,
+                    evidence.getOffsetUnit(),
+                    evidence.getStartOffset(),
+                    evidence.getEndOffset())).isEqualTo(c1Text);
+        }
+    }
+
+    private static Document buildUnicodeDocument(
+            String c0Text, String c1Text, int c0End, int c1Start, int c1End) {
+        byte[] utf8 = BODY.getBytes(StandardCharsets.UTF_8);
         Segmentation segmentation = Segmentation.newBuilder()
                 .setSegmentationId("seg-utf8")
                 .setContentDigest(SEG_DIGEST)
@@ -114,7 +207,7 @@ class OpenSearchChunkSearchTest {
                 .addVectors(SegmentVector.newBuilder().setSegmentId("s-0").addValues(0.9f).addValues(0.1f))
                 .addVectors(SegmentVector.newBuilder().setSegmentId("s-1").addValues(0.7f).addValues(0.3f))
                 .build();
-        Document doc = Document.newBuilder()
+        return Document.newBuilder()
                 .setDocId("doc-os-1")
                 .setSearchMetadata(SearchMetadata.newBuilder()
                         .setTitle("Unicode Guide")
@@ -123,12 +216,10 @@ class OpenSearchChunkSearchTest {
                         .addSegmentations(segmentation)
                         .addEmbeddingSets(embeddings))
                 .build();
-        NodeAddress address = NodeAddress.newBuilder()
-                .setAccountId("acct").setGraphId("intake:acct")
-                .setGraphAddressId("ds").setDocId("doc-os-1")
-                .build();
-        ChunkProvenance provenance = ChunkProvenance.repository(address, 5L, SCHEMA_SHA);
-        IndexMapping mapping = new IndexMapping(Document.getDescriptor().getFullName(), List.of(
+    }
+
+    private static IndexMapping unicodeMapping() {
+        return new IndexMapping(Document.getDescriptor().getFullName(), List.of(
                 new IndexMapping.IndexedField("search_metadata.title", "title",
                         ResolvedFieldHint.of(IndexFieldKind.TEXT)),
                 new IndexMapping.IndexedField("search_metadata.body", "body",
@@ -136,23 +227,14 @@ class OpenSearchChunkSearchTest {
                 new IndexMapping.IndexedField("search_metadata.embedding_sets.vectors.values",
                         "chunk_vec",
                         ResolvedFieldHint.builder(IndexFieldKind.VECTOR).vectorDims(2).build())));
+    }
 
-        Map<String, Object> generated = new OpenSearchMappingGenerator()
-                .generateChunkMappings(mapping, "chunk_vec", 2, VectorSimilarity.COSINE);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> props = (Map<String, Object>) generated.get("properties");
-        assertThat(props).containsKeys(
-                ChunkEvidences.DOC_ID_FIELD,
-                ChunkEvidences.CHUNK_ID_FIELD,
-                ChunkEvidences.EVIDENCE_FIELD,
-                ChunkEvidences.CHUNK_TEXT_FIELD,
-                "chunk_vec");
-
-        OpenSearchChunkMapper chunkMapper =
-                new OpenSearchChunkMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
-        Map<String, Map<String, Object>> mapped =
-                chunkMapper.mapChunks(doc, mapping, provenance);
-        assertThat(mapped).hasSize(2);
+    private static void assertMultiAddressIsolation(
+            OpenSearchChunkMapper chunkMapper,
+            Document doc,
+            IndexMapping mapping,
+            NodeAddress address,
+            Map<String, Map<String, Object>> mapped) throws Exception {
         var other = address.toBuilder().setGraphAddressId("another-source").build();
         var index = new LinkedHashMap<>(mapped);
         index.putAll(chunkMapper.mapChunks(doc, mapping, ChunkProvenance.repository(other, 20L, SCHEMA_SHA)));
@@ -167,62 +249,6 @@ class OpenSearchChunkSearchTest {
             assertThat(stored.getRevision()).isEqualTo(stored.getAddress().equals(other) ? 20L : 21L);
         }
         assertThat(sources).containsExactlyInAnyOrder(address, address, other, other);
-
-        List<String> hitJson = new ArrayList<>();
-        double[] engineScores = {0.88, 0.72};
-        int idx = 0;
-        for (var entry : mapped.entrySet()) {
-            hitJson.add(JSON.writeValueAsString(Map.of(
-                    "_id", entry.getKey(),
-                    "_score", engineScores[idx++],
-                    "_source", entry.getValue())));
-        }
-        responseBody = "{\"hits\":{\"hits\":[" + String.join(",", hitJson) + "]}}";
-
-        try (OpenSearchSearch engine = new OpenSearchSearch(baseUrl)) {
-            SearchResponse recalled =
-                    engine.knnChunks("chunks", "chunk_vec", List.of(1f, 0f), 2, mapping);
-            assertThat(recalled.getHitsCount()).isEqualTo(2);
-            assertThat(recalled.getHits(0).hasRerankScore()).isFalse();
-            assertThat(recalled.getHits(0).getEngineScore()).isEqualTo(0.88);
-
-            RerankedSemanticSearch reranked = new RerankedSemanticSearch(
-                    engine, fixedEmbedder(), puppyFirstReranker());
-            SearchResponse response = reranked.searchChunks(
-                    new OpenSearchChunkQuery("chunks", "chunk_vec", "puppy", 2, 2), mapping);
-
-            SearchHit top = response.getHits(0);
-            assertThat(top.getDocId()).isEqualTo("doc-os-1");
-            assertThat(top.getChunkId()).isEqualTo("doc-os-1#cccccccccccc#1");
-            assertThat(top.getEngineScore()).isEqualTo(0.72);
-            assertThat(top.hasRerankScore()).isTrue();
-            assertThat(top.getRerankScore()).isEqualTo(0.97);
-            assertThat(top.getScore()).isEqualTo(0.97f);
-            assertThat(top.getStoredMap())
-                    .doesNotContainKeys(
-                            ChunkEvidences.EVIDENCE_FIELD,
-                            ChunkEvidences.DOC_ID_FIELD,
-                            ChunkEvidences.CHUNK_ID_FIELD)
-                    .containsKeys("title", "body", "chunk_text");
-            assertThat(top.getStoredOrThrow("chunk_text").getStringValue()).isEqualTo(c1Text);
-
-            var evidence = top.getChunkEvidence();
-            assertThat(evidence.getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_UTF8_BYTE);
-            assertThat(evidence.getStartOffset()).isEqualTo(c1Start);
-            assertThat(evidence.getEndOffset()).isEqualTo(c1End);
-            assertThat(evidence.getSourceFieldPath()).isEqualTo("search_metadata.body");
-            assertThat(evidence.getSourceField()).isEqualTo("body");
-            assertThat(evidence.getSourceUri()).isEqualTo("s3://corpus/unicode.md");
-            assertThat(evidence.getRevision()).isEqualTo(5L);
-            assertThat(evidence.getSchemaVersion()).isEqualTo(SCHEMA_SHA);
-            assertThat(evidence.getAddress()).isEqualTo(address);
-            assertThat(evidence.getSegmentationId()).isEqualTo("seg-utf8");
-            assertThat(ChunkEvidences.sliceSpan(
-                    BODY,
-                    evidence.getOffsetUnit(),
-                    evidence.getStartOffset(),
-                    evidence.getEndOffset())).isEqualTo(c1Text);
-        }
     }
 
     @Test
