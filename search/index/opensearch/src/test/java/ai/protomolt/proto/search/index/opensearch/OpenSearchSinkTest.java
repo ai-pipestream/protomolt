@@ -13,6 +13,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -145,7 +147,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithIdsSendsOneNdjsonActionPerDocument() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
         Map<String, Map<String, Object>> documents = new LinkedHashMap<>();
         documents.put("1", Map.of("title", "the dog sat"));
@@ -167,7 +169,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithRefreshAppendsTheRefreshParameter() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
 
         sink.bulkWrite("books", Map.of("1", Map.of("title", "the dog sat")), true);
@@ -177,7 +179,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithoutIdsLeavesTheActionIdOut() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
 
         sink.bulkWrite("books", List.of(Map.of("title", "the dog sat")), false);
@@ -271,7 +273,8 @@ class OpenSearchSinkTest {
     @Test
     void replaceChunksBulkWritesNewChunksThenDeletesStaleChunksOfTheSourceExceptTheNewIds()
             throws IOException {
-        fake.stub("POST", "/chunks/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/chunks/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}");
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":0,\"successful\":1}}");
         fake.stub("POST", "/chunks/_delete_by_query", 200,
                 "{\"timed_out\":false,\"deleted\":3,\"version_conflicts\":0,\"failures\":[]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
@@ -286,12 +289,13 @@ class OpenSearchSinkTest {
 
         sink.replaceChunks("chunks", address, docId, chunks, true);
 
-        assertThat(fake.requests).hasSize(2);
+        assertThat(fake.requests).hasSize(3);
         FakeEngineHandler.RecordedRequest bulkReq = fake.requests.get(0);
         assertThat(bulkReq.path()).isEqualTo("/chunks/_bulk");
-        assertThat(bulkReq.query()).isEqualTo("refresh=true");
+        assertThat(bulkReq.query()).isNull();
+        assertThat(fake.requests.get(1).path()).isEqualTo("/chunks/_refresh");
 
-        FakeEngineHandler.RecordedRequest deleteReq = fake.requests.get(1);
+        FakeEngineHandler.RecordedRequest deleteReq = fake.requests.get(2);
         assertThat(deleteReq.method()).isEqualTo("POST");
         assertThat(deleteReq.path()).isEqualTo("/chunks/_delete_by_query");
         assertThat(deleteReq.query()).isEqualTo("conflicts=abort&refresh=true");
@@ -301,6 +305,32 @@ class OpenSearchSinkTest {
         assertThat(bool.path("must_not").get(0).path("ids").path("values"))
                 .extracting(JsonNode::asText)
                 .containsExactly("storage-key-0", "storage-key-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"errors\":false,\"items\":[]}",
+            "{\"errors\":false,\"items\":[{\"index\":{\"status\":400}}]}",
+            "{\"errors\":false,\"items\":[{\"index\":{\"status\":201,\"error\":{}}}]}"
+    })
+    void incompleteBulkAcknowledgementCannotTriggerStaleDeletion(String response) {
+        fake.stub("POST", "/chunks/_bulk", 200, response);
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        String key = ChunkEvidences.sourceKey((NodeAddress) null, "doc");
+        var chunks = Map.of("id", chunk("doc", key, "#0", "text"));
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", null, "doc", chunks, true))
+                .isInstanceOf(IOException.class).hasMessageContaining("acknowledgement");
+        assertThat(fake.requests).singleElement().satisfies(req -> assertThat(req.path()).isEqualTo("/chunks/_bulk"));
+    }
+
+    @Test
+    void aFailedShardRefreshPreventsDeletion() {
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":1,\"successful\":1}}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", null, "doc", Map.of(), false))
+                .isInstanceOf(IOException.class).hasMessageContaining("Refresh");
+        assertThat(fake.requests).singleElement().satisfies(req -> assertThat(req.path()).isEqualTo("/chunks/_refresh"));
     }
 
     @Test
@@ -323,6 +353,7 @@ class OpenSearchSinkTest {
     @Test
     void replaceChunksWithEmptyMapDeletesEveryChunkOfTheSourceWithoutSendingBulk()
             throws IOException {
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":0,\"successful\":1}}");
         fake.stub("POST", "/chunks/_delete_by_query", 200,
                 "{\"timed_out\":false,\"deleted\":2,\"version_conflicts\":0,\"failures\":[]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
@@ -330,7 +361,9 @@ class OpenSearchSinkTest {
 
         sink.replaceChunks("chunks", null, docId, Map.of(), true);
 
-        assertThat(fake.requests).singleElement().satisfies(req -> {
+        assertThat(fake.requests).hasSize(2);
+        assertThat(fake.requests.get(0).path()).isEqualTo("/chunks/_refresh");
+        assertThat(fake.requests.get(1)).satisfies(req -> {
             assertThat(req.path()).isEqualTo("/chunks/_delete_by_query");
             JsonNode query = JSON.readTree(req.body()).path("query");
             assertThat(query.path("term").path(ChunkEvidences.SOURCE_KEY_FIELD).asText())

@@ -14,7 +14,7 @@ import java.util.Objects;
  * @param mapping parent document mapping (non-null)
  * @param provenance optional repository provenance (defaults to {@link ChunkProvenance#NONE}
  *        when {@code null})
- * @param refresh when {@code true}, refreshes both the delete and bulk write before returning
+ * @param refresh when {@code true}, refreshes again after deleting stale chunks
  */
 public record OpenSearchChunkIndexRequest(
         String index,
@@ -40,7 +40,7 @@ public record OpenSearchChunkIndexRequest(
      * @param index target OpenSearch chunk index name
      * @param document source repository document
      * @param mapping parent document mapping
-     * @param refresh whether to refresh the index before returning
+     * @param refresh whether to refresh again after deleting stale chunks
      */
     public OpenSearchChunkIndexRequest(
             String index, Document document, IndexMapping mapping, boolean refresh) {

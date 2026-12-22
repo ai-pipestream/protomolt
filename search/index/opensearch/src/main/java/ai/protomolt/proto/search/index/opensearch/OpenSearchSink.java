@@ -271,7 +271,7 @@ public final class OpenSearchSink implements AutoCloseable {
      * @param address optional repository address ({@code null} for unaddressed documents)
      * @param docId parent document identifier (non-blank)
      * @param chunksById new chunk document maps keyed by deterministic storage id
-     * @param refresh when {@code true}, refreshes both the bulk write and the stale delete
+     * @param refresh when {@code true}, also refreshes after the stale delete
      * @throws IOException when bulk indexing or the stale-chunk deletion fails
      * @throws IllegalArgumentException when a chunk carries another document's
      *         {@link ChunkEvidences#DOC_ID_FIELD} or {@link ChunkEvidences#SOURCE_KEY_FIELD}
@@ -296,7 +296,10 @@ public final class OpenSearchSink implements AutoCloseable {
                     sourceKey,
                     chunk.get(ChunkEvidences.SOURCE_KEY_FIELD));
         }
-        bulkWrite(index, chunksById, refresh);
+        bulkWrite(index, chunksById, false);
+        // Delete-by-query snapshots searchable segments. Older writes can still be pending
+        // on shards untouched by this bulk, including when the replacement is empty.
+        refreshBeforeSweep(index);
         Map<String, Object> bySourceKey =
                 Map.of("term", Map.of(ChunkEvidences.SOURCE_KEY_FIELD, sourceKey));
         Map<String, Object> staleQuery = chunksById.isEmpty()
@@ -390,6 +393,18 @@ public final class OpenSearchSink implements AutoCloseable {
         }
     }
 
+    private void refreshBeforeSweep(String index) throws IOException {
+        HttpResponse<String> response = send("POST", "/" + index + "/_refresh", null, null);
+        if (response.statusCode() / 100 != 2) {
+            throw new IOException("Refresh of index '" + index + "' returned HTTP " + response.statusCode());
+        }
+        JsonNode shards = JSON.readTree(response.body()).path("_shards");
+        if (!shards.path("failed").isIntegralNumber() || shards.path("failed").longValue() != 0
+                || !shards.path("successful").isIntegralNumber() || shards.path("successful").longValue() < 1) {
+            throw new IOException("Refresh of index '" + index + "' was not confirmed: " + shards);
+        }
+    }
+
     // ---------------------------------------------------------------- bulk protocol
 
     /** Action line ({@code {"index": {"_id": id}}}, id omitted when null) plus source line. */
@@ -411,7 +426,21 @@ public final class OpenSearchSink implements AutoCloseable {
                     + response.statusCode() + ": " + response.body());
         }
         JsonNode result = JSON.readTree(response.body());
-        if (!result.path("errors").asBoolean()) {
+        if (!result.path("errors").isBoolean()) {
+            throw new IOException("Missing bulk acknowledgement for index '" + index + "'");
+        }
+        if (!result.path("errors").booleanValue()) {
+            JsonNode items = result.path("items");
+            if (!items.isArray() || items.size() != documentCount) {
+                throw new IOException("Incomplete bulk acknowledgement for index '" + index + "'");
+            }
+            for (JsonNode wrapper : items) {
+                JsonNode item = wrapper.path("index");
+                JsonNode status = item.path("status");
+                if (!status.isIntegralNumber() || status.longValue() / 100 != 2 || item.hasNonNull("error")) {
+                    throw new IOException("Invalid bulk acknowledgement for index '" + index + "': " + item);
+                }
+            }
             return;
         }
         List<String> failures = new ArrayList<>();

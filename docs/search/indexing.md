@@ -372,7 +372,8 @@ across OpenSearch, Solr, and Qdrant through shared `ChunkEvidences` and
   `_protomolt_source_key`, `_protomolt_chunk_id`, and `chunk_text`.
   `OpenSearchChunkMapper` validates live `SourceTextBinding` digests and spans,
   `OpenSearchSink.indexChunks` (and `replaceChunks`) bulk-indexes the
-  replacement chunks first and then deletes the prior chunks matching
+  replacement chunks first, refreshes all shards so the cleanup query can see
+  earlier writes even for an empty replacement, and deletes the prior chunks matching
   `_protomolt_source_key` whose `_id` is not among the ids just written, via
   `_delete_by_query?conflicts=abort` (with `deleteChunksByDocId` available for
   bare `doc_id` removal), and `OpenSearchSearch.knnChunks`,

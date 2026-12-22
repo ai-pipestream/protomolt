@@ -303,6 +303,24 @@ class OpenSearchChunkLiveIntegrationTest {
                 .containsExactly(expectedBystanderChunkId);
     }
 
+    @Test
+    @Order(4)
+    void aDeferredRefreshCannotResurrectChunksAfterAnEmptyReplacement() throws Exception {
+        var settings = HttpRequest.newBuilder(URI.create(base + "/" + index + "/_settings"))
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{\"index.refresh_interval\":\"-1\"}"))
+                .build();
+        assertThat(HTTP.send(settings, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
+        sink.indexChunks(chunkMapper, new OpenSearchChunkIndexRequest(index, buildThreeChunkV1Document(),
+                mapping, ChunkProvenance.repository(docAddress, 8L, SCHEMA_SHA), false));
+        sink.replaceChunks(index, docAddress, DOC_ID, Map.of(), true);
+        var refresh = HttpRequest.newBuilder(URI.create(base + "/" + index + "/_refresh"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build();
+        assertThat(HTTP.send(refresh, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
+        assertThat(search.searchChunks(index, Map.of("term", Map.of(ChunkEvidences.DOC_ID_FIELD, DOC_ID)),
+                10, mapping).getHitsList()).isEmpty();
+    }
+
     private static Document buildThreeChunkV1Document() {
         byte[] utf8 = BODY_V1.getBytes(StandardCharsets.UTF_8);
         int c0End = C0_V1.getBytes(StandardCharsets.UTF_8).length;
