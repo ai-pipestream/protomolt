@@ -461,7 +461,7 @@ export function taskRecovery(task: TaskSummary): { reason: string; actor: string
   }
   if (task.phase === 'expired') return {
     reason: `Attempt ${task.attempt} ended as expired.`, actor: 'Coordinator',
-    action: 'A task opted into automatic re-offer resumes from its latest checkpoint when its worker reconnects. Cancel the task to hold it stopped, or offer a new attempt explicitly.', retry: true, cancel: true,
+    action: 'With automatic re-offer enabled, an eligible worker can resume from a saved checkpoint within the time and attempt limits. Cancel to prevent automatic recovery, or offer a new attempt.', retry: true, cancel: true,
   }
   if (['rejected', 'blocked', 'failed', 'cancelled'].includes(task.phase)) return {
     reason: `Attempt ${task.attempt} ended as ${task.phase}.`, actor: 'Coordinator',

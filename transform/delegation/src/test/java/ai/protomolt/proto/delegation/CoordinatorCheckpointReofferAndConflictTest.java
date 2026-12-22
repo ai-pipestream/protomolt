@@ -199,6 +199,15 @@ class CoordinatorCheckpointReofferAndConflictTest {
 
             restartedBridge.cancel(taskId, "poster holds this task");
             restartedBridge.registerWorker(hello(WORKER_A));
+            assertThat(restarted.state().tasks().get(taskId).phase())
+                    .isEqualTo(DelegationReducer.Phase.CANCELLED);
+        }
+
+        // Replay the cancellation before reconnecting so the hold is tested across a process restart.
+        try (InProcessDelegationCoordinator restarted = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store, false);
+             DelegationBridge restartedBridge = new DelegationBridge(restarted)) {
+            restartedBridge.registerWorker(hello(WORKER_A));
 
             var held = restarted.state().tasks().get(taskId);
             assertThat(held.phase()).isEqualTo(DelegationReducer.Phase.CANCELLED);
