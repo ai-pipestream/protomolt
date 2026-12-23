@@ -2,10 +2,18 @@ package ai.protomolt.proto.sources;
 
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.FieldElement;
+import com.squareup.wire.schema.internal.parser.MessageElement;
+import com.squareup.wire.schema.internal.parser.ProtoFileElement;
+import com.squareup.wire.schema.internal.parser.ProtoParser;
+import com.squareup.wire.schema.internal.parser.TypeElement;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Reads the {@code default} of a field from the source text, because Wire's parser loses what the
@@ -20,12 +28,21 @@ final class FieldDefaultReader extends ProtoScanner {
     private static final int UNICODE_END = 0x10FFFF;
 
     private final String path;
-    /** Offset of the first character of each line. Wire counts line feeds only. */
+    private final ProtoFileElement parsed;
+    /** Offset of the first character of each line. */
     private final int[] lineStarts;
+    /** Offset of each field by the position Wire reports for it; built when first needed. */
+    private Map<Location, Integer> offsets;
 
-    FieldDefaultReader(String path, String text) {
+    /**
+     * @param path source path, for error messages
+     * @param text source text
+     * @param parsed what Wire parsed from {@code text}
+     */
+    FieldDefaultReader(String path, String text, ProtoFileElement parsed) {
         super(text);
         this.path = path;
+        this.parsed = parsed;
         this.lineStarts = lineStarts(text);
     }
 
@@ -46,24 +63,21 @@ final class FieldDefaultReader extends ProtoScanner {
      * name, written {@code (default)}, is another option.
      *
      * @return whether the field declares a default
+     * @throws ProtoCompilationException if the source and what Wire parsed do not agree
      */
-    boolean seek(FieldElement field) {
-        Location location = field.getLocation();
-        pos = lineStarts[location.getLine() - 1] + location.getColumn() - 1;
-        while (skipGapToChar() && text.charAt(pos) != '[') {
-            if (text.charAt(pos) == ';') {
-                return false;
-            }
+    boolean seek(FieldElement field) throws ProtoCompilationException {
+        pos = offsetOf(field);
+        while (skipGapToChar() && text.charAt(pos) != '[' && text.charAt(pos) != ';') {
             pos++;
         }
         pos++;
         int value = -1;
+        boolean customDefault = false;
         int depth = 0;
         boolean optionStart = true;
         while (skipGapToChar()) {
             char c = text.charAt(pos);
-            if (isQuote(c)) {
-                skipLiteral();
+            if (isQuote(c) && readWireLiteral(null)) {
                 optionStart = false;
                 continue;
             }
@@ -81,6 +95,14 @@ final class FieldDefaultReader extends ProtoScanner {
             if (c == ']' && depth == 0) {
                 break;
             }
+            if (optionStart && c == '(') {
+                pos++;
+                skipGap();
+                customDefault |= text.startsWith("default", pos);
+                depth++;
+                optionStart = false;
+                continue;
+            }
             depth += switch (c) {
                 case '[', '{', '(' -> 1;
                 case ']', '}', ')' -> -1;
@@ -90,7 +112,121 @@ final class FieldDefaultReader extends ProtoScanner {
             pos++;
         }
         pos = value;
+        if (value < 0 ? !customDefault : atLiteral() && !wireText().equals(field.getDefaultValue())) {
+            throw notFound(field);
+        }
         return value >= 0;
+    }
+
+    /** The literal at {@link #pos} as Wire decodes it; the position does not change. */
+    private String wireText() {
+        int start = pos;
+        StringBuilder out = new StringBuilder();
+        while (isQuote(text.charAt(pos)) && readWireLiteral(out)) {
+            skipGap();
+        }
+        pos = start;
+        return out.toString();
+    }
+
+    private int offsetOf(FieldElement field) throws ProtoCompilationException {
+        if (offsets == null) {
+            offsets = locateFields();
+        }
+        Integer offset = offsets.get(field.getLocation());
+        if (offset == null) {
+            throw notFound(field);
+        }
+        return offset;
+    }
+
+    /**
+     * Finds where each field stands. The position Wire reports is not enough: Wire starts a new
+     * line for a line feed that an escape decodes to, and none for one in a comment behind a
+     * field. So Wire also parses a copy without comments and without such escapes, in which every
+     * character that is left stands where it stands in the source.
+     */
+    private Map<Location, Integer> locateFields() throws ProtoCompilationException {
+        ProtoFileElement plain;
+        try {
+            plain = ProtoParser.Companion.parse(parsed.getLocation(),
+                    withoutCommentsAndLineFeedEscapes());
+        } catch (RuntimeException e) {
+            throw new ProtoCompilationException("Failed to locate the fields of " + path, e);
+        }
+        List<FieldElement> reported = fieldsOf(parsed);
+        List<FieldElement> located = fieldsOf(plain);
+        if (reported.size() != located.size()) {
+            throw new ProtoCompilationException("Failed to locate the fields of " + path);
+        }
+        Map<Location, Integer> found = HashMap.newHashMap(reported.size());
+        for (int i = 0; i < reported.size(); i++) {
+            Location real = located.get(i).getLocation();
+            found.put(reported.get(i).getLocation(),
+                    lineStarts[real.getLine() - 1] + real.getColumn() - 1);
+        }
+        return found;
+    }
+
+    private String withoutCommentsAndLineFeedEscapes() {
+        StringBuilder copy = new StringBuilder(text);
+        StringBuilder decoded = new StringBuilder();
+        pos = 0;
+        while (pos < text.length()) {
+            int start = pos;
+            decoded.setLength(0);
+            if (skipGap()) {
+                for (int i = start; i < pos; i++) {
+                    if (text.charAt(i) != '\n') {
+                        copy.setCharAt(i, ' ');
+                    }
+                }
+            } else if (isQuote(text.charAt(pos)) && readWireLiteral(decoded)) {
+                if (decoded.indexOf("\n") >= 0) {
+                    maskEscapes(copy, start + 1, pos - 1);
+                }
+            } else {
+                pos++;
+            }
+        }
+        return copy.toString();
+    }
+
+    private void maskEscapes(StringBuilder copy, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (text.charAt(i) == '\\') {
+                copy.setCharAt(i++, 'x');
+                if (text.charAt(i) != '\n') {
+                    copy.setCharAt(i, 'x');
+                }
+            }
+        }
+    }
+
+    /** Every field of the file, in the same order for two files of the same structure. */
+    private static List<FieldElement> fieldsOf(ProtoFileElement file) {
+        List<FieldElement> fields = new ArrayList<>();
+        file.getTypes().forEach(type -> addFields(type, fields));
+        file.getExtendDeclarations().forEach(extend -> fields.addAll(extend.getFields()));
+        return fields;
+    }
+
+    private static void addFields(TypeElement type, List<FieldElement> fields) {
+        if (type instanceof MessageElement message) {
+            fields.addAll(message.getFields());
+            message.getOneOfs().forEach(oneOf -> {
+                fields.addAll(oneOf.getFields());
+                oneOf.getGroups().forEach(group -> fields.addAll(group.getFields()));
+            });
+            message.getGroups().forEach(group -> fields.addAll(group.getFields()));
+            message.getExtendDeclarations().forEach(extend -> fields.addAll(extend.getFields()));
+        }
+        type.getNestedTypes().forEach(nested -> addFields(nested, fields));
+    }
+
+    private ProtoCompilationException notFound(FieldElement field) {
+        return new ProtoCompilationException(
+                "Failed to find the default of field " + field.getName() + " in " + path);
     }
 
     /** Whether the value found by {@link #seek} is a string literal. */
@@ -196,14 +332,6 @@ final class FieldDefaultReader extends ProtoScanner {
         line = line >= 0 ? line : -line - 2;
         return new ProtoCompilationException("Invalid escape sequence in the default at " + path
                 + ":" + (line + 1) + ":" + (start - lineStarts[line] + 1));
-    }
-
-    private void skipLiteral() {
-        char quote = text.charAt(pos++);
-        while (text.charAt(pos) != quote) {
-            pos += text.charAt(pos) == '\\' ? 2 : 1;
-        }
-        pos++;
     }
 
     private boolean skipGapToChar() {

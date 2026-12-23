@@ -82,7 +82,7 @@ public final class ProtoImports extends ProtoScanner {
                 continue; // past the ';', so still at a statement start
             }
             if (isQuote(c) && !literalsExhausted) {
-                if (readLiteral(null)) {
+                if (readWireLiteral(null)) {
                     statementStart = false;
                     continue;
                 }
@@ -132,72 +132,13 @@ public final class ProtoImports extends ProtoScanner {
             return false;
         }
         while (pos < text.length() && isQuote(text.charAt(pos))) {
-            if (!readLiteral(out)) {
+            if (!readWireLiteral(out)) {
                 literalsExhausted = true;
                 return false;
             }
             skipGap();
         }
         return true;
-    }
-
-    /**
-     * Reads the literal whose opening quote is at {@link #pos}, appending its decoded text to
-     * {@code out} unless that is {@code null}. Leaves the position unchanged when the closing
-     * quote is missing.
-     */
-    private boolean readLiteral(StringBuilder out) {
-        int length = text.length();
-        char quote = text.charAt(pos);
-        int i = pos + 1;
-        while (i < length) {
-            char c = text.charAt(i++);
-            if (c == quote) {
-                pos = i;
-                return true;
-            }
-            if (c == '\\' && i < length) {
-                i = readEscape(i, out);
-            } else if (out != null) {
-                out.append(c);
-            }
-        }
-        return false;
-    }
-
-    /** Decodes the escape whose character after the backslash is at {@code i}. */
-    private int readEscape(int i, StringBuilder out) {
-        char c = text.charAt(i);
-        int radix = c == 'x' || c == 'X' ? 16 : 8;
-        int digits = radix == 16 ? i + 1 : i;
-        int limit = Math.min(text.length(), digits + (radix == 16 ? 2 : 3));
-        int end = digits;
-        int value = 0;
-        while (end < limit && digit(text.charAt(end), radix) >= 0) {
-            value = value * radix + digit(text.charAt(end), radix);
-            end++;
-        }
-        if (end > digits) {
-            append(out, (char) value);
-            return end;
-        }
-        append(out, switch (c) {
-            case 'a' -> '\u0007';
-            case 'b' -> '\b';
-            case 'f' -> '\f';
-            case 'n' -> '\n';
-            case 'r' -> '\r';
-            case 't' -> '\t';
-            case 'v' -> '\u000B';
-            default -> c;
-        });
-        return i + 1;
-    }
-
-    private static void append(StringBuilder out, char c) {
-        if (out != null) {
-            out.append(c);
-        }
     }
 
     private boolean crossesLineBreak(int start, int end) {

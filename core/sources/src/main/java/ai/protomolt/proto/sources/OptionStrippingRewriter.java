@@ -42,9 +42,9 @@ final class OptionStrippingRewriter {
     private final String path;
     private final FieldDefaultReader defaults;
 
-    private OptionStrippingRewriter(String path, String content) {
+    private OptionStrippingRewriter(String path, String content, ProtoFileElement parsed) {
         this.path = path;
-        this.defaults = new FieldDefaultReader(path, content);
+        this.defaults = new FieldDefaultReader(path, content, parsed);
     }
 
     /**
@@ -62,7 +62,7 @@ final class OptionStrippingRewriter {
             throw new ProtoCompilationException("Failed to parse " + path + " for option stripping"
                     + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
         }
-        return new OptionStrippingRewriter(path, content).stripFile(parsed).toSchema();
+        return new OptionStrippingRewriter(path, content, parsed).stripFile(parsed).toSchema();
     }
 
     private ProtoFileElement stripFile(ProtoFileElement file) throws ProtoCompilationException {

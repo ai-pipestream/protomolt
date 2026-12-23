@@ -153,6 +153,49 @@ class FieldDefaultTest {
         assertThat(message.findFieldByName("b").getJsonName()).isEqualTo("]default = '");
     }
 
+    /** Wire's line numbers count decoded line feeds, and skip those in a comment behind a field. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "optional string a = 1 [default = \"x\\ny\"];\n",
+            "optional string a = 1 [default = \"x\\ny\"]; ",
+            "optional string a = 1 [default = \"\\n\\n\\n\\n\\n\\n\\n\\n\"];\n",
+            "optional string a = 1 [default = \"x\\012y\\x0az\"];\n",
+            "optional string a = 1 [default = 'x' /* \\n */ '\\ny']; // \\n\n",
+            "optional string a = 1 [default = \"x\ny\"];\n",
+            "optional string a = 1 [default = \"x\\\\ny\", json_name = \"\\n\"];\n",
+            "option deprecated_legacy_json_field_conflicts = true; reserved \"r\\n\"; optional string a = 1 [default = \"x\"];\n",
+            "optional string a = 1 [default = \"x\"]; /* one\n two\n three */\n",
+            "/* one\n * two */ optional string a = 1 [default = \"x\"];\n",
+            "enum E { Z = 0; /* one\n two */\n } optional string a = 1 [default = \"x\"]; "})
+    void aFieldKeepsItsDefaultWhateverStandsBeforeIt(String before) throws Exception {
+        for (String option : new String[] {"", "option java_package = \"p\\n\\nq\";\n"}) {
+            String source = PROTO2 + option + "message M {\n" + before + """
+                    optional string b = 2 [default = "b"]; optional bytes c = 3 [default = "c"];
+                    optional string d = 4; optional string e = 5 [default = "e"]; }
+                    """;
+            ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
+
+            assertThat(compiler.compile(sources).descriptorSet().getFile(0).getMessageType(0).getFieldList())
+                    .as(option).filteredOn(field -> field.getNumber() > 1)
+                    .extracting(FieldDescriptorProto::getDefaultValue).containsExactly("b", "c", "", "e");
+        }
+    }
+
+    @Test
+    void aWrongEscapeIsReportedAtItsRealPosition() {
+        String source = PROTO2 + """
+                message M {
+                  optional string a = 1 [default = "\\n\\n"]; /* one
+                    two */
+                  optional string b = 2 [default = "\\d"];
+                }
+                """;
+        ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
+
+        assertThatThrownBy(() -> compiler.compile(sources))
+                .isInstanceOf(ProtoCompilationException.class).hasMessageContaining("m.proto:5:37");
+    }
+
     private FieldDescriptorProto field(String type, String literal) throws ProtoCompilationException {
         String source = PROTO2 + "message M { optional " + type + " f = 1 [default = " + literal + "]; }\n";
         ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
