@@ -32,7 +32,6 @@ final class MarkdownLinkChecker {
     static final String PUBLISHED_DOCS_BASE_URL =
             "https://github.com/ai-pipestream/protomolt/blob/main/docs/";
 
-    private static final String FENCE_PREFIX = "```";
     private static final String INLINE_DOCS_PREFIX = "docs/";
     private static final int MAX_HEADING_LEVEL = 6;
 
@@ -46,19 +45,18 @@ final class MarkdownLinkChecker {
     private MarkdownLinkChecker() {
     }
 
-    /** Extracts markdown links outside fenced code blocks, honoring inline code spans in labels. */
+    /**
+     * Extracts every inline link outside code. A link written any other way (reference, bare
+     * URL, HTML, a label over two lines, a title after the target) fails here instead of going
+     * unchecked, so the pages this reads keep to {@code [label](target)}.
+     */
     static List<MarkdownLink> extractMarkdownLinks(String content) {
         List<String> lines = content.lines().toList();
         List<MarkdownLink> links = new ArrayList<>();
-        boolean inFence = false;
+        MarkdownFences fences = new MarkdownFences();
         for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (line.trim().startsWith(FENCE_PREFIX)) {
-                inFence = !inFence;
-                continue;
-            }
-            if (!inFence) {
-                scanLineForLinks(line, i + 1, links);
+            if (!fences.isCode(lines.get(i))) {
+                scanLineForLinks(lines.get(i), i + 1, links);
             }
         }
         return links;
@@ -67,13 +65,9 @@ final class MarkdownLinkChecker {
     /** Extracts inline backtick spans starting with {@code docs/} outside fenced code blocks. */
     static List<String> extractInlineDocsPaths(String content) {
         List<String> paths = new ArrayList<>();
-        boolean inFence = false;
+        MarkdownFences fences = new MarkdownFences();
         for (String line : content.lines().toList()) {
-            if (line.trim().startsWith(FENCE_PREFIX)) {
-                inFence = !inFence;
-                continue;
-            }
-            if (inFence) {
+            if (fences.isCode(line)) {
                 continue;
             }
             int cursor = 0;
@@ -145,21 +139,25 @@ final class MarkdownLinkChecker {
     static Set<String> headingAnchors(String markdown) {
         Set<String> anchors = new LinkedHashSet<>();
         Map<String, Integer> repeats = new HashMap<>();
-        boolean inFence = false;
+        MarkdownFences fences = new MarkdownFences();
         for (String line : markdown.lines().toList()) {
-            if (line.trim().startsWith(FENCE_PREFIX)) {
-                inFence = !inFence;
+            if (fences.isCode(line)) {
                 continue;
             }
-            int level = 0;
-            while (level < line.length() && line.charAt(level) == '#') {
-                level++;
+            int start = 0;
+            while (start < line.length() && line.charAt(start) == ' ') {
+                start++;
             }
-            if (inFence || level == 0 || level > MAX_HEADING_LEVEL
-                    || level == line.length() || line.charAt(level) != ' ') {
+            int end = start;
+            while (end < line.length() && line.charAt(end) == '#') {
+                end++;
+            }
+            int level = end - start;
+            if (start > MarkdownFences.maxIndent() || level == 0 || level > MAX_HEADING_LEVEL
+                    || end == line.length() || line.charAt(end) != ' ' && line.charAt(end) != '\t') {
                 continue;
             }
-            String slug = slug(line.substring(level).trim());
+            String slug = slug(withoutClosingHashes(line.substring(end).trim()));
             int seen = repeats.merge(slug, 1, Integer::sum) - 1;
             anchors.add(seen == 0 ? slug : slug + "-" + seen);
         }
@@ -283,22 +281,50 @@ final class MarkdownLinkChecker {
         return stripAnchor(target);
     }
 
-    private static String slug(String heading) {
-        List<MarkdownLink> links = new ArrayList<>();
-        scanLineForLinks(heading, 1, links);
-        String text = heading;
-        for (MarkdownLink link : links) {
-            text = text.replace("](" + link.target() + ")", "]");
+    /** Drops the optional closing run of hashes, which is not part of the heading's text. */
+    private static String withoutClosingHashes(String heading) {
+        int end = heading.length();
+        while (end > 0 && heading.charAt(end - 1) == '#') {
+            end--;
         }
-        StringBuilder slug = new StringBuilder(text.length());
-        text.toLowerCase(Locale.ROOT).codePoints().forEach(ch -> {
-            if (Character.isLetterOrDigit(ch) || ch == '-' || ch == '_') {
-                slug.appendCodePoint(ch);
+        boolean closing = end < heading.length()
+                && (end == 0 || Character.isWhitespace(heading.charAt(end - 1)));
+        return closing ? heading.substring(0, end).trim() : heading;
+    }
+
+    private static String slug(String heading) {
+        StringBuilder slug = new StringBuilder(heading.length());
+        boolean code = false;
+        int i = 0;
+        while (i < heading.length()) {
+            int ch = heading.codePointAt(i);
+            int next = i + Character.charCount(ch);
+            if (ch == '`') {
+                code = !code;
+            } else if (!code && ch == ']' && next < heading.length() && heading.charAt(next) == '(') {
+                // A link shows its label only.
+                int close = heading.indexOf(')', next);
+                next = close < 0 ? next : close + 1;
+            } else if (ch == '_' && !code) {
+                // A run of underscores inside a word is text; at a word's edge it is emphasis.
+                while (next < heading.length() && heading.charAt(next) == '_') {
+                    next++;
+                }
+                if (isWordAt(heading, i - 1) && isWordAt(heading, next)) {
+                    slug.append(heading, i, next);
+                }
+            } else if (Character.isLetterOrDigit(ch) || ch == '-' || ch == '_') {
+                slug.appendCodePoint(Character.toLowerCase(ch));
             } else if (ch == ' ') {
                 slug.append('-');
             }
-        });
+            i = next;
+        }
         return slug.toString();
+    }
+
+    private static boolean isWordAt(String text, int index) {
+        return index >= 0 && index < text.length() && Character.isLetterOrDigit(text.charAt(index));
     }
 
     private static String readUtf8(Path file) {
@@ -312,25 +338,43 @@ final class MarkdownLinkChecker {
     private static void scanLineForLinks(String line, int lineNumber, List<MarkdownLink> out) {
         int cursor = 0;
         while (cursor < line.length()) {
-            int openBracket = line.indexOf('[', cursor);
-            if (openBracket < 0) {
-                return;
+            char ch = line.charAt(cursor);
+            if (ch == '`') {
+                int run = cursor;
+                while (run < line.length() && line.charAt(run) == '`') {
+                    run++;
+                }
+                String ticks = line.substring(cursor, run);
+                int close = line.indexOf(ticks, run);
+                assertThat(close)
+                        .as("line " + lineNumber + " has an unclosed code span: " + line)
+                        .isGreaterThanOrEqualTo(0);
+                cursor = close + ticks.length();
+            } else if (ch == '[') {
+                int closeBracket = findClosingBracket(line, cursor + 1);
+                int closeParen = closeBracket < 0 || !line.startsWith("(", closeBracket + 1)
+                        ? -1 : line.indexOf(')', closeBracket + 2);
+                assertThat(closeParen)
+                        .as("line " + lineNumber + " has a bracket that is not a [label](target) link: " + line)
+                        .isGreaterThan(0);
+                String target = line.substring(closeBracket + 2, closeParen).trim();
+                assertThat(target.chars().noneMatch(Character::isWhitespace) && !target.startsWith("<"))
+                        .as("line " + lineNumber + " link target must be a bare path or URL: " + target)
+                        .isTrue();
+                out.add(new MarkdownLink(line.substring(cursor + 1, closeBracket).trim(), target, lineNumber));
+                cursor = closeParen + 1;
+            } else {
+                boolean stray = ch == ']' && line.startsWith("(", cursor + 1);
+                boolean html = ch == '<' && cursor + 1 < line.length()
+                        && (Character.isLetter(line.charAt(cursor + 1)) || line.charAt(cursor + 1) == '/'
+                        || line.charAt(cursor + 1) == '!');
+                boolean bareUrl = line.startsWith("http://", cursor) || line.startsWith("https://", cursor);
+                assertThat(stray || html || bareUrl)
+                        .as("line " + lineNumber + " has a link or HTML that is not checked; write [label](target): "
+                                + line)
+                        .isFalse();
+                cursor++;
             }
-            int closeBracket = findClosingBracket(line, openBracket + 1);
-            if (closeBracket < 0
-                    || closeBracket + 1 >= line.length()
-                    || line.charAt(closeBracket + 1) != '(') {
-                cursor = openBracket + 1;
-                continue;
-            }
-            int closeParen = line.indexOf(')', closeBracket + 2);
-            if (closeParen < 0) {
-                return;
-            }
-            String label = line.substring(openBracket + 1, closeBracket).trim();
-            String target = line.substring(closeBracket + 2, closeParen).trim();
-            out.add(new MarkdownLink(label, target, lineNumber));
-            cursor = closeParen + 1;
         }
     }
 

@@ -3,6 +3,7 @@ package ai.protomolt.proto.systemtests;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,8 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class SkillDocumentParser {
 
     static final String FRONTMATTER_DELIMITER = "---";
-    static final String EXAMPLE_FENCE_OPEN = "```json protomolt-mcp-example";
-    static final String FENCE_PREFIX = "```";
+    static final String EXAMPLE_INFO = "json protomolt-mcp-example";
 
     private SkillDocumentParser() {
     }
@@ -49,36 +49,42 @@ final class SkillDocumentParser {
         return fields;
     }
 
-    /** Extracts every tagged {@code json protomolt-mcp-example} block verbatim from markdown. */
+    /**
+     * Extracts every {@code json protomolt-mcp-example} block verbatim from markdown. A JSON
+     * block without the tag fails, because nothing would run it.
+     */
     static List<SkillExample> extractSkillExamples(String fileLabel, String content) {
         List<String> lines = content.lines().toList();
         List<SkillExample> examples = new ArrayList<>();
-        boolean inExample = false;
+        MarkdownFences fences = new MarkdownFences();
         int startLine = 0;
-        StringBuilder block = new StringBuilder();
+        StringBuilder block = null;
 
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
-            String trimmed = line.trim();
-            if (!inExample) {
-                if (trimmed.equals(EXAMPLE_FENCE_OPEN)) {
-                    inExample = true;
-                    startLine = i + 1;
-                    block.setLength(0);
-                }
-            } else if (trimmed.equals(FENCE_PREFIX)) {
+            boolean wasOpen = fences.isOpen();
+            fences.isCode(line);
+            if (!wasOpen && fences.isOpen()) {
+                boolean example = fences.info().equals(EXAMPLE_INFO);
+                assertThat(example || !fences.info().toLowerCase(Locale.ROOT).startsWith("json"))
+                        .as(fileLabel + ":" + (i + 1) + " has a JSON block that no test runs; tag it `"
+                                + EXAMPLE_INFO + "`")
+                        .isTrue();
+                startLine = i + 1;
+                block = example ? new StringBuilder() : null;
+            } else if (block != null && !fences.isOpen()) {
                 String raw = block.toString().trim();
                 assertThat(raw)
                         .as(fileLabel + ":" + startLine + " empty example fence")
                         .isNotEmpty();
                 examples.add(new SkillExample(fileLabel, startLine, raw));
-                inExample = false;
-            } else {
+                block = null;
+            } else if (block != null) {
                 block.append(line).append('\n');
             }
         }
-        assertThat(inExample)
-                .as(fileLabel + ":" + startLine + " has an unclosed example fence")
+        assertThat(fences.isOpen())
+                .as(fileLabel + ":" + startLine + " has an unclosed fence")
                 .isFalse();
         return examples;
     }

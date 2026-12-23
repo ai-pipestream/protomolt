@@ -324,6 +324,76 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 """))
                 .containsExactly("the-call_action-verb-step-12", "see-the-guide",
                         "notes", "notes-1");
+        assertThat(MarkdownLinkChecker.headingAnchors("""
+                ## Install the agent skills ##
+                ## Run _only_ __this__ snake_case
+                   ## Indented
+                ## C#
+                ~~~sh
+                # in a tilde fence
+                ~~~
+                ````md
+                ```
+                # in a longer fence
+                ```
+                ````
+                ## After
+                """))
+                .containsExactly("install-the-agent-skills", "run-only-this-snake_case",
+                        "indented", "c", "after");
+    }
+
+    @Test
+    void linksWrittenInAFormNobodyChecksAreRefused() {
+        assertThat(MarkdownLinkChecker.extractMarkdownLinks("""
+                A [guide](README.md) and `[code](gone.md)`, then [`a`](b.md).
+                ~~~
+                [fenced](gone.md)
+                ~~~
+                """))
+                .extracting(MarkdownLink::target)
+                .containsExactly("README.md", "b.md");
+        for (String line : List.of(
+                "See [the guide][g].",
+                "[g]: gone.md",
+                "See [guide].",
+                "See [the",
+                "old guide](gone.md)",
+                "See [the [old] guide](gone.md)",
+                "[![badge](a.svg)](gone.md)",
+                "[guide](gone.md \"A title\")",
+                "[guide](<gone.md>)",
+                "<https://example.com/gone>",
+                "https://example.com/gone",
+                "<a href=\"gone.md\">guide</a>",
+                "An unclosed ` tick [guide](gone.md)")) {
+            assertThatThrownBy(() -> MarkdownLinkChecker.extractMarkdownLinks("Text.\n" + line))
+                    .as(line)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("line 2");
+        }
+    }
+
+    @Test
+    void aJsonBlockThatNoTestRunsIsRefused() {
+        for (String open : List.of("```json", "~~~json", "````JSON example")) {
+            String fence = open.substring(0, open.toLowerCase(java.util.Locale.ROOT).indexOf("json"));
+            assertThatThrownBy(() -> SkillDocumentParser.extractSkillExamples(
+                    "test/SKILL.md", open + "\n{}\n" + fence + "\n"))
+                    .as(open)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("test/SKILL.md:1");
+        }
+        assertThat(SkillDocumentParser.extractSkillExamples("test/SKILL.md", """
+                ```shell
+                echo '{}'
+                ```
+                ```json protomolt-mcp-example
+                {"id": 1}
+                ```
+                """))
+                .extracting(SkillExample::rawJson)
+                .containsExactly("{\"id\": 1}");
     }
 
     private static void validateSkillDocument(Path root, Path docsRoot, Path skillFile)
