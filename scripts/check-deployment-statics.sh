@@ -620,47 +620,134 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
-say "Apicurio registry image in Compose agrees with the catalog"
-# The Java suites are covered by ApicurioImagePinTest, which compares the image
-# they boot with the catalog. This covers Compose, which no test reads.
+say "Apicurio and Solr images in Compose agree with the catalog"
+# The Java suites are covered by ApicurioImagePinTest and SolrImagePinTest, which
+# compare the image they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
+import string
+import sys
 import tomllib
 
-def apicurio_gap(versions, compose):
-    image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
-    pins = []
-    for line in compose.splitlines():
-        entry = line.split(" #")[0].strip()
-        if "apicurio/apicurio-registry" in entry and not entry.startswith("#"):
-            key, _, value = entry.partition(":")
-            pins.append((key, value.strip().strip("\"'")))
-    if not pins or any(pin != ("image", image) for pin in pins):
-        return f"every Apicurio registry in Compose must use {image}"
+try:
+    import yaml
+except ImportError:
+    # A skip here would pass a stale pin.
+    sys.exit("this check needs PyYAML: python3 -m pip install pyyaml")
+
+PINS = {"apicurio-image": "apicurio/apicurio-registry", "solr-image": "solr"}
+
+def repository_of(reference):
+    name = reference.partition("@")[0]
+    head, colon, tag = name.rpartition(":")
+    return head if colon and "/" not in tag else name
+
+def scalars(node, field=""):
+    """Every text value in a Compose document, with the field that holds it."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from scalars(value, key)
+    elif isinstance(node, list):
+        for value in node:
+            yield from scalars(value, field)
+    elif isinstance(node, str):
+        yield field, node
+
+def references(value):
+    """The words of a value that could name an image, in KEY=val, quoted and ${NAME-text} forms."""
+    first, *variables = value.split("${")
+    texts = [first]
+    for variable in variables:
+        name = 0
+        while name < len(variable) and (variable[name].isalnum() or variable[name] == "_"):
+            name += 1
+        texts.append(variable[name:].lstrip(":-=+?"))
+    for text in texts:
+        text = text.replace("docker-image://", " ")
+        yield from "".join(c if c.isalnum() or c in "._-/:@" else " " for c in text).split()
+
+def names_image(field, word, repository):
+    if "://" in word:
+        return False
+    name = repository_of(word)
+    # Outside an image field, a bare word without a slash may be a host name.
+    if name == word and field != "image" and "/" not in repository:
+        return False
+    # A registry prefix is the same image under another name, so it counts too.
+    return f"/{name}".endswith(f"/{repository}")
+
+def is_whole(value, image):
+    """The value is the image, or a variable whose default is. Text beside it makes another image."""
+    while value.startswith("${") and value.endswith("}"):
+        value = value[2:-1].lstrip(string.ascii_letters + string.digits + "_").lstrip(":-=+?")
+    return value == image
+
+def image_gap(versions, key, compose):
+    repository = PINS[key]
+    image = f"{repository}:{versions[key]}"
+    pins = [(field, value, word) for field, value in scalars(yaml.safe_load(compose))
+            for word in references(value) if names_image(field, word, repository)]
+    if not any(field == "image" for field, _, _ in pins) or any(
+            word != image or field == "image" and not is_whole(value, image)
+            for field, value, word in pins):
+        return f"every {repository} image in Compose must be {image}"
     return None
 
 with open("gradle/libs.versions.toml", "rb") as catalog:
     versions = tomllib.load(catalog)["versions"]
-gap = apicurio_gap(versions, Path("docker-compose.integration.yml").read_text())
-if gap:
-    raise SystemExit(gap)
+compose_file = Path("docker-compose.integration.yml").read_text()
+for key in PINS:
+    gap = image_gap(versions, key, compose_file)
+    if gap:
+        raise SystemExit(gap)
 
 # Self-tests on small inputs, so they do not depend on how the tree is laid out.
-catalogued = {"apicurio-image": "1.0.0"}
-pin = "    image: apicurio/apicurio-registry:1.0.0\n"
-stale = pin.replace("1.0.0", "0.0.0")
-if apicurio_gap(catalogued, '    image:  "apicurio/apicurio-registry:1.0.0" # registry\n') is not None:
-    raise SystemExit("self-test refused a quoted, commented Compose pin")
-for label, compose in (("a stale pin", stale), ("a second pin", pin + stale), ("no pin", "")):
-    if apicurio_gap(catalogued, compose) is None:
-        raise SystemExit(f"self-test accepted {label}")
-try:
-    apicurio_gap({"apicurio": "1.0.0"}, pin)
-except KeyError as missing:
-    if missing.args != ("apicurio-image",):
-        raise
-else:
-    raise SystemExit("self-test accepted a catalog without apicurio-image")
+for key, repository in PINS.items():
+    catalogued = {key: "1.0.0"}
+    pin = f"  s1:\n    image: {repository}:1.0.0\n"
+    if image_gap(catalogued, key, f"""
+        services:
+          {repository.rpartition("/")[2]}:
+            image:  "{repository}:1.0.0" # pinned
+            hostname: {repository.rpartition("/")[2]}
+            environment: ["ENGINE_URL=http://{repository}:8983"]
+        """) is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin")
+    if image_gap(catalogued, key, f"x-image: &image {repository}:1.0.0\nservices:\n  s1:\n    image: *image\n") is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin with an anchor")
+    if image_gap(catalogued, key, pin.replace(f"{repository}:1.0.0", f"${{IMAGE:-{repository}:1.0.0}}")) is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin in a variable default")
+    for label, compose in (
+        ("a digest in a variable beside the pin", pin.replace(":1.0.0", ":1.0.0${DIGEST:-@sha256:00}")),
+        ("a suffix in a variable beside the pin", pin.replace(":1.0.0", ":1.0.0${VARIANT:--slim}")),
+        ("a registry in a variable beside the pin", pin.replace(repository, f"${{MIRROR:-ghcr.io/x/}}{repository}")),
+        ("a stale pin", pin.replace("1.0.0", "0.0.0")),
+        ("a second pin", pin + f"  s2:\n    image: {repository}:0.0.0\n"),
+        ("a second pin behind a registry", pin + f"  s2:\n    image: docker.io/{repository}:0.0.0\n"),
+        *((f"a second pin behind {operator}", pin + f"  s2:\n    image: ${{IMAGE{operator}{repository}:0.0.0}}\n")
+          for operator in (":-", "-", ":=", "=", ":+", "+", ":?", "?")),
+        ("a second pin in a nested default", pin + f"  s2:\n    image: ${{A:-${{B-{repository}:0.0.0}}}}\n"),
+        ("a second pin in one line", pin + f'  s2: {{image: "{repository}:0.0.0"}}\n'),
+        ("a second pin with an anchor", pin + f"  s2:\n    image: &image {repository}:0.0.0\n"),
+        ("a second pin by digest", pin + f"  s2:\n    image: {repository}@sha256:00\n"),
+        ("a second pin outside an image field", pin + f"  s2:\n    command: run {repository}:0.0.0\n"),
+        ("a second pin in a variable", pin + f"  s2:\n    environment: [IMAGE={repository}:0.0.0]\n"),
+        ("a second pin in a flag", pin + f"  s2:\n    command: run --from={repository}:0.0.0\n"),
+        ("a second pin in quotes", pin + f"  s2:\n    command: sh -c 'run \"{repository}:0.0.0\";'\n"),
+        ("a second pin in a build context", pin + f"  s2:\n    context: docker-image://{repository}:0.0.0\n"),
+        ("a pin outside every image field", f"  s1:\n    command: run {repository}:1.0.0\n"),
+        ("an untagged pin", f"  s1:\n    image: {repository}\n"),
+        ("no pin", f"  {repository}:\n    # image: {repository}:1.0.0\n"),
+    ):
+        if image_gap(catalogued, key, compose) is None:
+            raise SystemExit(f"self-test accepted {label} for {repository}")
+    try:
+        image_gap({key.removesuffix("-image"): "1.0.0"}, key, pin)
+    except KeyError as missing:
+        if missing.args != (key,):
+            raise
+    else:
+        raise SystemExit(f"self-test accepted a catalog without {key}")
 PYEOF
 
 say "environment variables documented"

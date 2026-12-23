@@ -123,6 +123,62 @@ class GraphProjectionWorkerTest {
     }
 
     @Test
+    void purgesScopePurgeIdsToAnAccountAndRejectConflictingReuse() throws Exception {
+        var store = new InMemoryReadPort();
+        var other = DOC_A.toBuilder().setAccountId("acct-2").setGraphId("intake:acct-2").build();
+        var sibling = DOC_A.toBuilder().setDocId("doc-b").build();
+        for (var address : List.of(DOC_A, other, sibling)) {
+            store.putLiveRevision(address, 1L, "Purged later");
+        }
+        var reader = new RetainedRevisionReader(store,
+                new Config("map-v1", Map.of(), Set.of("acct-1", "acct-2"), null, null));
+        try (var provider = JenaGraphProvider.createInMemory(JenaGraphProvider.defaultCapabilities("jena-mem"))) {
+            var worker = new GraphProjectionWorker(reader, provider);
+            // The live operation ID equals the purge ID: the two kinds never share a ledger entry.
+            worker.process(new EventEnvelope(accessionEvent("evt-1", DOC_A, 1L, "shared"), "outbox", 0, 0L),
+                    Cancellation.NONE);
+            worker.process(new EventEnvelope(accessionEvent("evt-2", other, 1L, "shared"), "outbox", 0, 1L),
+                    Cancellation.NONE);
+            worker.process(new EventEnvelope(accessionEvent("evt-3", sibling, 1L, "op-b"), "outbox", 0, 2L),
+                    Cancellation.NONE);
+
+            long offset = 3L;
+            for (var address : List.of(DOC_A, other)) {
+                var marked = purgeEvent("mark-" + address.getAccountId(), address)
+                        .setPurgeMarked(PurgeMarked.newBuilder().setPurgeId("shared")).build();
+                var completed = purgeEvent("done-" + address.getAccountId(), address)
+                        .setPurgeCompleted(PurgeCompleted.newBuilder().setPurgeId("shared")).build();
+                for (var event : List.of(marked, completed)) {
+                    assertThat(worker.process(new EventEnvelope(event, "outbox", 0, offset++), Cancellation.NONE))
+                            .isEqualTo(StepOutcome.PURGE_FENCED);
+                }
+                assertThat(provider.isPurgeFenced(SnapshotProjector.graphIri(address))).isTrue();
+                assertThat(linksGraphExists(provider, address)).isFalse();
+            }
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(7L));
+
+            // One account cannot use the same purge ID for a second document.
+            var conflict = purgeEvent("mark-conflict", sibling)
+                    .setPurgeMarked(PurgeMarked.newBuilder().setPurgeId("shared")).build();
+            assertThatThrownBy(() -> worker.process(new EventEnvelope(conflict, "outbox", 0, 7L), Cancellation.NONE))
+                    .isInstanceOfSatisfying(GraphProviderException.class,
+                            error -> assertThat(error.code()).isEqualTo(Status.Code.FAILED_PRECONDITION));
+            assertThat(provider.partitionCheckpoint("outbox", 0)).isEqualTo(OptionalLong.of(7L));
+            assertThat(linksGraphExists(provider, sibling)).isTrue();
+        }
+    }
+
+    private static DocumentEvent.Builder purgeEvent(String eventId, NodeAddress address) {
+        return DocumentEvent.newBuilder().setEventId(eventId).setAddress(address)
+                .setOccurredAt(Timestamp.newBuilder().setSeconds(100L));
+    }
+
+    private static boolean linksGraphExists(JenaGraphProvider provider, NodeAddress address) {
+        var target = GraphTargetSpec.namedGraph(SnapshotProjector.graphIri(address, View.LINKS));
+        return provider.readGraph(new GraphReadSelection.TargetGraph(target, false), Cancellation.NONE).exists();
+    }
+
+    @Test
     void rejectsATombstoneForAnotherAddressOrRevisionBeforePublishing() {
         var store = new InMemoryReadPort();
         var reader = new RetainedRevisionReader(store,

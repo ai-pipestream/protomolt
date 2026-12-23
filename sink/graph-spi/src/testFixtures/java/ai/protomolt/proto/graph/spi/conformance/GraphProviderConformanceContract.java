@@ -353,6 +353,31 @@ public abstract class GraphProviderConformanceContract {
     }
 
     @Test
+    void sortConditionsAggregatesAndUpdatesCannotCarryFederationOrAHiddenGraph() {
+        var scope = SparqlDatasetRestriction.scoped(Set.of(), Set.of(EX + "visible"));
+        for (String pattern : List.of(
+                "SERVICE <https://federated.example/sparql> { ?a ?b ?c }", "GRAPH <" + EX + "hidden> { ?a ?b ?c }")) {
+            for (String query : List.of(
+                    "SELECT * WHERE { ?s ?p ?o } ORDER BY (EXISTS { " + pattern + " })",
+                    "SELECT (SUM(IF(EXISTS { " + pattern + " }, 1, 0)) AS ?n) WHERE { ?s ?p ?o }")) {
+                assertThatThrownBy(() -> provider().query(SparqlQueryCall.of(query, scope), Cancellation.NONE))
+                        .as(query)
+                        .isInstanceOfSatisfying(GraphProviderException.class,
+                                error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
+            }
+        }
+        var update = SparqlUpdateCall.of("INSERT { ?a ?b ?c } WHERE { SERVICE <https://federated.example/sparql>"
+                + " { ?a ?b ?c } }");
+        assertThatThrownBy(() -> provider().update(update, Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
+        assertThatThrownBy(() -> provider().inWriteTransaction(
+                session -> session.update(update, Cancellation.NONE), Cancellation.NONE))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
+    }
+
+    @Test
     void requestBudgetsCountUtf8BytesInQueriesUpdatesAndGraphWrites() throws Exception {
         var caps = provider().capabilities().toBuilder().setMaxRequestBytes(256).build();
         try (GraphProvider bounded = providerWithCapabilities(caps)) {

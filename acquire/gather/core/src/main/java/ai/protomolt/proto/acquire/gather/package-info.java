@@ -1,7 +1,7 @@
 /**
  * The proto gatherer SPI and its local sources: filesystem trees and jars.
  *
- * <p>{@link ProtoGatherer} is the extension point — an implementation collects {@code .proto}
+ * <p>{@link ProtoGatherer} is the extension point: an implementation collects {@code .proto}
  * sources from one kind of origin into a self-contained
  * {@link ai.protomolt.proto.sources.ProtoSourceSet} whose import paths resolve against each
  * other. {@link FilesystemProtoGatherer} and {@link JarProtoGatherer} cover local directories
@@ -10,6 +10,10 @@
  * single source set. Every conflict rule is the same: an import path may be produced more
  * than once only with identical content, otherwise a {@link GatherException} names both
  * origins.</p>
+ *
+ * <p>{@link ImportMapProtoGatherer} resolves {@code .proto} import paths and schema/ontology IRIs
+ * offline from a digest-locked {@link ai.protomolt.proto.sources.ImportMap}, consulting an
+ * optional fallback gatherer only when unmapped dependencies remain unresolved.</p>
  *
  * <p>{@link GatheringDescriptorLoader} bridges to the descriptor layer, adapting any gatherer
  * to {@link ai.protomolt.proto.descriptors.DescriptorLoader} so gathered types resolve on

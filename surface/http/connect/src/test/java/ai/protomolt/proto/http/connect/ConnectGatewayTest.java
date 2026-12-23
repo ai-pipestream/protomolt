@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpPrincipal;
 import com.sun.net.httpserver.HttpServer;
 import io.grpc.ForwardingServerCall;
+import io.grpc.ForwardingServerCallListener;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.ServerCall;
@@ -362,11 +363,80 @@ class ConnectGatewayTest {
         assertThat(text(response)).contains("\"code\":\"deadline_exceeded\"");
         assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
 
-        for (String bad : List.of("abc", "0", "-5", "12345678901")) {
+        for (String bad : List.of("abc", "", "-5", "12345678901")) {
             HttpResponse<byte[]> refused = say("x", "api_token", OPERATOR, "Connect-Timeout-Ms", bad);
             assertThat(refused.statusCode()).as(bad).isEqualTo(400);
             assertThat(text(refused)).contains("invalid_argument", "connect-timeout-ms");
         }
+    }
+
+    @Test
+    void aZeroTimeoutHasAlreadyPassedAndReachesNoService() throws Exception {
+        for (String zero : List.of("0", "0000000000")) {
+            HttpResponse<byte[]> unary = say("x", "api_token", OPERATOR, "Connect-Timeout-Ms", zero);
+            assertThat(unary.statusCode()).as(zero).isEqualTo(504);
+            assertThat(text(unary)).contains("\"code\":\"deadline_exceeded\"");
+        }
+
+        HttpResponse<byte[]> stream = count(3, "api_token", OPERATOR, "Connect-Timeout-Ms", "0");
+        assertThat(frames(stream.body())).singleElement()
+                .satisfies(frame -> assertThat(frame.text()).contains("\"code\":\"deadline_exceeded\""));
+        assertThat(invocations).hasValue(0);
+    }
+
+    /** An interceptor that ends a call from an event it raised, as a caller-budget limit does. */
+    @Test
+    void anInterceptorsCallEventsReachItThroughTheGateway() throws Exception {
+        ServerInterceptor revoking = new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                    ServerCallHandler<Q, R> next) {
+                ServerCall.Listener<Q> listener = next.startCall(call, headers);
+                call.triggerEvent("revoked");
+                return new ForwardingServerCallListener.SimpleForwardingServerCallListener<>(listener) {
+                    @Override
+                    public void onEvent(Object event) {
+                        call.close(Status.PERMISSION_DENIED.withDescription("budget " + event), new Metadata());
+                    }
+                };
+            }
+        };
+        try (ConnectGateway revoked = new ConnectGateway(
+                List.of(ServerInterceptors.intercept(echo(), revoking)), Set.of(SERVICE + "/Say"),
+                headers -> Optional.of(AuthenticatedCaller.unbound(Caller.operator())),
+                new ConnectLimits(1024, 1024), "/revoked")) {
+            http.createContext("/revoked", revoked);
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create(base + "/revoked/" + SERVICE + "/Say"))
+                            .header("Content-Type", ConnectGateway.UNARY_CONTENT_TYPE)
+                            .header("Connect-Timeout-Ms", "5000")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(StringValue.of("slow").toByteArray()))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(text(response)).contains("permission_denied", "budget revoked");
+            assertThat(response.statusCode()).isEqualTo(403);
+        }
+    }
+
+    @Test
+    void aBodyThatIsNotAMessageIsAnInvalidArgumentAndReachesNoService() throws Exception {
+        // A string field that declares five bytes and carries one.
+        byte[] truncated = {0x0a, 0x05, 'x'};
+        HttpResponse<byte[]> unary = post(SERVICE + "/Say", ConnectGateway.UNARY_CONTENT_TYPE, truncated,
+                "api_token", OPERATOR);
+        assertThat(unary.statusCode()).isEqualTo(400);
+        assertThat(text(unary)).contains("\"code\":\"invalid_argument\"", SERVICE + "/Say");
+
+        // A varint that never ends.
+        HttpResponse<byte[]> stream = post(SERVICE + "/Count", ConnectGateway.STREAM_CONTENT_TYPE,
+                envelope(0, new byte[] {0x08, (byte) 0x80}), "api_token", OPERATOR);
+        assertThat(frames(stream.body())).singleElement()
+                .satisfies(frame -> assertThat(frame.text())
+                        .contains("\"code\":\"invalid_argument\"", SERVICE + "/Count"));
+        assertThat(invocations).hasValue(0);
+
+        // The gateway still serves the next call.
+        assertThat(say("ada", "api_token", OPERATOR).statusCode()).isEqualTo(200);
     }
 
     @Test
