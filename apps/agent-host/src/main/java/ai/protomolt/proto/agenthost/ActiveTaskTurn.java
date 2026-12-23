@@ -198,7 +198,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     /**
      * Names the frames of one execution call. Each name digests the request and every earlier
      * frame of its kind in the call, so a call that repeats a later checkpoint after a
-     * different earlier one still records it, and recovery resumes from that call's latest.
+     * different earlier one still records it. A call whose frames open exactly as an earlier
+     * call's did is answered from the records of that call, for as long as they stay the same.
      */
     private final class Execution {
         private final Map<String, String> digests = new HashMap<>();

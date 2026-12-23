@@ -90,6 +90,34 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    @Test
+    void theInitialAndTheRepairCallOfOneTurnEachRecordTheSameCheckpoint() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            boolean[] called = {false};
+            provider.turn = context -> {
+                checkpoint(context, 1, "same");
+                if (!called[0]) {
+                    called[0] = true;
+                    throw new AgentHostException("provider went away");
+                }
+            };
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:same", "checkpoint:same");
+        });
+    }
+
+    @Test
+    void twoTurnsOnOneLeaseEachRecordTheSameCheckpoint() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> checkpoint(context, 1, "same");
+            assertThat(host.pollOnce()).isTrue();
+            note(coord, taskId, "and again");
+            provider.cursor = end(coord);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:same", "checkpoint:same");
+        });
+    }
+
     /** The provider streams on the first prompt, then fails it and the repair. */
     private static Consumer<AgentProvider.TurnContext> failingAfter(Consumer<AgentProvider.TurnContext> frames) {
         boolean[] streamed = {false};
@@ -132,15 +160,19 @@ class AgentHostTurnRetryIT {
                     .put("taskId", taskId).put("attempt", 1));
             long accepted = end(coord);
             states.save(initial.withCursor(accepted));
-            coord.callTool("delegation-message", MAPPER.createObjectNode().put("taskId", taskId)
-                    .put("sender", "coordinator").put("recipient", WORKER)
-                    .put("kind", "TASK_MESSAGE_KIND_NOTE").put("text", "keep going"));
+            note(coord, taskId, "keep going");
             provider.cursor = accepted + 1;
             try (var host = new AgentHost(config, mcp, provider, states,
                     states.loadOrCreate(WORKER, AgentRole.WORKER, provider.name(), workspace))) {
                 scenario.run(host, provider, coord, taskId);
             }
         }
+    }
+
+    private static void note(McpHttpClient coord, String taskId, String text) {
+        coord.callTool("delegation-message", MAPPER.createObjectNode().put("taskId", taskId)
+                .put("sender", "coordinator").put("recipient", WORKER)
+                .put("kind", "TASK_MESSAGE_KIND_NOTE").put("text", text));
     }
 
     private static McpHttpClient client(ProtoMoltServe serve) {
