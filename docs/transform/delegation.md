@@ -227,16 +227,21 @@ warns again. If an expiry or a re-offer fails on the lease timer, the
 coordinator logs an error with the cause. When the failure was a save, later
 calls carry the same cause until the transcript is reloaded. The reload arms
 every live lease again, also when its worker is disconnected, so a lease that
-elapsed in the meantime expires and its task can move to another worker. When
-another coordinator has written to the same transcript, the save of a lease
+elapsed in the meantime expires and its task can move to another worker. It also
+offers again the tasks that have expired and still wait for their automatic
+re-offer.
+
+When another coordinator has written to the same transcript, the save of a lease
 timer is refused. The coordinator then takes over the stored transcript at once
 and looks at the lease again, so it stays usable and does not expire a lease
 that the other one renewed. A task whose expiry the other one saved first is
 still offered again automatically. If the other one keeps writing in between,
 the timer tries again after a pause that grows from 100 milliseconds to 10
-seconds, and logs a warning. A refusal that is no conflict, such as a missing
-writer grant, is not tried again: it is logged with its cause, and the
-coordinator stays fenced until a reload.
+seconds, and logs a warning from the second refusal on. A refusal that is no
+conflict, such as a missing writer grant, is not tried again: it is logged with
+its cause, and the coordinator stays fenced until a reload. The same happens
+when the stored transcript does not continue the one that the coordinator knows,
+for example because an older copy was restored.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the

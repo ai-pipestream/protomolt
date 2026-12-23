@@ -226,6 +226,15 @@ final class CoordinatorPublication {
      * monitor.
      */
     void recoverFromTranscript(Consumer<List<Session>> afterRestore) {
+        recoverFromTranscript(loaded -> { }, afterRestore);
+    }
+
+    /**
+     * Recovers as {@link #recoverFromTranscript(Consumer)} does, but asks {@code check} first. It
+     * receives the loaded entries before they replace the projection, and refuses them by
+     * throwing, which leaves the projection untouched and fenced.
+     */
+    void recoverFromTranscript(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
@@ -235,6 +244,7 @@ final class CoordinatorPublication {
             Optional<Transcript> loaded = fresh.load();
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
+            check.accept(rebuilt.entries);
             List<Session> carried = state.adoptReloaded(rebuilt);
             transcripts = fresh;
             restored = true;

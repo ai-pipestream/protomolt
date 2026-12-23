@@ -449,8 +449,7 @@ final class CoordinatorTaskDispatch {
                     task.leaseGeneration++;
                     publication.state().tasks.put(target.taskId(), task);
                 });
-        leaseSchedule.scheduleExpiry(target.taskId(), target.attempt(),
-                task.leaseGeneration, expiry);
+        leaseSchedule.scheduleExpiry(task);
         return offer;
     }
 
