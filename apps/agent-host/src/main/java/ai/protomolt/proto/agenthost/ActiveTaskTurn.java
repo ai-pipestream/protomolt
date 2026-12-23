@@ -19,22 +19,20 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Supervises one running task-scoped turn on the worker's coordinator session.
  *
  * <p>Progress and checkpoints the provider streams while the turn runs are published as
  * {@code delegation-progress} and {@code delegation-checkpoint} calls, in order, each with a
- * deterministic idempotency key, so a retried publication cannot record a frame twice. Once one
- * of them is not recorded, the turn publishes no further frame and fails, so that its retry
- * records the missing frame and the later ones in order. Only a leased attempt (this worker's
- * accept already recorded) can take them; for an attempt this turn is still deciding to accept,
- * they are held and returned as commands placed right after the turn's own accept, so the
+ * deterministic idempotency key, so a retried publication cannot record a frame twice. A
+ * {@link FramePublisher} sends them and keeps trying while the turn runs, because the lease can
+ * end before the turn does, and an attempt without a checkpoint is not offered again. A frame
+ * that is not recorded in the end fails the turn. Only a leased attempt (this worker's accept
+ * already recorded) can take them; for an attempt this turn is still deciding to accept, they
+ * are held and returned as commands placed right after the turn's own accept, so the
  * pending-command log publishes them durably and in order.
  *
  * <p>A watcher long-polls the coordinator's feed past the batch for a cancellation or expiry
@@ -50,27 +48,41 @@ final class ActiveTaskTurn implements AutoCloseable {
     private static final Duration WATCH_RETRY = Duration.ofSeconds(1);
     private static final int WATCH_MAX_EVENTS = 64;
 
+    /** The coordinator's error codes that can pass; see {@code DelegationFailures}. */
+    private static final String UNAVAILABLE = "delegation-unavailable";
+    private static final String UNKNOWN_WORKER = "unknown-worker";
+    private static final String STREAM_FAILED = "worker-stream-failed";
+
     private final String workerId;
     private final TaskTurns.TaskAttempt attempt;
     private final McpHttpClient mcp;
     private final AgentProvider provider;
     private final Duration pollTimeout;
-    private final ExecutorService publisher = Executors.newSingleThreadExecutor(
-            Thread.ofVirtual().name("agent-host-turn-publisher").factory());
+    private final Rejoin rejoin;
+    private final FramePublisher publisher;
     private final List<AgentTurn.Command> held = new ArrayList<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
-    /** Why a frame of this turn was not recorded; no later frame is published once it is set. */
-    private final AtomicReference<AgentHostException> publicationFailure = new AtomicReference<>();
     private volatile String closingReason = "";
 
+    /** Opens the worker's coordinator stream again after it was closed or forgotten. */
+    @FunctionalInterface
+    interface Rejoin {
+
+        /** Returns whether it opened a stream; false when the worker is connected already. */
+        boolean open();
+    }
+
     private ActiveTaskTurn(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
-                           AgentProvider provider, Duration pollTimeout) {
+                           AgentProvider provider, Duration pollTimeout, Rejoin rejoin) {
         this.workerId = workerId;
         this.attempt = attempt;
         this.mcp = mcp;
         this.provider = provider;
         this.pollTimeout = pollTimeout;
+        this.rejoin = rejoin;
+        this.publisher = new FramePublisher(
+                "task " + attempt.taskId() + " attempt " + attempt.attempt(), this::record);
     }
 
     /**
@@ -79,8 +91,9 @@ final class ActiveTaskTurn implements AutoCloseable {
      * ({@link #closedByCoordinator()}), otherwise a watcher keeps polling while it does.
      */
     static ActiveTaskTurn start(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
-                                AgentProvider provider, long afterCursor, Duration pollTimeout) {
-        ActiveTaskTurn turn = new ActiveTaskTurn(workerId, attempt, mcp, provider, pollTimeout);
+                                AgentProvider provider, long afterCursor, Duration pollTimeout,
+                                Rejoin rejoin) {
+        ActiveTaskTurn turn = new ActiveTaskTurn(workerId, attempt, mcp, provider, pollTimeout, rejoin);
         McpHttpClient watcher = mcp.fork();
         long next;
         try {
@@ -126,7 +139,10 @@ final class ActiveTaskTurn implements AutoCloseable {
     private void progress(Execution execution, WorkspaceTaskProgress progress) {
         ObjectNode arguments = base().put("message", progress.getMessage());
         execution.identify(arguments, "progress", progress.getProgressSeq());
-        submit(new AgentTurn.Command("delegation-progress", arguments));
+        AgentTurn.Command command = new AgentTurn.Command("delegation-progress", arguments);
+        if (!hold(command)) {
+            publisher.offerNote(command);
+        }
     }
 
     /** Publishes, or holds, one checkpoint the provider streamed. */
@@ -144,7 +160,10 @@ final class ActiveTaskTurn implements AutoCloseable {
             }
         }
         execution.identify(arguments, "checkpoint", checkpoint.getCheckpointSeq());
-        submit(new AgentTurn.Command("delegation-checkpoint", arguments));
+        AgentTurn.Command command = new AgentTurn.Command("delegation-checkpoint", arguments);
+        if (!hold(command)) {
+            publisher.offerCheckpoint(command);
+        }
     }
 
     /**
@@ -180,15 +199,11 @@ final class ActiveTaskTurn implements AutoCloseable {
         return List.copyOf(out);
     }
 
-    /** Stops the watcher, waits until every live publication has finished, and surfaces a refusal. */
+    /** Stops the watcher, sends the frames that still wait, and fails if one was not recorded. */
     @Override
     public void close() {
         stopped.countDown();
         publisher.close();
-        AgentHostException failure = publicationFailure.get();
-        if (failure != null) {
-            throw failure;
-        }
     }
 
     private ObjectNode base() {
@@ -230,29 +245,63 @@ final class ActiveTaskTurn implements AutoCloseable {
         }
     }
 
-    private void submit(AgentTurn.Command command) {
-        if (!attempt.leased()) {
-            synchronized (held) {
-                held.add(command);
-            }
-            return;
+    /** Holds a frame of an attempt that is not leased yet; false when it can be published now. */
+    private boolean hold(AgentTurn.Command command) {
+        if (attempt.leased()) {
+            return false;
         }
-        publisher.execute(() -> {
-            if (publicationFailure.get() != null) {
-                // Recorded now, this frame would come before the lost one that the retry records,
-                // and a re-offer would resume from the older checkpoint.
-                return;
+        synchronized (held) {
+            held.add(command);
+        }
+        return true;
+    }
+
+    /**
+     * Records one frame, as {@link FramePublisher.Sender} asks for it. The coordinator closes a
+     * worker's stream when it refuses one of its frames, and also when it fails, and a restart
+     * forgets the stream. A frame is therefore refused for good only when it is refused by the
+     * tool itself, or on a stream that was opened for it.
+     */
+    private void record(AgentTurn.Command command) {
+        try {
+            mcp.callTool(command.tool(), command.arguments());
+            return;
+        } catch (ToolRefusedException refused) {
+            if (!failedOnTheCoordinator(refused)) {
+                throw refused;
             }
-            try {
-                mcp.callTool(command.tool(), command.arguments());
-            } catch (AgentHostException refused) {
-                publicationFailure.set(new AgentHostException(
-                        command.tool() + " for task " + attempt.taskId() + " attempt "
-                                + attempt.attempt() + " was not recorded, and no later frame of"
-                                + " the turn was sent: " + refused.getMessage(),
-                        refused));
+            if (UNAVAILABLE.equals(refused.code()) || closedByCoordinator.get() || !reopened(refused)) {
+                throw new AgentHostException(refused.getMessage(), refused);
             }
-        });
+        }
+        try {
+            mcp.callTool(command.tool(), command.arguments());
+        } catch (ToolRefusedException again) {
+            if (failedOnTheCoordinator(again) && !STREAM_FAILED.equals(again.code())) {
+                throw new AgentHostException(again.getMessage(), again);
+            }
+            throw again;
+        }
+    }
+
+    /** Whether the refusal is about the coordinator or the worker's stream, not about the frame. */
+    private static boolean failedOnTheCoordinator(ToolRefusedException refused) {
+        return switch (refused.code()) {
+            case UNAVAILABLE, UNKNOWN_WORKER, STREAM_FAILED -> true;
+            default -> false;
+        };
+    }
+
+    private boolean reopened(ToolRefusedException refused) {
+        try {
+            return rejoin.open();
+        } catch (AgentHostException failed) {
+            // A refused registration is not a refusal of the frame.
+            AgentHostException lost = new AgentHostException(refused.getMessage()
+                    + "; the worker could not register again: " + failed.getMessage(), failed);
+            lost.addSuppressed(refused);
+            throw lost;
+        }
     }
 
     private void watch(McpHttpClient watcher, long afterCursor) {
@@ -300,6 +349,7 @@ final class ActiveTaskTurn implements AutoCloseable {
                 if (closing.isObject() && closing.path("attempt").asInt() == attempt.attempt()) {
                     closingReason = payload + ": " + closing.path("reason").asText("");
                     closedByCoordinator.set(true);
+                    publisher.attemptClosed();
                     return after;
                 }
             }

@@ -2,9 +2,18 @@ package ai.protomolt.proto.agenthost;
 
 import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,6 +39,113 @@ class McpHttpClientTest {
                         .hasMessageContaining("HTTP 401")
                         .hasMessageNotContaining(token);
             }
+        }
+    }
+
+    /** Only an answer about the request itself is a refusal; every other failure can pass. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "400, ``, http-400",
+            "405, ``, http-405",
+            "406, ``, http-406",
+            "413, ``, http-413",
+            "415, ``, http-415",
+            "401, ``,",
+            "403, ``,",
+            "404, ``,",
+            "408, ``,",
+            "410, ``,",
+            "429, ``,",
+            "500, ``,",
+            "502, ``,",
+            "503, ``,",
+            "504, ``,",
+            "200, `not json`,",
+            "200, `{\"result\":{}}`,",
+            "200, `{\"error\":{\"code\":-32600,\"message\":\"m\"}}`, -32600",
+            "200, `{\"error\":{\"code\":-32601,\"message\":\"m\"}}`, -32601",
+            "200, `{\"error\":{\"code\":-32602,\"message\":\"m\"}}`, -32602",
+            "200, `{\"error\":{\"code\":-32603,\"message\":\"m\"}}`,",
+            "200, `{\"error\":{\"code\":-32000,\"message\":\"m\"}}`,",
+            "200, `{\"result\":{\"isError\":true,\"structuredContent\":{\"error\":\"some-code\"}}}`, some-code",
+            "200, `{\"result\":{\"isError\":true}}`, ``"})
+    void aRefusalIsToldApartFromAFailure(int status, String body, String refusal) throws Exception {
+        try (CannedServer server = new CannedServer(status, body);
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                    .satisfies(failure -> {
+                        if (refusal == null) {
+                            assertThat(failure).isExactlyInstanceOf(AgentHostException.class);
+                        } else {
+                            assertThat(failure).isInstanceOfSatisfying(ToolRefusedException.class,
+                                    refused -> assertThat(refused.code()).isEqualTo(refusal));
+                        }
+                    });
+        }
+    }
+
+    @Test
+    void anEndpointThatIsAwayHasNotRefusedAnything() throws Exception {
+        URI endpoint;
+        try (CannedServer server = new CannedServer(200, "")) {
+            endpoint = server.endpoint();
+        }
+        try (McpHttpClient client = new McpHttpClient(endpoint, () -> null)) {
+            assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                    .isExactlyInstanceOf(AgentHostException.class).hasCauseInstanceOf(IOException.class);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"403, 2", "404, 2", "410, 2", "401, 1", "503, 1"})
+    void aCallOpensANewSessionOnlyWhenTheOldOneIsGone(int status, int sessions) throws Exception {
+        try (CannedServer server = new CannedServer(status, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (int call = 0; call < 2; call++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP " + status);
+            }
+            assertThat(server.sessions).hasValue(sessions);
+        }
+    }
+
+    /** Opens every session it is asked for, and gives each tool call the same answer. */
+    private static final class CannedServer implements AutoCloseable {
+        final AtomicInteger sessions = new AtomicInteger();
+        private final HttpServer server;
+
+        CannedServer(int status, String body) throws IOException {
+            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            server.createContext("/mcp", exchange -> {
+                try (exchange) {
+                    String method = MAPPER.readTree(exchange.getRequestBody()).path("method").asText();
+                    switch (method) {
+                        case "initialize" -> {
+                            exchange.getResponseHeaders().set("Mcp-Session-Id",
+                                    "session-" + sessions.incrementAndGet());
+                            answer(exchange, 200, "{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
+                        }
+                        case "notifications/initialized" -> answer(exchange, 202, "");
+                        default -> answer(exchange, status, body);
+                    }
+                }
+            });
+            server.start();
+        }
+
+        private static void answer(HttpExchange exchange, int status, String body) throws IOException {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+
+        URI endpoint() {
+            return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
         }
     }
 

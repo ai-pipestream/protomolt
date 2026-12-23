@@ -287,10 +287,28 @@ A sidecar turn always runs for exactly one task attempt:
   this worker already accepted they are published while the turn runs. For an
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, the turn fails. A publication the coordinator refuses,
-  or that does not reach it, also fails the turn, and the turn publishes nothing
-  after it: the retry records the missing frame and the later ones in order, so
-  a re-offer resumes from the latest checkpoint.
+  turn does not accept, the turn fails.
+- A frame that does not get through is sent again while the turn runs, with pauses
+  that grow from 200 milliseconds to 5 seconds. Its key stays the same, so it is
+  recorded once. When the MCP session is gone the host opens a new one, and when
+  the coordinator has closed or forgotten the worker's stream it registers the
+  worker again. Every later frame waits behind a checkpoint that did not get
+  through, so checkpoints are recorded in the order in which they were streamed,
+  and a re-offer resumes from the latest of them. A progress note that did not
+  get through holds back later notes only.
+- A refusal by the coordinator is not sent again. After a refused checkpoint no
+  later checkpoint of the turn is sent, but progress notes are. A refused note
+  holds back nothing. Every other failure counts as not getting through: no
+  connection, HTTP 401, 403, 404, 408, 410, 429 and 5xx, an internal error, and
+  the tool failures `delegation-unavailable`, `unknown-worker` and
+  `worker-stream-failed`. The last one is a refusal when it comes back on a stream
+  that was opened for the frame.
+- When the turn ends, the frames that still wait are sent without pauses, and one
+  that fails twice is given up. A turn with any frame that was not recorded fails,
+  and its retry records the missing frames.
+- The provider never waits for this. About 8 million characters of checkpoints and as
+  many of progress notes can wait. A frame that finds no room is not recorded and
+  fails the turn, and after a checkpoint without room no later one is sent.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the

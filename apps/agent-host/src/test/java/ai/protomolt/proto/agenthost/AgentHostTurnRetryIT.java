@@ -27,10 +27,15 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Refusals, replays and retries of a leased turn's frames, driven through the host's poll. */
 class AgentHostTurnRetryIT {
@@ -40,6 +45,9 @@ class AgentHostTurnRetryIT {
 
     /** Long enough for two polls on a slow machine; the re-offer test waits until it has run out. */
     private static final int REOFFER_LEASE_SECONDS = 20;
+
+    private static final String CHECKPOINT_FIRST = "\"resumeToken\":\"first\"";
+    private static final String NOTE_WORKING = "\"message\":\"working\"";
 
     @TempDir
     Path dir;
@@ -142,10 +150,12 @@ class AgentHostTurnRetryIT {
                 checkpoint(context, 1, "first");
                 checkpoint(context, 2, "second");
             };
-            link.loseOnce("\"resumeToken\":\"first\"");
+            link.lose(CHECKPOINT_FIRST);
             assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
                     .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded")
                     .hasMessageContaining("HTTP 503");
+            assertThat(frames(coord, taskId)).isEmpty();
+            link.restore();
             assertThat(host.pollOnce()).isTrue();
             assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
             assertThat(resumeTokenOfTheReoffer(coord, taskId)).isEqualTo("second");
@@ -153,24 +163,162 @@ class AgentHostTurnRetryIT {
     }
 
     @Test
-    void nothingATurnStreamsAfterALostFrameIsRecordedBeforeItsRetry() throws Exception {
+    void nothingATurnStreamsAfterALostCheckpointIsRecordedBeforeItsRetry() throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {
             int[] prompts = {0};
             provider.turn = context -> {
+                checkpoint(context, 1, "first");
                 progress(context, 1, "working");
-                checkpoint(context, 1, "later");
+                checkpoint(context, 2, "later");
                 if (prompts[0]++ % 2 == 0) {
                     throw new AgentHostException("provider went away");
                 }
             };
-            link.loseOnce("\"message\":\"working\"");
+            link.lose(CHECKPOINT_FIRST);
+            assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
+                    .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded");
+            assertThat(frames(coord, taskId)).doesNotContain("checkpoint:first", "checkpoint:later");
+            link.restore();
+            // The initial call and the repair call of the retry each stream every frame.
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId)).filteredOn(frame -> frame.startsWith("checkpoint:"))
+                    .containsExactly("checkpoint:first", "checkpoint:later", "checkpoint:first", "checkpoint:later");
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"checkpoint:first", "progress:working"})
+    void aTurnThatLosesOneRequestAndOutlivesItsLeaseIsOfferedAgainFromItsLastCheckpoint(String first)
+            throws Exception {
+        withLeasedTurn(REOFFER_LEASE_SECONDS, (host, provider, coord, taskId) -> {
+            boolean note = first.startsWith("progress:");
+            provider.turn = context -> {
+                if (note) {
+                    progress(context, 1, "working");
+                } else {
+                    checkpoint(context, 1, "first");
+                }
+                checkpoint(context, 2, "half-done");
+                checkpoint(context, 3, "almost-done");
+                await("the lease has run out", REOFFER_LEASE_SECONDS + 60,
+                        () -> expired(coord, taskId));
+            };
+            link.lose(note ? NOTE_WORKING : CHECKPOINT_FIRST, 503, 1);
+            assertThat(host.pollOnce()).isTrue();
+            // A lost note does not hold the checkpoints back, so its place among them is open.
+            assertThat(frames(coord, taskId))
+                    .containsExactlyInAnyOrder(first, "checkpoint:half-done", "checkpoint:almost-done")
+                    .containsSubsequence("checkpoint:half-done", "checkpoint:almost-done");
+            if (!note) {
+                assertThat(frames(coord, taskId)).startsWith(first);
+            }
+            assertThat(resumeTokenOfTheReoffer(coord, taskId)).isEqualTo("almost-done");
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"503,4", "404,1", "403,1", "401,3", "500,2", "429,2"})
+    void aCheckpointIsSentAgainInItsPlaceUntilTheOutageIsOver(int status, int times) throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            List<String> expected = List.of("checkpoint:first", "progress:working", "checkpoint:second");
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                progress(context, 1, "working");
+                checkpoint(context, 2, "second");
+                await("every frame is recorded", 30, () -> frames(coord, taskId).size() == expected.size());
+            };
+            link.lose(CHECKPOINT_FIRST, status, times);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId)).isEqualTo(expected);
+            assertThat(link.lost()).isEqualTo(times);
+        });
+    }
+
+    @Test
+    void aCheckpointIsSentAgainWhileTheCoordinatorCannotReachItsTranscript() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+                await("both checkpoints are recorded", 30, () -> frames(coord, taskId).size() == 2);
+            };
+            link.failTool(CHECKPOINT_FIRST, "delegation-unavailable", 3);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
+            assertThat(link.lost()).isEqualTo(3);
+        });
+    }
+
+    @Test
+    void aNoteThatNeverGetsThroughHoldsBackNoCheckpointAndIsReported() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                progress(context, 1, "working");
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+                await("both checkpoints are recorded", 30, () -> frames(coord, taskId).size() == 2);
+            };
+            link.lose(NOTE_WORKING);
+            assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
+                    .hasMessageContaining("delegation-progress").hasMessageContaining("was not recorded")
+                    .hasMessageContaining("HTTP 503");
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
+            link.restore();
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(frames(coord, taskId))
+                    .containsExactly("checkpoint:first", "checkpoint:second", "progress:working");
+        });
+    }
+
+    @Test
+    void aRefusedNoteHoldsBackNothingAndIsReported() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                progress(context, 1, "x".repeat(5000));
+                progress(context, 2, "short");
+                checkpoint(context, 1, "first");
+                await("the later frames are recorded", 30, () -> frames(coord, taskId).size() == 2);
+            };
             assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
                     .hasMessageContaining("delegation-progress").hasMessageContaining("was not recorded");
-            assertThat(frames(coord, taskId)).isEmpty();
-            // The initial call and the repair call of the retry each stream both frames.
+            assertThat(frames(coord, taskId)).containsExactly("progress:short", "checkpoint:first");
+        });
+    }
+
+    @Test
+    void aRefusedCheckpointStopsLaterCheckpointsButNotNotes() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "");
+                checkpoint(context, 3, "third");
+                progress(context, 1, "still working");
+                await("the note is recorded", 30, () -> frames(coord, taskId).size() == 2);
+            };
+            assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
+                    .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded");
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "progress:still working");
+        });
+    }
+
+    @Test
+    void aWorkerStreamThatClosesDuringTheTurnIsOpenedAgain() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                await("the first checkpoint is recorded", 30, () -> frames(coord, taskId).size() == 1);
+                // The coordinator closes a worker's stream when it refuses one of its frames.
+                assertThatThrownBy(() -> coord.callTool("delegation-checkpoint", MAPPER.createObjectNode()
+                        .put("workerId", WORKER).put("taskId", taskId).put("attempt", 7)
+                        .put("resumeToken", "stray"))).isInstanceOf(AgentHostException.class);
+                assertThat(connected(coord)).isFalse();
+                checkpoint(context, 2, "second");
+                checkpoint(context, 3, "third");
+                await("the later checkpoints are recorded", 30, () -> frames(coord, taskId).size() == 3);
+            };
             assertThat(host.pollOnce()).isTrue();
-            assertThat(frames(coord, taskId)).containsExactly(
-                    "progress:working", "checkpoint:later", "progress:working", "checkpoint:later");
+            assertThat(frames(coord, taskId))
+                    .containsExactly("checkpoint:first", "checkpoint:second", "checkpoint:third");
         });
     }
 
@@ -258,18 +406,51 @@ class AgentHostTurnRetryIT {
     }
 
     /** Waits until the lease has run out and the coordinator offers the task again. */
-    private static String resumeTokenOfTheReoffer(McpHttpClient coord, String taskId) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(REOFFER_LEASE_SECONDS + 60).toNanos();
-        while (System.nanoTime() < deadline) {
+    private static String resumeTokenOfTheReoffer(McpHttpClient coord, String taskId) {
+        String[] token = {null};
+        await("the task is offered again", REOFFER_LEASE_SECONDS + 60, () -> {
             for (JsonNode event : transcript(coord, taskId)) {
                 JsonNode offer = event.path("entry").path("coordinatorFrame").path("offer");
                 if (offer.path("attempt").asInt() == 2) {
-                    return offer.path("resumeFrom").path("resumeToken").asText();
+                    token[0] = offer.path("resumeFrom").path("resumeToken").asText();
                 }
             }
-            Thread.sleep(200);
+            return token[0] != null;
+        });
+        return token[0];
+    }
+
+    private static boolean expired(McpHttpClient coord, String taskId) {
+        for (JsonNode event : transcript(coord, taskId)) {
+            if (event.path("entry").path("coordinatorFrame").has("expired")) {
+                return true;
+            }
         }
-        throw new AssertionError("task " + taskId + " was not offered again: " + transcript(coord, taskId));
+        return false;
+    }
+
+    private static boolean connected(McpHttpClient coord) {
+        for (JsonNode worker : coord.callTool("delegation-worker-list", MAPPER.createObjectNode()).path("workers")) {
+            if (WORKER.equals(worker.path("workerId").asText())) {
+                return worker.path("connected").asBoolean();
+            }
+        }
+        return false;
+    }
+
+    private static void await(String what, int seconds, BooleanSupplier reached) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(seconds).toNanos();
+        while (!reached.getAsBoolean()) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("waited " + seconds + " s in vain until " + what);
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while waiting until " + what, e);
+            }
+        }
     }
 
     private static List<String> frames(McpHttpClient coord, String taskId) {
@@ -285,7 +466,7 @@ class AgentHostTurnRetryIT {
         return frames;
     }
 
-    /** Passes the host's MCP requests on to the coordinator, and answers a chosen one with 503 instead. */
+    /** Passes the host's MCP requests on to the coordinator, and answers chosen ones with a failure instead. */
     private static final class LossyLink implements AutoCloseable {
         private static final List<String> PASSED_ON =
                 List.of("Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version");
@@ -293,8 +474,14 @@ class AgentHostTurnRetryIT {
         private final URI coordinator;
         private final HttpClient client = HttpClient.newHttpClient();
         private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
-        private final AtomicReference<String> lost = new AtomicReference<>();
+        private final AtomicReference<Loss> losing = new AtomicReference<>(Loss.NONE);
+        private final AtomicInteger lost = new AtomicInteger();
         private final HttpServer server;
+
+        /** The requests to lose: those whose body holds {@code text}, up to {@code times} of them. */
+        private record Loss(String text, int status, String answer, int times) {
+            static final Loss NONE = new Loss("", 0, "", 0);
+        }
 
         LossyLink(URI coordinator) throws IOException {
             this.coordinator = coordinator;
@@ -308,17 +495,41 @@ class AgentHostTurnRetryIT {
             return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + coordinator.getPath());
         }
 
-        /** Loses the next request whose body holds {@code text}. */
-        void loseOnce(String text) {
-            lost.set(text);
+        /** Answers 503 to every request whose body holds {@code text}, until {@link #restore()}. */
+        void lose(String text) {
+            lose(text, 503, Integer.MAX_VALUE);
+        }
+
+        /** Answers {@code status} to the next {@code times} requests whose body holds {@code text}. */
+        void lose(String text, int status, int times) {
+            losing.set(new Loss(text, status, "", times));
+        }
+
+        /** Answers the next {@code times} tool calls whose body holds {@code text} with this tool failure. */
+        void failTool(String text, String code, int times) {
+            losing.set(new Loss(text, 200, "{\"result\":{\"isError\":true,\"structuredContent\":"
+                    + "{\"error\":\"" + code + "\",\"message\":\"not now\"}}}", times));
+        }
+
+        void restore() {
+            losing.set(Loss.NONE);
+        }
+
+        /** How many requests were lost so far. */
+        int lost() {
+            return lost.get();
         }
 
         private void pass(HttpExchange exchange) throws IOException {
             try (exchange) {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                String losing = lost.get();
-                if (losing != null && body.contains(losing) && lost.compareAndSet(losing, null)) {
-                    exchange.sendResponseHeaders(503, -1);
+                Loss loss = losing.getAndUpdate(now -> now.times() > 0 && body.contains(now.text())
+                        ? new Loss(now.text(), now.status(), now.answer(), now.times() - 1) : now);
+                if (loss.times() > 0 && body.contains(loss.text())) {
+                    lost.incrementAndGet();
+                    byte[] answer = loss.answer().getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(loss.status(), answer.length == 0 ? -1 : answer.length);
+                    exchange.getResponseBody().write(answer);
                     return;
                 }
                 var request = HttpRequest.newBuilder(coordinator)

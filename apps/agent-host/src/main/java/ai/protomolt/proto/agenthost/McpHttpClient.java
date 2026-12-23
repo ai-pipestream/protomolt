@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -20,6 +21,8 @@ final class McpHttpClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PROTOCOL_VERSION = "2025-06-18";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
+    /** JSON-RPC: invalid request, unknown method, invalid parameters. */
+    private static final Set<Integer> REFUSAL_CODES = Set.of(-32600, -32601, -32602);
 
     private final URI endpoint;
     private final Supplier<String> bearerToken;
@@ -83,6 +86,13 @@ final class McpHttpClient implements AutoCloseable {
         return true;
     }
 
+    /**
+     * Calls one tool, opening an MCP session first when there is none. A call that finds its
+     * session gone forgets it, so the next call opens a new one.
+     *
+     * @throws ToolRefusedException when the server refuses the call
+     * @throws AgentHostException when the call did not get through or the server failed on it
+     */
     synchronized ObjectNode callTool(String name, ObjectNode arguments) {
         Objects.requireNonNull(name, "tool name");
         Objects.requireNonNull(arguments, "tool arguments");
@@ -91,23 +101,30 @@ final class McpHttpClient implements AutoCloseable {
         params.put("name", name);
         params.set("arguments", arguments);
         HttpResponse<String> response = send(request("tools/call", params), true);
-        if (response.statusCode() != 200) {
-            if (response.statusCode() == 404 || response.statusCode() == 410) {
+        int status = response.statusCode();
+        if (status != 200) {
+            // 403 is also the answer to a session that belongs to an earlier credential.
+            if (status == 403 || status == 404 || status == 410) {
                 forgetSession();
             }
-            throw new AgentHostException("MCP tool call returned HTTP "
-                    + response.statusCode());
+            String failure = "MCP tool call returned HTTP " + status;
+            throw refusesRequest(status)
+                    ? new ToolRefusedException("http-" + status, failure)
+                    : new AgentHostException(failure);
         }
         JsonNode envelope = read(response.body());
         if (envelope.has("error")) {
-            throw new AgentHostException("MCP tool call failed: "
-                    + envelope.path("error").path("message").asText("unknown error"));
+            JsonNode error = envelope.path("error");
+            String failure = "MCP tool call failed: " + error.path("message").asText("unknown error");
+            throw REFUSAL_CODES.contains(error.path("code").asInt())
+                    ? new ToolRefusedException(error.path("code").asText(), failure)
+                    : new AgentHostException(failure);
         }
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
-            String detail = result.path("structuredContent").path("message")
-                    .asText("tool rejected the command");
-            throw new AgentHostException("MCP tool '" + name + "' failed: " + detail);
+            JsonNode refusal = result.path("structuredContent");
+            throw new ToolRefusedException(refusal.path("error").asText(""), "MCP tool '" + name
+                    + "' failed: " + refusal.path("message").asText("tool rejected the command"));
         }
         JsonNode structured = result.path("structuredContent");
         if (!structured.isObject()) {
@@ -115,6 +132,17 @@ final class McpHttpClient implements AutoCloseable {
                     + "' returned no structured object");
         }
         return (ObjectNode) structured;
+    }
+
+    /**
+     * Whether the status says that the request itself is wrong, so sending it again cannot help.
+     * An unknown session, a credential to renew, a limit and a server error can all pass.
+     */
+    private static boolean refusesRequest(int status) {
+        return switch (status) {
+            case 400, 405, 406, 413, 415 -> true;
+            default -> false;
+        };
     }
 
     synchronized void reconnect() {
