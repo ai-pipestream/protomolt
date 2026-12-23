@@ -162,6 +162,8 @@ final class SelectiveMirrorSession {
     private final Map<VersionCoord, CompiledIdentity> splitOutIdentities = new HashMap<>();
     private final Set<String> explicitlySelected = new LinkedHashSet<>();
     private final Map<String, List<String>> preFailures = new LinkedHashMap<>();
+    /** Subjects whose source history could not be read; each one is in {@link #errors}. */
+    private final Set<String> unreadable = new HashSet<>();
     private final List<String> errors = new ArrayList<>();
 
     SelectiveMirrorSession(FederationPeer source, FederationPeer destination, Options options) {
@@ -231,6 +233,7 @@ final class SelectiveMirrorSession {
 
         Deque<String> queue = new ArrayDeque<>(explicitlySelected);
         Set<String> visited = new HashSet<>();
+        List<String> withoutHistory = new ArrayList<>();
         while (!queue.isEmpty()) {
             String subject = queue.removeFirst();
             if (!visited.add(subject)) {
@@ -242,15 +245,11 @@ final class SelectiveMirrorSession {
             } catch (RegistryStoreException e) {
                 errors.add("failed to read source history for '" + subject + "' from "
                         + source.target() + ": " + e.getMessage());
+                unreadable.add(subject);
                 continue;
             }
             if (rawHistory.isEmpty()) {
-                if (!sourcePlan.containsKey(subject)) {
-                    preFailures.put(
-                            subject,
-                            List.of("subject '" + subject + "' was not found in "
-                                    + source.target()));
-                }
+                withoutHistory.add(subject);
                 continue;
             }
             StagedPlan staged = new StagedPlan();
@@ -278,6 +277,14 @@ final class SelectiveMirrorSession {
                         queue.addLast(ref.subject());
                     }
                 }
+            }
+        }
+        // Known only now: a binary closure visited later may still supply such a subject.
+        for (String subject : withoutHistory) {
+            if (!sourcePlan.containsKey(subject)) {
+                preFailures.put(
+                        subject,
+                        List.of("subject '" + subject + "' was not found in " + source.target()));
             }
         }
         // Another subject's binary closure can plan versions of a subject whose own history
@@ -610,7 +617,7 @@ final class SelectiveMirrorSession {
             FederatedVersion candidate) {
         List<FederatedReference> mapped = new ArrayList<>(candidate.references().size());
         for (FederatedReference ref : candidate.references()) {
-            if (preFailures.containsKey(ref.subject())) {
+            if (preFailures.containsKey(ref.subject()) || unreadable.contains(ref.subject())) {
                 state.stop("v" + candidate.versionLabel()
                         + ": referenced subject '" + ref.subject() + "' is unavailable");
                 return null;

@@ -1,6 +1,7 @@
 package ai.protomolt.proto.registry;
 
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.Options;
+import ai.protomolt.proto.registry.SelectiveRegistryFederation.SubjectMirrorOutcome;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SyncReport;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -161,6 +162,53 @@ class TextMirrorRerunTest {
         SyncReport again = mirrorAll(false);
         assertThat(again.hasConflicts()).isFalse();
         assertThat(again.totalVersionsMirrored()).isZero();
+    }
+
+    @Test
+    void nothingThatNeedsAnUnreadableSubjectIsWrittenAndTheRetryCatchesUp() {
+        source.registerDescriptorSet(DescriptorRegistrationRequest.of("dep.proto", set(dep("x"))));
+        source.registerDescriptorSet(
+                DescriptorRegistrationRequest.of("dep.proto", set(dep("x", "y"))));
+        source.registerDescriptorSet(new DescriptorRegistrationRequest("e", set(
+                dep("x", "y"),
+                holder("mid.proto", "mid", "dep.proto", ".dep.Dep"),
+                holder("entry.proto", "entry", "mid.proto", ".mid.Holder")), "entry.proto", ""));
+
+        for (boolean reversed : new boolean[] {false, true}) {
+            SyncReport failed = SelectiveRegistryFederation.mirror(
+                    new TextPeer(StoreFederationPeer.of(source), reversed, Set.of("dep.proto")),
+                    textPeer(destination, false), Options.matching(subject -> true));
+
+            assertThat(failed.errors()).singleElement().asString().contains("dep.proto");
+            assertThat(failed.subjects()).extracting(SubjectMirrorOutcome::sourceSubject)
+                    .containsExactlyInAnyOrder("mid.proto", "e");
+            assertThat(failed.subjects())
+                    .allSatisfy(outcome -> assertThat(outcome.conflicts()).isNotEmpty())
+                    .anySatisfy(outcome -> assertThat(outcome.conflicts()).singleElement()
+                            .asString().contains("'dep.proto' is unavailable"));
+            assertThat(destination.subjects()).isEmpty();
+        }
+
+        assertThat(mirrorAll(false).hasConflicts()).isFalse();
+        assertHistory("dep.proto", "x = 1", "y = 2");
+        assertThat(destination.versions("mid.proto")).containsExactly(1);
+        assertThat(destination.versions("e")).containsExactly(1);
+        assertThat(mirrorAll(false).totalVersionsMirrored()).isZero();
+    }
+
+    @Test
+    void aSelectedFileThatOnlyABinarySetSuppliesIsFoundWhicheverIsVisitedFirst() {
+        source.registerDescriptorSet(user("e", "entry.proto", dep("x")));
+        // The named subject is visited before the filtered one; the source does not list it.
+        Options options = new Options(Set.of("dep.proto"), "e"::equals, null, null, "");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                StoreFederationPeer.of(source), textPeer(destination, false), options);
+
+        assertThat(report.subjects()).hasSize(2)
+                .allSatisfy(outcome -> assertThat(outcome.conflicts()).isEmpty());
+        assertHistory("dep.proto", "x = 1");
+        assertThat(destination.versions("e")).containsExactly(1);
     }
 
     @Test
