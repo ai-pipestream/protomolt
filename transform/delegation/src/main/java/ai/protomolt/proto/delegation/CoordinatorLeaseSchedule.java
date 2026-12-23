@@ -39,6 +39,7 @@ final class CoordinatorLeaseSchedule {
 
     private static final long FIRST_CONFLICT_PAUSE_MILLIS = 100;
     private static final long MAX_CONFLICT_PAUSE_MILLIS = 10_000;
+    private static final int MAX_FAILED_LOOKS = 8;
 
     private final ReentrantLock lock;
     private final DelegationCoordinatorState state;
@@ -48,8 +49,11 @@ final class CoordinatorLeaseSchedule {
     private final CoordinatorFrames frames;
     private Consumer<TaskRuntime> onLeaseExpired = task -> { };
     private Consumer<TranscriptConflictException> onConflict = conflict -> { };
+    private Runnable onLook = () -> { };
     /** The timers that are not done yet. */
-    private final Set<LeaseTimer> armed = new HashSet<>();
+    private final Set<Timer> armed = new HashSet<>();
+    /** The timer whose look failed and that tries again, for every timer that is due by then. */
+    private Timer retryingLook;
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             boolean scheduleLeaseExpiries, ExecutorService runtimeTasks,
@@ -75,6 +79,15 @@ final class CoordinatorLeaseSchedule {
      */
     void onConflict(Consumer<TranscriptConflictException> catchUp) {
         this.onConflict = Objects.requireNonNull(catchUp, "catchUp");
+    }
+
+    /**
+     * Registers a callback run under the coordinator lock when a timer has to know whether another
+     * coordinator wrote to the transcript. It must take over what is new and arm the leases again.
+     * It throws without a fence when the transcript cannot be loaded.
+     */
+    void onLook(Runnable look) {
+        this.onLook = Objects.requireNonNull(look, "look");
     }
 
     /**
@@ -151,7 +164,16 @@ final class CoordinatorLeaseSchedule {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
                 });
+        offerAgain(task);
+    }
+
+    /**
+     * Offers an expired task again if that is possible here. If not, another coordinator can still
+     * do it until the resume window ends, so this one looks then.
+     */
+    private void offerAgain(TaskRuntime task) {
         onLeaseExpired.accept(task);
+        CoordinatorCheckpointReoffer.lastAutoReoffer(task).ifPresent(this::lookAt);
     }
 
     /**
@@ -198,8 +220,28 @@ final class CoordinatorLeaseSchedule {
                 || task.phase == DelegationReducer.Phase.OFFERED;
     }
 
-    /** One armed expiry timer: the lease it was armed for, as the projection held it then. */
-    private record LeaseTimer(String taskId, int attempt, Instant expiry) {
+    /** One armed timer, by what it was armed for. */
+    private sealed interface Timer {
+        Instant due();
+
+        /** What to log when it fails: it has no caller to throw to. */
+        String failure();
+    }
+
+    /** The lease a timer was armed for, as the projection held it then. */
+    private record LeaseTimer(String taskId, int attempt, Instant due) implements Timer {
+        @Override
+        public String failure() {
+            return "lease expiry timer failed for task " + taskId + " attempt " + attempt;
+        }
+    }
+
+    /** A time until which another coordinator can give a task a lease that this one cannot see. */
+    private record LookTimer(Instant due) implements Timer {
+        @Override
+        public String failure() {
+            return "look for the work of other coordinators failed";
+        }
     }
 
     /**
@@ -213,7 +255,21 @@ final class CoordinatorLeaseSchedule {
      */
     void scheduleExpiry(TaskRuntime task) {
         if (!scheduleLeaseExpiries) return;
-        LeaseTimer timer = new LeaseTimer(task.taskId, task.attempt, task.expiry);
+        arm(new LeaseTimer(task.taskId, task.attempt, task.expiry));
+    }
+
+    /**
+     * Arms a timer that looks at the stored transcript once at {@code due}, unless this
+     * coordinator has saved or loaded it since. Every task whose lease another coordinator can
+     * start until then is found by one look. Callers hold the coordinator monitor.
+     */
+    void lookAt(Instant due) {
+        if (scheduleLeaseExpiries && state.currentAsOf.isBefore(due)) {
+            arm(new LookTimer(due));
+        }
+    }
+
+    private void arm(Timer timer) {
         if (!armed.add(timer)) return;
         runtimeTasks.submit(() -> {
             try {
@@ -221,10 +277,7 @@ final class CoordinatorLeaseSchedule {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException | Error failure) {
-                LOG.log(System.Logger.Level.ERROR,
-                        "lease expiry timer failed for task " + timer.taskId() + " attempt "
-                                + timer.attempt(),
-                        failure);
+                LOG.log(System.Logger.Level.ERROR, timer.failure(), failure);
                 throw failure;
             }
         });
@@ -233,6 +286,7 @@ final class CoordinatorLeaseSchedule {
     /** The saves of one timer that were refused because another coordinator had written. */
     private static final class Conflicts {
         private int count;
+        private int failedLooks;
         private boolean onReoffer;
     }
 
@@ -240,12 +294,12 @@ final class CoordinatorLeaseSchedule {
      * Sleeps until the lease ends, and again if the clock was set back or a save was refused in
      * the meantime. The lock is free while it sleeps, and is held for one attempt at a time.
      */
-    private void run(LeaseTimer timer) throws InterruptedException {
+    private void run(Timer timer) throws InterruptedException {
         Conflicts conflicts = new Conflicts();
         boolean again = true;
         while (again) {
-            java.time.Duration delay = java.time.Duration.between(clock.instant(), timer.expiry());
-            java.time.Duration pause = conflictPause(conflicts.count);
+            java.time.Duration delay = java.time.Duration.between(clock.instant(), timer.due());
+            java.time.Duration pause = conflictPause(conflicts.count + conflicts.failedLooks);
             if (pause.compareTo(delay) > 0) {
                 delay = pause;
             }
@@ -255,10 +309,17 @@ final class CoordinatorLeaseSchedule {
             lock.lock();
             try {
                 again = false;
-                again = attempt(timer, conflicts);
+                again = switch (timer) {
+                    case LeaseTimer lease -> attempt(lease, conflicts);
+                    case LookTimer look -> !state.closed && !state.publicationFenced()
+                            && look(look, conflicts);
+                };
             } finally {
                 if (!again) {
                     armed.remove(timer);
+                    if (retryingLook == timer) {
+                        retryingLook = null;
+                    }
                 }
                 lock.unlock();
             }
@@ -273,22 +334,23 @@ final class CoordinatorLeaseSchedule {
     private boolean attempt(LeaseTimer timer, Conflicts conflicts) {
         TaskRuntime task = state.tasks.get(timer.taskId());
         if (state.closed || state.publicationFenced() || task == null
-                || task.attempt != timer.attempt() || !task.expiry.equals(timer.expiry())) {
+                || task.attempt != timer.attempt() || !task.expiry.equals(timer.due())) {
             return false;
         }
         boolean expired = task.phase == DelegationReducer.Phase.EXPIRED;
         if (!expired && !isLeasedOrOffered(task)) {
             return false;
         }
-        if (timer.expiry().isAfter(clock.instant()) && !expired) {
+        if (timer.due().isAfter(clock.instant()) && !expired) {
             return true;
         }
         if (task.phase == DelegationReducer.Phase.OFFERED) {
-            return false;
+            // Nobody accepted here, but another coordinator may have a worker that did.
+            return look(timer, conflicts);
         }
         try {
             if (expired) {
-                onLeaseExpired.accept(task);
+                offerAgain(task);
             } else {
                 expire(task, "lease deadline elapsed");
             }
@@ -305,6 +367,39 @@ final class CoordinatorLeaseSchedule {
                     + " the task stays expired until a worker registers or someone offers it");
         }
         return false;
+    }
+
+    /**
+     * Makes sure that this coordinator knows everything that was stored until {@code timer} was
+     * due. Nothing is loaded when a save or a load has shown that since, so timers that are due
+     * together share one load. Returns whether the timer has to try again, which it also does
+     * after a load, because the task it is for may have a lease now. A load that fails does not
+     * fence publication. One timer tries it again after a pause and arms what it finds, so the
+     * others that are due in the meantime end; its last failure is logged as an error.
+     */
+    private boolean look(Timer timer, Conflicts conflicts) {
+        if (!state.currentAsOf.isBefore(timer.due())) {
+            return false;
+        }
+        if (timer.due().isAfter(clock.instant())) {
+            return true;
+        }
+        if (retryingLook != null && retryingLook != timer) {
+            return false;
+        }
+        try {
+            onLook.run();
+        } catch (RuntimeException failure) {
+            retryingLook = timer;
+            if (state.publicationFenced() || ++conflicts.failedLooks == MAX_FAILED_LOOKS) {
+                throw failure;
+            }
+            if (conflicts.failedLooks == 1) {
+                LOG.log(System.Logger.Level.WARNING, "could not look for the work of other"
+                        + " coordinators; trying again up to " + (MAX_FAILED_LOOKS - 1) + " times", failure);
+            }
+        }
+        return true;
     }
 
     /**

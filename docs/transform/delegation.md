@@ -243,6 +243,25 @@ its cause, and the coordinator stays fenced until a reload. The same happens
 when the stored transcript does not continue the one that the coordinator knows,
 for example because an older copy was restored.
 
+A coordinator does not watch the stored transcript, so it learns what another
+one wrote only when it saves or loads. It loads by itself at the times until
+which the other one can have started a lease that it does not know:
+
+- the deadline of an open offer, because a worker may have accepted it there;
+- the end of the `resume_window` of an expired task that was not offered again;
+- the deadline of a running review that another coordinator started, because the
+  candidate may have been handed back.
+
+One load finds everything stored until then, also tasks that this coordinator
+has never seen, and gives every lease its timer. Nothing is loaded when a save
+or load since that time has already shown the state, so deadlines that pass
+together cost one load. A load that fails is tried up to eight times in all and
+does not fence the coordinator. After the last of these times nothing is loaded
+any more: work that the other coordinator starts later, such as a new task, a
+new offer by a poster or a late verdict on a candidate, is found at the next
+save, reload or known deadline. Coordinators on one transcript need clocks that
+agree.
+
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the
 automatic re-offer is refused with the attempt and worker already open. A

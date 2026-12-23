@@ -73,6 +73,11 @@ abstract class CoordinatorLeaseFixture {
                 AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store.view(name), false);
     }
 
+    InProcessDelegationCoordinator coordinator(String name, CandidateReviewer reviewer, Duration reviewWindow) {
+        return new InProcessDelegationCoordinator(
+                AdmissionPolicy.allowAll(), reviewer, clock, store.view(name), reviewWindow);
+    }
+
     /** Waits until the task is offered for the second time, and returns the worker that got it. */
     static String awaitSecondOffer(InProcessDelegationCoordinator coordinator) throws InterruptedException {
         long cursor = 0;
@@ -101,12 +106,18 @@ abstract class CoordinatorLeaseFixture {
                 .addCapabilities(WorkerCapability.newBuilder().setName("structured-delegation")).build();
     }
 
+    /** Waits for the first expiry in the transcript, which has to be the one of {@code attempt}. */
     static void awaitExpiry(InProcessDelegationCoordinator coordinator, int attempt)
             throws InterruptedException {
-        long cursor = coordinator.transcript().getEntriesList().stream()
-                .takeWhile(entry -> !entry.getCoordinatorFrame().hasExpired()).count();
-        assertThat(coordinator.waitForEvent(TASK, cursor, PATIENCE)).hasValueSatisfying(event ->
-                assertThat(event.entry().getCoordinatorFrame().getExpired().getAttempt()).isEqualTo(attempt));
+        long cursor = 0;
+        InProcessDelegationCoordinator.Event event;
+        do {
+            var next = coordinator.waitForEvent(TASK, cursor, PATIENCE);
+            assertThat(next).as("the expiry").isPresent();
+            event = next.get();
+            cursor = event.cursor();
+        } while (!event.entry().getCoordinatorFrame().hasExpired());
+        assertThat(event.entry().getCoordinatorFrame().getExpired().getAttempt()).isEqualTo(attempt);
         assertThat(coordinator.state().clean()).isTrue();
     }
 

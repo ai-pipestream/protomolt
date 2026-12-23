@@ -55,6 +55,11 @@ final class DelegationCoordinatorState {
     boolean closed;
     /** Why transcript publication is fenced, or {@code null} while it is available. */
     Throwable publicationFailure;
+    /**
+     * The latest time at which these entries are known to have been all that is stored. A load
+     * shows that, and so does a save, because it is refused when another coordinator has written.
+     */
+    Instant currentAsOf = Instant.MIN;
 
     /**
      * Monotonic version of {@link #entries}, bumped by every {@link #record} call. Readers
@@ -137,6 +142,7 @@ final class DelegationCoordinatorState {
         boundCommits.clear();
         boundCommits.putAll(rebuilt.boundCommits);
         transcriptUnknownFields = rebuilt.transcriptUnknownFields;
+        currentAsOf = rebuilt.currentAsOf;
         cursor = rebuilt.cursor;
         transcriptVersion++;
         publicationFailure = null;

@@ -17,6 +17,7 @@ import io.grpc.StatusRuntimeException;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -194,6 +195,7 @@ final class CoordinatorPublication {
             DelegationReducer.Finding finding = result.findings().getFirst();
             throw new IllegalArgumentException(finding.kind() + ": " + finding.error());
         }
+        Instant asked = clock.instant();
         try {
             transcripts.save(candidate);
         } catch (TranscriptConflictException conflict) {
@@ -210,6 +212,7 @@ final class CoordinatorPublication {
             fencePublication(uncertain);
             throw uncertain;
         }
+        state.currentAsOf = asked;
         for (TranscriptEntry entry : batch) {
             state.record(entry);
         }
@@ -238,11 +241,43 @@ final class CoordinatorPublication {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
+        Instant asked = clock.instant();
+        TranscriptRepository fresh;
+        Optional<Transcript> loaded;
+        try {
+            fresh = transcripts.freshForRecovery();
+            loaded = fresh.load();
+        } catch (RuntimeException | Error failure) {
+            fencePublication(failure);
+            throw failure;
+        }
+        restoreFrom(fresh, loaded, asked, check, afterRestore);
+    }
+
+    /**
+     * Loads the stored transcript although no save was refused, and takes it over as
+     * {@link #recoverFromTranscript(Consumer, Consumer)} does when it holds anything new. A load
+     * that fails changes nothing: publication is not fenced, because no save is in doubt. Callers
+     * hold the coordinator monitor.
+     */
+    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+        state.requireOpen();
+        Instant asked = clock.instant();
+        TranscriptRepository fresh = transcripts.freshForRecovery();
+        Optional<Transcript> loaded = fresh.load();
+        if (loaded.map(Transcript::getEntriesList).orElse(List.of()).equals(state.entries)) {
+            state.currentAsOf = asked;
+            return;
+        }
+        restoreFrom(fresh, loaded, asked, check, afterRestore);
+    }
+
+    private void restoreFrom(TranscriptRepository fresh, Optional<Transcript> loaded, Instant asked,
+            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
         boolean restored = false;
         try {
-            TranscriptRepository fresh = transcripts.freshForRecovery();
-            Optional<Transcript> loaded = fresh.load();
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
+            rebuilt.currentAsOf = asked;
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             check.accept(rebuilt.entries);
             List<Session> carried = state.adoptReloaded(rebuilt);
