@@ -278,7 +278,7 @@ final class DelegationCoordinatorState {
          */
         void requireAssignedTo(String sender) {
             if (!workerId.equals(sender)) {
-                throw new IllegalArgumentException("task is assigned to another worker: task "
+                throw new TaskNotAssignedException("task is assigned to another worker: task "
                         + taskId + " belongs to '" + workerId + "', not to '" + sender + "'");
             }
         }
