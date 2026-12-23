@@ -23,6 +23,8 @@ final class McpHttpClient implements AutoCloseable {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
     /** JSON-RPC: parse error, invalid request, unknown method, invalid parameters. */
     private static final Set<Integer> REFUSAL_CODES = Set.of(-32700, -32600, -32601, -32602);
+    /** The refusals that the server also gives when it closes the session under a call. */
+    private static final Set<Integer> CLOSED_SESSION_CODES = Set.of(-32600, -32602);
     /** The tool error code of a used-up rate; the same limit is HTTP 429 on other surfaces. */
     private static final String RESOURCE_EXHAUSTED = "resource-exhausted";
 
@@ -90,7 +92,8 @@ final class McpHttpClient implements AutoCloseable {
 
     /**
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
-     * session gone forgets it, so the next call opens a new one.
+     * session gone forgets it, so the next call opens a new one. An answer that can mean either a
+     * closed session or a wrong request is a refusal only on a session opened for the call.
      *
      * @throws ToolRefusedException when the server refuses the call
      * @throws ThrottledException when the caller has used up a limit
@@ -99,6 +102,7 @@ final class McpHttpClient implements AutoCloseable {
     synchronized ObjectNode callTool(String name, ObjectNode arguments) {
         Objects.requireNonNull(name, "tool name");
         Objects.requireNonNull(arguments, "tool arguments");
+        boolean sessionInUse = sessionId != null;
         ensureSession();
         ObjectNode params = MAPPER.createObjectNode();
         params.put("name", name);
@@ -122,7 +126,12 @@ final class McpHttpClient implements AutoCloseable {
         if (envelope.has("error")) {
             JsonNode error = envelope.path("error");
             String failure = "MCP tool call failed: " + error.path("message").asText("unknown error");
-            throw REFUSAL_CODES.contains(error.path("code").asInt())
+            int code = error.path("code").asInt();
+            if (sessionInUse && CLOSED_SESSION_CODES.contains(code)) {
+                forgetSession();
+                throw new AgentHostException(failure);
+            }
+            throw REFUSAL_CODES.contains(code)
                     ? new ToolRefusedException(error.path("code").asText(), failure)
                     : new AgentHostException(failure);
         }

@@ -433,19 +433,27 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    /** The coordinator checks the contents twice: the empty token is invalid-input, the blank one is not. */
     @Test
-    void aRefusedCheckpointStopsLaterCheckpointsButNotNotes() throws Exception {
-        withLeasedTurn((host, provider, coord, taskId) -> {
+    void aCheckpointWithWrongContentsIsTriedOnceAndTheLaterOnesAreRecorded() throws Exception {
+        withLeasedTurn(REOFFER_LEASE_SECONDS, (host, provider, coord, taskId) -> {
             provider.turn = context -> {
                 checkpoint(context, 1, "first");
                 checkpoint(context, 2, "");
                 checkpoint(context, 3, "third");
+                checkpoint(context, 4, "  ");
+                checkpoint(context, 5, "fifth");
                 progress(context, 1, "still working");
                 awaitRecorded(coord, taskId, List.of("progress:still working"));
             };
             assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
-                    .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded");
-            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "progress:still working");
+                    .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded")
+                    .hasMessageContaining("2 checkpoint(s)");
+            assertThat(link.sent("\"resumeToken\":\"\"")).isEqualTo(1);
+            assertThat(link.sent("\"resumeToken\":\"  \"")).isEqualTo(1);
+            assertThat(frames(coord, taskId)).containsExactly(
+                    "checkpoint:first", "checkpoint:third", "checkpoint:fifth", "progress:still working");
+            assertThat(resumeTokenOfTheReoffer(coord, taskId)).isEqualTo("fifth");
         });
     }
 

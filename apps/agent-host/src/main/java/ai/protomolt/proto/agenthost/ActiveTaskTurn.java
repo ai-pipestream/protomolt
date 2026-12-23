@@ -51,7 +51,6 @@ final class ActiveTaskTurn implements AutoCloseable {
     /** The coordinator's error codes that can pass; see {@code DelegationFailures}. */
     private static final String UNAVAILABLE = "delegation-unavailable";
     private static final String UNKNOWN_WORKER = "unknown-worker";
-    private static final String STREAM_FAILED = "worker-stream-failed";
 
     private final String workerId;
     private final TaskTurns.TaskAttempt attempt;
@@ -277,7 +276,7 @@ final class ActiveTaskTurn implements AutoCloseable {
         try {
             mcp.callTool(command.tool(), command.arguments());
         } catch (ToolRefusedException again) {
-            if (failedOnTheCoordinator(again) && !STREAM_FAILED.equals(again.code())) {
+            if (failedOnTheCoordinator(again) && !ToolRefusedException.WORKER_STREAM_FAILED.equals(again.code())) {
                 throw new AgentHostException(again.getMessage(), again);
             }
             throw again;
@@ -287,7 +286,7 @@ final class ActiveTaskTurn implements AutoCloseable {
     /** Whether the refusal is about the coordinator or the worker's stream, not about the frame. */
     private static boolean failedOnTheCoordinator(ToolRefusedException refused) {
         return switch (refused.code()) {
-            case UNAVAILABLE, UNKNOWN_WORKER, STREAM_FAILED -> true;
+            case UNAVAILABLE, UNKNOWN_WORKER, ToolRefusedException.WORKER_STREAM_FAILED -> true;
             default -> false;
         };
     }

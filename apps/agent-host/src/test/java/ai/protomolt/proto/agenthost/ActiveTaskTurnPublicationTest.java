@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
 import ai.protomolt.proto.serve.ProtoMoltServe;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
@@ -15,6 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * A refused progress or checkpoint publication fails the turn on close.
@@ -90,6 +94,70 @@ class ActiveTaskTurnPublicationTest {
             assertThatThrownBy(turn::close).hasMessageContaining("1 checkpoint(s)");
             assertThat(rejoins).hasValue(0);
         });
+    }
+
+    /** What the coordinator says about the contents of one checkpoint; the next one is recorded. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "`{\"resumeToken\":\"\"}`, invalid-input",
+            "`{\"noSuchField\":1}`, invalid-input",
+            "`{\"resumeToken\":\"  \"}`, delegation-rejected",
+            "`{\"state\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+                    + "\"mediaType\":\"text/plain\",\"sizeBytes\":\"16777217\"}}`, delegation-rejected",
+            "`{\"idempotencyKey\":\"key-1\"}`, idempotency-conflict"})
+    void aRefusalOfTheContentsIsNotOneOfTheAttempt(String contents, String code) {
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            coordinator.callTool("delegation-checkpoint", checkpointOf(taskId, 1)
+                    .put("resumeToken", "earlier").put("idempotencyKey", "key-1"));
+            ObjectNode wrong = checkpointOf(taskId, 1);
+            wrong.setAll(object(contents));
+            assertRefused(coordinator, wrong, code, false);
+            assertThat(coordinator.callTool("delegation-checkpoint", checkpointOf(taskId, 1))
+                    .path("checkpointSeq").asInt()).isEqualTo(2);
+            turn.close();
+        });
+    }
+
+    /** The coordinator closes the worker's stream, and a new stream does not help. */
+    @ParameterizedTest
+    @ValueSource(strings = {"cancelled", "another attempt", "another task"})
+    void aCheckpointOfAnAttemptThatIsNotLeasedIsARefusalOfTheAttempt(String reason) {
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            if ("cancelled".equals(reason)) {
+                coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
+                        .put("taskId", taskId).put("reason", "no longer needed"));
+            }
+            ObjectNode late = checkpointOf("another task".equals(reason) ? UUID.randomUUID().toString() : taskId,
+                    "another attempt".equals(reason) ? 2 : 1);
+            for (int stream = 0; stream < 2; stream++) {
+                assertRefused(coordinator, late, "worker-stream-failed", true);
+                coordinator.callTool("delegation-worker-register", MAPPER.createObjectNode()
+                        .put("workerId", "worker-1").put("provider", "idle"));
+            }
+            turn.close();
+        });
+    }
+
+    private static void assertRefused(
+            McpHttpClient coordinator, ObjectNode checkpoint, String code, boolean attempt) {
+        assertThatThrownBy(() -> coordinator.callTool("delegation-checkpoint", checkpoint))
+                .isInstanceOfSatisfying(ToolRefusedException.class, refused -> {
+                    assertThat(refused.code()).as(refused.getMessage()).isEqualTo(code);
+                    assertThat(refused.refusesAttempt()).isEqualTo(attempt);
+                });
+    }
+
+    private static ObjectNode checkpointOf(String taskId, int attempt) {
+        return MAPPER.createObjectNode().put("workerId", "worker-1").put("taskId", taskId)
+                .put("attempt", attempt).put("resumeToken", "token");
+    }
+
+    private static ObjectNode object(String json) {
+        try {
+            return (ObjectNode) MAPPER.readTree(json);
+        } catch (JsonProcessingException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private interface LeasedScenario {

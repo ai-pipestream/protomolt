@@ -7,12 +7,14 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -131,6 +133,24 @@ class McpHttpClientTest {
                         .hasMessageContaining("HTTP " + status);
             }
             assertThat(server.sessions).hasValue(sessions);
+        }
+    }
+
+    /**
+     * The server gives the same codes for a session it closes under a call and for a wrong request.
+     * Only a session that was opened for the call cannot be the reason.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {-32600, -32602})
+    void anAnswerOfAClosedSessionIsARefusalOnlyOnANewOne(int code) throws Exception {
+        try (CannedServer server = new CannedServer(200, "{\"error\":{\"code\":" + code + ",\"message\":\"m\"}}");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (Class<?> expected : List.of(
+                    ToolRefusedException.class, AgentHostException.class, ToolRefusedException.class)) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .isExactlyInstanceOf(expected);
+            }
+            assertThat(server.sessions).hasValue(2);
         }
     }
 

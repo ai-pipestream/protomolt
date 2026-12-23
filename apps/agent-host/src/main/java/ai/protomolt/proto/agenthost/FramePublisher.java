@@ -18,14 +18,17 @@ import java.util.concurrent.locks.ReentrantLock;
  * given up. Once the coordinator has closed the attempt, the first failure is enough.
  *
  * <p>A task that is offered again resumes from the checkpoint recorded last. So no checkpoint may
- * be recorded while an earlier one is missing, because a retry of the turn would then record the
- * earlier one last:
+ * be recorded while an earlier one is missing that a retry of the turn can still record, because
+ * the retry would then record the earlier one last:
  * <ul>
  *   <li>every later frame waits behind a checkpoint that did not get through;</li>
- *   <li>after a checkpoint that was refused or given up, no later checkpoint is sent.</li>
+ *   <li>after a checkpoint that was given up, no later checkpoint is sent;</li>
+ *   <li>after a checkpoint that was refused because of its contents, the later ones are sent,
+ *       because a retry cannot record it either;</li>
+ *   <li>after a checkpoint that was refused because of its attempt
+ *       ({@link ToolRefusedException#refusesAttempt()}), no later checkpoint is sent, because it
+ *       would be refused too.</li>
  * </ul>
- * A checkpoint over a size limit is the exception: a retry of the turn cannot record it either, so
- * the later ones are sent.
  *
  * <p>A progress note does not decide where a task resumes. One that did not get through holds back
  * later notes only, and one that was refused holds back nothing.
@@ -328,7 +331,7 @@ final class FramePublisher implements AutoCloseable {
         try {
             removeFirst(lane);
             lane.unrecorded++;
-            if (attemptClosed || (lane == checkpoints && !refused.tooLarge())) {
+            if (attemptClosed || (lane == checkpoints && refused.refusesAttempt())) {
                 lane.dropWaiting();
             }
             fail(lane, command, refused);

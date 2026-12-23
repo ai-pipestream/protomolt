@@ -86,9 +86,11 @@ class FramePublisherTest {
                 .containsSubsequence("n1", "n2").containsSubsequence("c1", "c2");
     }
 
-    @Test
-    void afterARefusedCheckpointNoLaterOneIsSentButNotesAre() {
-        sender.refuse("c2");
+    /** The later ones would be refused too, and each try can cost a new registration. */
+    @ParameterizedTest
+    @ValueSource(strings = {"worker-stream-failed", "permission-denied", "unknown-action"})
+    void afterARefusalOfTheAttemptNoLaterCheckpointIsSentButNotesAre(String code) {
+        sender.refuse("c2", code);
         FramePublisher publisher = publisher(SHORT, ROOM);
         offer(publisher, "c1", "c2", "c3", "n1");
         sender.awaitRecorded("n1");
@@ -102,8 +104,9 @@ class FramePublisherTest {
 
     /** No retry can record it, so the later ones do not have to wait for one. */
     @ParameterizedTest
-    @ValueSource(strings = {"request-too-large", "http-413"})
-    void aCheckpointOverASizeLimitIsTriedOnceAndTheLaterOnesAreSentInOrder(String code) {
+    @ValueSource(strings = {"invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large",
+            "internal-error", "invalid-response", "http-400", "http-413", "http-422", "-32700", "-32602", ""})
+    void aCheckpointRefusedForItsContentsIsTriedOnceAndTheLaterOnesAreSentInOrder(String code) {
         sender.refuse("c2", code);
         FramePublisher publisher = publisher(SHORT, ROOM);
         offer(publisher, "c1", "c2", "c3", "n1", "c4");
@@ -116,9 +119,9 @@ class FramePublisherTest {
     }
 
     @Test
-    void aCheckpointRefusedAfterOneOverASizeLimitStillEndsTheCheckpoints() {
-        sender.refuse("c1", "request-too-large");
-        sender.refuse("c3");
+    void aRefusalOfTheAttemptAfterOneOfTheContentsStillEndsTheCheckpoints() {
+        sender.refuse("c1");
+        sender.refuse("c3", "worker-stream-failed");
         FramePublisher publisher = publisher(SHORT, ROOM);
         offer(publisher, "c1", "c2", "c3", "c4");
         assertThatThrownBy(publisher::close).hasMessageContaining("refused c1")
@@ -129,9 +132,9 @@ class FramePublisherTest {
     /** The turn may run for long after that, so its end is too late to hear of them. */
     @Test
     void everyCheckpointThatIsNotRecordedIsReportedWhileTheTurnRuns() {
-        sender.refuse("c1", "request-too-large");
+        sender.refuse("c1");
         sender.refuse("c2", "request-too-large");
-        sender.refuse("c4");
+        sender.refuse("c4", "worker-stream-failed");
         ByteArrayOutputStream reported = new ByteArrayOutputStream();
         PrintStream original = System.err;
         System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
@@ -426,7 +429,7 @@ class FramePublisherTest {
         }
 
         void refuse(String name) {
-            refuse(name, "delegation-rejected");
+            refuse(name, "invalid-input");
         }
 
         void refuse(String name, String code) {
