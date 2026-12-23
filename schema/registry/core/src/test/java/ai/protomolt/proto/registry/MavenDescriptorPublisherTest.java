@@ -355,6 +355,29 @@ class MavenDescriptorPublisherTest {
     }
 
     @Test
+    void refusesARepositoryUriWithAQueryOrFragmentInsteadOfUploadingBesideIt() {
+        InMemorySchemaRegistryStore store = new InMemorySchemaRegistryStore();
+        store.register("shop/common/v1/money.proto", COMMON_PROTO, List.of());
+        MavenDescriptorArtifact artifact = MavenDescriptorArtifact.fromSubject(
+                store, new MavenCoordinate("com.example", "money-proto", "1.0.0"),
+                "shop/common/v1/money.proto");
+        MavenDescriptorPublisher publisher = MavenDescriptorPublisher.builder()
+                .outboundPolicy(OutboundChannelPolicy.builder().allowCidr("127.0.0.1/32").build())
+                .build();
+
+        for (String suffix : List.of(
+                "/maven2/releases?token=topsecret", "/maven2/releases/?", "/maven2/releases#topsecret")) {
+            assertThatThrownBy(() -> publisher.publishToRemote(
+                    URI.create("http://127.0.0.1:" + port + suffix), artifact))
+                    .as(suffix)
+                    .isInstanceOf(OutboundChannelPolicyException.class)
+                    .hasMessageContaining("query or a fragment")
+                    .satisfies(e -> assertThat(e.getMessage()).doesNotContain("topsecret"));
+        }
+        assertThat(remoteStorage).isEmpty();
+    }
+
+    @Test
     void enforcesOutboundChannelPolicyCidrDnsRebindingPayloadBoundsAndUserinfoRefusal() {
         InMemorySchemaRegistryStore store = new InMemorySchemaRegistryStore();
         store.register("shop/common/v1/money.proto", COMMON_PROTO, List.of());

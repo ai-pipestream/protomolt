@@ -497,6 +497,12 @@ public final class MavenDescriptorPublisher {
             throw new OutboundChannelPolicyException(
                     "outbound Maven repository URI must not be blank or contain whitespace");
         }
+        if (rawUri.getRawQuery() != null || rawUri.getRawFragment() != null) {
+            // Resolving a file path drops both, so the upload would go somewhere else. The message
+            // leaves the URI out because a query often carries a token.
+            throw new OutboundChannelPolicyException(
+                    "outbound Maven repository URI must not have a query or a fragment");
+        }
         return URI.create(raw.endsWith("/") ? raw : raw + "/");
     }
 
