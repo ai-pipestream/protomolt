@@ -68,10 +68,11 @@ into the write path. The subject's effective mode decides the check:
 non-transitive modes compare against the latest version, `*_TRANSITIVE`
 modes against the whole history: which catches what latest-only checking
 cannot, such as re-using a removed field number with a different type two
-versions later. Violations reject the registration with the rule, path, and
-reason, surfaced to HTTP clients as the standard 409. Wire rules are the
-default; construct the gate with a configured `CompatibilityChecker` to
-enforce JSON or source rules as well.
+versions later. When either side is a binary version, both sides are reduced
+to their entry file's import closure first. Violations reject the registration
+with the rule, path, and reason, surfaced to HTTP clients as the standard 409.
+Wire rules are the default; construct the gate with a configured
+`CompatibilityChecker` to enforce JSON or source rules as well.
 
 ## The server
 
