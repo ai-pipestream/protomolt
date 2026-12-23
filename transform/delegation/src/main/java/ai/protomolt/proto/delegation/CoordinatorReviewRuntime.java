@@ -158,7 +158,7 @@ final class CoordinatorReviewRuntime {
      * live latches and the reduced transcript. Callers hold the coordinator monitor.
      */
     boolean isCurrentReview(TaskRuntime task, ReviewStarted started) {
-        if (state.closed || state.publicationFailed || task == null
+        if (state.closed || state.publicationFenced() || task == null
                 || task.phase != DelegationReducer.Phase.CANDIDATE) return false;
         DelegationReducer.ReviewState review = currentReview(task);
         return review.status() == DelegationReducer.ReviewStatus.RUNNING

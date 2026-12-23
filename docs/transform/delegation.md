@@ -213,6 +213,20 @@ original one may take it (`allow_other_workers`). A task without the policy,
 including every task recorded before the field existed, waits for an explicit
 offer with `resume_from`.
 
+The re-offer is routed for the new attempt under the policy recorded on the
+expired offer, or under the coordinator's policy when the offer records none. A
+rule that reads `offer.attempt` can therefore change its answer. When the policy
+refuses every connected worker that may take the task, or one of its
+rules cannot be evaluated, the task stays expired and the next worker
+registration tries again. The coordinator logs one warning per refused attempt
+with the task id and attempt number. The warning leaves out the policy's rules;
+only a rule that could not be evaluated is named, with its error. Routing a
+worker stops at the first such rule, so one warning names one rule. A later
+sweep that stops at another rule logs that one too. A restarted coordinator
+warns again. If an expiry or a re-offer fails on the lease timer, the
+coordinator logs an error with the cause. When the failure was a save, later
+calls carry the same cause until the transcript is reloaded.
+
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the
 automatic re-offer is refused with the attempt and worker already open. A
