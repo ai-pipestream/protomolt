@@ -70,7 +70,8 @@ services:
   # Live search engines for the index-module integration suites: the generated
   # schemas/mappings are applied to real engines and queried back.
   solr:
-    image: solr:latest
+    # Keep in sync with solr-image in gradle/libs.versions.toml.
+    image: solr:10.1.0
     ports:
       - "18983:8983"
     command: ["solr-precreate", "protomolt"]

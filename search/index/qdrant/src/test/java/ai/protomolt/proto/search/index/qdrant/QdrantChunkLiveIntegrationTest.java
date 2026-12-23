@@ -41,10 +41,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import qdrant.JsonWithInt.Value;
 import qdrant.Points.PointStruct;
 import qdrant.Points.ScoredPoint;
@@ -62,9 +60,7 @@ import qdrant.Points.ScoredPoint;
 class QdrantChunkLiveIntegrationTest {
 
     @Container
-    static final GenericContainer<?> QDRANT = new GenericContainer<>(
-            DockerImageName.parse("qdrant/qdrant:v1.18.3"))
-            .withExposedPorts(6334);
+    static final QdrantContainer QDRANT = new QdrantContainer();
 
     private static final String MODEL = "bge-m3-fixture";
     private static final String VECTOR_NAME = QdrantPointMapper.vectorName(MODEL);
@@ -98,7 +94,7 @@ class QdrantChunkLiveIntegrationTest {
     static void setUp() {
         collection = "it-qchunks-" + UUID.randomUUID().toString().substring(0, 12);
         channel = ManagedChannelBuilder
-                .forAddress("localhost", QDRANT.getMappedPort(6334))
+                .forAddress("localhost", QDRANT.grpcPort())
                 .usePlaintext()
                 .build();
         sink = new QdrantSink(channel);
