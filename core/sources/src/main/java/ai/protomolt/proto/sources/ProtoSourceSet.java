@@ -215,7 +215,8 @@ public final class ProtoSourceSet {
 
     /**
      * Returns all non-weak imports declared by files in this set that are neither present in this
-     * set nor supplied directly by {@link ProtoSourceCompiler}.
+     * set nor supplied directly by {@link ProtoSourceCompiler}. A missing weak import is legal, so
+     * it is never reported here; map it or supply it with the sources when its types are used.
      *
      * @return unmodifiable insertion-ordered set of unresolved import keys
      */
@@ -236,9 +237,10 @@ public final class ProtoSourceSet {
     }
 
     private static List<String> declaredImports(ProtoSource source, boolean includeWeak) {
-        return includeWeak
+        List<String> authored = includeWeak
                 ? ProtoImports.of(source.content())
                 : ProtoImports.nonWeakImportsOf(source.content());
+        return authored.stream().map(ProtoImports::lookupPath).toList();
     }
 
     @Override

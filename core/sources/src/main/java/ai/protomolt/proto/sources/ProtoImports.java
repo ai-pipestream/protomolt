@@ -1,32 +1,47 @@
 package ai.protomolt.proto.sources;
 
+import okio.Path;
+
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Extracts {@code import} statements from {@code .proto} source text without a full parse.
  *
- * <p>This is a syntactic scan used for dependency ordering and reachability; the authoritative
- * check remains compilation ({@link ProtoSourceCompiler}), which fails on imports the scan may
- * have mis-read. Line ({@code //}) and block ({@code /* *&#47;}) comments collapse to whitespace
- * during the scan so commented-out imports are ignored; {@code import public} and
+ * <p>This is a lexical scan used for dependency ordering, reachability and import-map lookups;
+ * the authoritative check remains compilation ({@link ProtoSourceCompiler}). It reads an import
+ * the way the compiler does: the path may be single- or double-quoted, hold escapes, or be
+ * split into adjacent literals, and the statement may start anywhere a statement can. An import
+ * the compiler accepts and this scan misses would leave a locked import-map entry unchecked.
+ * Line ({@code //}) and block ({@code /* *&#47;}) comments read as whitespace and other string
+ * literals are skipped whole, so an import inside either is ignored; {@code import public} and
  * {@code import weak} are treated as plain imports.</p>
+ *
+ * <p>The scan is linear in the length of the text: the search for a missing comment terminator
+ * or closing quote runs once, not once per opener.</p>
  */
 public final class ProtoImports {
 
-    private ProtoImports() {
+    private final String text;
+    private final boolean includeWeak;
+    private final List<String> imports = new ArrayList<>();
+    private int pos;
+    /** Set once a comment has no terminator; every later opener is then plain text as well. */
+    private boolean commentsExhausted;
+    /** Set once a literal has no closing quote; later quotes are then plain text. */
+    private boolean literalsExhausted;
+
+    private ProtoImports(String text, boolean includeWeak) {
+        this.text = text;
+        this.includeWeak = includeWeak;
     }
 
     /**
-     * Returns the import paths declared by the given {@code .proto} source, in order.
-     *
-     * <p>A single left-to-right pass: an {@code import} keyword is only considered when nothing
-     * but whitespace precedes it on its line, comments are skipped wherever they appear, and a
-     * comment between the keyword, an optional {@code public} or {@code weak} modifier, the
-     * quoted path and the terminating {@code ;} reads as whitespace.</p>
+     * Returns the import paths declared by the given {@code .proto} source, in order, as the
+     * author spelled them after decoding string escapes.
      */
     public static List<String> of(String protoContent) {
-        return scanImports(protoContent, true);
+        return new ProtoImports(protoContent, true).scan();
     }
 
     /**
@@ -34,132 +49,210 @@ public final class ProtoImports {
      * used when checking whether any required external imports remain unresolved.
      */
     static List<String> nonWeakImportsOf(String protoContent) {
-        return scanImports(protoContent, false);
-    }
-
-    private static List<String> scanImports(String protoContent, boolean includeWeak) {
-        List<String> imports = new ArrayList<>();
-        int i = 0;
-        int length = protoContent.length();
-        boolean lineStart = true;
-        while (i < length) {
-            char c = protoContent.charAt(i);
-            if (c == '\n' || c == '\r') {
-                lineStart = true;
-                i++;
-                continue;
-            }
-            if (isWhitespace(c)) {
-                i++;
-                continue;
-            }
-            if (c == '/' && i + 1 < length && protoContent.charAt(i + 1) == '/') {
-                i = skipLineComment(protoContent, i + 2);
-                continue;
-            }
-            if (c == '/' && i + 1 < length && protoContent.charAt(i + 1) == '*') {
-                int close = protoContent.indexOf("*/", i + 2);
-                if (close >= 0) {
-                    i = close + 2;
-                    continue;
-                }
-                // Without a terminator the comment never forms; the '/' is plain text.
-            }
-            if (lineStart && c == 'i') {
-                int end = parseImport(protoContent, i, imports, includeWeak);
-                if (end > i) {
-                    i = end;
-                    lineStart = false;
-                    continue;
-                }
-            }
-            lineStart = false;
-            i++;
-        }
-        return List.copyOf(imports);
+        return new ProtoImports(protoContent, false).scan();
     }
 
     /**
-     * Parses the import statement starting at {@code start} (the {@code i} of {@code import},
-     * at a line start) and appends its path to {@code out}. Returns the index just past the
-     * terminating {@code ;}, or -1 when the text at {@code start} is no well-formed import.
+     * Returns the path the compiler looks up for an authored import string. Wire reads a
+     * relative import through {@code okio.Path}, which collapses repeated slashes and drops
+     * {@code .} segments, so {@code google//protobuf/any.proto} and
+     * {@code google/protobuf/any.proto} name the same file. An IRI is kept verbatim.
+     *
+     * @param authored import string as returned by {@link #of(String)}
+     * @return source-set, import-map and compiler lookup key
      */
-    private static int parseImport(String text, int start, List<String> out, boolean includeWeak) {
+    public static String lookupPath(String authored) {
+        return authored.contains(IriProtoSourceLinker.IRI_AUTHORITY_PREFIX)
+                ? authored
+                : wirePath(authored);
+    }
+
+    /** The string Wire's parser reports for an authored import. */
+    static String wirePath(String authored) {
+        return Path.get(authored).toString().replace('\\', '/');
+    }
+
+    private List<String> scan() {
+        boolean statementStart = true;
+        while (true) {
+            int gapStart = pos;
+            skipGap();
+            statementStart |= crossesLineBreak(gapStart, pos);
+            if (pos >= text.length()) {
+                return List.copyOf(imports);
+            }
+            char c = text.charAt(pos);
+            if (statementStart && c == 'i' && readImport()) {
+                continue; // past the ';', so still at a statement start
+            }
+            if (isQuote(c) && !literalsExhausted) {
+                if (readLiteral(null)) {
+                    statementStart = false;
+                    continue;
+                }
+                literalsExhausted = true;
+            }
+            statementStart = c == ';' || c == '}';
+            pos++;
+        }
+    }
+
+    /**
+     * Reads the import statement at {@link #pos}. On success the position moves past the
+     * terminating {@code ;}; otherwise it is left unchanged and the result is {@code false}.
+     */
+    private boolean readImport() {
+        int start = pos;
         if (!text.startsWith("import", start)) {
-            return -1;
+            return false;
         }
-        int i = skipRequiredGap(text, start + 6);
-        if (i < 0) {
-            return -1;
-        }
+        pos += "import".length();
+        boolean separated = skipGap();
         boolean weak = false;
-        if (text.startsWith("public", i)) {
-            int after = skipRequiredGap(text, i + 6);
-            if (after >= 0) {
-                i = after;
-            }
-        } else if (text.startsWith("weak", i)) {
-            int after = skipRequiredGap(text, i + 4);
-            if (after >= 0) {
-                i = after;
-                weak = true;
-            }
+        if (separated && text.startsWith("public", pos)) {
+            pos += "public".length();
+            skipGap();
+        } else if (separated && text.startsWith("weak", pos)) {
+            pos += "weak".length();
+            weak = true;
+            skipGap();
         }
-        if (i >= text.length() || text.charAt(i) != '"') {
-            return -1;
+        StringBuilder path = new StringBuilder();
+        if (literalsExhausted || !readString(path) || path.isEmpty()
+                || pos >= text.length() || text.charAt(pos) != ';') {
+            pos = start;
+            return false;
         }
-        int close = text.indexOf('"', i + 1);
-        if (close < 0 || close == i + 1) {
-            return -1;
-        }
-        int end = skipGap(text, close + 1);
-        if (end >= text.length() || text.charAt(end) != ';') {
-            return -1;
-        }
+        pos++;
         if (!weak || includeWeak) {
-            out.add(text.substring(i + 1, close));
+            imports.add(path.toString());
         }
-        return end + 1;
+        return true;
     }
 
-    /** Skips whitespace and comments; fails when there is not at least one such unit. */
-    private static int skipRequiredGap(String text, int i) {
-        int end = skipGap(text, i);
-        return end == i ? -1 : end;
+    /** Reads one or more adjacent literals, which concatenate, and the gap after the last. */
+    private boolean readString(StringBuilder out) {
+        if (pos >= text.length() || !isQuote(text.charAt(pos))) {
+            return false;
+        }
+        while (pos < text.length() && isQuote(text.charAt(pos))) {
+            if (!readLiteral(out)) {
+                literalsExhausted = true;
+                return false;
+            }
+            skipGap();
+        }
+        return true;
     }
 
-    /** Skips a run of whitespace and comments (a comment collapses to whitespace). */
-    private static int skipGap(String text, int i) {
+    /**
+     * Reads the literal whose opening quote is at {@link #pos}, appending its decoded text to
+     * {@code out} unless that is {@code null}. Leaves the position unchanged when the closing
+     * quote is missing.
+     */
+    private boolean readLiteral(StringBuilder out) {
         int length = text.length();
+        char quote = text.charAt(pos);
+        int i = pos + 1;
         while (i < length) {
-            char c = text.charAt(i);
+            char c = text.charAt(i++);
+            if (c == quote) {
+                pos = i;
+                return true;
+            }
+            if (c == '\\' && i < length) {
+                i = readEscape(i, out);
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return false;
+    }
+
+    /** Decodes the escape whose character after the backslash is at {@code i}. */
+    private int readEscape(int i, StringBuilder out) {
+        char c = text.charAt(i);
+        int radix = c == 'x' || c == 'X' ? 16 : 8;
+        int digits = radix == 16 ? i + 1 : i;
+        int limit = Math.min(text.length(), digits + (radix == 16 ? 2 : 3));
+        int end = digits;
+        int value = 0;
+        while (end < limit && Character.digit(text.charAt(end), radix) >= 0) {
+            value = value * radix + Character.digit(text.charAt(end), radix);
+            end++;
+        }
+        if (end > digits) {
+            append(out, (char) value);
+            return end;
+        }
+        append(out, switch (c) {
+            case 'a' -> '\u0007';
+            case 'b' -> '\b';
+            case 'f' -> '\f';
+            case 'n' -> '\n';
+            case 'r' -> '\r';
+            case 't' -> '\t';
+            case 'v' -> '\u000B';
+            default -> c;
+        });
+        return i + 1;
+    }
+
+    private static void append(StringBuilder out, char c) {
+        if (out != null) {
+            out.append(c);
+        }
+    }
+
+    /** Skips whitespace and comments; returns whether there was any. */
+    private boolean skipGap() {
+        int start = pos;
+        int length = text.length();
+        while (pos < length) {
+            char c = text.charAt(pos);
             if (isWhitespace(c)) {
-                i++;
-            } else if (c == '/' && i + 1 < length && text.charAt(i + 1) == '/') {
-                i = skipLineComment(text, i + 2);
-            } else if (c == '/' && i + 1 < length && text.charAt(i + 1) == '*') {
-                int close = text.indexOf("*/", i + 2);
+                pos++;
+            } else if (c == '/' && text.startsWith("//", pos)) {
+                skipLineComment();
+            } else if (c != '/' || commentsExhausted || !text.startsWith("/*", pos)) {
+                break;
+            } else {
+                int close = text.indexOf("*/", pos + 2);
                 if (close < 0) {
+                    commentsExhausted = true;
                     break;
                 }
-                i = close + 2;
-            } else {
-                break;
+                pos = close + 2;
             }
         }
-        return i;
+        return pos > start;
     }
 
     /** Skips a line comment, stopping at (and not consuming) the closing line break. */
-    private static int skipLineComment(String text, int i) {
-        int length = text.length();
-        while (i < length && text.charAt(i) != '\n' && text.charAt(i) != '\r') {
-            i++;
+    private void skipLineComment() {
+        while (pos < text.length() && !isLineBreak(text.charAt(pos))) {
+            pos++;
         }
-        return i;
     }
 
-    /** The regex whitespace set: space, tab, line feed, vertical tab, form feed, carriage return. */
+    private boolean crossesLineBreak(int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (isLineBreak(text.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isLineBreak(char c) {
+        return c == '\n' || c == '\r';
+    }
+
+    private static boolean isQuote(char c) {
+        return c == '"' || c == '\'';
+    }
+
+    /** Space, tab, line feed, vertical tab, form feed, carriage return. */
     private static boolean isWhitespace(char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }

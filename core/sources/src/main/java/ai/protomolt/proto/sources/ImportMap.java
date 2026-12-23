@@ -35,6 +35,10 @@ import java.util.Optional;
  * <p>Mapped entries resolve fail-closed: a missing, non-regular, unreadable, oversized,
  * root-escaping, or digest-mismatched target immediately throws {@link ImportMapException}
  * rather than silently falling back to remote gatherers.</p>
+ *
+ * <p>Confinement is checked before the file is opened. A process that can replace a parent
+ * directory with a symlink in between can redirect the read, so lock an entry with SHA-256
+ * when others can write below the root.</p>
  */
 public final class ImportMap {
 
@@ -406,6 +410,15 @@ public final class ImportMap {
             if (c == '\r' || c == '\n') {
                 throw new ImportMapException("Import key must not contain line breaks");
             }
+        }
+        // A key no import can look up would leave its file and digest lock unused.
+        if (key.endsWith("/")) {
+            throw new ImportMapException("Import key must name a file, not a directory: '" + key + "'");
+        }
+        String lookupPath = ProtoImports.lookupPath(key);
+        if (!key.equals(lookupPath)) {
+            throw new ImportMapException("Import key '" + key
+                    + "' is never looked up; the compiler reads it as '" + lookupPath + "'");
         }
     }
 

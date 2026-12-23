@@ -147,9 +147,15 @@ Format and validation rules:
 
 - The root JSON object contains only `"imports"`. Unknown or duplicate fields
   at the root or inside an entry fail closed with `ImportMapException`.
-- Each key under `"imports"` is the exact string written in `.proto` `import`
-  statements (such as `"acme/common/v1/types.proto"` or
-  `"https://schemas.example.org/v1/taxonomy.proto"`).
+- Each key under `"imports"` is the path the compiler looks up for a `.proto`
+  `import` statement (such as `"acme/common/v1/types.proto"` or
+  `"https://schemas.example.org/v1/taxonomy.proto"`). Every spelling of an
+  import reaches its entry and lock: either quote style, escapes, adjacent
+  literals, repeated slashes and `.` segments. A relative key that is not in its
+  shortest form (`a//b.proto`, `./b.proto`) or a key ending in `/` could never be
+  looked up, so it is rejected.
+- A mapped `google/protobuf/*` file replaces the one the compiler bundles, and
+  its lock applies wherever the import comes from, fallback files included.
 - Each entry value is either an object with required `"path"` and optional
   `"sha256"`, or a string shorthand for an unlocked `"path"`.
 - `"path"` resolves relative to the import-map's base directory (for
@@ -160,7 +166,8 @@ Format and validation rules:
   narrow the boundary, or call `ImportMap.loadUnconfined(Path)` /
   `ImportMap.Builder.unconfined()` to opt out when mapped files intentionally
   live outside the base directory. NUL bytes and blank keys or paths are
-  rejected.
+  rejected. The check runs before the file is opened, so lock entries with
+  SHA-256 when another user can write below that directory.
 - `"sha256"` must be 64 lowercase hexadecimal digits. When present, resolving
   the entry hashes the file bytes and fails closed with `ImportMapException`
   naming the import key, expected digest, and actual digest on any mismatch.
@@ -199,7 +206,9 @@ When every required import is satisfied by the primary gatherer and the
 remain, `ImportMapProtoGatherer` pulls only the needed transitive closure of
 unresolved imports from `fallback` (ignoring unrelated files in the fallback
 set) and keeps `ImportMap` authoritative for any mapped dependency transitively
-imported by a fallback file. `GatheringDescriptorLoader` also provides direct
+imported by a fallback file. A missing `import weak` file is legal and does not
+trigger the fallback; map it, or supply it with the sources, when its types are
+used. `GatheringDescriptorLoader` also provides direct
 `ImportMap` factories (`GatheringDescriptorLoader.fromImportMap(importMap)`,
 `GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap)`, and
 `GatheringDescriptorLoader.withImportMap(primaryGatherer, importMap, fallbackGatherer)`).

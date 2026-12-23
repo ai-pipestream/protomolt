@@ -398,6 +398,42 @@ class ImportMapProtoGathererTest {
     }
 
     @Test
+    void aFallbackFileCannotReachAMappedWellKnownFileWithoutItsLock() throws Exception {
+        Files.writeString(tempDir.resolve("timestamp.proto"), "syntax = \"proto3\";\nmessage Tampered {}\n");
+        ImportMap map = ImportMap.builder(tempDir)
+                .put("google/protobuf/timestamp.proto", "timestamp.proto", "0".repeat(64))
+                .build();
+        ProtoGatherer primary = fixed("a.proto", "syntax = \"proto3\";\nimport \"b.proto\";\nmessage A {}\n");
+        ProtoGatherer fallback = fixed("b.proto", """
+                syntax = "proto3";
+                import "google/protobuf/timestamp.proto";
+                message B { google.protobuf.Timestamp t = 1; }
+                """);
+        ImportMapProtoGatherer gatherer = ImportMapProtoGatherer.builder()
+                .importMap(map).source(primary).fallback(fallback).build();
+
+        assertThatThrownBy(gatherer::gather)
+                .isInstanceOf(GatherException.class)
+                .hasCauseInstanceOf(ImportMapException.class);
+        assertThatThrownBy(() -> new GatheringDescriptorLoader(gatherer).loadDescriptors())
+                .isInstanceOf(DescriptorLoadException.class);
+    }
+
+    private static ProtoGatherer fixed(String path, String content) {
+        return new ProtoGatherer() {
+            @Override
+            public ProtoSourceSet gather() {
+                return ProtoSourceSet.builder().add(path, content, "test").build();
+            }
+
+            @Override
+            public String origin() {
+                return "test:" + path;
+            }
+        };
+    }
+
+    @Test
     void mergesOnlyNeededUnresolvedClosureFromFallbackAndEnforcesMappedTransitiveLocks()
             throws Exception {
         Path appRoot = Files.createDirectories(tempDir.resolve("closure-app"));

@@ -42,6 +42,9 @@ final class IriProtoSourceLinker {
             if (source.path().indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
                 return true;
             }
+            if (source.content().indexOf(IRI_AUTHORITY_PREFIX) < 0) {
+                continue;
+            }
             for (String imported : ProtoImports.of(source.content())) {
                 if (imported.indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
                     return true;
@@ -113,7 +116,12 @@ final class IriProtoSourceLinker {
         }
         Map<String, String> collapsedToAuthored = HashMap.newHashMap(authored.size());
         for (String imp : authored) {
-            collapsedToAuthored.putIfAbsent(collapseConsecutiveSlashes(imp), imp);
+            String lookupPath = ProtoImports.lookupPath(imp);
+            String previous = collapsedToAuthored.putIfAbsent(ProtoImports.wirePath(imp), lookupPath);
+            if (previous != null && !previous.equals(lookupPath)) {
+                throw new IllegalArgumentException("Imports '" + previous + "' and '" + lookupPath
+                        + "' differ only in slashes and cannot be told apart");
+            }
         }
         return new ProtoFileElement(
                 element.getLocation(),
@@ -137,19 +145,6 @@ final class IriProtoSourceLinker {
             remapped.add(remapping.getOrDefault(imp, imp));
         }
         return remapped;
-    }
-
-    private static String collapseConsecutiveSlashes(String value) {
-        StringBuilder out = new StringBuilder(value.length());
-        boolean prevSlash = false;
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c != '/' || !prevSlash) {
-                out.append(c);
-            }
-            prevSlash = (c == '/');
-        }
-        return out.toString();
     }
 
     private static boolean isSafeImportKey(String path) {

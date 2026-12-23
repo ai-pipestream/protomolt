@@ -152,10 +152,10 @@ public final class ImportMapProtoGatherer implements ProtoGatherer {
         Deque<String> frontier = new ArrayDeque<>(unresolved);
         while (!frontier.isEmpty()) {
             String candidate = frontier.removeFirst();
-            if (!visited.add(candidate)
-                    || ProtoSourceCompiler.isCompilerSuppliedImport(candidate)) {
+            if (!visited.add(candidate)) {
                 continue;
             }
+            // The map comes first: a mapped well-known file must still pass its lock.
             Optional<ProtoSource> mapped = importMap.resolve(candidate);
             if (mapped.isPresent()) {
                 ProtoSource mappedSource = mapped.orElseThrow();
@@ -163,7 +163,10 @@ public final class ImportMapProtoGatherer implements ProtoGatherer {
                         builder,
                         mappedSource,
                         "Conflicting proto sources while resolving import map: ");
-                ProtoImports.of(mappedSource.content()).forEach(frontier::addLast);
+                addImports(frontier, mappedSource);
+                continue;
+            }
+            if (ProtoSourceCompiler.isCompilerSuppliedImport(candidate)) {
                 continue;
             }
             Optional<ProtoSource> fromFallback = fallbackSet.get(candidate);
@@ -173,10 +176,16 @@ public final class ImportMapProtoGatherer implements ProtoGatherer {
                         builder,
                         fallbackSource,
                         "Conflicting proto sources from fallback gatherer: ");
-                ProtoImports.of(fallbackSource.content()).forEach(frontier::addLast);
+                addImports(frontier, fallbackSource);
             }
         }
         return builder.build();
+    }
+
+    private static void addImports(Deque<String> frontier, ProtoSource source) {
+        for (String imported : ProtoImports.of(source.content())) {
+            frontier.addLast(ProtoImports.lookupPath(imported));
+        }
     }
 
     private static void addSource(
