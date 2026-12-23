@@ -609,7 +609,7 @@ public final class InProcessDelegationCoordinator
     }
 
     /**
-     * The entries a keyed catalog request with the same operation, scope and key committed,
+     * The entries a keyed catalog request with the same caller, operation, scope and key committed,
      * with the binding it committed them under, or empty when no such request committed.
      */
     Optional<DelegationCoordinatorState.BoundCommit> committedRequest(RequestBinding binding) {
@@ -618,7 +618,7 @@ public final class InProcessDelegationCoordinator
         try {
             projection.requireOpen();
             DelegationCoordinatorState.BoundCommit commit = projection.boundCommits.get(
-                    DelegationCoordinatorState.bindingKey(binding));
+                    DelegationIdempotency.key(binding));
             return commit == null
                     ? Optional.empty()
                     : Optional.of(new DelegationCoordinatorState.BoundCommit(

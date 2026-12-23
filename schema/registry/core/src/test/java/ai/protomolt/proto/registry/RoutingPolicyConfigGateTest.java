@@ -20,6 +20,8 @@ class RoutingPolicyConfigGateTest {
 
     private static final String VALIDATE_SUBJECT = "ai/protomolt/proto/validate/v1/validate.proto";
     private static final String BUF_VALIDATE_SUBJECT = "buf/validate/validate.proto";
+    private static final String RULES_SUBJECT =
+            "ai/protomolt/proto/delegation/v1/validation_rules.proto";
     private static final String ROUTING_SUBJECT =
             "ai/protomolt/proto/delegation/v1/routing.proto";
 
@@ -210,14 +212,19 @@ class RoutingPolicyConfigGateTest {
                 "protobuf/validation/src/main/proto/" + VALIDATE_SUBJECT));
         String bufValidateText = Files.readString(repoRoot.resolve(
                 "protobuf/validation-protovalidate/src/main/proto/" + BUF_VALIDATE_SUBJECT));
+        String rulesText = Files.readString(repoRoot.resolve(
+                "transform/delegation/proto/src/main/proto/" + RULES_SUBJECT));
         String routingText = Files.readString(repoRoot.resolve(
                 "transform/delegation/proto/src/main/proto/" + ROUTING_SUBJECT));
 
         store.register(VALIDATE_SUBJECT, validateText, List.of());
         store.register(BUF_VALIDATE_SUBJECT, bufValidateText, List.of());
+        var bufReference = new SchemaReference(BUF_VALIDATE_SUBJECT, BUF_VALIDATE_SUBJECT, 1);
+        store.register(RULES_SUBJECT, rulesText, List.of(bufReference));
         store.register(ROUTING_SUBJECT, routingText, List.of(
+                new SchemaReference(RULES_SUBJECT, RULES_SUBJECT, 1),
                 new SchemaReference(VALIDATE_SUBJECT, VALIDATE_SUBJECT, 1),
-                new SchemaReference(BUF_VALIDATE_SUBJECT, BUF_VALIDATE_SUBJECT, 1)));
+                bufReference));
     }
 
     private static Path findRepoRoot() {

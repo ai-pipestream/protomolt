@@ -1,6 +1,8 @@
 package ai.protomolt.proto.delegation;
 
+import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.ProtoAction;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.delegation.v1.ObservedEvent;
@@ -18,7 +20,7 @@ abstract class DelegationAction implements ProtoAction {
 
     @FunctionalInterface
     interface ActionExecution<T extends Message> {
-        T run() throws ActionException;
+        T run(RequestBinding binding) throws ActionException;
     }
 
     /**
@@ -37,11 +39,16 @@ abstract class DelegationAction implements ProtoAction {
         this.bridge = Objects.requireNonNull(bridge, "bridge");
     }
 
+    @Override
+    public Message execute(Message input, ActionContext context) throws ActionException {
+        throw new ActionException("permission-denied", name() + " requires caller identity");
+    }
+
     /**
      * Executes one mutating action with optional caller-supplied idempotency.
      *
      * <p>When {@code idempotencyKey} is empty, {@code execution} runs directly. Otherwise the
-     * request's {@link RequestBinding} (action, scope, key and the request's SHA-256) is
+     * request's {@link RequestBinding} (principal, action, scope, key and the request's SHA-256) is
      * written onto every transcript entry the execution commits, in the same transcript commit
      * as the entries themselves. A retry first looks for that binding in the coordinator's
      * transcript: a commit under the same key and digest is answered from its entries without
@@ -56,14 +63,15 @@ abstract class DelegationAction implements ProtoAction {
      */
     final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
                                                   Message request,
+                                                  Caller caller,
                                                   CommittedResponse<T> committedResponse,
                                                   ActionExecution<T> execution)
             throws ActionException {
         if (idempotencyKey == null || idempotencyKey.isEmpty()) {
-            return execution.run();
+            return execution.run(null);
         }
-        RequestBinding binding = DelegationIdempotency.binding(name(), scope, idempotencyKey,
-                request);
+        RequestBinding binding = DelegationIdempotency.binding(caller, name(), scope,
+                idempotencyKey, request);
         InProcessDelegationCoordinator coordinator = bridge.coordinator();
         ReentrantLock lock = bridge.mutationLock();
         lock.lock();
@@ -100,7 +108,7 @@ abstract class DelegationAction implements ProtoAction {
                                                   ActionExecution<T> execution)
             throws ActionException {
         try {
-            return coordinator.executeBound(binding, execution::run);
+            return coordinator.executeBound(binding, () -> execution.run(binding));
         } catch (ActionException | RuntimeException failure) {
             throw failure;
         } catch (Exception unexpected) {

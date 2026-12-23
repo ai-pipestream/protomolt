@@ -86,6 +86,8 @@ public final class OpenSearchMappingGenerator {
                 new LinkedHashMap<>((Map<String, Object>) generated.get("properties"));
         properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.DOC_ID_FIELD,
                 Map.of("type", "keyword"));
+        properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.SOURCE_KEY_FIELD,
+                Map.of("type", "keyword"));
         properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_ID_FIELD,
                 Map.of("type", "keyword"));
         properties.put(ai.protomolt.proto.search.index.spi.ChunkEvidences.EVIDENCE_FIELD,

@@ -97,6 +97,8 @@ public final class SolrChunkMapper {
             Map<String, Object> entry = new LinkedHashMap<>(parentFields);
             entry.put("id", ChunkEvidences.storageKey(chunk.evidence().getAddress(), chunk.chunkId()));
             entry.put(ChunkEvidences.DOC_ID_FIELD, chunk.docId());
+            entry.put(ChunkEvidences.SOURCE_KEY_FIELD,
+                    ChunkEvidences.sourceKey(chunk.evidence().getAddress(), chunk.docId()));
             entry.put(ChunkEvidences.CHUNK_ID_FIELD, chunk.chunkId());
             entry.put(ChunkEvidences.EVIDENCE_FIELD,
                     ChunkEvidences.encodeBase64(chunk.evidence()));
