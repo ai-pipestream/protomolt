@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -40,10 +41,17 @@ public final class ActionCatalog {
     private final ActionContext context;
     private final Map<String, ProtoAction> actions = new LinkedHashMap<>();
     private final ScopeBudgets budgets;
+    /** Shared with every fork, so a gate added late still covers a session that forked early. */
+    private final List<ActionGate> gates;
 
     private ActionCatalog(ActionContext context, ScopeBudgets budgets) {
+        this(context, budgets, new CopyOnWriteArrayList<>());
+    }
+
+    private ActionCatalog(ActionContext context, ScopeBudgets budgets, List<ActionGate> gates) {
         this.context = Objects.requireNonNull(context, "context");
         this.budgets = Objects.requireNonNull(budgets, "budgets");
+        this.gates = gates;
     }
 
     /**
@@ -197,15 +205,16 @@ public final class ActionCatalog {
     /**
      * Returns an independent catalog with the same context, action references, and registration
      * order. Subsequent registration or replacement on either catalog does not mutate the other.
-     * The fork spends on the same ledger: a fork per session or per plugin set is one more way
-     * into the same node, not a second allowance.
+     * The fork spends on the same ledger and asks the same gates, including gates added to
+     * either catalog later: a fork per session or per plugin set is one more way into the same
+     * node, not a second allowance.
      *
-     * @return an independent copy of this catalog sharing the same context and ledger
+     * @return an independent copy of this catalog sharing the same context, ledger and gates
      */
     public ActionCatalog fork() {
         lock.lock();
         try {
-            ActionCatalog fork = new ActionCatalog(context, budgets);
+            ActionCatalog fork = new ActionCatalog(context, budgets, gates);
             fork.actions.putAll(actions);
             return fork;
         } finally {
@@ -224,6 +233,30 @@ public final class ActionCatalog {
     }
 
     /**
+     * Adds a gate that every scoped call must pass from now on, through this catalog and all
+     * its forks. A gate can only refuse; it never grants what the declared scope does not. The
+     * operator is not asked.
+     *
+     * @param gate the additional check
+     * @return this catalog
+     */
+    public ActionCatalog addGate(ActionGate gate) {
+        gates.add(Objects.requireNonNull(gate, "gate"));
+        return this;
+    }
+
+    /** The first gate's refusal of {@code caller}, or empty when every gate admits it. */
+    private Optional<String> gateRefusal(ProtoAction action, Caller caller) {
+        for (ActionGate gate : gates) {
+            Optional<String> refusal = gate.refuse(caller, action);
+            if (refusal.isPresent()) {
+                return refusal;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The tool manifest: {@code [{name, description, inputSchema}, ...]}.
      *
      * @return the tool manifest for an unrestricted operator caller
@@ -234,8 +267,9 @@ public final class ActionCatalog {
 
     /**
      * The tool manifest as {@code caller} sees it: only actions whose required scope the
-     * caller holds. An action with no declared scope is invisible to a scoped caller for
-     * the same reason {@link #execute(String, ObjectNode, Caller)} refuses it.
+     * caller holds and that every gate admits. An action with no declared scope is invisible
+     * to a scoped caller for the same reason {@link #execute(String, ObjectNode, Caller)}
+     * refuses it.
      *
      * @param caller the caller whose visible tool manifest is requested
      * @return the filtered tool manifest
@@ -247,7 +281,8 @@ public final class ActionCatalog {
             for (ProtoAction action : actions.values()) {
                 if (!caller.unrestricted()) {
                     String scope = action.requiredScope();
-                    if (scope.isBlank() || !caller.holds(scope)) {
+                    if (scope.isBlank() || !caller.holds(scope)
+                            || gateRefusal(action, caller).isPresent()) {
                         continue;
                     }
                 }
@@ -272,7 +307,7 @@ public final class ActionCatalog {
 
     /**
      * Dispatches a JSON envelope to the named action as {@code caller}, refusing before
-     * dispatch when the caller does not hold the action's required scope.
+     * dispatch when the caller does not hold the action's required scope or a gate refuses it.
      *
      * <p>This is the JSON edge, not a second dispatch path: the envelope is parsed into the
      * action's request message and the reply is rendered back from its response message, so a
@@ -284,7 +319,7 @@ public final class ActionCatalog {
         ProtoAction action = get(name);
         // Before the envelope is looked at: a caller who may not run the verb learns only
         // that, not whether the request they sent would have been accepted.
-        requireScope(action, caller);
+        requireAdmission(action, caller);
         ObjectNode envelope = Inputs.requireEnvelope(input);
         com.google.protobuf.util.JsonFormat.TypeRegistry registry =
                 action.typeRegistry(envelope);
@@ -313,8 +348,8 @@ public final class ActionCatalog {
 
     private Message dispatch(ProtoAction action, String name, Message request, Caller caller)
             throws ActionException {
-        // Idempotent when the JSON edge already refused: the check is by scope, not by call.
-        requireScope(action, caller);
+        // Idempotent when the JSON edge already refused: the check is by caller, not by call.
+        requireAdmission(action, caller);
         requireBudget(action, caller, request);
         request = CatalogContract.checkedRequest(request, action.requestType(), name);
         return CatalogContract.checkedResponse(action.execute(request, context, caller), action.responseType(), name);
@@ -334,7 +369,7 @@ public final class ActionCatalog {
     public void executeStreaming(String name, Message request, Caller caller,
             StreamEmitter emitter) throws ActionException {
         ProtoAction action = get(name);
-        requireScope(action, caller);
+        requireAdmission(action, caller);
         requireBudget(action, caller, request);
         request = CatalogContract.checkedRequest(request, action.requestType(), name);
         var checked = new ContractStreamEmitter(emitter, action.responseType(), name);
@@ -363,7 +398,7 @@ public final class ActionCatalog {
     public void executeStreaming(String name, ObjectNode input, Caller caller,
             JsonStreamEmitter emitter) throws ActionException {
         ProtoAction action = get(name);
-        requireScope(action, caller);
+        requireAdmission(action, caller);
         ObjectNode envelope = Inputs.requireEnvelope(input);
         com.google.protobuf.util.JsonFormat.TypeRegistry registry =
                 action.typeRegistry(envelope);
@@ -397,7 +432,8 @@ public final class ActionCatalog {
         }
     }
 
-    private static void requireScope(ProtoAction action, Caller caller) throws ActionException {
+    /** Refuses a scoped caller that lacks the action's scope or that a gate turns away. */
+    private void requireAdmission(ProtoAction action, Caller caller) throws ActionException {
         if (caller.unrestricted()) {
             return;
         }
@@ -415,6 +451,10 @@ public final class ActionCatalog {
             throw new ActionException("permission-denied",
                     "caller '" + caller.name() + "' does not hold '" + scope + "', which "
                             + action.name() + " requires", details);
+        }
+        Optional<String> refusal = gateRefusal(action, caller);
+        if (refusal.isPresent()) {
+            throw new ActionException("permission-denied", refusal.get(), details);
         }
     }
 }

@@ -609,6 +609,8 @@ final class AgentHost implements AutoCloseable {
         provider.outputSchema(AgentTurn.outputSchema(config.role(), contracts));
     }
 
+    /** The coordinator's code for a message to a worker that no longer has the task. */
+    private static final String TASK_NOT_ASSIGNED = "task-not-assigned";
     /** The worker command that takes on a task. */
     private static final String ACCEPT_TOOL = "delegation-accept";
     /** The worker command that submits finished work for review. */
@@ -649,7 +651,7 @@ final class AgentHost implements AutoCloseable {
         while (pending != null && pending.nextCommand() < pending.commands().size()) {
             AgentTurn.Command command = pending.commands().get(pending.nextCommand());
             if (!"host-ack".equals(command.tool())) {
-                mcp.callTool(command.tool(), command.arguments());
+                execute(command);
             }
             state = state.commandAdvanced();
             states.save(state);
@@ -658,6 +660,23 @@ final class AgentHost implements AutoCloseable {
         if (state.pending() != null) {
             state = state.completePending();
             states.save(state);
+        }
+    }
+
+    /**
+     * Runs one command of the saved batch. A command that fails stays in the batch and is tried
+     * again, except a message to a worker that no longer has the task: that one is reported and
+     * left out, because it would fail every time and hold up all later commands and events.
+     */
+    private void execute(AgentTurn.Command command) {
+        try {
+            mcp.callTool(command.tool(), command.arguments());
+        } catch (ToolRefusedException refused) {
+            if (!TASK_NOT_ASSIGNED.equals(refused.code())) {
+                throw refused;
+            }
+            System.err.println("agent-host: a command was left out and is not tried again: "
+                    + refused.getMessage());
         }
     }
 

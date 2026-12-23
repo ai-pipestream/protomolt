@@ -148,6 +148,9 @@ public final class WorkflowAuthoringActions {
 
         @Override public String name() { return "launch-accepted-workflow"; }
 
+        /** Launching first promotes the accepted workflow into the registry. */
+        @Override public boolean writesRegistryMain() { return true; }
+
         @Override public String description() {
             return "Independently verifies a durably accepted workflow and launches it under the "
                     + "caller-selected UUID; an exact retry returns its existing job.";

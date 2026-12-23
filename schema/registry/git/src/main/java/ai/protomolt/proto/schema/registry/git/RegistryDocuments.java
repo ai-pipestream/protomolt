@@ -31,6 +31,12 @@ import java.util.Optional;
  */
 final class RegistryDocuments {
 
+    /** Resolves the active branch tip commit for committed-tree reads and CAS writes. */
+    @FunctionalInterface
+    interface TipResolver {
+        ObjectId resolve() throws IOException;
+    }
+
     /** Executes one compare-and-swap commit against {@code expectedHead} under the store lock. */
     @FunctionalInterface
     interface Committer {
@@ -41,11 +47,17 @@ final class RegistryDocuments {
     private final Git git;
     private final Repository repository;
     private final RegistryLayout layout;
+    private final TipResolver tipResolver;
 
     RegistryDocuments(Git git, RegistryLayout layout) {
+        this(git, layout, () -> RegistryGitObjects.headCommit(git.getRepository()));
+    }
+
+    RegistryDocuments(Git git, RegistryLayout layout, TipResolver tipResolver) {
         this.git = Objects.requireNonNull(git, "git");
         this.repository = git.getRepository();
         this.layout = Objects.requireNonNull(layout, "layout");
+        this.tipResolver = Objects.requireNonNull(tipResolver, "tipResolver");
     }
 
     // ---------------------------------------------------------------- descriptor sets
@@ -59,8 +71,8 @@ final class RegistryDocuments {
         String relative = layout.descriptorRelPath(fingerprint);
         byte[] bytes;
         try {
-            bytes = RegistryGitObjects.headBlob(
-                    repository, relative, DescriptorSetArtifacts.MAX_BYTES);
+            bytes = RegistryGitObjects.blob(
+                    repository, tipResolver.resolve(), relative, DescriptorSetArtifacts.MAX_BYTES);
         } catch (RegistryGitObjects.ObjectTooLargeException invalid) {
             throw new IllegalArgumentException("descriptor set exceeds the 16 MiB limit", invalid);
         } catch (RegistryGitObjects.CorruptTreeException corrupt) {
@@ -87,7 +99,7 @@ final class RegistryDocuments {
      */
     void commitDescriptorSet(
             String fingerprint, ByteString descriptorSet, Committer committer) throws IOException {
-        ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
+        ObjectId expectedHead = tipResolver.resolve();
         String relative = layout.descriptorRelPath(fingerprint);
         byte[] committed;
         try {
@@ -111,7 +123,7 @@ final class RegistryDocuments {
     /** Commits a pre-validated workflow JSON document under {@code workflows/<encoded>.json}. */
     void commitWorkflowJson(String name, String workflowJson, Committer committer)
             throws IOException {
-        ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
+        ObjectId expectedHead = tipResolver.resolve();
         String path = RegistryLayout.WORKFLOWS_DIR + "/" + RegistryLayout.encode(name) + ".json";
         committer.commit(expectedHead, "Put workflow " + name,
                 Map.of(path, Optional.of(workflowJson.getBytes(StandardCharsets.UTF_8))));
@@ -141,7 +153,7 @@ final class RegistryDocuments {
      */
     void commitPromotedWorkflow(VersionedWorkflow workflow, Committer committer)
             throws IOException {
-        ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
+        ObjectId expectedHead = tipResolver.resolve();
         String path = layout.workflowPath(workflow.getWorkflow().getName(), workflow.getVersion());
         byte[] bytes = workflow.toByteArray();
         byte[] committed = committedWorkflowBytes(expectedHead, path);
@@ -178,16 +190,16 @@ final class RegistryDocuments {
     List<VersionedWorkflow> workflowVersions(String name) throws RegistryStoreException {
         WorkflowValidation.validateName(name, "workflow.name");
         try {
-            return workflowVersions(RegistryGitObjects.headCommit(repository), name);
+            return workflowVersions(tipResolver.resolve(), name);
         } catch (IOException e) {
             throw new RegistryStoreException("Failed to list workflow versions for " + name, e);
         }
     }
 
-    /** Lists every workflow name holding at least one promoted version at {@code HEAD}, sorted. */
+    /** Lists every workflow name holding at least one promoted version at the active tip, sorted. */
     List<String> workflowNames() throws RegistryStoreException {
         try {
-            ObjectId head = RegistryGitObjects.headCommit(repository);
+            ObjectId head = tipResolver.resolve();
             List<String> names = new ArrayList<>();
             for (RegistryGitObjects.TreeChild child : RegistryGitObjects.children(
                     repository, head, RegistryLayout.WORKFLOW_VERSIONS_DIR)) {
@@ -212,13 +224,13 @@ final class RegistryDocuments {
      * returns the new commit identifier.
      */
     String commitConfig(String name, String envelopeJson, Committer committer) throws IOException {
-        ObjectId expectedHead = RegistryGitObjects.headCommit(repository);
+        ObjectId expectedHead = tipResolver.resolve();
         String path = RegistryLayout.CONFIGS_DIR + "/" + RegistryLayout.encode(name) + ".json";
         return committer.commit(expectedHead, "Put config " + name,
                 Map.of(path, Optional.of(envelopeJson.getBytes(StandardCharsets.UTF_8))));
     }
 
-    /** Reads the named configuration envelope JSON from {@code HEAD}, when present. */
+    /** Reads the named configuration envelope JSON from the active tip, when present. */
     Optional<String> config(String name) throws RegistryStoreException {
         RegistryLayout.requireDocumentName(name, "Config");
         String path = RegistryLayout.CONFIGS_DIR + "/" + RegistryLayout.encode(name) + ".json";
@@ -230,7 +242,7 @@ final class RegistryDocuments {
 
     /**
      * Resolves the last commit identifier that touched {@code configs/<encoded>.json}, or empty
-     * when no committed configuration document exists at {@code HEAD}.
+     * when no committed configuration document exists at the active tip.
      */
     Optional<String> configVersion(String name) throws RegistryStoreException {
         RegistryLayout.requireDocumentName(name, "Config");
@@ -239,7 +251,11 @@ final class RegistryDocuments {
             return Optional.empty();
         }
         try {
-            for (var commit : git.log().addPath(path).setMaxCount(1).call()) {
+            ObjectId tip = tipResolver.resolve();
+            if (tip == null) {
+                return Optional.empty();
+            }
+            for (var commit : git.log().add(tip).addPath(path).setMaxCount(1).call()) {
                 return Optional.of(commit.getName());
             }
             return Optional.empty();
@@ -282,10 +298,10 @@ final class RegistryDocuments {
         return workflow;
     }
 
-    /** HEAD, rather than a working-tree file, is the durable promotion boundary. */
+    /** The active committed tip, rather than a working-tree file, is the durable boundary. */
     private byte[] committedWorkflowBytes(String relative) {
         try {
-            return committedWorkflowBytes(RegistryGitObjects.headCommit(repository), relative);
+            return committedWorkflowBytes(tipResolver.resolve(), relative);
         } catch (IOException e) {
             throw new RegistryStoreException("Failed to verify committed workflow " + relative, e);
         }
@@ -302,7 +318,7 @@ final class RegistryDocuments {
 
     private byte[] headBlobOrThrow(String message, String path) throws RegistryStoreException {
         try {
-            return RegistryGitObjects.headBlob(repository, path);
+            return RegistryGitObjects.blob(repository, tipResolver.resolve(), path);
         } catch (IOException e) {
             throw new RegistryStoreException(message, e);
         }
@@ -314,7 +330,7 @@ final class RegistryDocuments {
 
     private List<String> documentNames(String dir, String failureMessage) {
         try {
-            return RegistryGitObjects.headChildren(repository, dir).stream()
+            return RegistryGitObjects.children(repository, tipResolver.resolve(), dir).stream()
                     .filter(child -> child.name().endsWith(".json") && child.isBlob())
                     .map(child -> RegistryLayout.decode(
                             child.name().substring(0, child.name().length() - ".json".length())))

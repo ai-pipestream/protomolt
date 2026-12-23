@@ -146,10 +146,15 @@ final class CoordinatorWorkerSessions {
             }
             return false;
         }
+        // The reducer accepts a task message or a cancelled notice from any admitted worker,
+        // so a frame about another worker's task has to be refused here, before it is stored.
+        TaskRuntime task = state.tasks.get(frame.getTaskId());
+        if (task != null) {
+            task.requireAssignedTo(workerId);
+        }
         // The timer can wake late. Check new lease-bound frames against the
         // current clock while holding the same lock that publishes the frame.
         // A committed identical retry returned above must remain replayable.
-        TaskRuntime task = state.tasks.get(frame.getTaskId());
         if (task != null && !task.expiry.isAfter(publication.clock().instant())
                 && ((frame.hasAccept() && task.phase == DelegationReducer.Phase.OFFERED
                         && frame.getAccept().getAttempt() == task.attempt)
@@ -223,9 +228,6 @@ final class CoordinatorWorkerSessions {
             throw new IllegalArgumentException("worker was not admitted");
         }
         TaskRuntime task = publication.state().requireTask(frame.getTaskId());
-        if (!task.workerId.equals(session.workerId)) {
-            throw new IllegalArgumentException("task is assigned to another worker");
-        }
         if (frame.hasSettlement()) {
             if (!frame.getSettlement().getProfileId().isEmpty()
                     && task.acceptedProfileId.isEmpty()) {

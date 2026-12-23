@@ -1,4 +1,5 @@
-# Forwards every new Forgejo main head to GitHub main as a fast-forward.
+# Forwards the newest Forgejo main head to GitHub main as a fast-forward. Runs
+# wait for each other; one that starts after main has moved on ends at once.
 #
 # Forgejo is canonical. The forward never forces and never merges on GitHub:
 # it opens a pull request only so GitHub's required checks run on the exact

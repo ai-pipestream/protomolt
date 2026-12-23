@@ -3,7 +3,12 @@ package ai.protomolt.proto.schema.registry.git.service;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.registry.service.RegistryScopeAuthorizer;
+import ai.protomolt.proto.registry.service.SchemaRegistryServer;
+import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
 import ai.protomolt.proto.schema.registry.git.GitSchemaRegistryStore;
 import ai.protomolt.proto.schema.registry.git.RegistryFederation;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -114,6 +120,37 @@ class FederationActionsTest {
         assertThat(report.get("errors")).isEmpty();
 
         assertThat(local.subjects()).contains("upstream:common/v1/core.proto");
+    }
+
+    @Test
+    void aCallerBoundToItsOwnBranchCannotImportIntoMain() throws Exception {
+        remote.register("common/v1/core.proto", CORE_PROTO, List.of());
+        String url = tempDir.resolve("remote").toUri().toString();
+        ObjectNode add = input("{\"operation\":\"REMOTE_OPERATION_ADD\",\"name\":\"upstream\",\"url\":\""
+                + url + "\"}");
+        catalog.execute("registry-remotes", add);
+        Set<String> scopes = Set.of(Scopes.SCHEMA_READ, Scopes.SCHEMA_WRITE);
+        try (SchemaRegistryServer server = SchemaRegistryServer.builder(
+                        SchemaRegistryServerConfig.defaults().withHost("127.0.0.1").withPort(0),
+                        local)
+                .actions(catalog)
+                .scopeAuthorizer(RegistryScopeAuthorizer.builder()
+                        .grantScopeWrite("alice", "team-a").grantMainWrite("bob").build())
+                .build()) {
+            ObjectNode sync = input("{\"remote\":\"upstream\"}");
+            Caller alice = Caller.scoped("alice", scopes);
+
+            assertThatThrownBy(() -> catalog.execute("registry-sync", sync, alice))
+                    .isInstanceOf(ActionException.class)
+                    .hasMessageContaining("WRITE_MAIN");
+            assertThatThrownBy(() -> catalog.execute("registry-remotes", add, alice))
+                    .isInstanceOf(ActionException.class)
+                    .hasMessageContaining("WRITE_MAIN");
+            assertThat(local.subjects()).isEmpty();
+
+            catalog.execute("registry-sync", sync, Caller.scoped("bob", scopes));
+            assertThat(local.subjects()).containsExactly("upstream:common/v1/core.proto");
+        }
     }
 
     @Test

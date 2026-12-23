@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,7 +48,12 @@ import java.util.Objects;
  *   <li><b>Options</b> are re-encoded from the linked model of the original sources
  *   ({@link LinkedOptionsRepair} + {@link LinkedOptionsEncoder}), whose {@code Options} maps are
  *   keyed by {@code ProtoMember} and fully intact.</li>
+ *   <li><b>Reserved numbers and names</b> and the {@code json_name} of a field are written by
+ *   {@link EncodedFileCompletion}, because the encoder leaves them out.</li>
  * </ul>
+ *
+ * <p>Before all of this {@link SourceStaging} rewrites the string literals and some option names of
+ * the sources, because Wire reads them differently from {@code protoc}.</p>
  *
  * <p>The encoded files are built into linked {@link FileDescriptor}s; well-known-type imports
  * the encoder cannot supply are linked from protobuf-java's runtime by
@@ -70,7 +76,7 @@ public final class ProtoSourceCompiler {
             """;
 
     /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
-    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
+    static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
 
     /**
      * Returns {@code true} when {@code importPath} names a well-known runtime {@code .proto}
@@ -85,17 +91,22 @@ public final class ProtoSourceCompiler {
     }
 
     /**
-     * Returns the imports declared by the copy of {@code importPath} that the compiler supplies.
-     * They become part of the compiled output too, so an import map has to be asked for them.
+     * Returns the plain, public and weak imports declared by the copy of {@code importPath} that
+     * the compiler supplies. They become part of the compiled output too, so an import map has to be asked for them.
      *
      * @param importPath path the compiler looks up
      * @return declared imports, empty when the compiler supplies no such file
      */
     public static List<String> importsOfCompilerSupplied(String importPath) {
         Objects.requireNonNull(importPath, "importPath");
-        return CoreLoaderKt.isWireRuntimeProto(importPath)
-                ? List.copyOf(CoreLoader.INSTANCE.load(importPath).getImports())
-                : List.of();
+        if (!CoreLoaderKt.isWireRuntimeProto(importPath)) {
+            return List.of();
+        }
+        ProtoFile bundled = CoreLoader.INSTANCE.load(importPath);
+        List<String> imports = new ArrayList<>(bundled.getImports());
+        imports.addAll(bundled.getPublicImports());
+        imports.addAll(bundled.getWeakImports());
+        return List.copyOf(imports);
     }
 
     /**
@@ -138,19 +149,20 @@ public final class ProtoSourceCompiler {
         if (sources.isEmpty()) {
             return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
         }
-        if (IriProtoSourceLinker.requiresIriResolution(sources)) {
-            Schema linked = IriProtoSourceLinker.link(sources, false);
-            Schema structural = IriProtoSourceLinker.link(sources, true);
-            return encodeAndLinkDescriptors(sources, linked, structural);
+        ProtoSourceSet staged = SourceStaging.stage(sources);
+        if (IriProtoSourceLinker.requiresIriResolution(staged)) {
+            Schema linked = IriProtoSourceLinker.link(staged, false);
+            Schema structural = IriProtoSourceLinker.link(staged, true);
+            return encodeAndLinkDescriptors(staged, linked, structural);
         }
         try (FileSystem memory = Jimfs.newFileSystem(Configuration.unix())) {
             Path dir = memory.getPath("/protos");
-            writeSources(sources, dir);
+            writeSources(staged, dir);
             Schema linked = link(memory, dir);
             Path structuralDir = memory.getPath("/structural");
-            writeStructuralSources(sources, structuralDir);
+            writeStructuralSources(staged, structuralDir);
             Schema structural = link(memory, structuralDir);
-            return encodeAndLinkDescriptors(sources, linked, structural);
+            return encodeAndLinkDescriptors(staged, linked, structural);
         } catch (IOException e) {
             throw new ProtoCompilationException("Failed to stage sources in memory", e);
         }
@@ -165,7 +177,7 @@ public final class ProtoSourceCompiler {
         for (String path : sources.paths()) {
             encodeWithDependencies(path, structural, encoder, protos);
         }
-        FileDescriptorSet set = repairOptions(linked, protos);
+        FileDescriptorSet set = complete(sources, linked, structural, protos);
         return linkDescriptors(sources, set);
     }
 
@@ -262,8 +274,8 @@ public final class ProtoSourceCompiler {
     }
 
     /**
-     * Writes every element's options from Wire's linked model into the option-free structural
-     * set and returns the completed set.
+     * Writes every element's options, and what else the encoder leaves out, from Wire's linked
+     * model into the option-free structural set and returns the completed set.
      *
      * <p>The structural encode carries no options at all (see
      * {@link OptionStrippingRewriter}), so this pass is the single source of every option
@@ -274,7 +286,8 @@ public final class ProtoSourceCompiler {
      * re-encoded by {@link LinkedOptionsEncoder}. Extension descriptors resolve against
      * {@link FileDescriptor}s built from the encoded structure, which is already correct.</p>
      */
-    private static FileDescriptorSet repairOptions(Schema schema, Map<String, FileDescriptorProto> protos)
+    private static FileDescriptorSet complete(
+            ProtoSourceSet sources, Schema schema, Schema structure, Map<String, FileDescriptorProto> protos)
             throws ProtoCompilationException {
         Map<String, FileDescriptorProto> universe = new LinkedHashMap<>(protos);
         if (!universe.containsKey(DESCRIPTOR_PROTO_PATH)) {
@@ -297,10 +310,19 @@ public final class ProtoSourceCompiler {
         }
         Map<String, FileDescriptorProto> repaired = new LinkedHashMap<>();
         for (Map.Entry<String, FileDescriptorProto> entry : protos.entrySet()) {
-            ProtoFile protoFile = schema.protoFile(entry.getKey());
-            repaired.put(entry.getKey(), protoFile == null
-                    ? entry.getValue()
-                    : LinkedOptionsRepair.repair(protoFile, entry.getValue(), optionsEncoder));
+            String path = entry.getKey();
+            FileDescriptorProto file = entry.getValue();
+            ProtoFile protoFile = schema.protoFile(path);
+            if (protoFile != null) {
+                // An import that Wire supplies stays as Wire encodes it.
+                ProtoSource source = sources.get(path).orElse(null);
+                if (source != null) {
+                    file = EncodedFileCompletion.complete(
+                            protoFile.toElement(), structure.protoFile(path).toElement(), source.content(), file);
+                }
+                file = LinkedOptionsRepair.repair(protoFile, file, optionsEncoder);
+            }
+            repaired.put(path, file);
         }
         return FileDescriptorSet.newBuilder().addAllFile(repaired.values()).build();
     }

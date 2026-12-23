@@ -45,6 +45,12 @@ final class PromoteWorkflowAction implements ProtoAction {
         return Scopes.WORKFLOW_RUN;
     }
 
+    /** A promoted version is committed next to the schemas, on the registry's main branch. */
+    @Override
+    public boolean writesRegistryMain() {
+        return workflows != null;
+    }
+
     @Override
     public String description() {
         return "Promotes validated workflow content under an immutable version in the mounted "
