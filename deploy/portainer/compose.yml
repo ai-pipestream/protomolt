@@ -256,7 +256,7 @@ services:
     restart: "no"
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.3
+    image: quay.io/keycloak/keycloak:26.8.4
     container_name: protomolt-keycloak
     command: ["start-dev", "--import-realm"]
     environment:
