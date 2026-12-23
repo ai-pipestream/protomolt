@@ -316,12 +316,13 @@ deterministic, bit-for-bit reproducible artifacts:
 - a normalized JAR with fixed ZIP timestamps, sorted entries, canonical
   `META-INF/MANIFEST.MF` attributes, `META-INF/protomolt/descriptor-set.pb`
   (topologically ordered `FileDescriptorSet`), `META-INF/protomolt/descriptor-metadata.json`,
-  and every `.proto` source at its root-relative import path so both
-  `MavenProtoGatherer` and binary-descriptor consumers resolve cleanly. Every
-  entry is `STORED` (uncompressed, with its size and CRC-32 up front), so the JAR
-  bytes depend only on this code and not on the zlib the JVM links: two replicas
-  on different JDK builds produce the same `jarSha256`, and a retry on either is a
-  replay rather than a conflict;
+  and every `.proto` source at its root-relative import path (a bundled
+  subject that another one references appears once, under the path the import
+  names) so both `MavenProtoGatherer` and binary-descriptor consumers resolve
+  cleanly. Every entry is `STORED` (uncompressed, with its size and CRC-32 up
+  front), so the JAR bytes depend only on this code and not on the zlib the
+  JVM links: two replicas on different JDK builds produce the same
+  `jarSha256`, and a retry on either is a replay rather than a conflict;
 - a deterministic `<artifactId>-<version>.pom` that depends only on the
   coordinate, because one POM serves every classifier of a version. The
   descriptor SHA-256, the canonical `DescriptorFingerprints` digest and the

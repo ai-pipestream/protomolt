@@ -494,4 +494,58 @@ class MavenDescriptorPublisherTest {
                 .contains("<version>1.9</version>")
                 .contains("<version>1.10</version>");
     }
+
+    @Test
+    void aBundledSubjectAnotherOneReferencesIsPackagedOnceUnderItsImportPath() {
+        String order = """
+                syntax = "proto3";
+                package shop.orders.v1;
+                import "common/money.proto";
+                message Order { shop.common.v1.Money total = 1; }
+                """;
+        try (var store = new InMemorySchemaRegistryStore()) {
+            store.register("money-value", COMMON_PROTO, List.of());
+            store.register("order-value", order,
+                    List.of(new SchemaReference("common/money.proto", "money-value", 1)));
+
+            MavenDescriptorArtifact bundle = MavenDescriptorArtifact.fromSubjects(
+                    store,
+                    new MavenCoordinate("com.example", "bundle", "1.0.0"),
+                    List.of("money-value", "order-value"));
+
+            assertThat(bundle.protoFiles())
+                    .containsExactly(
+                            Map.entry("common/money.proto", COMMON_PROTO),
+                            Map.entry("order-value.proto", order));
+            assertThat(bundle.subjects())
+                    .extracting(MavenDescriptorArtifact.SubjectProvenance::subject)
+                    .containsExactly("money-value", "order-value");
+        }
+    }
+
+    @Test
+    void aBundledSubjectReferencedAtAnotherVersionIsRefused() {
+        String order = """
+                syntax = "proto3";
+                package shop.orders.v1;
+                import "common/money.proto";
+                message Order { shop.common.v1.Money total = 1; }
+                """;
+        try (var store = new InMemorySchemaRegistryStore()) {
+            store.register("money-value", COMMON_PROTO, List.of());
+            store.register("order-value", order,
+                    List.of(new SchemaReference("common/money.proto", "money-value", 1)));
+            store.register("money-value",
+                    COMMON_PROTO.replace("int64 minor_units = 2;",
+                            "int64 minor_units = 2;\n  string note = 3;"),
+                    List.of());
+
+            // Order needs version 1 of Money; the bundle asks for version 2 beside it.
+            assertThatThrownBy(() -> MavenDescriptorArtifact.fromSubjects(
+                    store,
+                    new MavenCoordinate("com.example", "bundle", "1.0.0"),
+                    List.of("money-value", "order-value")))
+                    .isInstanceOf(InvalidSchemaException.class);
+        }
+    }
 }
