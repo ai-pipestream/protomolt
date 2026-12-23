@@ -16,6 +16,7 @@ final class SkillDocumentParser {
 
     static final String FRONTMATTER_DELIMITER = "---";
     static final String EXAMPLE_INFO = "json protomolt-mcp-example";
+    private static final String JSON_RPC_FIELD = "\"jsonrpc\"";
 
     private SkillDocumentParser() {
     }
@@ -50,8 +51,9 @@ final class SkillDocumentParser {
     }
 
     /**
-     * Extracts every {@code json protomolt-mcp-example} block verbatim from markdown. A JSON
-     * block without the tag fails, because nothing would run it.
+     * Extracts every {@code json protomolt-mcp-example} block verbatim from markdown. JSON
+     * anywhere else fails, because nothing would run it: a block marked as JSON, a block of any
+     * kind whose body is JSON, and a JSON-RPC message in any other text.
      */
     static List<SkillExample> extractSkillExamples(String fileLabel, String content) {
         List<String> lines = content.lines().toList();
@@ -59,6 +61,7 @@ final class SkillDocumentParser {
         MarkdownFences fences = new MarkdownFences();
         int startLine = 0;
         StringBuilder block = null;
+        boolean bodyExpected = false;
 
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
@@ -66,10 +69,9 @@ final class SkillDocumentParser {
             fences.isCode(line);
             if (!wasOpen && fences.isOpen()) {
                 boolean example = fences.info().equals(EXAMPLE_INFO);
-                assertThat(example || !fences.info().toLowerCase(Locale.ROOT).startsWith("json"))
-                        .as(fileLabel + ":" + (i + 1) + " has a JSON block that no test runs; tag it `"
-                                + EXAMPLE_INFO + "`")
-                        .isTrue();
+                requireRun(example || !fences.info().toLowerCase(Locale.ROOT).startsWith("json"),
+                        fileLabel, i + 1);
+                bodyExpected = !example;
                 startLine = i + 1;
                 block = example ? new StringBuilder() : null;
             } else if (block != null && !fences.isOpen()) {
@@ -81,12 +83,24 @@ final class SkillDocumentParser {
                 block = null;
             } else if (block != null) {
                 block.append(line).append('\n');
+            } else {
+                String text = line.trim();
+                boolean jsonBody = bodyExpected && (text.startsWith("{") || text.startsWith("["));
+                requireRun(!jsonBody && !text.contains(JSON_RPC_FIELD), fileLabel, i + 1);
+                bodyExpected &= text.isEmpty();
             }
         }
         assertThat(fences.isOpen())
                 .as(fileLabel + ":" + startLine + " has an unclosed fence")
                 .isFalse();
         return examples;
+    }
+
+    private static void requireRun(boolean run, String fileLabel, int line) {
+        assertThat(run)
+                .as(fileLabel + ":" + line + " has JSON that no test runs; put it in a block tagged `"
+                        + EXAMPLE_INFO + "`")
+                .isTrue();
     }
 
     static boolean isSemverTriplet(String version) {

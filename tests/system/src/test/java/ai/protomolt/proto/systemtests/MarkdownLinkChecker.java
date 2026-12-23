@@ -54,7 +54,10 @@ final class MarkdownLinkChecker {
         return links;
     }
 
-    /** Extracts inline backtick spans starting with {@code docs/} outside fenced code blocks. */
+    /**
+     * Extracts every path outside fenced code that goes through {@code docs/}, in a code span of
+     * any length or in plain text, exactly as written.
+     */
     static List<String> extractInlineDocsPaths(String content) {
         List<String> paths = new ArrayList<>();
         MarkdownFences fences = new MarkdownFences();
@@ -62,26 +65,28 @@ final class MarkdownLinkChecker {
             if (fences.isCode(line)) {
                 continue;
             }
-            int cursor = 0;
-            while (cursor < line.length()) {
-                int openTick = line.indexOf('`', cursor);
-                if (openTick < 0) {
-                    break;
+            int start = 0;
+            while (start < line.length()) {
+                int end = start;
+                while (end < line.length() && isPathChar(line.charAt(end))) {
+                    end++;
                 }
-                int closeTick = line.indexOf('`', openTick + 1);
-                if (closeTick < 0) {
-                    break;
+                int next = end + 1;
+                while (end > start && line.charAt(end - 1) == '.') {
+                    end--; // the full stop of a sentence
                 }
-                String span = line.substring(openTick + 1, closeTick).trim();
-                if (span.startsWith(INLINE_DOCS_PREFIX)
-                        && !span.contains(" ")
-                        && !span.contains("*")) {
-                    paths.add(span);
+                String path = line.substring(start, end);
+                if (path.startsWith(INLINE_DOCS_PREFIX) || path.contains("/" + INLINE_DOCS_PREFIX)) {
+                    paths.add(path);
                 }
-                cursor = closeTick + 1;
+                start = next;
             }
         }
         return paths;
+    }
+
+    private static boolean isPathChar(char ch) {
+        return Character.isLetterOrDigit(ch) || "/._-#*~%@+".indexOf(ch) >= 0;
     }
 
     /** Fails when {@code target} carries an anchor that no heading of {@code file} publishes. */
@@ -97,16 +102,23 @@ final class MarkdownLinkChecker {
 
     /**
      * The anchors GitHub gives a page's ATX headings: the rendered heading text in lower case,
-     * with spaces as hyphens, other punctuation dropped, and a counter on repeats.
+     * with spaces as hyphens, other punctuation dropped, and a counter that skips anchors already
+     * taken. A heading underlined with {@code =} or {@code -} fails here instead of going missing.
      */
     static Set<String> headingAnchors(String markdown) {
         Set<String> anchors = new LinkedHashSet<>();
         Map<String, Integer> repeats = new HashMap<>();
         MarkdownFences fences = new MarkdownFences();
+        String previous = "";
         for (String line : markdown.lines().toList()) {
             if (fences.isCode(line)) {
+                previous = "";
                 continue;
             }
+            assertThat(isParagraph(previous) && isUnderline(line))
+                    .as("heading '" + previous + "' is underlined; write it with leading hashes")
+                    .isFalse();
+            previous = line;
             int start = 0;
             while (start < line.length() && line.charAt(start) == ' ') {
                 start++;
@@ -121,8 +133,10 @@ final class MarkdownLinkChecker {
                 continue;
             }
             String slug = slug(withoutClosingHashes(line.substring(end).trim()));
-            int seen = repeats.merge(slug, 1, Integer::sum) - 1;
-            anchors.add(seen == 0 ? slug : slug + "-" + seen);
+            String anchor = slug;
+            while (!anchors.add(anchor)) {
+                anchor = slug + "-" + repeats.merge(slug, 1, Integer::sum);
+            }
         }
         return anchors;
     }
@@ -241,7 +255,19 @@ final class MarkdownLinkChecker {
                 .as("docs/llms.txt broken link at line " + lineNumber + ": " + target)
                 .isRegularFile();
         requireAnchorNamesHeading(resolved, "docs/llms.txt line " + lineNumber, target);
-        return stripAnchor(target);
+        return docsRoot.relativize(resolved).toString().replace('\\', '/');
+    }
+
+    /** Text that an underline would turn into a heading, unlike a list, quote, table or heading. */
+    private static boolean isParagraph(String line) {
+        String text = line.trim();
+        return !text.isEmpty() && "#>-*+|".indexOf(text.charAt(0)) < 0;
+    }
+
+    private static boolean isUnderline(String line) {
+        String text = line.trim();
+        return !text.isEmpty() && (text.charAt(0) == '=' || text.charAt(0) == '-')
+                && text.chars().allMatch(ch -> ch == text.charAt(0));
     }
 
     /** Drops the optional closing run of hashes, which is not part of the heading's text. */

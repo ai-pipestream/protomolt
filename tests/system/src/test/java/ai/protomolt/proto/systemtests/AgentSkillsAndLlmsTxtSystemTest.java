@@ -319,6 +319,13 @@ class AgentSkillsAndLlmsTxtSystemTest {
                     .hasMessageContaining("line 5")
                     .hasMessageContaining(dead);
         }
+        for (String spelling : List.of("README.md", "./README.md", ".//README.md#docs")) {
+            assertThatThrownBy(() -> MarkdownLinkChecker.validateLlmsTxt(docsRoot,
+                    page.formatted("Docs", "README.md", "README.md)" + ": One.\n- [Again](" + spelling)))
+                    .as("second entry as " + spelling)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("duplicate");
+        }
         assertThatThrownBy(() -> MarkdownLinkChecker.validateLlmsTxt(docsRoot,
                 page.formatted("Docs", "README.md", "README.md#no-such-heading")))
                 .isInstanceOf(AssertionError.class)
@@ -357,6 +364,30 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 """))
                 .containsExactly("install-the-agent-skills", "run-only-this-snake_case",
                         "indented", "c", "after");
+        assertThat(MarkdownLinkChecker.headingAnchors("# Notes\n# Notes-1\n# Notes\n# Notes\n"))
+                .containsExactly("notes", "notes-1", "notes-2", "notes-3");
+        assertThat(MarkdownLinkChecker.headingAnchors("- item\n---\n| a |\n---\n\n---\n# End\n"))
+                .containsExactly("end");
+        for (String underlined : List.of("Title\n=====\n", "Title\n---\n")) {
+            assertThatThrownBy(() -> MarkdownLinkChecker.headingAnchors(underlined))
+                    .as(underlined)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("'Title' is underlined");
+        }
+    }
+
+    @Test
+    void everyDocsPathOutsideAFenceIsExtractedHoweverItIsWritten() {
+        assertThat(MarkdownLinkChecker.extractInlineDocsPaths("""
+                Read `docs/a.md`, ``docs/b.md`` and docs/c.md.
+                See "docs/d.md#part" (or ./docs/e.md); run `cat docs/f.md` and `docs/*.md`.
+                ```shell
+                ls docs/fenced.md
+                ```
+                Not a path: docs, mydocs/g.md.
+                """))
+                .containsExactly("docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md#part",
+                        "./docs/e.md", "docs/f.md", "docs/*.md");
     }
 
     @Test
@@ -399,6 +430,19 @@ class AgentSkillsAndLlmsTxtSystemTest {
                     .as(open)
                     .isInstanceOf(AssertionError.class)
                     .hasMessageContaining("test/SKILL.md:1");
+        }
+        String call = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/list\"}";
+        for (String hidden : List.of(
+                "```\n" + call + "\n```",
+                "```text\n\n  " + call + "\n```",
+                "```\n[1]\n```",
+                "```shell\ncurl -d '" + call + "' http://host/mcp\n```",
+                "    " + call,
+                "Send `" + call + "`.")) {
+            assertThatThrownBy(() -> SkillDocumentParser.extractSkillExamples("test/SKILL.md", hidden))
+                    .as(hidden)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("has JSON that no test runs");
         }
         assertThat(SkillDocumentParser.extractSkillExamples("test/SKILL.md", """
                 ```shell
