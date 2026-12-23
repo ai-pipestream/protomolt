@@ -15,6 +15,8 @@ import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.FileOptions;
+import com.google.protobuf.DescriptorProtos.MessageOptions;
+import com.google.protobuf.DescriptorProtos.OneofDescriptorProto;
 import com.google.protobuf.DescriptorProtos.SymbolVisibility;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -59,20 +61,86 @@ class LosslessRenderingTest {
     @Test
     void aBytesDefaultStaysInsideItsLiteral() {
         assertThat(renderBytesDefault("a\", deprecated = true, json_name = \"x"))
-                .contains("bytes b = 1 [default = \"a\\\", deprecated = true, json_name = \\\"x\"];");
+                .contains("bytes f = 1 [default = \"a\\\", deprecated = true, json_name = \\\"x\"];");
         assertThat(renderBytesDefault("\\000\\377\\\"\\\\\\n"))
-                .contains("bytes b = 1 [default = \"\\000\\377\\\"\\\\\\n\"];");
+                .contains("bytes f = 1 [default = \"\\000\\377\\\"\\\\\\n\"];");
         assertThat(renderBytesDefault("\\x41'\u00e9"))
-                .contains("bytes b = 1 [default = \"A'\\303\\251\"];");
+                .contains("bytes f = 1 [default = \"A'\\303\\251\"];");
     }
 
     private static String renderBytesDefault(String stored) {
+        return renderDefault(Type.TYPE_BYTES, stored);
+    }
+
+    private static String renderDefault(Type type, String stored) {
         return render(FileDescriptorProto.newBuilder()
-                .setName("p2/bytes.proto").setPackage("test").setSyntax("proto2")
+                .setName("p2/defaults.proto").setPackage("test").setSyntax("proto2")
                 .addMessageType(message("M", FieldDescriptorProto.newBuilder()
-                        .setName("b").setNumber(1).setLabel(Label.LABEL_OPTIONAL)
-                        .setType(Type.TYPE_BYTES).setDefaultValue(stored)))
+                        .setName("f").setNumber(1).setLabel(Label.LABEL_OPTIONAL)
+                        .setType(type).setDefaultValue(stored)))
                 .build());
+    }
+
+    @Test
+    void aDefaultIsWrittenAsTheValueTheFieldHas() {
+        String[][] cases = {
+                {"TYPE_BOOL", "true, deprecated = true", "false"}, {"TYPE_BOOL", "TRUE", "true"},
+                {"TYPE_BOOL", "yes", "false"}, {"TYPE_BOOL", "true", "true"},
+                {"TYPE_DOUBLE", "Infinity", "inf"}, {"TYPE_DOUBLE", "-inf", "-inf"},
+                {"TYPE_DOUBLE", "NaN", "nan"}, {"TYPE_DOUBLE", "1.5d", "1.5"},
+                {"TYPE_DOUBLE", "0x1.8p1", "3.0"}, {"TYPE_FLOAT", "0.1f", "0.1"},
+                {"TYPE_FLOAT", "inf", "inf"}, {"TYPE_INT32", "+5", "5"}, {"TYPE_INT32", "010", "8"},
+                {"TYPE_SINT64", "-0x10", "-16"}, {"TYPE_UINT32", "4294967295", "4294967295"},
+                {"TYPE_UINT64", "18446744073709551615", "18446744073709551615"}};
+        for (String[] one : cases) {
+            assertThat(renderDefault(Type.valueOf(one[0]), one[1]))
+                    .as(one[0] + " " + one[1]).contains(" f = 1 [default = " + one[2] + "];");
+        }
+    }
+
+    @Test
+    void aMapEntryThatSaysMoreThanItsTypesIsRefused() {
+        assertThat(render(mapField(entry()))).contains("map<string, string> props = 1;");
+        // The compiler copies the features of an editions map field to its key and value.
+        FieldOptions.Builder features = FieldOptions.newBuilder().setFeatures(FeatureSet.newBuilder()
+                .setUtf8Validation(FeatureSet.Utf8Validation.NONE));
+        DescriptorProto.Builder copied = entry();
+        copied.getFieldBuilderList().forEach(part -> part.setOptions(features));
+        FileDescriptorProto.Builder editions = mapField(copied).toBuilder()
+                .setSyntax("editions").setEdition(Edition.EDITION_2023);
+        editions.getMessageTypeBuilder(0).getFieldBuilder(0).setOptions(features);
+        assertThat(render(editions.build())).contains("map<string, string> props = 1 [features = ");
+
+        DescriptorProto.Builder deprecated = entry();
+        deprecated.getFieldBuilder(1).setOptions(FieldOptions.newBuilder().setDeprecated(true));
+        assertRefused(mapField(deprecated), "test.M.PropsEntry", "more than a key and a value type");
+        assertRefused(mapField(entry().addReservedName("old")), "test.M.PropsEntry");
+        assertRefused(proto3("m/orphan.proto").addMessageType(message("M", string("s", 1))
+                .addNestedType(entry())).build(), "test.M.PropsEntry", "belongs to no map field");
+    }
+
+    @Test
+    void anEmptyOneofOrRangeIsRefused() {
+        assertRefused(proto3("e/oneof.proto").addMessageType(message("M", string("s", 1))
+                .addOneofDecl(OneofDescriptorProto.newBuilder().setName("choice"))).build(),
+                "test.M.choice", "has no fields");
+        assertRefused(proto3("e/reserved.proto").addMessageType(message("M", string("s", 1))
+                .addReservedRange(DescriptorProto.ReservedRange.newBuilder().setStart(5).setEnd(5))).build(),
+                "'M'", "starts at 5", "empty");
+        assertRefused(editions("e/extensions.proto", Edition.EDITION_2023).addMessageType(message("M")
+                .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder().setStart(5).setEnd(5))).build(),
+                "'M'", "starts at 5", "empty");
+    }
+
+    private static DescriptorProto.Builder entry() {
+        return message("PropsEntry", string("key", 1), string("value", 2))
+                .setOptions(MessageOptions.newBuilder().setMapEntry(true));
+    }
+
+    private static FileDescriptorProto mapField(DescriptorProto.Builder entry) {
+        return proto3("m/map.proto").addMessageType(message("M",
+                reference("props", 1, ".test.M.PropsEntry").setLabel(Label.LABEL_REPEATED))
+                .addNestedType(entry)).build();
     }
 
     /** A registration refuses such a range, because the text compiler would drop its options. */

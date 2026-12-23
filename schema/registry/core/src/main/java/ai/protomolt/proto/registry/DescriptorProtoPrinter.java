@@ -5,7 +5,9 @@ import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.MessageOptions;
 import com.google.protobuf.DescriptorProtos.SymbolVisibility;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
@@ -171,9 +173,6 @@ public final class DescriptorProtoPrinter {
             Descriptor message,
             String syntax,
             ExtensionRegistry registry) {
-        if (message.getOptions().getMapEntry()) {
-            return;
-        }
         DescriptorProto proto = message.toProto();
         out.append(indent).append(visibilityPrefix(proto.getVisibility()))
                 .append("message ").append(message.getName()).append(" {\n");
@@ -189,6 +188,15 @@ public final class DescriptorProtoPrinter {
         for (Descriptor nestedMessage : message.getNestedTypes()) {
             if (!nestedMessage.getOptions().getMapEntry()) {
                 appendMessage(out, inner, nestedMessage, syntax, registry);
+            } else if (message.getFields().stream().noneMatch(field -> isMapOf(field, nestedMessage))) {
+                throw new IllegalArgumentException("map entry '" + nestedMessage.getFullName()
+                        + "' belongs to no map field, so the text cannot hold it");
+            }
+        }
+        for (OneofDescriptor oneof : message.getOneofs()) {
+            if (oneof.getFieldCount() == 0) {
+                throw new IllegalArgumentException("oneof '" + oneof.getFullName()
+                        + "' has no fields, which .proto text does not allow");
             }
         }
 
@@ -238,6 +246,7 @@ public final class DescriptorProtoPrinter {
         out.append(indent);
         if (field.isMapField()) {
             Descriptor entry = field.getMessageType();
+            requirePlainMapEntry(field, entry);
             FieldDescriptor keyField = entry.findFieldByNumber(1);
             FieldDescriptor valueField = entry.findFieldByNumber(2);
             out.append("map<")
@@ -258,6 +267,49 @@ public final class DescriptorProtoPrinter {
             out.append(" [").append(String.join(", ", inlineOptions)).append(']');
         }
         out.append(";\n");
+    }
+
+    private static boolean isMapOf(FieldDescriptor field, Descriptor entry) {
+        return field.isMapField() && field.getMessageType() == entry;
+    }
+
+    /**
+     * Refuses a map entry that says more than {@code map<key, value>} does. The compiler copies
+     * the features of the map field to the key and the value, so those may be there.
+     */
+    private static void requirePlainMapEntry(FieldDescriptor field, Descriptor entry) {
+        FieldOptions declared = field.toProto().getOptions(); // the linked options leave features out
+        FieldOptions copied = declared.hasFeatures()
+                ? FieldOptions.newBuilder().setFeatures(declared.getFeatures()).build()
+                : FieldOptions.getDefaultInstance();
+        DescriptorProto proto = entry.toProto();
+        DescriptorProto.Builder plain = DescriptorProto.newBuilder()
+                .setName(proto.getName())
+                .setOptions(MessageOptions.newBuilder().setMapEntry(true));
+        for (FieldDescriptorProto part : proto.getFieldList()) {
+            FieldDescriptorProto.Builder kept = FieldDescriptorProto.newBuilder()
+                    .setName(part.getNumber() == 1 ? "key" : "value")
+                    .setNumber(part.getNumber())
+                    .setType(part.getType());
+            if (part.hasLabel()) {
+                kept.setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL);
+            }
+            if (part.hasTypeName()) {
+                kept.setTypeName(part.getTypeName());
+            }
+            if (part.hasJsonName()) {
+                kept.setJsonName(defaultJsonName(kept.getName()));
+            }
+            if (part.hasOptions()) {
+                kept.setOptions(part.getOptions().equals(copied) ? copied : FieldOptions.getDefaultInstance());
+            }
+            plain.addField(kept);
+        }
+        if (proto.getFieldCount() != 2 || !proto.equals(plain.build())) {
+            throw new IllegalArgumentException("map entry '" + entry.getFullName()
+                    + "' holds more than a key and a value type, which map field '"
+                    + field.getFullName() + "' cannot say in text");
+        }
     }
 
     private static void appendFieldLabel(
@@ -287,7 +339,7 @@ public final class DescriptorProtoPrinter {
                         "field '" + field.getFullName()
                                 + "' declares a default value, which proto3 does not allow");
             }
-            items.add("default = " + formatDefaultValue(field, proto.getDefaultValue()));
+            items.add("default = " + formatDefaultValue(field));
         }
         if (proto.hasJsonName() && !proto.getJsonName().equals(defaultJsonName(field.getName()))) {
             items.add("json_name = \"" + escapeText(proto.getJsonName()) + "\"");
@@ -378,6 +430,7 @@ public final class DescriptorProtoPrinter {
             List<String> ranges = new ArrayList<>(proto.getReservedRangeCount());
             for (DescriptorProto.ReservedRange range : proto.getReservedRangeList()) {
                 int inclusiveEnd = range.getEnd() - 1;
+                requireRange("reserved", proto.getName(), range.getStart(), inclusiveEnd);
                 if (range.getStart() == inclusiveEnd) {
                     ranges.add(Integer.toString(range.getStart()));
                 } else if (inclusiveEnd >= PROTO_MAX_FIELD_NUMBER) {
@@ -404,6 +457,7 @@ public final class DescriptorProtoPrinter {
             ExtensionRegistry registry) {
         for (DescriptorProto.ExtensionRange range : proto.getExtensionRangeList()) {
             int inclusiveEnd = range.getEnd() - 1;
+            requireRange("extension", proto.getName(), range.getStart(), inclusiveEnd);
             out.append(indent).append("extensions ").append(range.getStart());
             if (inclusiveEnd > range.getStart()) {
                 out.append(" to ")
@@ -419,6 +473,13 @@ public final class DescriptorProtoPrinter {
         }
     }
 
+    private static void requireRange(String kind, String owner, int first, int last) {
+        if (last < first) {
+            throw new IllegalArgumentException(
+                    "an " + kind + " range of '" + owner + "' that starts at " + first + " is empty");
+        }
+    }
+
     private static void appendEnumReserved(
             StringBuilder out,
             String indent,
@@ -426,6 +487,7 @@ public final class DescriptorProtoPrinter {
         if (proto.getReservedRangeCount() > 0) {
             List<String> ranges = new ArrayList<>(proto.getReservedRangeCount());
             for (EnumDescriptorProto.EnumReservedRange range : proto.getReservedRangeList()) {
+                requireRange("reserved", proto.getName(), range.getStart(), range.getEnd());
                 if (range.getStart() == range.getEnd()) {
                     ranges.add(Integer.toString(range.getStart()));
                 } else if (range.getEnd() == Integer.MAX_VALUE) {
@@ -595,13 +657,16 @@ public final class DescriptorProtoPrinter {
         return parts.isEmpty() ? "{}" : "{ " + String.join(", ", parts) + " }";
     }
 
-    private static String formatDefaultValue(FieldDescriptor field, String rawDefault) {
-        return switch (field.getType()) {
-            case STRING -> "\"" + escapeText(rawDefault) + "\"";
-            // Stored escaped, but nothing makes the escaping complete, so write it again.
-            case BYTES -> "\"" + escapeBytes((ByteString) field.getDefaultValue()) + "\"";
-            default -> rawDefault;
-        };
+    /**
+     * Writes the default the linked field has. The stored spelling may be one that only the
+     * descriptor library reads, or hold text beyond the value, so it is never copied.
+     */
+    private static String formatDefaultValue(FieldDescriptor field) {
+        Object value = field.getDefaultValue();
+        if (field.getType() == FieldDescriptor.Type.FLOAT && Float.isFinite((Float) value)) {
+            return value.toString(); // the shortest spelling; widening it adds digits
+        }
+        return formatOptionValue(field, value);
     }
 
     private static String typeName(FieldDescriptor field) {
