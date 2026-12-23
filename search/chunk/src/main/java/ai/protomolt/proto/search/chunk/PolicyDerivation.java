@@ -135,8 +135,9 @@ public final class PolicyDerivation {
                         + (embedded == null ? "null" : embedded.size() + " vectors")
                         + " for " + missKeys.size() + " chunks");
             }
-            for (int m = 0; m < missKeys.size(); m++) {
-                float[] vector = embedded.get(m);
+            // Accept the whole answer before storing any of it: a vector from a refused
+            // answer must not come back later as a cache hit.
+            for (float[] vector : embedded) {
                 if (vector == null || vector.length != embedding.dims()) {
                     throw new IllegalStateException("provider " + provider.providerId()
                             + " returned " + (vector == null ? "null" : vector.length + " dims")
@@ -145,6 +146,10 @@ public final class PolicyDerivation {
                 if (embedding.normalize()) {
                     normalize(vector);
                 }
+                requireFinite(vector);
+            }
+            for (int m = 0; m < missKeys.size(); m++) {
+                float[] vector = embedded.get(m);
                 cache.put(missKeys.get(m), vector);
                 for (int index : misses.get(missKeys.get(m))) {
                     vectors[index] = vector.clone();
@@ -156,6 +161,15 @@ public final class PolicyDerivation {
             derived.add(new DerivedChunk(chunks.get(i), vectors[i]));
         }
         return List.copyOf(derived);
+    }
+
+    private void requireFinite(float[] vector) {
+        for (int i = 0; i < vector.length; i++) {
+            if (!Float.isFinite(vector[i])) {
+                throw new IllegalStateException("provider " + provider.providerId()
+                        + " returned a vector whose component " + i + " is " + vector[i]);
+            }
+        }
     }
 
     private static void normalize(float[] vector) {

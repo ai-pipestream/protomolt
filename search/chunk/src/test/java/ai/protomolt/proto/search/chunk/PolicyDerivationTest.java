@@ -227,6 +227,63 @@ class PolicyDerivationTest {
         }
     }
 
+    /** Answers each batched call with the next queued answer. */
+    private static final class ScriptedProvider implements EmbeddingProvider {
+        private final java.util.ArrayDeque<List<float[]>> answers = new java.util.ArrayDeque<>();
+
+        @Override
+        public String providerId() {
+            return "fake";
+        }
+
+        @Override
+        public int dimension() {
+            return 3;
+        }
+
+        @Override
+        public float[] embed(String text) {
+            throw new AssertionError("derivation embeds in batches");
+        }
+
+        @Override
+        public List<float[]> embedAllDocuments(List<String> texts) {
+            assertThat(texts).hasSize(2);
+            return answers.remove();
+        }
+    }
+
+    /**
+     * An answer the derivation refuses leaves nothing behind: the next document with the same
+     * text asks the provider again instead of hitting a vector from the refused answer.
+     */
+    @Test
+    void aRefusedAnswerLeavesNothingInTheCache() {
+        String text = "First sentence here now. Second sentence here too. Third one closes it.";
+        List<float[]> bad = java.util.Arrays.asList(null, new float[] {1, 2},
+                new float[] {Float.NaN, 0, 0}, new float[] {0, Float.POSITIVE_INFINITY, 0},
+                new float[] {0, 0, Float.NEGATIVE_INFINITY});
+        for (boolean normalize : new boolean[] {false, true}) {
+            for (float[] vector : bad) {
+                var provider = new ScriptedProvider();
+                provider.answers.add(java.util.Arrays.asList(new float[] {9, 0, 0}, vector));
+                provider.answers.add(List.of(new float[] {0, 1, 0}, new float[] {0, 0, 1}));
+                var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(16));
+
+                assertThatThrownBy(() -> derivation.derive(text, policy(normalize)))
+                        .as("normalize %s, vector %s", normalize, java.util.Arrays.toString(vector))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("provider fake returned");
+
+                var retried = derivation.derive(text, policy(normalize));
+                assertThat(retried).hasSize(2);
+                assertThat(retried.get(0).vector()).containsExactly(0, 1, 0);
+                assertThat(retried.get(1).vector()).containsExactly(0, 0, 1);
+                assertThat(provider.answers).isEmpty();
+            }
+        }
+    }
+
     @Test
     void aDifferentPolicyMissesTheCacheAndAMutatedVectorCannotPoisonIt() {
         var provider = new CountingProvider();
