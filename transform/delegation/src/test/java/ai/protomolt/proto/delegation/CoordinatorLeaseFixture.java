@@ -237,6 +237,9 @@ abstract class CoordinatorLeaseFixture {
         volatile BiConsumer<String, TranscriptEntry> beforeSave = (view, last) -> { };
         volatile Consumer<TranscriptEntry> afterSave = last -> { };
         volatile Consumer<String> beforeLoad = view -> { };
+        volatile Consumer<String> afterLoad = view -> { };
+        /** None by default, so that the tests of other things see one load for each deadline. */
+        volatile Duration saveTimeout = Duration.ZERO;
 
         synchronized Stream<TranscriptEntry> entries() {
             return stored.getEntriesList().stream();
@@ -264,10 +267,13 @@ abstract class CoordinatorLeaseFixture {
                 @Override
                 public Optional<Transcript> load() {
                     beforeLoad.accept(name);
+                    Transcript loaded;
                     synchronized (SharedStore.this) {
                         expected = revision;
-                        return Optional.ofNullable(stored);
+                        loaded = stored;
                     }
+                    afterLoad.accept(name);
+                    return Optional.ofNullable(loaded);
                 }
 
                 @Override
@@ -282,6 +288,11 @@ abstract class CoordinatorLeaseFixture {
                         expected = ++revision;
                     }
                     afterSave.accept(last);
+                }
+
+                @Override
+                public Duration saveTimeout() {
+                    return saveTimeout;
                 }
 
                 @Override

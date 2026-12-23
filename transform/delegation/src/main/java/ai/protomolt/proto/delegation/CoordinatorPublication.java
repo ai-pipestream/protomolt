@@ -212,7 +212,7 @@ final class CoordinatorPublication {
             fencePublication(uncertain);
             throw uncertain;
         }
-        state.currentAsOf = asked;
+        state.savedAsOf = asked;
         for (TranscriptEntry entry : batch) {
             state.record(entry);
         }
@@ -257,19 +257,35 @@ final class CoordinatorPublication {
     /**
      * Loads the stored transcript although no save was refused, and takes it over as
      * {@link #recoverFromTranscript(Consumer, Consumer)} does when it holds anything new. A load
-     * that fails changes nothing: publication is not fenced, because no save is in doubt. Callers
-     * hold the coordinator monitor.
+     * that fails changes nothing: publication is not fenced, because no save is in doubt. The
+     * coordinator monitor is free during the load. A save or a reload in that time has shown
+     * more than this load, whose result is then dropped. Callers do not hold the monitor.
      */
     void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
-        state.requireOpen();
-        Instant asked = clock.instant();
-        TranscriptRepository fresh = transcripts.freshForRecovery();
-        Optional<Transcript> loaded = fresh.load();
-        if (loaded.map(Transcript::getEntriesList).orElse(List.of()).equals(state.entries)) {
-            state.currentAsOf = asked;
-            return;
+        Instant asked;
+        long version;
+        TranscriptRepository fresh;
+        lock.lock();
+        try {
+            if (state.closed || state.publicationFenced()) return;
+            asked = clock.instant();
+            version = state.transcriptVersion;
+            fresh = transcripts.freshForRecovery();
+        } finally {
+            lock.unlock();
         }
-        restoreFrom(fresh, loaded, asked, check, afterRestore);
+        Optional<Transcript> loaded = fresh.load();
+        lock.lock();
+        try {
+            if (state.closed || state.publicationFenced() || state.transcriptVersion != version) return;
+            if (loaded.map(Transcript::getEntriesList).orElse(List.of()).equals(state.entries)) {
+                state.loadedAsOf = asked;
+                return;
+            }
+            restoreFrom(fresh, loaded, asked, check, afterRestore);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void restoreFrom(TranscriptRepository fresh, Optional<Transcript> loaded, Instant asked,
@@ -277,7 +293,7 @@ final class CoordinatorPublication {
         boolean restored = false;
         try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
-            rebuilt.currentAsOf = asked;
+            rebuilt.loadedAsOf = asked;
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             check.accept(rebuilt.entries);
             List<Session> carried = state.adoptReloaded(rebuilt);

@@ -190,7 +190,7 @@ public final class InProcessDelegationCoordinator
         this.reviewRuntime = new CoordinatorReviewRuntime(lock, projection, reviewer, clock,
                 reviewWindow, scheduleReviewDeadlines, runtimeTasks, reducer, frames);
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
-                scheduleLeaseExpiries, runtimeTasks, frames);
+                transcripts.saveTimeout(), scheduleLeaseExpiries, runtimeTasks, frames);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
@@ -627,8 +627,8 @@ public final class InProcessDelegationCoordinator
     }
 
     /**
-     * Takes over what another coordinator wrote without a refused save. Callers hold the
-     * coordinator monitor.
+     * Takes over what another coordinator wrote without a refused save. Callers do not hold the
+     * coordinator monitor, because the load can take long.
      */
     private void look() {
         publication.lookForNewEntries(loaded -> requireContinuation(loaded, new TranscriptConflictException(
