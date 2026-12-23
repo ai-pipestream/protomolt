@@ -76,6 +76,8 @@ public final class CelEnvironmentFactory {
         builder.addCompilerLibraries(CelExtensions.strings());
         builder.addRuntimeLibraries(CelExtensions.strings());
         builder.addMessageTypes(messageTypes);
+        builder.addFunctionDeclarations(TreeCelFunctions.declarations());
+        builder.addFunctionBindings(TreeCelFunctions.bindings());
         variables.forEach(builder::addVar);
         if (!functionDeclarations.isEmpty()) {
             builder.addFunctionDeclarations(functionDeclarations);
