@@ -206,6 +206,9 @@ abstract class DelegationAction implements ProtoAction {
     /** Maps bridge and coordinator failures onto the stable delegation error codes. */
     static ActionException failure(String workerId, RuntimeException e) {
         String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        if (e instanceof TaskNotAssignedException) {
+            return DelegationFailures.notAssigned(message);
+        }
         if (message.startsWith("worker is not registered")) {
             return DelegationFailures.unknownWorker(workerId);
         }

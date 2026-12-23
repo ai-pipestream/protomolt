@@ -431,6 +431,12 @@ command. There is still a narrow ambiguity if a remote mutation succeeds and
 the machine fails before its local command position is saved. Caller-supplied
 idempotency keys on MCP mutation tools are needed to close that final gap.
 
+A pending command that fails is tried again, also after a restart, and the
+commands and events behind it wait. The one exception is a coordinator message
+to a worker whose task has meanwhile moved to another worker. The coordinator
+refuses it with `task-not-assigned` every time, so the host reports it once on
+standard error, leaves it out, and goes on.
+
 ## A turn that accepts without submitting
 
 A worker turn runs only when the coordinator sends a frame, and the host filters

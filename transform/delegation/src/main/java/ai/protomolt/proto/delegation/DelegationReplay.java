@@ -32,8 +32,15 @@ import java.util.Map;
  * reconnects. The transcript is validated and reduced clean before the first entry is
  * applied, so a corrupt store fails the coordinator construction instead of producing a
  * half-restored projection.
+ *
+ * <p>Earlier versions stored a task message or a cancelled notice even when the task belonged
+ * to another worker. Such an entry changes no task, so replay keeps it in the transcript, does
+ * not apply it, and logs one warning per load.
  */
 final class DelegationReplay {
+
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
 
     /**
      * The response observer attached to sessions rebuilt by replay: restored events remain
@@ -74,13 +81,26 @@ final class DelegationReplay {
                     + finding.kind() + ": " + finding.error());
         }
         state.transcriptUnknownFields = transcript.getUnknownFields();
+        int ignored = 0;
+        String firstIgnored = "";
         for (TranscriptEntry entry : transcript.getEntriesList()) {
             state.record(entry);
             if (entry.getLane() == Lane.LANE_WORKER) {
                 DelegateRequest frame = entry.getWorkerFrame();
                 state.workerFrames.put(frame.getFrameId(), frame.toByteString());
             }
+            if (isAboutAnotherWorkersTask(state, entry)) {
+                if (ignored++ == 0) {
+                    firstIgnored = describe(state.cursor, entry);
+                }
+                continue;
+            }
             restoreRuntime(state, entry);
+        }
+        if (ignored > 0) {
+            LOG.log(System.Logger.Level.WARNING,
+                    "ignored stored transcript entries about a task of another worker: "
+                            + ignored + ", the first is " + firstIgnored);
         }
         // A restored session must already know its coordinator sequences: a verdict,
         // cancellation or message recorded before the worker reconnects continues
@@ -132,6 +152,32 @@ final class DelegationReplay {
         }
     }
 
+    /**
+     * Whether {@code entry} is a task message or a cancelled notice about a task that belonged to
+     * another worker at that point. The reducer checks the worker of every other worker frame, and
+     * any other coordinator frame changes the task, so neither can be left out.
+     */
+    private static boolean isAboutAnotherWorkersTask(DelegationCoordinatorState state,
+                                                     TranscriptEntry entry) {
+        boolean changesNothing = entry.getWorkerFrame().hasTaskMessage()
+                || entry.getWorkerFrame().hasCancelled()
+                || entry.getCoordinatorFrame().hasTaskMessage();
+        TaskRuntime task = changesNothing ? state.tasks.get(taskIdOf(entry)) : null;
+        return task != null && !task.workerId.equals(entry.getWorkerId());
+    }
+
+    private static String describe(long number, TranscriptEntry entry) {
+        String frameId = entry.hasWorkerFrame()
+                ? entry.getWorkerFrame().getFrameId() : entry.getCoordinatorFrame().getFrameId();
+        return "entry " + number + " (frame " + frameId + " of worker '" + entry.getWorkerId()
+                + "' on task " + taskIdOf(entry) + ")";
+    }
+
+    private static String taskIdOf(TranscriptEntry entry) {
+        return entry.hasWorkerFrame()
+                ? entry.getWorkerFrame().getTaskId() : entry.getCoordinatorFrame().getTaskId();
+    }
+
     private static void restoreRuntime(DelegationCoordinatorState state, TranscriptEntry entry) {
         if (entry.getLane() == Lane.LANE_WORKER) {
             restoreWorkerRuntime(state, entry.getWorkerId(), entry.getWorkerFrame());
@@ -148,7 +194,8 @@ final class DelegationReplay {
             state.sessions.put(workerId, session);
             return;
         }
-        TaskRuntime task = state.requireRestoredTask(frame.getTaskId(), workerId);
+        TaskRuntime task = state.requireRestoredTask(
+                frame.getTaskId(), workerId, frame.getFrameId());
         if (frame.hasSettlement()) {
             if (!frame.getSettlement().getProfileId().isEmpty()
                     && task.acceptedProfileId.isEmpty()) {
@@ -223,7 +270,7 @@ final class DelegationReplay {
             task.leaseGeneration++;
             return;
         }
-        TaskRuntime task = state.requireRestoredTask(taskId, workerId);
+        TaskRuntime task = state.requireRestoredTask(taskId, workerId, frame.getFrameId());
         switch (frame.getPayloadCase()) {
             case RENEWAL -> {
                 task.expiry = DelegationTimes.toInstant(frame.getRenewal().getExpiresAt());

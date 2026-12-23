@@ -19,6 +19,11 @@ final class DelegationFailures {
                 details);
     }
 
+    /** The task belongs to another worker, so the request fails until the recipient has it again. */
+    static ActionException notAssigned(String detail) {
+        return new ActionException("task-not-assigned", detail);
+    }
+
     /** The worker's delegation stream already failed; re-register to continue. */
     static ActionException streamFailed(String workerId, String detail) {
         ObjectNode details = JsonNodeFactory.instance.objectNode();
