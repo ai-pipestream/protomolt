@@ -162,8 +162,9 @@ final class CoordinatorCheckpointReoffer {
     /**
      * Warns once per expired attempt that routing refused its re-offer. Nothing is logged while
      * no worker was connected to ask. An ordinary refusal leaves out the policy's own text. A
-     * rule that could not be evaluated is named, because the poster has to fix it, so each such
-     * error gets its own warning the first time a sweep of the attempt meets it.
+     * rule that could not be evaluated is named, because the poster has to fix it. Routing stops
+     * at the first such rule of a worker, as every offer does, so a sweep meets at most one per
+     * worker; each gets its own warning the first time a sweep of the attempt meets it.
      */
     private static void warnRefusedOnce(TaskRuntime task, int nextAttempt,
                                         List<RuntimeException> refusals) {

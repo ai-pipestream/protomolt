@@ -265,7 +265,7 @@ class CoordinatorReofferPolicyAndLogTest {
     }
 
     @Test
-    void everyRuleThatCannotBeEvaluatedIsNamedOnce() {
+    void aSweepThatStopsAtAnotherBrokenRuleNamesThatOneToo() {
         RoutingPolicy policy = RoutingPolicy.newBuilder().setPolicyId("reoffer-policy")
                 .addRules(requireRule("prompted-rule", "profile.structured_output != PROMPTED"
                         + " || 10 / (2 - offer.attempt) > 0"))
