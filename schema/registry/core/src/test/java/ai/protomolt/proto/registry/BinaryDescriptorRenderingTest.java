@@ -267,6 +267,28 @@ class BinaryDescriptorRenderingTest {
                 .hasMessageContaining("extension range options");
     }
 
+    /** Buf keeps the range declarations of descriptor.proto in the images it builds. */
+    @Test
+    void aSetCarryingDescriptorProtoWithRangeDeclarationsIsAccepted() throws Exception {
+        FileDescriptorProto.Builder descriptorProto =
+                DescriptorProtos.getDescriptor().toProto().toBuilder();
+        var declaration = extensionRangeOptionsFile().getMessageType(1).getExtensionRange(0).getOptions();
+        int featureSet = DescriptorProtos.FeatureSet.getDescriptor().getIndex();
+        descriptorProto.getMessageTypeBuilder(featureSet).getExtensionRangeBuilder(0)
+                .setOptions(declaration);
+        FileDescriptorProto entry = FileDescriptorProto.newBuilder()
+                .setName("labels.proto").setPackage("labels").setSyntax("proto3")
+                .addDependency("google/protobuf/descriptor.proto")
+                .addMessageType(DescriptorProto.newBuilder().setName("Labelled"))
+                .build();
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(descriptorProto).addFile(entry).build().toByteString();
+
+        var validated = BinaryDescriptorValidator.validate("labels", set, "labels.proto");
+
+        assertThat(validated.artifact().descriptorSet()).isEqualTo(set);
+    }
+
     @Test
     void undecodableExtensionRangeOptionsAreRefusedAtRender() throws Exception {
         UnknownFieldSet stray = UnknownFieldSet.newBuilder()

@@ -48,6 +48,31 @@ class ProtoSourceCompilerOptionsRepairTest {
     }
 
     @Test
+    void aVendoredDescriptorProtoStillCompiles() throws Exception {
+        String descriptorProto;
+        try (var in = com.google.protobuf.DescriptorProtos.class
+                .getResourceAsStream("/google/protobuf/descriptor.proto")) {
+            descriptorProto = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertThat(descriptorProto).contains("extensions 536000000 [declaration");
+
+        var compiled = compiler.compile(ProtoSourceSet.builder()
+                .add("google/protobuf/descriptor.proto", descriptorProto, "vendored")
+                .add("options.proto", """
+                        syntax = "proto3";
+                        package test.repair;
+                        import "google/protobuf/descriptor.proto";
+                        extend google.protobuf.FieldOptions { string label = 50001; }
+                        message Labelled { string id = 1 [(label) = "key"]; }
+                        """, "test")
+                .build());
+
+        assertThat(compiled.descriptorSet().getFileList())
+                .extracting(com.google.protobuf.DescriptorProtos.FileDescriptorProto::getName)
+                .contains("options.proto");
+    }
+
+    @Test
     void extensionRangesWithoutOptionsCompile() throws Exception {
         FileDescriptor file = compileSingle("ranges.proto", """
                 syntax = "proto2";

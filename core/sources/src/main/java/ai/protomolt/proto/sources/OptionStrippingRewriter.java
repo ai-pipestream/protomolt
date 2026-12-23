@@ -81,9 +81,11 @@ final class OptionStrippingRewriter {
 
     private static MessageElement stripMessage(MessageElement message) throws ProtoCompilationException {
         for (var extensions : message.getExtensions()) {
-            if (!extensions.getOptions().isEmpty()) {
+            if (!extensions.getOptions().isEmpty()
+                    && !message.getLocation().getPath().equals(ProtoSourceCompiler.DESCRIPTOR_PROTO_PATH)) {
                 // The linked model carries no extension range options, so the repair
                 // pass could not restore these. Refuse instead of dropping them.
+                // descriptor.proto declares its own ranges and must stay vendorable.
                 throw new ProtoCompilationException("extension range options are not supported"
                         + " on message " + message.getName() + " in "
                         + message.getLocation().getPath());
