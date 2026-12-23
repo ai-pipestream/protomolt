@@ -27,12 +27,37 @@ import java.util.concurrent.locks.ReentrantLock;
  * A progress note does not decide where a task resumes. One that did not get through holds back
  * later notes only, and one that was refused holds back nothing.
  *
+ * <p>A request budget that is used up ({@link ThrottledException}) is renewed within a minute, and
+ * every request until then is one too many. So the pause is the longest at once, and checkpoints go
+ * ahead of all notes until nothing waits any more. The notes that wait are sent one by one with a
+ * pause in between, so that they leave some of the new budget to the checkpoints to come.
+ *
+ * <p>The lease can end during a pause. A new checkpoint therefore cuts the pause of the checkpoint
+ * it waits for down to the first pause.
+ *
  * <p>Any frame that was not recorded fails the turn on {@link #close()}.
  */
 final class FramePublisher implements AutoCloseable {
 
-    static final Duration FIRST_PAUSE = Duration.ofMillis(200);
-    static final Duration LONGEST_PAUSE = Duration.ofSeconds(5);
+    /**
+     * @param first the pause after the first time a frame did not get through; it doubles from there
+     * @param longest the longest pause, and the one after a used-up budget
+     * @param betweenNotes the pause between the notes that waited for a used-up budget. A note
+     *     costs two requests, because it also wakes the turn's own watch of the feed.
+     */
+    record Pauses(Duration first, Duration longest, Duration betweenNotes) {
+        static final Pauses DEFAULT =
+                new Pauses(Duration.ofMillis(200), Duration.ofSeconds(5), Duration.ofSeconds(5));
+
+        private Duration after(int losses) {
+            Duration pause = first;
+            for (int i = 1; i < losses && pause.compareTo(longest) < 0; i++) {
+                pause = pause.multipliedBy(2);
+            }
+            return pause.compareTo(longest) < 0 ? pause : longest;
+        }
+    }
+
     /**
      * How much of one kind of frame may wait, in characters of its arguments: about 2,000 notes of
      * the longest kind, or 20,000 short ones. Notes and checkpoints do not share it, so notes
@@ -61,9 +86,14 @@ final class FramePublisher implements AutoCloseable {
         private final String kind;
         private final Deque<Frame> waiting = new ArrayDeque<>();
         private long waitingChars;
-        /** How often the first waiting frame did not get through, and when it is due again. */
+        /** How often the first waiting frame did not get through, and when it did not last. */
         private int losses;
+        private long lostAt;
+        /** Whether the first waiting frame is held until {@link #dueAt}. */
+        private boolean paused;
         private long dueAt;
+        /** Whether a checkpoint joined after the first one was sent last. */
+        private boolean joined;
         /** Whether frames offered from now on are dropped. */
         private boolean closed;
         private int unrecorded;
@@ -76,6 +106,22 @@ final class FramePublisher implements AutoCloseable {
         void removeFirst() {
             waitingChars -= waiting.removeFirst().chars();
             losses = 0;
+            paused = false;
+        }
+
+        void pause(Duration pause) {
+            paused = true;
+            dueAt = System.nanoTime() + pause.toNanos();
+        }
+
+        /** How long the first waiting frame is still held; {@code first} is the shortest pause. */
+        long nanosUntilDue(Duration first) {
+            if (!paused) {
+                return 0;
+            }
+            long now = System.nanoTime();
+            long left = dueAt - now;
+            return joined ? Math.min(left, lostAt + first.toNanos() - now) : left;
         }
 
         void dropWaiting() {
@@ -83,14 +129,14 @@ final class FramePublisher implements AutoCloseable {
             waiting.clear();
             waitingChars = 0;
             losses = 0;
+            paused = false;
             closed = true;
         }
     }
 
     private final String attempt;
     private final Sender sender;
-    private final Duration firstPause;
-    private final Duration longestPause;
+    private final Pauses pauses;
     private final long maxWaitingChars;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -101,18 +147,18 @@ final class FramePublisher implements AutoCloseable {
     private long offered;
     private boolean turnEnded;
     private boolean attemptClosed;
+    /** Whether frames wait because of a used-up budget. */
+    private boolean throttled;
 
     /** @param attempt names the task attempt in messages, such as {@code task 7 attempt 1} */
     FramePublisher(String attempt, Sender sender) {
-        this(attempt, sender, FIRST_PAUSE, LONGEST_PAUSE, MAX_WAITING_CHARS);
+        this(attempt, sender, Pauses.DEFAULT, MAX_WAITING_CHARS);
     }
 
-    FramePublisher(String attempt, Sender sender, Duration firstPause, Duration longestPause,
-                   long maxWaitingChars) {
+    FramePublisher(String attempt, Sender sender, Pauses pauses, long maxWaitingChars) {
         this.attempt = attempt;
         this.sender = sender;
-        this.firstPause = firstPause;
-        this.longestPause = longestPause;
+        this.pauses = pauses;
         this.maxWaitingChars = maxWaitingChars;
         thread.execute(this::publish);
     }
@@ -147,6 +193,7 @@ final class FramePublisher implements AutoCloseable {
             }
             lane.waiting.addLast(new Frame(offered++, command, chars));
             lane.waitingChars += chars;
+            lane.joined = lane == checkpoints;
             changed.signalAll();
         } finally {
             lock.unlock();
@@ -220,8 +267,7 @@ final class FramePublisher implements AutoCloseable {
                     changed.await();
                     continue;
                 }
-                long wait = next.losses == 0 || turnEnded || attemptClosed
-                        ? 0 : next.dueAt - System.nanoTime();
+                long wait = turnEnded || attemptClosed ? 0 : next.nanosUntilDue(pauses.first());
                 if (wait <= 0) {
                     return next;
                 }
@@ -237,6 +283,9 @@ final class FramePublisher implements AutoCloseable {
         if (notes.waiting.isEmpty() || checkpoints.waiting.isEmpty()) {
             return !notes.waiting.isEmpty() ? notes : !checkpoints.waiting.isEmpty() ? checkpoints : null;
         }
+        if (throttled) {
+            return checkpoints;
+        }
         if (notes.losses == 0) {
             return notes.waiting.getFirst().order() < checkpoints.waiting.getFirst().order()
                     ? notes : checkpoints;
@@ -247,6 +296,7 @@ final class FramePublisher implements AutoCloseable {
     private Frame first(Lane lane) {
         lock.lock();
         try {
+            lane.joined = false;
             return lane.waiting.getFirst();
         } finally {
             lock.unlock();
@@ -256,16 +306,24 @@ final class FramePublisher implements AutoCloseable {
     private void recorded(Lane lane) {
         lock.lock();
         try {
-            lane.removeFirst();
+            removeFirst(lane);
         } finally {
             lock.unlock();
+        }
+    }
+
+    private void removeFirst(Lane lane) {
+        lane.removeFirst();
+        throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
+        if (throttled && lane == notes) {
+            lane.pause(pauses.betweenNotes());
         }
     }
 
     private void refused(Lane lane, AgentTurn.Command command, ToolRefusedException refused) {
         lock.lock();
         try {
-            lane.removeFirst();
+            removeFirst(lane);
             lane.unrecorded++;
             if (lane == checkpoints || attemptClosed) {
                 lane.dropWaiting();
@@ -280,27 +338,24 @@ final class FramePublisher implements AutoCloseable {
         lock.lock();
         try {
             lane.losses++;
+            lane.lostAt = System.nanoTime();
             if (attemptClosed || (turnEnded && lane.losses > 1)) {
                 lane.dropWaiting();
                 fail(lane, command, lost);
                 return;
             }
-            Duration pause = pauseAfter(lane.losses);
-            lane.dueAt = System.nanoTime() + pause.toNanos();
+            Duration pause = pauses.after(lane.losses);
+            if (lost instanceof ThrottledException) {
+                throttled = true;
+                pause = pauses.longest();
+            }
+            lane.pause(pause);
             System.err.println("agent-host: " + command.tool() + " for " + attempt
                     + " did not get through: " + lost.getMessage() + "; trying again"
                     + (turnEnded ? "" : " in " + pause.toMillis() + " ms"));
         } finally {
             lock.unlock();
         }
-    }
-
-    private Duration pauseAfter(int losses) {
-        Duration pause = firstPause;
-        for (int i = 1; i < losses && pause.compareTo(longestPause) < 0; i++) {
-            pause = pause.multipliedBy(2);
-        }
-        return pause.compareTo(longestPause) < 0 ? pause : longestPause;
     }
 
     /** Keeps the first failure of a kind, and reports it now, because the turn may run for long. */

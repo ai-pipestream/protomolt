@@ -132,13 +132,98 @@ class FramePublisherTest {
     void thePauseDoublesUpToItsLimit() {
         sender.lose("c1", 4);
         long start = System.nanoTime();
-        FramePublisher publisher = new FramePublisher("task 7 attempt 1", sender,
-                Duration.ofMillis(20), Duration.ofMillis(50), ROOM);
+        FramePublisher publisher = publisher(
+                new FramePublisher.Pauses(Duration.ofMillis(20), Duration.ofMillis(50), SHORT), ROOM);
         offer(publisher, "c1");
         sender.awaitRecorded("c1");
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThanOrEqualTo(
                 Duration.ofMillis(20 + 40 + 50 + 50));
         publisher.close();
+    }
+
+    @Test
+    void aNewCheckpointCutsALongPauseShort() {
+        sender.throttle("c1", 1);
+        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM)) {
+            offer(publisher, "c1");
+            sender.awaitSent("c1");
+            offer(publisher, "c2");
+            sender.awaitRecorded("c2");
+        }
+        assertThat(sender.recorded).containsExactly("c1", "c2");
+    }
+
+    @Test
+    void aUsedUpBudgetIsNotAskedAgainBeforeTheLongestPause() throws Exception {
+        sender.throttle("c1", 1);
+        FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM);
+        offer(publisher, "n0", "c1", "n1");
+        sender.awaitSent("c1");
+        // Many times the first pause.
+        TimeUnit.MILLISECONDS.sleep(100);
+        assertThat(sender.sent).containsExactly("n0", "c1");
+        publisher.close();
+        assertThat(sender.recorded).containsExactly("n0", "c1", "n1");
+    }
+
+    @Test
+    void whileTheBudgetIsShortACheckpointGoesAheadOfEveryNote() {
+        sender.throttle("n1", 1);
+        FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, SHORT, FAR_AWAY), ROOM);
+        sender.blocked = new CountDownLatch(1);
+        offer(publisher, "n1", "n2", "n3");
+        sender.blocked.countDown();
+        // The budget is there again, and the notes leave some of it.
+        sender.awaitRecorded("n1");
+        offer(publisher, "c1");
+        sender.awaitRecorded("c1");
+        offer(publisher, "c2");
+        sender.awaitRecorded("c2");
+        assertThat(sender.recorded).containsExactly("n1", "c1", "c2");
+        publisher.close();
+        assertThat(sender.recorded).containsExactly("n1", "c1", "c2", "n2", "n3");
+    }
+
+    @Test
+    void atTheEndOfTheTurnTheRestOfTheBudgetGoesToTheCheckpoints() {
+        FramePublisher publisher = publisher(new FramePublisher.Pauses(FAR_AWAY, FAR_AWAY, FAR_AWAY), ROOM);
+        sender.throttle("c1", 1);
+        sender.throttle("n1", Integer.MAX_VALUE);
+        offer(publisher, "c1", "n1", "n2", "c2", "c3");
+        sender.awaitSent("c1");
+        assertThatThrownBy(publisher::close).hasMessageContaining("throttled n1")
+                .hasMessageContaining("0 checkpoint(s) and 2 progress note(s)");
+        assertThat(sender.sent).containsExactly("c1", "c1", "c2", "c3", "n1", "n1");
+    }
+
+    @Test
+    void onceNothingWaitsTheFramesKeepTheirOrderAgain() {
+        sender.throttle("n", 1);
+        try (FramePublisher publisher = publisher(SHORT, ROOM)) {
+            offer(publisher, "n");
+            sender.awaitRecorded("n");
+            // A round that starts before the publisher has put the last frame away still waits for it.
+            for (int round = 1; ; round++) {
+                sender.blocked = new CountDownLatch(1);
+                offer(publisher, "n" + round + "a", "n" + round + "b", "c" + round);
+                sender.blocked.countDown();
+                sender.awaitRecorded("n" + round + "b");
+                sender.awaitRecorded("c" + round);
+                if (sender.recorded.indexOf("n" + round + "b") < sender.recorded.indexOf("c" + round)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    @Test
+    void afterTheTurnEachFrameHasTwoTriesOfItsOwn() {
+        sender.lose("c1", 1);
+        sender.lose("c2", 1);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offer(publisher, "c1", "c2");
+        publisher.close();
+        assertThat(sender.sent).containsExactly("c1", "c1", "c2", "c2");
     }
 
     @Test
@@ -168,16 +253,29 @@ class FramePublisherTest {
     void afterTheAttemptIsClosedTheFirstFailureEndsItsKind() {
         sender.lose("c1", Integer.MAX_VALUE);
         FramePublisher publisher = publisher(FAR_AWAY, ROOM);
-        offer(publisher, "c1", "c2");
+        offer(publisher, "c1", "c2", "n1");
         sender.awaitSent("c1");
         publisher.attemptClosed();
-        sender.awaitSent("c1", 2);
-        sender.refuse("n1");
-        offer(publisher, "n1");
-        sender.awaitSent("n1");
+        // The note waited behind the checkpoint, so the checkpoint is given up before the turn ends.
+        sender.awaitRecorded("n1");
         assertThatThrownBy(publisher::close).hasMessageContaining("lost c1")
-                .hasMessageContaining("2 checkpoint(s) and 1 progress note(s)");
-        assertThat(sender.sent).containsExactly("c1", "c1", "n1");
+                .hasMessageContaining("2 checkpoint(s) and 0 progress note(s)");
+        // Once more at most, when the first try was over before the attempt was closed.
+        assertThat(sender.sent).containsOnly("c1", "n1").hasSizeBetween(2, 3);
+    }
+
+    @Test
+    void afterTheAttemptIsClosedARefusalEndsItsKind() {
+        CountDownLatch blocked = new CountDownLatch(1);
+        sender.blocked = blocked;
+        sender.refuse("n1");
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        offer(publisher, "n1", "n2", "n3");
+        publisher.attemptClosed();
+        blocked.countDown();
+        assertThatThrownBy(publisher::close).hasMessageContaining("refused n1")
+                .hasMessageContaining("0 checkpoint(s) and 3 progress note(s)");
+        assertThat(sender.sent).containsExactly("n1");
     }
 
     @Test
@@ -228,7 +326,11 @@ class FramePublisherTest {
     }
 
     private FramePublisher publisher(Duration pause, long room) {
-        return new FramePublisher("task 7 attempt 1", sender, pause, pause, room);
+        return publisher(new FramePublisher.Pauses(pause, pause, pause), room);
+    }
+
+    private FramePublisher publisher(FramePublisher.Pauses pauses, long room) {
+        return new FramePublisher("task 7 attempt 1", sender, pauses, room);
     }
 
     /** Offers the frames in order; a name that starts with {@code c} is a checkpoint. */
@@ -251,7 +353,7 @@ class FramePublisherTest {
         return frame(name).arguments().toString().length();
     }
 
-    /** Loses or refuses frames by name, and remembers what was sent and what was recorded. */
+    /** Loses, throttles or refuses frames by name, and remembers what was sent and what was recorded. */
     private static final class ScriptedSender implements FramePublisher.Sender {
         final List<String> sent = Collections.synchronizedList(new ArrayList<>());
         final List<String> recorded = Collections.synchronizedList(new ArrayList<>());
@@ -262,6 +364,11 @@ class FramePublisherTest {
 
         void lose(String name, int times) {
             failures.putIfAbsent(name, new AgentHostException("lost " + name));
+            losses.put(name, times);
+        }
+
+        void throttle(String name, int times) {
+            failures.put(name, new ThrottledException("throttled " + name));
             losses.put(name, times);
         }
 
@@ -290,19 +397,15 @@ class FramePublisherTest {
         }
 
         void awaitRecorded(String name) {
-            await(recorded, name, 1);
+            await(recorded, name);
         }
 
         void awaitSent(String name) {
-            await(sent, name, 1);
+            await(sent, name);
         }
 
-        void awaitSent(String name, int times) {
-            await(sent, name, times);
-        }
-
-        private static void await(List<String> names, String name, int times) {
-            while (Collections.frequency(List.copyOf(names), name) < times) {
+        private static void await(List<String> names, String name) {
+            while (!names.contains(name)) {
                 try {
                     TimeUnit.MILLISECONDS.sleep(1);
                 } catch (InterruptedException e) {

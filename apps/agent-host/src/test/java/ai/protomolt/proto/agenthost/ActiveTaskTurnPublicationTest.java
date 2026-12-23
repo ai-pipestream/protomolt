@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ai.protomolt.proto.delegation.v1.WorkspaceTaskCheckpoint;
 import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -13,11 +14,15 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * A refused progress or checkpoint publication fails the turn on close.
  */
+@Timeout(120)
 class ActiveTaskTurnPublicationTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
     void aRefusedCheckpointPublicationFailsTheTurnOnClose() {
@@ -72,6 +77,51 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
+    /** The refused frame closes the stream, and nothing of a closed attempt can be recorded any more. */
+    @Test
+    void aFrameOfAnAttemptTheCoordinatorClosedOpensNoStream() {
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
+                    .put("taskId", taskId).put("reason", "no longer needed"));
+            while (!turn.closedByCoordinator()) {
+                Thread.onSpinWait();
+            }
+            turn.context(1L, false).checkpointListener().accept(checkpoint(1));
+            assertThatThrownBy(turn::close).hasMessageContaining("1 checkpoint(s)");
+            assertThat(rejoins).hasValue(0);
+        });
+    }
+
+    private interface LeasedScenario {
+        void run(ActiveTaskTurn turn, McpHttpClient coordinator, String taskId, AtomicInteger rejoins);
+    }
+
+    /** A turn of a connected worker for a task it has accepted. */
+    private static void withTurn(LeasedScenario scenario) {
+        try (ProtoMoltServe serve = ProtoMoltServe.start(
+                new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
+             McpHttpClient mcp = new McpHttpClient(
+                     URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
+            String taskId = UUID.randomUUID().toString();
+            mcp.callTool("delegation-worker-register", MAPPER.createObjectNode()
+                    .put("workerId", "worker-1").put("provider", "idle"));
+            ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
+            spec.putArray("allowedScope").add("src/main");
+            spec.putArray("requiredChecks").addObject().put("name", "tests").put("description", "pass");
+            mcp.callTool("delegation-offer", MAPPER.createObjectNode().put("workerId", "worker-1")
+                    .put("taskId", taskId).put("leaseSeconds", 60).set("spec", spec));
+            mcp.callTool("delegation-accept", MAPPER.createObjectNode().put("workerId", "worker-1")
+                    .put("taskId", taskId).put("attempt", 1));
+            AtomicInteger rejoins = new AtomicInteger();
+            scenario.run(ActiveTaskTurn.start("worker-1",
+                    new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), mcp,
+                    new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
+                        rejoins.incrementAndGet();
+                        return false;
+                    }), mcp, taskId, rejoins);
+        }
+    }
+
     private interface MissingTaskScenario {
         void run(ActiveTaskTurn turn, AtomicInteger rejoins, AtomicReference<Runnable> register);
     }
@@ -84,7 +134,7 @@ class ActiveTaskTurnPublicationTest {
                      URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
             AtomicInteger rejoins = new AtomicInteger();
             AtomicReference<Runnable> register = new AtomicReference<>(() ->
-                    mcp.callTool("delegation-worker-register", new ObjectMapper().createObjectNode()
+                    mcp.callTool("delegation-worker-register", MAPPER.createObjectNode()
                             .put("workerId", "worker-1").put("provider", "idle")));
             TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(
                     UUID.randomUUID().toString(), 1, List.of("."), null, true);

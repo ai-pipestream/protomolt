@@ -299,13 +299,21 @@ A sidecar turn always runs for exactly one task attempt:
 - A refusal by the coordinator is not sent again. After a refused checkpoint no
   later checkpoint of the turn is sent, but progress notes are. A refused note
   holds back nothing. Every other failure counts as not getting through: no
-  connection, HTTP 401, 403, 404, 408, 410, 429 and 5xx, an internal error, and
-  the tool failures `delegation-unavailable`, `unknown-worker` and
-  `worker-stream-failed`. The last one is a refusal when it comes back on a stream
-  that was opened for the frame.
+  connection, HTTP 401, 403, 404, 408, 410, 429 and 5xx, a JSON-RPC internal error,
+  and the tool failures `resource-exhausted`, `delegation-unavailable`,
+  `unknown-worker` and `worker-stream-failed`. The last one is a refusal when it
+  comes back on a stream that was opened for the frame.
+- `resource-exhausted` and HTTP 429 mean that the request budget of this worker is
+  used up (see [scopes and budgets](../design/authorization-scopes.md)). The next
+  try then comes after 5 seconds, or earlier when a new checkpoint arrives, but
+  never less than 200 milliseconds after the last one. Until nothing waits any
+  more, checkpoints go ahead of notes, and the notes are sent 5 seconds apart, so
+  that they do not use up the new budget as well. A request over the size limit of
+  a budget has the same code, so such a frame is tried until the turn ends.
 - When the turn ends, the frames that still wait are sent without pauses, and one
-  that fails twice is given up. A turn with any frame that was not recorded fails,
-  and its retry records the missing frames.
+  that fails twice is given up. The end of a turn never waits for a new budget; if
+  the budget is short, what is left goes to the checkpoints first. A turn with any
+  frame that was not recorded fails, and its retry records the missing frames.
 - The provider never waits for this. About 8 million characters of checkpoints and as
   many of progress notes can wait. A frame that finds no room is not recorded and
   fails the turn, and after a checkpoint without room no later one is sent.

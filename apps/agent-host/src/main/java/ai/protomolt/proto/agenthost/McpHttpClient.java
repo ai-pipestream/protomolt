@@ -23,6 +23,8 @@ final class McpHttpClient implements AutoCloseable {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
     /** JSON-RPC: invalid request, unknown method, invalid parameters. */
     private static final Set<Integer> REFUSAL_CODES = Set.of(-32600, -32601, -32602);
+    /** The tool error code of a used-up budget; the same limit is HTTP 429 on other surfaces. */
+    private static final String RESOURCE_EXHAUSTED = "resource-exhausted";
 
     private final URI endpoint;
     private final Supplier<String> bearerToken;
@@ -91,6 +93,7 @@ final class McpHttpClient implements AutoCloseable {
      * session gone forgets it, so the next call opens a new one.
      *
      * @throws ToolRefusedException when the server refuses the call
+     * @throws ThrottledException when the caller has used up a limit
      * @throws AgentHostException when the call did not get through or the server failed on it
      */
     synchronized ObjectNode callTool(String name, ObjectNode arguments) {
@@ -108,6 +111,9 @@ final class McpHttpClient implements AutoCloseable {
                 forgetSession();
             }
             String failure = "MCP tool call returned HTTP " + status;
+            if (status == 429) {
+                throw new ThrottledException(failure);
+            }
             throw refusesRequest(status)
                     ? new ToolRefusedException("http-" + status, failure)
                     : new AgentHostException(failure);
@@ -123,8 +129,12 @@ final class McpHttpClient implements AutoCloseable {
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
             JsonNode refusal = result.path("structuredContent");
-            throw new ToolRefusedException(refusal.path("error").asText(""), "MCP tool '" + name
-                    + "' failed: " + refusal.path("message").asText("tool rejected the command"));
+            String code = refusal.path("error").asText("");
+            String failure = "MCP tool '" + name + "' failed: "
+                    + refusal.path("message").asText("tool rejected the command");
+            throw RESOURCE_EXHAUSTED.equals(code)
+                    ? new ThrottledException(failure)
+                    : new ToolRefusedException(code, failure);
         }
         JsonNode structured = result.path("structuredContent");
         if (!structured.isObject()) {
@@ -136,7 +146,7 @@ final class McpHttpClient implements AutoCloseable {
 
     /**
      * Whether the status says that the request itself is wrong, so sending it again cannot help.
-     * An unknown session, a credential to renew, a limit and a server error can all pass.
+     * An unknown session, a credential to renew and a server error can all pass.
      */
     private static boolean refusesRequest(int status) {
         return switch (status) {

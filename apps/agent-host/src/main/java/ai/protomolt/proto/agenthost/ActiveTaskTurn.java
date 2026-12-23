@@ -295,6 +295,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     private boolean reopened(ToolRefusedException refused) {
         try {
             return rejoin.open();
+        } catch (ThrottledException throttled) {
+            throw throttled;
         } catch (AgentHostException failed) {
             // A refused registration is not a refusal of the frame.
             AgentHostException lost = new AgentHostException(refused.getMessage()

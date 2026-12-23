@@ -42,6 +42,19 @@ class McpHttpClientTest {
         }
     }
 
+    /** A used-up limit has a type of its own, because calls sent before its renewal only add load. */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "429, ``",
+            "200, `{\"result\":{\"isError\":true,\"structuredContent\":{\"error\":\"resource-exhausted\"}}}`"})
+    void aUsedUpLimitIsNotARefusal(int status, String body) throws Exception {
+        try (CannedServer server = new CannedServer(status, body);
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                    .isExactlyInstanceOf(ThrottledException.class);
+        }
+    }
+
     /** Only an answer about the request itself is a refusal; every other failure can pass. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
@@ -55,7 +68,6 @@ class McpHttpClientTest {
             "404, ``,",
             "408, ``,",
             "410, ``,",
-            "429, ``,",
             "500, ``,",
             "502, ``,",
             "503, ``,",
