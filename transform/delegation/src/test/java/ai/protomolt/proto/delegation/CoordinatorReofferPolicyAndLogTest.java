@@ -208,6 +208,63 @@ class CoordinatorReofferPolicyAndLogTest {
     }
 
     @Test
+    void aReloadDoesNotRepeatTheWarningOfARefusedAttempt() {
+        MutableClock clock = new MutableClock(START);
+        for (String rule : List.of("offer.attempt == 1", "10 / (2 - offer.attempt) > 0")) {
+            try (CoordinatorLog log = CoordinatorLog.capture();
+                 var coordinator = coordinator(clock, new InMemoryTranscriptRepository())) {
+                try (var bridge = new DelegationBridge(coordinator)) {
+                    bridge.registerWorker(bothProfiles());
+                    startUnder(bridge, require(rule), "enforced");
+                    clock.advance(LEASE);
+                    assertThat(coordinator.expireLeases(clock.instant())).isEqualTo(1);
+                }
+                assertThat(log.records()).as(rule).hasSize(1);
+
+                coordinator.reloadFromTranscript();
+                try (var bridge = new DelegationBridge(coordinator)) {
+                    assertThat(bridge.registerWorker(bothProfiles()).admitted()).isTrue();
+                }
+
+                assertExpiredOnAttemptOne(coordinator);
+                assertThat(log.records()).as(rule).hasSize(1);
+            }
+        }
+    }
+
+    @Test
+    void aRuleThatFirstFailsAfterAnOrdinaryRefusalIsStillNamedOnce() {
+        // A prompted profile is refused by the first operand, so the division never decides.
+        String rule = "profile.structured_output == ENFORCED && 10 / (2 - offer.attempt) > 0";
+        WorkerHello promptedOnly = hello(WORKER,
+                profile("prompted", StructuredOutput.STRUCTURED_OUTPUT_PROMPTED));
+        MutableClock clock = new MutableClock(START);
+        try (CoordinatorLog log = CoordinatorLog.capture();
+             var coordinator = coordinator(clock, new InMemoryTranscriptRepository())) {
+            try (var bridge = new DelegationBridge(coordinator)) {
+                bridge.registerWorker(bothProfiles());
+                startUnder(bridge, require(rule), "enforced");
+            }
+            clock.advance(LEASE);
+            assertThat(coordinator.expireLeases(clock.instant())).isEqualTo(1);
+            assertThat(log.records()).isEmpty();
+
+            for (WorkerHello hello : List.of(promptedOnly, promptedOnly, bothProfiles(),
+                    bothProfiles(), promptedOnly)) {
+                try (var bridge = new DelegationBridge(coordinator)) {
+                    assertThat(bridge.registerWorker(hello).admitted()).isTrue();
+                }
+            }
+
+            assertExpiredOnAttemptOne(coordinator);
+            assertThat(log.records()).extracting(LogRecord::getMessage).satisfiesExactly(
+                    ordinary -> assertThat(ordinary).contains(TASK, "attempt 2")
+                            .doesNotContain("reoffer-rule"),
+                    broken -> assertThat(broken).contains(TASK, "attempt 2", "reoffer-rule"));
+        }
+    }
+
+    @Test
     void aReofferUnderAnOverrideIsAcceptedAfterTheCoordinatorPolicyChanges() {
         MutableClock clock = new MutableClock(START);
         try (var coordinator = coordinator(clock, new InMemoryTranscriptRepository());

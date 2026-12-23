@@ -159,20 +159,32 @@ final class CoordinatorCheckpointReoffer {
     /**
      * Warns once per expired attempt that routing refused its re-offer. Nothing is logged while
      * no worker was connected to ask. An ordinary refusal leaves out the policy's own text; a
-     * rule that could not be evaluated is named, because the poster has to fix it.
+     * rule that could not be evaluated is named, because the poster has to fix it, and gets its
+     * own warning when it first shows up after an ordinary refusal of the same attempt.
      */
     private static void warnRefusedOnce(TaskRuntime task, int nextAttempt,
                                         List<RuntimeException> refusals) {
-        if (refusals.isEmpty() || task.warnedReofferAttempt == nextAttempt) {
+        if (refusals.isEmpty()) {
+            return;
+        }
+        RuntimeException brokenRule = null;
+        for (RuntimeException refusal : refusals) {
+            if (refusal instanceof IllegalStateException) {
+                brokenRule = refusal;
+                break;
+            }
+        }
+        boolean warned = brokenRule == null
+                ? task.warnedReofferAttempt == nextAttempt
+                : task.warnedBrokenRuleAttempt == nextAttempt;
+        if (warned) {
             return;
         }
         task.warnedReofferAttempt = nextAttempt;
         String reason = "routing admits none of the connected workers it may go to";
-        for (RuntimeException refusal : refusals) {
-            if (refusal instanceof IllegalStateException) {
-                reason = refusal.getMessage();
-                break;
-            }
+        if (brokenRule != null) {
+            task.warnedBrokenRuleAttempt = nextAttempt;
+            reason = brokenRule.getMessage();
         }
         LOG.log(System.Logger.Level.WARNING,
                 "automatic re-offer of task " + task.taskId + " as attempt " + nextAttempt

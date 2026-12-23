@@ -117,6 +117,14 @@ final class DelegationCoordinatorState {
         }
         sessions.clear();
         sessions.putAll(rebuilt.sessions);
+        // The transcript does not hold what was already logged.
+        rebuilt.tasks.forEach((taskId, restored) -> {
+            TaskRuntime live = tasks.get(taskId);
+            if (live != null) {
+                restored.warnedReofferAttempt = live.warnedReofferAttempt;
+                restored.warnedBrokenRuleAttempt = live.warnedBrokenRuleAttempt;
+            }
+        });
         tasks.clear();
         tasks.putAll(rebuilt.tasks);
         workerFrames.clear();
@@ -243,6 +251,8 @@ final class DelegationCoordinatorState {
         CheckpointReference latestCheckpoint;
         /** The attempt whose refused automatic re-offer was already warned about. */
         int warnedReofferAttempt;
+        /** The attempt whose re-offer warning named a rule that could not be evaluated. */
+        int warnedBrokenRuleAttempt;
         String acceptedProfileId = "";
         String latestModelUsed = "";
 
