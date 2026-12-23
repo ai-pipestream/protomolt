@@ -119,7 +119,7 @@ final class CoordinatorLeaseSchedule {
     void rearmLease(TaskRuntime task, Session session) {
         java.time.Duration lease = java.time.Duration.ofMillis(
                 Durations.toMillis(task.offer.getLeaseDuration()));
-        Instant next = clock.instant().plus(lease);
+        Instant next = DelegationTimes.recordable(clock.instant().plus(lease));
         if (next.isAfter(task.expiry)) {
             LeaseRenewal renewal = LeaseRenewal.newBuilder()
                     .setAttempt(task.attempt)

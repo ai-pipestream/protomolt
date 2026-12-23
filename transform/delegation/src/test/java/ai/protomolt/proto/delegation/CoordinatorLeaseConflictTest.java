@@ -380,7 +380,7 @@ class CoordinatorLeaseConflictTest extends CoordinatorLeaseFixture {
             lost.accept(TASK, 1);
             lost.checkpoint(TASK);
             lost.disconnect();
-            assertThat(other.expireLeases(clock.instant().plus(LEASE))).isEqualTo(2);
+            assertThat(other.expireLeases(clock.instant().plus(LEASE).plusMillis(1))).isEqualTo(2);
             clock.advance(LEASE);
 
             // The conflict on the other lease makes the busy coordinator take over the transcript.

@@ -407,7 +407,8 @@ final class CoordinatorTaskDispatch {
 
     private TaskOffer commitOffer(OfferTarget target, OfferTerms terms,
                                   ProfileSelection selection) {
-        Instant expiry = publication.clock().instant().plus(terms.leaseDuration());
+        Instant expiry = DelegationTimes.recordable(
+                publication.clock().instant().plus(terms.leaseDuration()));
         TaskOffer.Builder offerBuilder = TaskOffer.newBuilder()
                 .setAttempt(target.attempt())
                 .setSpec(terms.spec())

@@ -48,7 +48,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Coordinators on one shared transcript, their workers, and a clock that the test moves. */
 abstract class CoordinatorLeaseFixture {
-    static final Instant START = Instant.parse("2026-12-10T06:00:00Z");
+    /** As precise as a real clock, and so more precise than the milliseconds of the transcript. */
+    static final Instant START = Instant.parse("2026-12-10T06:00:00.123456789Z");
     /** A timer sleeps this long in real time, and again until the test moves the clock. */
     static final Duration LEASE = Duration.ofSeconds(1);
     static final Duration LONG_LEASE = Duration.ofHours(1);
@@ -313,8 +314,9 @@ abstract class CoordinatorLeaseFixture {
             return instant;
         }
 
+        /** Goes past a time that was rounded up to a millisecond {@code duration} ago. */
         void advance(Duration duration) {
-            instant = instant.plus(duration);
+            instant = instant.plus(duration).plusMillis(1);
         }
     }
 }

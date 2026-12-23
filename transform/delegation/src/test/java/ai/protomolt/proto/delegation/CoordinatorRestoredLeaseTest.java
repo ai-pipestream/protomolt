@@ -17,6 +17,7 @@ import com.google.protobuf.Message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -204,6 +205,27 @@ class CoordinatorRestoredLeaseTest extends CoordinatorLeaseFixture {
 
             awaitExpiry(coordinator, 1);
             assertThat(clock.timers).hasSize(1);
+        }
+    }
+
+    /** The lease that a revision request starts is made in another place than that of an offer. */
+    @Test
+    void aReloadAddsNoSecondTimerForALeaseThatARevisionStarted() throws Exception {
+        try (var coordinator = coordinator(CandidateReviewer.manual())) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
+            worker.accept(TASK, 1);
+            worker.send(TASK, 1, DelegateRequest.newBuilder().setCompletion(candidate()));
+            clock.advance(LEASE);
+            coordinator.review(TASK, 1, 1, CandidateReviewer.ReviewDecision.revise("once more", List.of()));
+            Thread.sleep(500);
+            int timers = clock.timers.size();
+            for (int i = 0; i < 20; i++) {
+                coordinator.reloadFromTranscript();
+            }
+            Thread.sleep(500);
+
+            assertThat(clock.timers).hasSize(timers);
         }
     }
 
