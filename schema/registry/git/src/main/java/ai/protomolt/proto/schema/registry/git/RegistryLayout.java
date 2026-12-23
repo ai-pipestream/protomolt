@@ -2,6 +2,8 @@ package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.RegistrationSupport;
+import com.google.protobuf.ByteString;
+
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +31,9 @@ final class RegistryLayout {
     static final String WORKFLOW_VERSIONS_DIR = "workflow-versions";
     static final String DESCRIPTORS_DIR = "descriptors/sha256";
     static final String OPERATIONS_DIR = "operations";
+
+    /** Longest encoded operation id kept as a file name; file systems allow 255 bytes. */
+    private static final int MAX_OPERATION_FILE_NAME = 200;
     static final String REGISTRY_FILE = "registry.json";
     static final String LOCK_FILE = "registry.lock";
     static final String CONFIG_FILE = "config.json";
@@ -97,13 +102,21 @@ final class RegistryLayout {
 
     /**
      * The repo-relative {@code operations/<encoded>.json} path for a binary registration operation
-     * ledger entry, checked to stay inside {@link #OPERATIONS_DIR}.
+     * ledger entry, checked to stay inside {@link #OPERATIONS_DIR}. An id whose encoded form is too
+     * long for a file name is stored as {@code operations/sha256/<hex>.json}, so that the repository
+     * can still be checked out. The two forms cannot meet: an encoded id never holds a slash.
      */
     String operationRelPath(String operationId) {
         if (operationId == null || operationId.isBlank()) {
             throw new IllegalArgumentException("operationId must not be blank");
         }
-        String relative = OPERATIONS_DIR + "/" + encode(operationId) + ".json";
+        String encoded = encode(operationId);
+        String relative = OPERATIONS_DIR + "/"
+                + (encoded.length() <= MAX_OPERATION_FILE_NAME
+                        ? encoded
+                        : "sha256/" + DescriptorSetArtifacts.sha256(
+                                ByteString.copyFromUtf8(operationId)))
+                + ".json";
         Path base = repoDir.resolve(OPERATIONS_DIR).normalize();
         Path resolved = repoDir.resolve(relative).normalize();
         if (!resolved.startsWith(base) || resolved.equals(base)) {
