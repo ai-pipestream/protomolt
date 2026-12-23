@@ -331,6 +331,50 @@ class BinaryDescriptorRegistrationTest {
                 .hasMessageContaining("group");
     }
 
+    @Test
+    void changesOutsideTheEntryClosureDoNotAffectCompatibility() throws Exception {
+        try (SchemaRegistryStore store =
+                     new InMemorySchemaRegistryStore(new CompatibilityWriteGate())) {
+            store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry-subject", entryWithStrayType(FieldDescriptorProto.Type.TYPE_STRING),
+                    "entry.proto", "op-entry-1"));
+
+            DescriptorRegistrationResult changed = store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest(
+                            "entry-subject", entryWithStrayType(FieldDescriptorProto.Type.TYPE_INT32),
+                            "entry.proto", "op-entry-2"));
+
+            assertThat(changed.schema().version()).isEqualTo(2);
+            assertThat(store.versions("entry-subject")).containsExactly(1, 2);
+        }
+    }
+
+    private static ByteString entryWithStrayType(FieldDescriptorProto.Type strayType) {
+        FileDescriptorProto stray = FileDescriptorProto.newBuilder()
+                .setName("stray.proto")
+                .setPackage("stray")
+                .setSyntax("proto3")
+                .addMessageType(DescriptorProto.newBuilder()
+                        .setName("Stray")
+                        .addField(FieldDescriptorProto.newBuilder()
+                                .setName("value")
+                                .setNumber(1)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                .setType(strayType)))
+                .build();
+        FileDescriptorProto entry = FileDescriptorProto.newBuilder()
+                .setName("entry.proto")
+                .setPackage("entry")
+                .setSyntax("proto3")
+                .addMessageType(DescriptorProto.newBuilder().setName("Entry"))
+                .build();
+        return FileDescriptorSet.newBuilder()
+                .addFile(stray)
+                .addFile(entry)
+                .build()
+                .toByteString();
+    }
+
     private static ByteString compileWithReverseOrderAndSourceInfo(
             String commonProto,
             String accountProto) throws Exception {

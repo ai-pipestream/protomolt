@@ -74,7 +74,7 @@ public final class CompatibilityWriteGate implements SchemaRegistryStore.WriteGa
                     FileDescriptorSet candidateSet =
                             COMPILER.compile(candidate.sources()).descriptorSet();
                     result = checker.check(
-                            FileDescriptorSet.parseFrom(binary.get()), candidateSet, compatMode);
+                            descriptorSetOf(store, previous), candidateSet, compatMode);
                 } else {
                     StoredSchemaSources.Resolved old = StoredSchemaSources.resolve(store, previous);
                     result = checker.check(old.sources(), candidate.sources(), compatMode);
@@ -144,9 +144,12 @@ public final class CompatibilityWriteGate implements SchemaRegistryStore.WriteGa
 
     private static FileDescriptorSet descriptorSetOf(SchemaRegistryStore store, StoredSchema schema)
             throws RegistryStoreException, ProtoCompilationException, InvalidProtocolBufferException {
-        Optional<ByteString> binary = store.versionDescriptorSet(schema.subject(), schema.version());
+        Optional<DescriptorRegistrationResult.Artifact> binary =
+                store.versionDescriptorArtifact(schema.subject(), schema.version());
         if (binary.isPresent()) {
-            return FileDescriptorSet.parseFrom(binary.get());
+            DescriptorRegistrationResult.Artifact artifact = binary.get();
+            return BinaryDescriptorValidator.validate(
+                    schema.subject(), artifact.descriptorSet(), artifact.entryFile()).parsedSet();
         }
         StoredSchemaSources.Resolved resolved = StoredSchemaSources.resolve(store, schema);
         return COMPILER.compile(resolved.sources()).descriptorSet();
