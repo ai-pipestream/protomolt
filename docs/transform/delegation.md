@@ -225,7 +225,18 @@ worker stops at the first such rule, so one warning names one rule. A later
 sweep that stops at another rule logs that one too. A restarted coordinator
 warns again. If an expiry or a re-offer fails on the lease timer, the
 coordinator logs an error with the cause. When the failure was a save, later
-calls carry the same cause until the transcript is reloaded.
+calls carry the same cause until the transcript is reloaded. The reload arms
+every live lease again, also when its worker is disconnected, so a lease that
+elapsed in the meantime expires and its task can move to another worker. When
+another coordinator has written to the same transcript, the save of a lease
+timer is refused. The coordinator then takes over the stored transcript at once
+and looks at the lease again, so it stays usable and does not expire a lease
+that the other one renewed. A task whose expiry the other one saved first is
+still offered again automatically. If the other one keeps writing in between,
+the timer tries again after a pause that grows from 100 milliseconds to 10
+seconds, and logs a warning. A refusal that is no conflict, such as a missing
+writer grant, is not tried again: it is logged with its cause, and the
+coordinator stays fenced until a reload.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the
@@ -305,8 +316,8 @@ encrypted envelope and is restored with the rest of the task.
 Every accepted frame is durable before it enters the event feed or reaches a
 worker. A failed write does not consume a coordinator sequence, mutate task
 state, or expose a memory-only event. On restart, elapsed active leases expire
-when their worker reconnects; unexpired leases resume their expiry timer; a
-candidate awaiting review is not affected by either.
+when their worker reconnects; unexpired leases and open offers resume their
+expiry timer; a candidate awaiting review is not affected by either.
 
 Both `TranscriptRepository` implementations validate every candidate snapshot
 against `DelegationValidation` and `DelegationReducer` before mutating durable

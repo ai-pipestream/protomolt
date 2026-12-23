@@ -205,8 +205,8 @@ final class CoordinatorReviewRuntime {
 
     /**
      * Dispatches one started review to the configured reviewer on a runtime task and arms
-     * its deadline timer. Called outside the coordinator monitor; every projection access
-     * inside re-enters it. A reviewer callback that arrives after its invocation stopped
+     * its deadline timer. Callers need not hold the coordinator monitor; every projection
+     * access inside takes it. A reviewer callback that arrives after its invocation stopped
      * being current — deadline settled, manual verdict applied, or coordinator closed —
      * changes nothing.
      */
@@ -289,7 +289,7 @@ final class CoordinatorReviewRuntime {
     /**
      * Arms the deadline timer for one started review: a runtime task sleeps until the
      * recorded deadline and settles the review as a deadline failure when it is still the
-     * current one. Called outside the coordinator monitor; the timer re-enters it.
+     * current one. Callers need not hold the coordinator monitor; the timer takes it.
      */
     void scheduleReviewDeadline(ReviewDispatch dispatch) {
         if (!scheduleReviewDeadlines) return;
