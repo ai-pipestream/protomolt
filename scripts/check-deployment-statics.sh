@@ -631,8 +631,8 @@ import tomllib
 try:
     import yaml
 except ImportError:
-    print("SKIP: pyyaml not installed")
-    sys.exit(0)
+    # A skip here would pass a stale pin.
+    sys.exit("this check needs PyYAML: python3 -m pip install pyyaml")
 
 PINS = {"apicurio-image": "apicurio/apicurio-registry", "solr-image": "solr"}
 
@@ -652,9 +652,18 @@ def scalars(node, field=""):
     elif isinstance(node, str):
         yield field, node
 
+def references(value):
+    """The words of a value, and those of every ${NAME-text}, whatever the operator."""
+    first, *variables = value.replace("}", " ").split("${")
+    yield from first.split()
+    for variable in variables:
+        name = 0
+        while name < len(variable) and (variable[name].isalnum() or variable[name] == "_"):
+            name += 1
+        yield from variable[name:].lstrip(":-=+?").split()
+
 def names_image(field, value, repository):
-    # The reference may be a variable's default, or stand inside a longer value.
-    for word in value.replace(":-", " ").replace("}", " ").split():
+    for word in references(value):
         if "://" in word:
             continue
         name = repository_of(word)
@@ -698,7 +707,9 @@ for key, repository in PINS.items():
         ("a stale pin", pin.replace("1.0.0", "0.0.0")),
         ("a second pin", pin + f"  s2:\n    image: {repository}:0.0.0\n"),
         ("a second pin behind a registry", pin + f"  s2:\n    image: docker.io/{repository}:0.0.0\n"),
-        ("a second pin as a variable's default", pin + f"  s2:\n    image: ${{IMAGE:-{repository}:0.0.0}}\n"),
+        *((f"a second pin behind {operator}", pin + f"  s2:\n    image: ${{IMAGE{operator}{repository}:0.0.0}}\n")
+          for operator in (":-", "-", ":=", "=", ":+", "+", ":?", "?")),
+        ("a second pin in a nested default", pin + f"  s2:\n    image: ${{A:-${{B-{repository}:0.0.0}}}}\n"),
         ("a second pin in one line", pin + f'  s2: {{image: "{repository}:0.0.0"}}\n'),
         ("a second pin with an anchor", pin + f"  s2:\n    image: &image {repository}:0.0.0\n"),
         ("a second pin by digest", pin + f"  s2:\n    image: {repository}@sha256:00\n"),
