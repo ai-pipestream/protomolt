@@ -229,14 +229,43 @@ final class CoordinatorPublication {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
-        boolean restored = false;
+        Stored stored = loadStored();
+        adopt(stored, afterRestore);
+    }
+
+    /**
+     * Adopts the stored transcript when another coordinator has added to it, and otherwise
+     * changes nothing. A failed load or replay fences like a failed reload, because a write
+     * could not succeed either. Callers hold the coordinator monitor.
+     */
+    void catchUpWithTranscript(Consumer<List<Session>> afterRestore) {
+        Stored stored = loadStored();
+        if (stored.transcript().map(Transcript::getEntriesCount).orElse(0) > state.entries.size()) {
+            adopt(stored, afterRestore);
+        }
+    }
+
+    /** The stored transcript and the repository view that loaded it. */
+    private record Stored(TranscriptRepository view, Optional<Transcript> transcript) {
+    }
+
+    private Stored loadStored() {
         try {
             TranscriptRepository fresh = transcripts.freshForRecovery();
-            Optional<Transcript> loaded = fresh.load();
+            return new Stored(fresh, fresh.load());
+        } catch (RuntimeException | Error failure) {
+            fencePublication(failure);
+            throw failure;
+        }
+    }
+
+    private void adopt(Stored stored, Consumer<List<Session>> afterRestore) {
+        boolean restored = false;
+        try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
-            loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
+            stored.transcript().ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             List<Session> carried = state.adoptReloaded(rebuilt);
-            transcripts = fresh;
+            transcripts = stored.view();
             restored = true;
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {

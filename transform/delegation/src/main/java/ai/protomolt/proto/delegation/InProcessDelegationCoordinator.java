@@ -194,6 +194,8 @@ public final class InProcessDelegationCoordinator
         CoordinatorCheckpointReoffer checkpointReoffer = new CoordinatorCheckpointReoffer(
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
+        this.leaseSchedule.beforeUnconnectedExpiry(
+                () -> publication.catchUpWithTranscript(this::afterCatchUp));
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -592,12 +594,25 @@ public final class InProcessDelegationCoordinator
      * Callers hold the coordinator monitor.
      */
     private void afterReload(List<Session> carried) {
+        restoreProfiles();
+        reviewRuntime.recordInterruptedReviews();
+        leaseSchedule.resumeReloadedLeases(carried);
+    }
+
+    /**
+     * Like {@link #afterReload}, but leaves running reviews alone: the coordinator that wrote
+     * the newer entries may still be running them. Callers hold the coordinator monitor.
+     */
+    private void afterCatchUp(List<Session> carried) {
+        restoreProfiles();
+        leaseSchedule.resumeReloadedLeases(carried);
+    }
+
+    private void restoreProfiles() {
         projection.sessions.values().stream()
                 .filter(s -> s.admitted)
                 .forEach(s -> routing.recordWorkerProfiles(s.hello));
         routing.syncPersistedProfiles();
-        reviewRuntime.recordInterruptedReviews();
-        leaseSchedule.resumeReloadedLeases(carried);
     }
 
     /**

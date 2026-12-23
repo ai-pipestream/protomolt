@@ -227,7 +227,10 @@ warns again. If an expiry or a re-offer fails on the lease timer, the
 coordinator logs an error with the cause. When the failure was a save, later
 calls carry the same cause until the transcript is reloaded. The reload arms
 every live lease again, also when its worker is disconnected, so a lease that
-elapsed in the meantime expires and its task can move to another worker.
+elapsed in the meantime expires and its task can move to another worker. Before
+a timer expires the lease of a worker that is not connected to this coordinator,
+it reads the stored transcript, because another coordinator on the same
+transcript may have renewed the lease.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the
@@ -307,8 +310,8 @@ encrypted envelope and is restored with the rest of the task.
 Every accepted frame is durable before it enters the event feed or reaches a
 worker. A failed write does not consume a coordinator sequence, mutate task
 state, or expose a memory-only event. On restart, elapsed active leases expire
-when their worker reconnects; unexpired leases resume their expiry timer; a
-candidate awaiting review is not affected by either.
+when their worker reconnects; unexpired leases and open offers resume their
+expiry timer; a candidate awaiting review is not affected by either.
 
 Both `TranscriptRepository` implementations validate every candidate snapshot
 against `DelegationValidation` and `DelegationReducer` before mutating durable

@@ -43,6 +43,7 @@ final class CoordinatorLeaseSchedule {
     private final ExecutorService runtimeTasks;
     private final CoordinatorFrames frames;
     private Consumer<TaskRuntime> onLeaseExpired = task -> { };
+    private Runnable beforeUnconnectedExpiry = () -> { };
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             boolean scheduleLeaseExpiries, ExecutorService runtimeTasks,
@@ -58,6 +59,15 @@ final class CoordinatorLeaseSchedule {
     /** Registers a callback run under the coordinator lock immediately after a lease expires. */
     void onLeaseExpired(Consumer<TaskRuntime> listener) {
         this.onLeaseExpired = Objects.requireNonNull(listener, "listener");
+    }
+
+    /**
+     * Registers a callback run under the coordinator lock before a timer expires the lease of a
+     * worker that is not connected here. Another coordinator on the same transcript may have
+     * renewed that lease, so the callback brings the projection up to date first.
+     */
+    void beforeUnconnectedExpiry(Runnable refresh) {
+        this.beforeUnconnectedExpiry = Objects.requireNonNull(refresh, "refresh");
     }
 
     /**
@@ -139,16 +149,16 @@ final class CoordinatorLeaseSchedule {
 
     /**
      * Re-arms expiry timers for one session's restored leases: a lease that elapsed while
-     * the coordinator was offline expires immediately; a live one gets its timer back.
-     * Callers hold the coordinator monitor.
+     * the coordinator was offline expires immediately; a live one gets its timer back. An open
+     * offer gets its timer back too, because accepting it arms none. Callers hold the
+     * coordinator monitor.
      */
     void resumeRestoredLeases(Session session) {
         for (TaskRuntime task : state.tasks.values()) {
-            if (!task.workerId.equals(session.workerId)
-                    || task.phase != DelegationReducer.Phase.LEASED) {
+            if (!task.workerId.equals(session.workerId) || !needsTimer(task)) {
                 continue;
             }
-            if (!task.expiry.isAfter(clock.instant())) {
+            if (task.phase == DelegationReducer.Phase.LEASED && !task.expiry.isAfter(clock.instant())) {
                 expire(task, "lease deadline elapsed while the coordinator was offline");
             } else {
                 scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
@@ -157,9 +167,9 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Re-arms every live lease after a transcript reload. The workers whose streams were
-     * {@code carried} across resume as after a hello. A lease of any other worker only gets its
-     * timer back, which fires at once when the lease has elapsed: that worker may never return,
+     * Re-arms every live lease and open offer after a transcript reload. The workers whose
+     * streams were {@code carried} across resume as after a hello. A lease of any other worker
+     * only gets its timer back, which fires at once when the lease has elapsed: that worker may never return,
      * and a failure to expire its lease must not fail the reload. Callers hold the coordinator
      * monitor.
      */
@@ -168,10 +178,24 @@ final class CoordinatorLeaseSchedule {
         Set<String> resumed = carried.stream()
                 .map(session -> session.workerId).collect(Collectors.toSet());
         for (TaskRuntime task : state.tasks.values()) {
-            if (task.phase == DelegationReducer.Phase.LEASED && !resumed.contains(task.workerId)) {
+            if (needsTimer(task) && !resumed.contains(task.workerId)) {
                 scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
             }
         }
+    }
+
+    private static boolean needsTimer(TaskRuntime task) {
+        return task.phase == DelegationReducer.Phase.LEASED
+                || task.phase == DelegationReducer.Phase.OFFERED;
+    }
+
+    private boolean isDue(String taskId, int attempt, long generation) {
+        TaskRuntime task = state.tasks.get(taskId);
+        return !state.closed && !state.publicationFenced()
+                && task != null && task.attempt == attempt
+                && task.leaseGeneration == generation
+                && !task.expiry.isAfter(clock.instant())
+                && task.phase == DelegationReducer.Phase.LEASED;
     }
 
     /**
@@ -193,13 +217,15 @@ final class CoordinatorLeaseSchedule {
                 }
                 lock.lock();
                 try {
-                    TaskRuntime task = state.tasks.get(taskId);
-                    if (!state.closed && !state.publicationFenced()
-                            && task != null && task.attempt == attempt
-                            && task.leaseGeneration == generation
-                            && !task.expiry.isAfter(clock.instant())
-                            && task.phase == DelegationReducer.Phase.LEASED) {
-                        expire(task, "lease deadline elapsed");
+                    if (!isDue(taskId, attempt, generation)) {
+                        return;
+                    }
+                    Session session = state.sessions.get(state.tasks.get(taskId).workerId);
+                    if (session == null || !session.connected) {
+                        beforeUnconnectedExpiry.run();
+                    }
+                    if (isDue(taskId, attempt, generation)) {
+                        expire(state.tasks.get(taskId), "lease deadline elapsed");
                     }
                 } finally {
                     lock.unlock();
