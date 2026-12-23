@@ -192,8 +192,8 @@ public final class RegistryFederation {
             throw new IllegalArgumentException(
                     "unknown remote '" + remoteName + "'; add it with registry-remotes first");
         }
-        fetch(remoteName);
-        RemoteTree tree = readRemoteTree(remoteName, resolveTip(remoteName));
+        ObjectId tip = fetch(remoteName).toRead(store.git().getRepository()).commitId();
+        RemoteTree tree = readRemoteTree(remoteName, tip);
 
         List<String> errors = new ArrayList<>(tree.errors());
         int descriptorsImported = importDescriptors(tree.descriptors(), errors);
@@ -229,8 +229,8 @@ public final class RegistryFederation {
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(options, "options");
         requireConfiguredRemote(remoteName);
-        fetch(remoteName);
-        return RegistryGitSelectiveSync.pullSelected(store, transport, remoteName, options);
+        return RegistryGitSelectiveSync.pullSelected(
+                store, transport, fetch(remoteName), options);
     }
 
     /**
@@ -253,6 +253,10 @@ public final class RegistryFederation {
      * exact binary {@code FileDescriptorSet} blobs) to {@code remoteName} as an atomic fast-forward
      * Git commit without disturbing unselected subjects on the remote tree.
      *
+     * <p>The commit goes to the branch the remote's {@code HEAD} names, because that is the one a
+     * registry opened there reads. An empty repository does not tell which branch that is: the push
+     * then tries the usual names, checks each against {@code HEAD}, and fails when none is it.</p>
+     *
      * @param remoteName configured remote name
      * @param options    selection, mapping, and compatibility options
      * @return selective synchronization report
@@ -262,8 +266,8 @@ public final class RegistryFederation {
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(options, "options");
         requireConfiguredRemote(remoteName);
-        fetch(remoteName);
-        return RegistryGitSelectiveSync.pushSelected(store, transport, remoteName, options);
+        return RegistryGitSelectiveSync.pushSelected(
+                store, transport, fetch(remoteName), options);
     }
 
     private void requireConfiguredRemote(String remoteName) {
@@ -274,7 +278,8 @@ public final class RegistryFederation {
         }
     }
 
-    private void fetch(String remoteName) {
+    /** Fetches every branch of the remote and says which one its HEAD names. */
+    private RegistryRemoteBranches fetch(String remoteName) {
         try {
             for (RemoteConfig config : store.git().remoteList().call()) {
                 if (config.getName().equals(remoteName)) {
@@ -293,7 +298,7 @@ public final class RegistryFederation {
                             "+refs/heads/*:refs/remotes/" + remoteName + "/*"))
                     .setRemoveDeletedRefs(true);
             transport.configure(fetch);
-            fetch.call();
+            return RegistryRemoteBranches.of(remoteName, fetch.call().getAdvertisedRefs());
         } catch (OutboundChannelPolicyException e) {
             throw e;
         } catch (Exception e) {
@@ -304,24 +309,6 @@ public final class RegistryFederation {
             throw new RegistryStoreException(
                     "Failed fetching registry remote '" + remoteName + "'", e);
         }
-    }
-
-    private ObjectId resolveTip(String remoteName) {
-        Repository repository = store.git().getRepository();
-        try {
-            for (String branch : List.of("main", "master")) {
-                ObjectId tip = repository.resolve(
-                        "refs/remotes/" + remoteName + "/" + branch + "^{commit}");
-                if (tip != null) {
-                    return tip;
-                }
-            }
-        } catch (Exception e) {
-            throw new RegistryStoreException(
-                    "Failed resolving remote '" + remoteName + "' after fetch", e);
-        }
-        throw new RegistryStoreException(
-                "remote '" + remoteName + "' has no main or master branch to sync from");
     }
 
     private record RemoteVersion(int version, String schemaText, List<SchemaReference> references) {

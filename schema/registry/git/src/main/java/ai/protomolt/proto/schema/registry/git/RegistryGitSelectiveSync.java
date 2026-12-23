@@ -19,12 +19,14 @@ import ai.protomolt.proto.registry.StoreFederationPeer;
 import ai.protomolt.proto.registry.StoredSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
+import org.eclipse.jgit.api.LsRemoteCommand;
 import org.eclipse.jgit.api.PushCommand;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.transport.PushResult;
+import org.eclipse.jgit.transport.RefLeaseSpec;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.RemoteConfig;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
@@ -35,10 +37,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -61,16 +65,17 @@ final class RegistryGitSelectiveSync {
     static SelectiveRegistryFederation.SyncReport pullSelected(
             GitSchemaRegistryStore localStore,
             OutboundJGitTransport transport,
-            String remoteName,
+            RegistryRemoteBranches remote,
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(localStore, "localStore");
         Objects.requireNonNull(transport, "transport");
         Objects.requireNonNull(options, "options");
 
+        String remoteName = remote.remoteName();
         validateRemoteUrls(localStore, transport, remoteName);
-        RemoteTip remoteTip = resolveFetchedTip(localStore, remoteName, true);
-        ObjectMapper json = new ObjectMapper();
         Repository repository = localStore.git().getRepository();
+        RegistryRemoteBranches.Tip remoteTip = remote.toRead(repository);
+        ObjectMapper json = new ObjectMapper();
         RegistryLayout layout = new RegistryLayout(Path.of("/remote-" + remoteName));
 
         RegistryIndex remoteIndex;
@@ -91,21 +96,22 @@ final class RegistryGitSelectiveSync {
     static SelectiveRegistryFederation.SyncReport pushSelected(
             GitSchemaRegistryStore localStore,
             OutboundJGitTransport transport,
-            String remoteName,
+            RegistryRemoteBranches remote,
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(localStore, "localStore");
         Objects.requireNonNull(transport, "transport");
         Objects.requireNonNull(options, "options");
 
+        String remoteName = remote.remoteName();
         validateRemoteUrls(localStore, transport, remoteName);
-        RemoteTip remoteTip = resolveFetchedTip(localStore, remoteName, false);
-        ObjectMapper json = new ObjectMapper();
         Repository repository = localStore.git().getRepository();
+        ObjectId base = remote.isEmpty() ? null : remote.toExtend(repository).commitId();
+        ObjectMapper json = new ObjectMapper();
         RegistryLayout layout = new RegistryLayout(Path.of("/remote-" + remoteName));
 
         RegistryIndex baseIndex;
         try {
-            baseIndex = RegistryIndex.load(repository, json, remoteTip.commitId());
+            baseIndex = RegistryIndex.load(repository, json, base);
         } catch (IOException e) {
             throw new RegistryStoreException(
                     "Failed loading remote base tree for push to '" + remoteName + "'", e);
@@ -113,7 +119,7 @@ final class RegistryGitSelectiveSync {
 
         RemoteStagingPeer stagingPeer = new RemoteStagingPeer(
                 "git-remote:" + remoteName,
-                new RemoteSnapshot(repository, remoteTip.commitId(), layout, baseIndex),
+                new RemoteSnapshot(repository, base, layout, baseIndex),
                 json);
         FederationPeer localPeer = StoreFederationPeer.of(localStore, "git:local");
         SelectiveRegistryFederation.SyncReport report =
@@ -127,7 +133,7 @@ final class RegistryGitSelectiveSync {
         try {
             newCommit = RegistryGitObjects.buildDetachedCommit(
                     repository,
-                    remoteTip.commitId(),
+                    base,
                     FEDERATION_AUTHOR,
                     "Federate selected subjects to " + remoteName,
                     stagingPeer.stagedChanges());
@@ -136,11 +142,54 @@ final class RegistryGitSelectiveSync {
                     "Failed building selective push commit for remote '" + remoteName + "'", e);
         }
 
-        pushFastForward(localStore, transport, remoteName, remoteTip.branch(), newCommit);
+        if (remote.isEmpty()) {
+            pushFirstCommit(localStore, transport, remoteName, newCommit);
+        } else {
+            push(localStore, transport, remoteName, remote.head(), newCommit);
+        }
         return report;
     }
 
-    private record RemoteTip(String branch, ObjectId commitId) {
+    /**
+     * Pushes the first commit of an empty repository. Such a repository does not advertise the
+     * branch its HEAD waits for, so each likely name is tried until the remote's HEAD shows the
+     * commit; a branch that turns out not to be it is taken back.
+     */
+    private static void pushFirstCommit(
+            GitSchemaRegistryStore store,
+            OutboundJGitTransport transport,
+            String remoteName,
+            ObjectId commitId) {
+        Set<String> candidates = new LinkedHashSet<>();
+        candidates.add(localBranch(store.git().getRepository()));
+        candidates.addAll(RegistryRemoteBranches.USUAL_BRANCHES);
+        for (String branch : candidates) {
+            push(store, transport, remoteName, branch, commitId);
+            if (branch.equals(advertisedHead(store, transport, remoteName))) {
+                return;
+            }
+            deleteBranch(store, transport, remoteName, branch, commitId);
+        }
+        throw new RegistryStoreException("remote '" + remoteName + "' is empty and its HEAD names"
+                + " none of the branches " + candidates + ", so a registry opened there would not"
+                + " see a push; create the branch its HEAD names, or point HEAD at one of these");
+    }
+
+    private static String advertisedHead(
+            GitSchemaRegistryStore store, OutboundJGitTransport transport, String remoteName) {
+        try {
+            LsRemoteCommand list = store.git().lsRemote().setRemote(remoteName);
+            transport.configure(list);
+            return RegistryRemoteBranches.of(remoteName, list.call()).head();
+        } catch (Exception e) {
+            throw transportFailure(
+                    "Failed reading HEAD of remote '" + remoteName + "' after the push", e);
+        }
+    }
+
+    private static RuntimeException transportFailure(String message, Exception cause) {
+        OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(cause);
+        return policyCause != null ? policyCause : new RegistryStoreException(message, cause);
     }
 
     private record RemoteSnapshot(
@@ -177,58 +226,53 @@ final class RegistryGitSelectiveSync {
                 "unknown remote '" + remoteName + "'; add it with registry-remotes first");
     }
 
-    private static RemoteTip resolveFetchedTip(
-            GitSchemaRegistryStore store,
-            String remoteName,
-            boolean requireExistingBranch) {
-        Repository repository = store.git().getRepository();
+    private static String localBranch(Repository repository) {
         try {
-            for (String branch : List.of("main", "master")) {
-                ObjectId tip = repository.resolve(
-                        "refs/remotes/" + remoteName + "/" + branch + "^{commit}");
-                if (tip != null) {
-                    return new RemoteTip(branch, tip);
-                }
-            }
-            if (requireExistingBranch) {
-                throw new RegistryStoreException(
-                        "remote '" + remoteName + "' has no main or master branch to sync from");
-            }
-            String defaultBranch = defaultBranchName(repository);
-            return new RemoteTip(defaultBranch, null);
-        } catch (RegistryStoreException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new RegistryStoreException(
-                    "Failed resolving remote '" + remoteName + "' branch tip", e);
+            String fullBranch = repository.getFullBranch();
+            return fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)
+                    ? fullBranch.substring(Constants.R_HEADS.length())
+                    : RegistryRemoteBranches.USUAL_BRANCHES.getFirst();
+        } catch (IOException e) {
+            throw new RegistryStoreException("Failed reading the local registry branch", e);
         }
     }
 
-    private static String defaultBranchName(Repository repository) throws IOException {
-        String fullBranch = repository.getFullBranch();
-        if (fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)) {
-            return fullBranch.substring(Constants.R_HEADS.length());
-        }
-        return "master";
+    /** Deletes a branch of the remote, unless someone moved it away from {@code expected}. */
+    private static void deleteBranch(
+            GitSchemaRegistryStore store,
+            OutboundJGitTransport transport,
+            String remoteName,
+            String branch,
+            ObjectId expected) {
+        String dstRef = Constants.R_HEADS + branch;
+        push(transport, remoteName, branch, store.git().push()
+                .setRefSpecs(new RefSpec(":" + dstRef))
+                .setRefLeaseSpecs(new RefLeaseSpec(dstRef, expected.getName())));
     }
 
-    private static void pushFastForward(
+    private static void push(
             GitSchemaRegistryStore store,
             OutboundJGitTransport transport,
             String remoteName,
             String branch,
             ObjectId commitId) {
+        push(transport, remoteName, branch, store.git().push()
+                .setRefSpecs(new RefSpec(commitId.getName() + ":" + Constants.R_HEADS + branch)));
+    }
+
+    private static void push(
+            OutboundJGitTransport transport,
+            String remoteName,
+            String branch,
+            PushCommand push) {
         String dstRef = Constants.R_HEADS + branch;
         try {
-            PushCommand push = store.git().push()
-                    .setRemote(remoteName)
-                    .setRefSpecs(new RefSpec(commitId.getName() + ":" + dstRef));
-            transport.configure(push);
-            Iterable<PushResult> results = push.call();
-            for (PushResult result : results) {
+            transport.configure(push.setRemote(remoteName));
+            for (PushResult result : push.call()) {
                 RemoteRefUpdate update = result.getRemoteUpdate(dstRef);
                 if (update == null) {
-                    continue;
+                    throw new RegistryStoreException("Remote '" + remoteName
+                            + "' reported nothing about the push to '" + dstRef + "'");
                 }
                 switch (update.getStatus()) {
                     case OK, UP_TO_DATE -> {
@@ -248,11 +292,7 @@ final class RegistryGitSelectiveSync {
         } catch (OutboundChannelPolicyException | RegistryStoreException e) {
             throw e;
         } catch (Exception e) {
-            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
-            if (policyCause != null) {
-                throw policyCause;
-            }
-            throw new RegistryStoreException(
+            throw transportFailure(
                     "Failed pushing selected subjects to remote '" + remoteName + "'", e);
         }
     }
