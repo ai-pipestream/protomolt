@@ -42,14 +42,11 @@ final class IriProtoSourceLinker {
             if (source.path().indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
                 return true;
             }
-            if (source.content().indexOf(IRI_AUTHORITY_PREFIX) < 0) {
-                continue;
-            }
-            if (source.content().contains(IRI_AUTHORITY_PREFIX)) {
-                for (String imported : ProtoImports.of(source.content())) {
-                    if (imported.indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
-                        return true;
-                    }
+            // Decide on the decoded import: escapes and adjacent literals can spell "://" without
+            // the raw text holding it.
+            for (String imported : ProtoImports.of(source.content())) {
+                if (imported.indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
+                    return true;
                 }
             }
         }
@@ -109,9 +106,6 @@ final class IriProtoSourceLinker {
      * {@code "://"} to {@code ":/"} via {@code okio.Path}.
      */
     static ProtoFileElement restoreAuthoredImports(ProtoFileElement element, String originalContent) {
-        if (originalContent.indexOf(IRI_AUTHORITY_PREFIX) < 0) {
-            return element;
-        }
         List<String> authored = ProtoImports.of(originalContent);
         if (authored.isEmpty()) {
             return element;
@@ -170,9 +164,9 @@ final class IriProtoSourceLinker {
             if (authority.isEmpty() || ".".equals(authority) || "..".equals(authority)) {
                 return false;
             }
-            return firstSlash < 0 || hasSafeSlashSegments(path, firstSlash + 1);
+            return firstSlash < 0 || hasSafeSlashSegments(path, firstSlash + 1, true);
         }
-        return hasSafeSlashSegments(path, 0);
+        return hasSafeSlashSegments(path, 0, false);
     }
 
     private static boolean isValidScheme(String text, int end) {
@@ -192,7 +186,8 @@ final class IriProtoSourceLinker {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
-    private static boolean hasSafeSlashSegments(String text, int start) {
+    /** An IRI is kept verbatim, so it may hold empty segments; a relative path may not. */
+    private static boolean hasSafeSlashSegments(String text, int start, boolean allowEmpty) {
         if (start >= text.length()) {
             return false;
         }
@@ -200,7 +195,7 @@ final class IriProtoSourceLinker {
         for (int i = start; i <= text.length(); i++) {
             if (i == text.length() || text.charAt(i) == '/') {
                 int segLen = i - segStart;
-                if (segLen == 0
+                if ((segLen == 0 && !allowEmpty)
                         || (segLen == 1 && text.charAt(segStart) == '.')
                         || (segLen == 2 && text.charAt(segStart) == '.' && text.charAt(segStart + 1) == '.')) {
                     return false;

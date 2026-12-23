@@ -72,12 +72,13 @@ public final class ProtoSourceSet {
 
     /**
      * Imports declared by each file in the set, including imports the set does not contain
-     * (typically {@code google/protobuf/*}).
+     * (typically {@code google/protobuf/*}). Each import is the path the compiler looks up, so it
+     * matches the keys of this set however the author spelled it.
      */
     public Map<String, List<String>> importGraph() {
         Map<String, List<String>> graph = LinkedHashMap.newLinkedHashMap(sources.size());
         for (ProtoSource source : sources.values()) {
-            graph.put(source.path(), ProtoImports.of(source.content()));
+            graph.put(source.path(), declaredImports(source, true));
         }
         return graph;
     }
@@ -139,7 +140,7 @@ public final class ProtoSourceSet {
             if (source == null || !reachable.add(path)) {
                 continue;
             }
-            ProtoImports.of(source.content()).forEach(frontier::push);
+            declaredImports(source, true).forEach(frontier::push);
         }
         Builder builder = builder();
         // Preserve this set's insertion order rather than traversal order.

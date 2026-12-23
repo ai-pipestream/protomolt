@@ -216,6 +216,40 @@ class IriProtoSourceLinkerWirePinTest {
     }
 
     @Test
+    void compilesAnIriImportHoweverItIsSpelled() throws Exception {
+        for (String spelling : List.of(
+                "\"https:\" \"//schemas.example.org/v1/base.proto\"",
+                "'https:/' /* split */ \"/schemas.example.org/v1/base.proto\"",
+                "\"https:\\x2f\\x2fschemas.example.org/v1/base.proto\"",
+                "\"https\\072//schemas.example.org/v1/base.proto\"")) {
+            CompiledProtos compiled = new ProtoSourceCompiler().compile(
+                    consumerOf(BASE_IRI, spelling));
+
+            assertThat(compiled.descriptorFor("consumer.proto").orElseThrow().getDependencies())
+                    .as(spelling).extracting(FileDescriptor::getName).containsExactly(BASE_IRI);
+        }
+    }
+
+    @Test
+    void compilesAnIriWithAnEmptyPathSegment() throws Exception {
+        String iri = "https://schemas.example.org//v1//base.proto";
+
+        CompiledProtos compiled = new ProtoSourceCompiler().compile(
+                consumerOf(iri, "\"" + iri + "\""));
+
+        assertThat(compiled.descriptorFor("consumer.proto").orElseThrow().getDependencies())
+                .extracting(FileDescriptor::getName).containsExactly(iri);
+    }
+
+    private static ProtoSourceSet consumerOf(String path, String importLiteral) {
+        return ProtoSourceSet.builder()
+                .add("consumer.proto", "syntax = \"proto3\"; import " + importLiteral
+                        + "; message Consumer { Base base = 1; }", "test:consumer")
+                .add(path, "syntax = \"proto3\"; message Base {}", "test:base")
+                .build();
+    }
+
+    @Test
     void rejectsUnsafePathsInIriLinkerMode() {
         List<String> unsafeKeys = Arrays.asList(
                 "../escape.proto",
@@ -225,6 +259,8 @@ class IriProtoSourceLinkerWirePinTest {
                 "https://../escape.proto",
                 "https://schemas.example.org/v1/../escape.proto",
                 "https:///missing-authority.proto",
+                "https://schemas.example.org//../escape.proto",
+                "relative//empty.proto",
                 "1badscheme://schemas.example.org/v1/a.proto");
 
         ProtoSourceCompiler compiler = new ProtoSourceCompiler();
