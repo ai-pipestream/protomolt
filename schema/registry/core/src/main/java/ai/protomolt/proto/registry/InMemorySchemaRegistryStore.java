@@ -164,7 +164,10 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
             }
             ByteString bytes = descriptorSets.get(meta.descriptorSha256());
             if (bytes == null) {
-                return Optional.empty();
+                throw new RegistryStoreException(
+                        "Subject '" + subject + "' version " + version
+                                + " records binary descriptor " + meta.descriptorSha256()
+                                + ", but its bytes are missing");
             }
             return Optional.of(new DescriptorRegistrationResult.Artifact(
                     meta.entryFile(),

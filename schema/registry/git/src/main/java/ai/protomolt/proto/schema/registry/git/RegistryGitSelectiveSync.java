@@ -317,16 +317,11 @@ final class RegistryGitSelectiveSync {
                                 r.name(), r.subject(), Integer.toString(r.version())))
                         .toList();
                 DescriptorRegistrationResult.Artifact binary = index.binaryArtifactRef(subject, v)
-                        .flatMap(ref -> readCommitDescriptorBlob(
+                        .map(ref -> ref.artifact(subject, v, readCommitDescriptorBlob(
                                 snapshot.repository(),
                                 snapshot.commitId(),
                                 snapshot.layout(),
-                                ref.descriptorSha256())
-                                .map(bytes -> new DescriptorRegistrationResult.Artifact(
-                                        ref.entryFile(),
-                                        ref.descriptorSha256(),
-                                        ref.canonicalFingerprint(),
-                                        bytes)))
+                                ref.descriptorSha256())))
                         .orElse(null);
                 out.add(new FederatedVersion(
                         subject, Integer.toString(v), stored.schemaText(), refs, binary));

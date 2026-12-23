@@ -60,7 +60,9 @@ import java.util.TreeMap;
  * stops that subject's import (later versions build on it); other subjects continue.</p>
  *
  * <p><b>Descriptor artifacts federate too.</b> {@code descriptors/sha256/*.pb} blobs are
- * content-addressed, so missing ones import verbatim and existing ones are left alone.</p>
+ * content-addressed, so missing ones import verbatim and existing ones are left alone. A subject
+ * version recorded as binary whose blob the remote does not carry is reported as an error and its
+ * subject is skipped: its derived text alone must not stand in for the binary.</p>
  *
  * <p><b>What never syncs:</b> the remote's {@code registry.json} (global ids and the global
  * compatibility mode are local), per-subject compatibility config (modes are local policy), and
@@ -323,6 +325,10 @@ public final class RegistryFederation {
     private record RemoteVersion(int version, String schemaText, List<SchemaReference> references) {
     }
 
+    /** What {@code v<N>.json} says of a version; the fingerprint is empty for a text version. */
+    private record RemoteMetadata(List<SchemaReference> references, String descriptorSha256) {
+    }
+
     private record RemoteTree(Map<String, List<RemoteVersion>> subjects,
                               Map<String, byte[]> descriptors,
                               List<String> errors) {
@@ -331,7 +337,7 @@ public final class RegistryFederation {
     /** Reads subjects and descriptors straight from the fetched git objects — no merge. */
     private RemoteTree readRemoteTree(String remoteName, ObjectId tip) {
         Map<String, TreeMap<Integer, String>> texts = new LinkedHashMap<>();
-        Map<String, TreeMap<Integer, List<SchemaReference>>> references = new LinkedHashMap<>();
+        Map<String, TreeMap<Integer, RemoteMetadata>> metadata = new LinkedHashMap<>();
         Map<String, byte[]> descriptors = new LinkedHashMap<>();
         List<String> errors = new ArrayList<>();
 
@@ -376,8 +382,8 @@ public final class RegistryFederation {
                 String metaDigits = versionDigits(file, ".json");
                 if (metaDigits != null) {
                     try {
-                        references.computeIfAbsent(subject, key -> new TreeMap<>())
-                                .put(Integer.parseInt(metaDigits), parseReferences(bytes));
+                        metadata.computeIfAbsent(subject, key -> new TreeMap<>())
+                                .put(Integer.parseInt(metaDigits), parseMetadata(bytes));
                     } catch (Exception e) {
                         errors.add(path + ": unparseable metadata in remote '" + remoteName
                                 + "': " + e.getMessage());
@@ -395,16 +401,25 @@ public final class RegistryFederation {
             String subject = entry.getKey();
             List<RemoteVersion> versions = new ArrayList<>();
             for (Map.Entry<Integer, String> version : entry.getValue().entrySet()) {
-                List<SchemaReference> refs = references
+                RemoteMetadata meta = metadata
                         .getOrDefault(subject, new TreeMap<>())
                         .get(version.getKey());
-                if (refs == null) {
+                if (meta == null) {
                     errors.add("subject '" + subject + "' v" + version.getKey()
                             + " has schema text but no metadata; skipping the subject");
                     versions = null;
                     break;
                 }
-                versions.add(new RemoteVersion(version.getKey(), version.getValue(), refs));
+                if (!meta.descriptorSha256().isEmpty()
+                        && !descriptors.containsKey(meta.descriptorSha256())) {
+                    errors.add("subject '" + subject + "' v" + version.getKey()
+                            + " records binary descriptor " + meta.descriptorSha256()
+                            + ", which the remote does not carry; skipping the subject");
+                    versions = null;
+                    break;
+                }
+                versions.add(new RemoteVersion(
+                        version.getKey(), version.getValue(), meta.references()));
             }
             if (versions != null) {
                 subjects.put(subject, List.copyOf(versions));
@@ -413,7 +428,7 @@ public final class RegistryFederation {
         return new RemoteTree(subjects, descriptors, errors);
     }
 
-    private List<SchemaReference> parseReferences(byte[] metadataJson) throws Exception {
+    private RemoteMetadata parseMetadata(byte[] metadataJson) throws Exception {
         JsonNode meta = json.readTree(new String(metadataJson, StandardCharsets.UTF_8));
         List<SchemaReference> references = new ArrayList<>();
         for (JsonNode reference : meta.path("references")) {
@@ -422,7 +437,8 @@ public final class RegistryFederation {
                     reference.path("subject").asText(),
                     reference.path("version").asInt()));
         }
-        return List.copyOf(references);
+        return new RemoteMetadata(
+                List.copyOf(references), meta.path("descriptorSha256").asText(""));
     }
 
     private int importDescriptors(Map<String, byte[]> descriptors, List<String> errors) {

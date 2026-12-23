@@ -202,7 +202,9 @@ Subjects carry their origin in the name: remote subject `s` imports as
 provenance chain (`b:a:s`). References between remote subjects are
 rewritten to the namespaced names; the schema text (whose import paths are
 reference *names*) is untouched. Descriptor artifacts are content-addressed
-and import verbatim when missing. Sync is idempotent, and a remote whose
+and import verbatim when missing. A version the remote records as binary but
+whose descriptor it does not carry is an error in the report, and its subject
+is skipped. Sync is idempotent, and a remote whose
 history diverged from what was already imported is refused at the
 divergence point: local registry history is append-only, federation
 included. The remote's global IDs, compatibility modes, and workflows never
@@ -238,7 +240,9 @@ paths avoid touching unselected subjects:
   registration rather than dropped. A binary version that no longer passes
   validation, a reference into another Apicurio group, or an unreadable
   descriptor-set or compatibility answer from a peer fails that subject or the
-  run instead of being read as absent. A `subjectMapper` that maps two source
+  run instead of being read as absent. So does a version recorded as binary
+  whose bytes are missing: its derived text never stands in for it. A
+  `subjectMapper` that maps two source
   subjects to one destination subject is refused before any write, and binary
   operation ids longer than 256 characters are written as
   `<prefix>:sha256:<hex>`.

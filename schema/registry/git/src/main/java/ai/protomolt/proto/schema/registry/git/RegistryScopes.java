@@ -644,12 +644,8 @@ final class RegistryScopes {
             if (ref == null) {
                 return Optional.empty();
             }
-            return descriptorSet(ref.descriptorSha256())
-                    .map(bytes -> new DescriptorRegistrationResult.Artifact(
-                            ref.entryFile(),
-                            ref.descriptorSha256(),
-                            ref.canonicalFingerprint(),
-                            bytes));
+            return Optional.of(
+                    ref.artifact(subject, version, descriptorSet(ref.descriptorSha256())));
         }
 
         @Override
