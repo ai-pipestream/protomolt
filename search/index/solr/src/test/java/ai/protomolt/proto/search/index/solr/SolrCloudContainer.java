@@ -1,8 +1,16 @@
 package ai.protomolt.proto.search.index.solr;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.solr.SolrContainer;
 import org.testcontainers.utility.DockerImageName;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
 /**
  * The Solr both live suites boot, in SolrCloud mode with one collection. Testcontainers
@@ -12,9 +20,11 @@ import org.testcontainers.utility.DockerImageName;
  */
 final class SolrCloudContainer extends SolrContainer {
 
+    private final String collection;
+
     SolrCloudContainer(String collection) {
         super(DockerImageName.parse(image()));
-        withCollection(collection);
+        this.collection = collection;
         waitingFor(Wait.forHttp("/solr/admin/info/health?wt=json")
                 .forPort(SOLR_PORT).forStatusCode(200));
     }
@@ -23,6 +33,32 @@ final class SolrCloudContainer extends SolrContainer {
     protected void configure() {
         super.configure();
         setCommand("-Dsolr.zookeeper.server.enabled=true", "--host", "localhost");
+    }
+
+    /**
+     * Creates the collection here instead of through {@code withCollection}, whose HTTP client
+     * gives up after ten seconds and cannot be configured. Solr needs longer than that on a
+     * busy host. Three minutes is Solr's own limit for a collection request.
+     */
+    @Override
+    protected void containerIsStarted(InspectContainerResponse containerInfo) {
+        URI create = URI.create("http://" + getHost() + ":" + getSolrPort()
+                + "/solr/admin/collections?action=CREATE&name=" + collection
+                + "&numShards=1&replicationFactor=1&wt=json");
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            HttpResponse<String> response = http.send(
+                    HttpRequest.newBuilder(create).timeout(Duration.ofMinutes(3)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("creating collection " + collection + " returned "
+                        + response.statusCode() + ": " + response.body());
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("creating collection " + collection + " failed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted creating collection " + collection, e);
+        }
     }
 
     /**
