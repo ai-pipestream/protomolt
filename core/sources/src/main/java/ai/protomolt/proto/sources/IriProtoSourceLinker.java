@@ -45,9 +45,11 @@ final class IriProtoSourceLinker {
             if (source.content().indexOf(IRI_AUTHORITY_PREFIX) < 0) {
                 continue;
             }
-            for (String imported : ProtoImports.of(source.content())) {
-                if (imported.indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
-                    return true;
+            if (source.content().contains(IRI_AUTHORITY_PREFIX)) {
+                for (String imported : ProtoImports.of(source.content())) {
+                    if (imported.indexOf(IRI_AUTHORITY_PREFIX) >= 0) {
+                        return true;
+                    }
                 }
             }
         }
