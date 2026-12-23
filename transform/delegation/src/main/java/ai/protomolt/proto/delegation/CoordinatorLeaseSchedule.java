@@ -147,7 +147,7 @@ final class CoordinatorLeaseSchedule {
                 .setAttempt(task.attempt)
                 .setReason(reason)
                 .build();
-        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId, task.attempt,
+        frames.emit(state.workerOf(task), task.taskId, task.attempt,
                 DelegateResponse.newBuilder().setExpired(expired), () -> {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;

@@ -29,6 +29,14 @@ Each worker opens one `AgentDelegationService.Delegate` stream and sends a
 The coordinator replies with an admission decision before sending work. One
 stream represents one worker session.
 
+A refused hello changes nothing for a worker that is already connected under
+the same identity: it keeps its stream, its session, and its tasks. That holds
+for a hello with the wrong sequence, a hello that was already recorded, and a
+hello that the admission policy refuses. The refused stream ends with
+`INVALID_ARGUMENT` and the reason. When no admitted worker is connected under
+that identity, the refusal of the admission policy is recorded, and the worker
+gets no new work until it is admitted again.
+
 The current coordinator closes a worker stream when it rejects a worker frame,
 including a completion candidate that violates its deliverable contract. The
 invalid candidate is not appended or sent for review. Catalog, MCP, and remote
@@ -372,14 +380,18 @@ live fails fast, because two live senders would race the scopes.
 
 Restored workers remain visible in the worker directory as admitted and
 disconnected. Only a new offer needs a live stream. The coordinator frames that
-settle an attempt (verdicts, revision requests, cancellations, expiries, and
-messages) are recorded and sequenced against the admitted worker whether or
-not its stream is up, so a review does not wait on the worker's
-connection; a worker that re-registers reads them from the event feed after
-its saved cursor. Agent hosts use the directory state to re-register before
-retrying a durable pending command. If the coordinator rejects a worker frame, the MCP
-call fails, the directory changes to disconnected, and the rejected frame
-does not advance the transcript or the host's pending-command position.
+settle an attempt (verdicts, revision requests, cancellations, and expiries)
+are recorded and sequenced against the task's worker whether or not its stream
+is up, so a review does not wait on the worker's connection. They are also
+recorded when the worker was refused admission as it came back, so its lease
+still expires, and its task can be cancelled, reviewed, or offered to another
+worker. The refused stream gets none of these frames. A message needs an
+admitted worker, but not a live stream. A worker that re-registers reads all of
+them from the event feed after its saved cursor. Agent hosts use the directory
+state to re-register before retrying a durable pending command. If the
+coordinator rejects a worker frame, the MCP call fails, the directory changes
+to disconnected, and the rejected frame does not advance the transcript or the
+host's pending-command position.
 
 `DelegationWorker` opens a replacement stream by calling `start()` again
 after the stream terminates. Its per-scope sequence counters live on the

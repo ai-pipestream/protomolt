@@ -135,12 +135,13 @@ final class CoordinatorPublication {
     }
 
     /**
-     * Delivers an already-committed coordinator frame to a live worker stream. A stream
-     * delivery failure disconnects the live observer without rolling back the persisted entry.
-     * Callers hold the coordinator monitor.
+     * Delivers an already-committed coordinator frame to a live worker stream. A stream that was
+     * refused gets the refusal and no frame about a task. A stream delivery failure disconnects
+     * the live observer without rolling back the persisted entry. Callers hold the coordinator
+     * monitor.
      */
     void deliver(Session session, DelegateResponse response) {
-        if (session.connected) {
+        if (session.connected && (session.admitted || response.hasAdmission())) {
             try {
                 session.responses.onNext(DelegationWorkerView.frame(response));
             } catch (RuntimeException deliveryFailure) {

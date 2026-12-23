@@ -330,8 +330,7 @@ final class CoordinatorTaskDispatch {
                     .setAttempt(task.attempt)
                     .setReason(reason)
                     .build();
-            publication.emit(state.requireAdmittedWorker(task.workerId), task.taskId,
-                    task.attempt,
+            publication.emit(state.workerOf(task), task.taskId, task.attempt,
                     DelegateResponse.newBuilder().setCancellation(cancellation), () -> {
                         task.phase = DelegationReducer.Phase.CANCELLED;
                         task.leaseGeneration++;

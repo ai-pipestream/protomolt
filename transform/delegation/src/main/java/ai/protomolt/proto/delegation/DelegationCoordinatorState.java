@@ -2,7 +2,6 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
-import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
@@ -160,12 +159,22 @@ final class DelegationCoordinatorState {
     }
 
     /**
-     * The session of an admitted worker whether or not its stream is live. Coordinator
-     * frames that settle an attempt (verdicts, cancellations, expiries, messages) are
-     * recorded and sequenced against this session; a worker whose stream is down
-     * reads them from the durable event feed when it reconnects, so a review does
-     * not wait on the worker's connection.
+     * The session of the task's worker, whether or not its stream is live and whether or not it
+     * is still admitted. Coordinator frames that settle an attempt (verdicts, cancellations,
+     * expiries) are recorded and sequenced against this session; a worker whose stream is down
+     * reads them from the durable event feed when it reconnects, so a review does not wait on
+     * the worker's connection. A worker that was refused when it came back must not hold up its
+     * task.
      */
+    Session workerOf(TaskRuntime task) {
+        Session session = sessions.get(task.workerId);
+        if (session == null) {
+            throw new IllegalStateException("worker never said hello: " + task.workerId);
+        }
+        return session;
+    }
+
+    /** The session of an admitted worker whether or not its stream is live. */
     Session requireAdmittedWorker(String workerId) {
         Session session = sessions.get(workerId);
         if (session == null || !session.admitted) {
@@ -217,7 +226,6 @@ final class DelegationCoordinatorState {
         final Map<String, Long> coordinatorSequences = new HashMap<>();
         boolean admitted;
         boolean connected = true;
-        AdmissionDecision pendingAdmission;
 
         Session(WorkerHello hello, StreamObserver<DelegateResponse> responses) {
             this.workerId = hello.getWorkerId();
