@@ -77,6 +77,25 @@ class RemoteHeadBranchTest {
     }
 
     @Test
+    void aPushToAnEmptyRemoteTriesTheNameOfTheLocalBranchToo() throws Exception {
+        initialize(remoteDir(), "trunk");
+        Path dir = tempDir.resolve("local-trunk");
+        initialize(dir, "trunk");
+        try (GitSchemaRegistryStore onTrunk =
+                GitSchemaRegistryStore.builder().repositoryDir(dir).build()) {
+            onTrunk.register("note", NOTE, List.of());
+            RegistryFederation fromTrunk = RegistryFederation.over(
+                    onTrunk, OutboundChannelPolicy.builder().allowScheme("file").build());
+            fromTrunk.addRemote("peer", remoteDir().toUri().toString());
+
+            fromTrunk.pushSelected("peer", Set.of("note"));
+        }
+
+        assertThat(remoteSubjects()).containsExactly("note");
+        assertThat(remoteBranches()).containsExactly("trunk");
+    }
+
+    @Test
     void aPushToAnEmptyRemoteWhoseHeadCannotBeFoundIsRefusedAndLeavesNothing() throws Exception {
         initialize(remoteDir(), "trunk");
         local.register("note", NOTE, List.of());

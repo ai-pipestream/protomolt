@@ -41,7 +41,8 @@ record RegistryRemoteBranches(String remoteName, String head, List<String> branc
                 head = ref.getTarget().getName().substring(Constants.R_HEADS.length());
             }
         }
-        return new RegistryRemoteBranches(remoteName, head, List.copyOf(branches));
+        return new RegistryRemoteBranches(
+                remoteName, branches.contains(head) ? head : null, List.copyOf(branches));
     }
 
     boolean isEmpty() {

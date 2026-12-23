@@ -1,7 +1,6 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
-import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
@@ -17,13 +16,10 @@ import ai.protomolt.proto.registry.StoredSchema;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
-import org.eclipse.jgit.api.FetchCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevWalk;
-import org.eclipse.jgit.transport.RefSpec;
-import org.eclipse.jgit.transport.RemoteConfig;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.eclipse.jgit.treewalk.filter.PathFilterGroup;
@@ -43,8 +39,8 @@ import java.util.TreeMap;
 
 /**
  * Registry federation: another mesh's git-backed registry, added as an ordinary git remote of
- * this registry's repository, synced by fetch plus a compatibility-gated import. Nothing is ever
- * pushed; federation is strictly pull.
+ * this registry's repository, synced by fetch plus a compatibility-gated import. A sync never pushes;
+ * only {@link #pushSelected(String, Collection)} writes to a remote.
  *
  * <p><b>Subjects carry their origin.</b> A remote subject {@code s} imports as
  * {@code <remote>:<s>} — the local remote name is the origin prefix, so a subject federated
@@ -192,7 +188,8 @@ public final class RegistryFederation {
             throw new IllegalArgumentException(
                     "unknown remote '" + remoteName + "'; add it with registry-remotes first");
         }
-        ObjectId tip = fetch(remoteName).toRead(store.git().getRepository()).commitId();
+        ObjectId tip = remote(remoteName).fetch()
+                .toRead(store.git().getRepository()).commitId();
         RemoteTree tree = readRemoteTree(remoteName, tip);
 
         List<String> errors = new ArrayList<>(tree.errors());
@@ -229,8 +226,7 @@ public final class RegistryFederation {
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(options, "options");
         requireConfiguredRemote(remoteName);
-        return RegistryGitSelectiveSync.pullSelected(
-                store, transport, fetch(remoteName), options);
+        return RegistryGitSelectiveSync.pullSelected(remote(remoteName), options);
     }
 
     /**
@@ -255,7 +251,9 @@ public final class RegistryFederation {
      *
      * <p>The commit goes to the branch the remote's {@code HEAD} names, because that is the one a
      * registry opened there reads. An empty repository does not tell which branch that is: the push
-     * then tries the usual names, checks each against {@code HEAD}, and fails when none is it.</p>
+     * then tries {@code main}, {@code master} and the local branch name, gives {@code HEAD} two
+     * seconds to name each, and fails when it names none. The branches that are not it are removed
+     * again.</p>
      *
      * @param remoteName configured remote name
      * @param options    selection, mapping, and compatibility options
@@ -266,8 +264,7 @@ public final class RegistryFederation {
             SelectiveRegistryFederation.Options options) {
         Objects.requireNonNull(options, "options");
         requireConfiguredRemote(remoteName);
-        return RegistryGitSelectiveSync.pushSelected(
-                store, transport, fetch(remoteName), options);
+        return RegistryGitSelectiveSync.pushSelected(remote(remoteName), options);
     }
 
     private void requireConfiguredRemote(String remoteName) {
@@ -278,37 +275,8 @@ public final class RegistryFederation {
         }
     }
 
-    /** Fetches every branch of the remote and says which one its HEAD names. */
-    private RegistryRemoteBranches fetch(String remoteName) {
-        try {
-            for (RemoteConfig config : store.git().remoteList().call()) {
-                if (config.getName().equals(remoteName)) {
-                    if (config.getURIs().isEmpty()) {
-                        throw new OutboundChannelPolicyException(
-                                "remote '" + remoteName + "' has no configured URL");
-                    }
-                    for (URIish uri : config.getURIs()) {
-                        transport.validateRemote(uri.toPrivateString());
-                    }
-                }
-            }
-            FetchCommand fetch = store.git().fetch()
-                    .setRemote(remoteName)
-                    .setRefSpecs(new RefSpec(
-                            "+refs/heads/*:refs/remotes/" + remoteName + "/*"))
-                    .setRemoveDeletedRefs(true);
-            transport.configure(fetch);
-            return RegistryRemoteBranches.of(remoteName, fetch.call().getAdvertisedRefs());
-        } catch (OutboundChannelPolicyException e) {
-            throw e;
-        } catch (Exception e) {
-            OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(e);
-            if (policyCause != null) {
-                throw policyCause;
-            }
-            throw new RegistryStoreException(
-                    "Failed fetching registry remote '" + remoteName + "'", e);
-        }
+    private RegistryGitRemote remote(String name) {
+        return new RegistryGitRemote(store, transport, name);
     }
 
     private record RemoteVersion(int version, String schemaText, List<SchemaReference> references) {

@@ -256,11 +256,18 @@ paths avoid touching unselected subjects:
   remote, which then replays or refuses them like its own. It writes to the
   branch the remote's `HEAD` names, whatever it is called, because a registry
   opened there reads `HEAD`. An empty remote does not say which branch it waits
-  for, so the push tries the local branch name, `main` and `master` in turn until
-  the remote's `HEAD` shows the commit, and removes the branches that were not
-  it. When none of them is, or when a remote has branches but its `HEAD` names
-  none of them, the push fails and leaves the remote as it was. A sync and a
-  selective pull read the branch `HEAD` names too.
+  for, so the push tries `main`, `master` and the local branch name in turn.
+  A hosting service can take a moment to point `HEAD` at a new branch, so each
+  name gets two seconds. When `HEAD` names one of them, the push removes the
+  others and is done. When it names none, or when a remote has branches but its
+  `HEAD` names none of them, the push fails and leaves the remote as it was. The
+  first push to an empty remote whose `HEAD` is `master` therefore takes two
+  seconds longer than one to `main`. A remote that forbids deletes keeps the
+  branches that were tried: the push then fails, names them, and says whether
+  the subjects arrived. Remove those branches on the remote, or avoid the search
+  by creating the branch `HEAD` names before the first push. When someone else
+  creates or moves the branch first, the push fails as a conflict and can be
+  repeated. A sync and a selective pull read the branch `HEAD` names too.
 - **Cross-registry selective federation.** `SelectiveRegistryFederation.mirror(
   source, target, options)` (in `protomolt-registry`) synchronizes an explicit
   subject set or predicate, together with transitive schema references of

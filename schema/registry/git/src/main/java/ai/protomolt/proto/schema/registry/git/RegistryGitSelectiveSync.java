@@ -1,9 +1,7 @@
 package ai.protomolt.proto.schema.registry.git;
 
-import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.registry.BinaryDescriptorValidator;
-import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
@@ -13,36 +11,24 @@ import ai.protomolt.proto.registry.RegistrationSupport;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
-import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoreFederationPeer;
 import ai.protomolt.proto.registry.StoredSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
-import org.eclipse.jgit.api.LsRemoteCommand;
-import org.eclipse.jgit.api.PushCommand;
-import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.PersonIdent;
 import org.eclipse.jgit.lib.Repository;
-import org.eclipse.jgit.transport.PushResult;
-import org.eclipse.jgit.transport.RefLeaseSpec;
-import org.eclipse.jgit.transport.RefSpec;
-import org.eclipse.jgit.transport.RemoteConfig;
-import org.eclipse.jgit.transport.RemoteRefUpdate;
-import org.eclipse.jgit.transport.URIish;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -63,18 +49,15 @@ final class RegistryGitSelectiveSync {
     }
 
     static SelectiveRegistryFederation.SyncReport pullSelected(
-            GitSchemaRegistryStore localStore,
-            OutboundJGitTransport transport,
-            RegistryRemoteBranches remote,
+            RegistryGitRemote remote,
             SelectiveRegistryFederation.Options options) {
-        Objects.requireNonNull(localStore, "localStore");
-        Objects.requireNonNull(transport, "transport");
+        Objects.requireNonNull(remote, "remote");
         Objects.requireNonNull(options, "options");
 
-        String remoteName = remote.remoteName();
-        validateRemoteUrls(localStore, transport, remoteName);
+        String remoteName = remote.name();
+        GitSchemaRegistryStore localStore = remote.store();
         Repository repository = localStore.git().getRepository();
-        RegistryRemoteBranches.Tip remoteTip = remote.toRead(repository);
+        RegistryRemoteBranches.Tip remoteTip = remote.fetch().toRead(repository);
         ObjectMapper json = new ObjectMapper();
         RegistryLayout layout = new RegistryLayout(Path.of("/remote-" + remoteName));
 
@@ -94,18 +77,16 @@ final class RegistryGitSelectiveSync {
     }
 
     static SelectiveRegistryFederation.SyncReport pushSelected(
-            GitSchemaRegistryStore localStore,
-            OutboundJGitTransport transport,
-            RegistryRemoteBranches remote,
+            RegistryGitRemote remote,
             SelectiveRegistryFederation.Options options) {
-        Objects.requireNonNull(localStore, "localStore");
-        Objects.requireNonNull(transport, "transport");
+        Objects.requireNonNull(remote, "remote");
         Objects.requireNonNull(options, "options");
 
-        String remoteName = remote.remoteName();
-        validateRemoteUrls(localStore, transport, remoteName);
+        String remoteName = remote.name();
+        GitSchemaRegistryStore localStore = remote.store();
         Repository repository = localStore.git().getRepository();
-        ObjectId base = remote.isEmpty() ? null : remote.toExtend(repository).commitId();
+        RegistryRemoteBranches branches = remote.fetchToExtend();
+        ObjectId base = branches.isEmpty() ? null : branches.toExtend(repository).commitId();
         ObjectMapper json = new ObjectMapper();
         RegistryLayout layout = new RegistryLayout(Path.of("/remote-" + remoteName));
 
@@ -142,54 +123,12 @@ final class RegistryGitSelectiveSync {
                     "Failed building selective push commit for remote '" + remoteName + "'", e);
         }
 
-        if (remote.isEmpty()) {
-            pushFirstCommit(localStore, transport, remoteName, newCommit);
+        if (branches.isEmpty()) {
+            remote.pushFirst(newCommit);
         } else {
-            push(localStore, transport, remoteName, remote.head(), newCommit);
+            remote.push(branches.head(), base, newCommit);
         }
         return report;
-    }
-
-    /**
-     * Pushes the first commit of an empty repository. Such a repository does not advertise the
-     * branch its HEAD waits for, so each likely name is tried until the remote's HEAD shows the
-     * commit; a branch that turns out not to be it is taken back.
-     */
-    private static void pushFirstCommit(
-            GitSchemaRegistryStore store,
-            OutboundJGitTransport transport,
-            String remoteName,
-            ObjectId commitId) {
-        Set<String> candidates = new LinkedHashSet<>();
-        candidates.add(localBranch(store.git().getRepository()));
-        candidates.addAll(RegistryRemoteBranches.USUAL_BRANCHES);
-        for (String branch : candidates) {
-            push(store, transport, remoteName, branch, commitId);
-            if (branch.equals(advertisedHead(store, transport, remoteName))) {
-                return;
-            }
-            deleteBranch(store, transport, remoteName, branch, commitId);
-        }
-        throw new RegistryStoreException("remote '" + remoteName + "' is empty and its HEAD names"
-                + " none of the branches " + candidates + ", so a registry opened there would not"
-                + " see a push; create the branch its HEAD names, or point HEAD at one of these");
-    }
-
-    private static String advertisedHead(
-            GitSchemaRegistryStore store, OutboundJGitTransport transport, String remoteName) {
-        try {
-            LsRemoteCommand list = store.git().lsRemote().setRemote(remoteName);
-            transport.configure(list);
-            return RegistryRemoteBranches.of(remoteName, list.call()).head();
-        } catch (Exception e) {
-            throw transportFailure(
-                    "Failed reading HEAD of remote '" + remoteName + "' after the push", e);
-        }
-    }
-
-    private static RuntimeException transportFailure(String message, Exception cause) {
-        OutboundChannelPolicyException policyCause = OutboundJGitTransport.findPolicyCause(cause);
-        return policyCause != null ? policyCause : new RegistryStoreException(message, cause);
     }
 
     private record RemoteSnapshot(
@@ -197,104 +136,6 @@ final class RegistryGitSelectiveSync {
             ObjectId commitId,
             RegistryLayout layout,
             RegistryIndex index) {
-    }
-
-    private static void validateRemoteUrls(
-            GitSchemaRegistryStore store,
-            OutboundJGitTransport transport,
-            String remoteName) {
-        try {
-            for (RemoteConfig config : store.git().remoteList().call()) {
-                if (config.getName().equals(remoteName)) {
-                    if (config.getURIs().isEmpty()) {
-                        throw new OutboundChannelPolicyException(
-                                "remote '" + remoteName + "' has no configured URL");
-                    }
-                    for (URIish uri : config.getURIs()) {
-                        transport.validateRemote(uri.toPrivateString());
-                    }
-                    return;
-                }
-            }
-        } catch (OutboundChannelPolicyException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new RegistryStoreException(
-                    "Failed inspecting remote '" + remoteName + "'", e);
-        }
-        throw new IllegalArgumentException(
-                "unknown remote '" + remoteName + "'; add it with registry-remotes first");
-    }
-
-    private static String localBranch(Repository repository) {
-        try {
-            String fullBranch = repository.getFullBranch();
-            return fullBranch != null && fullBranch.startsWith(Constants.R_HEADS)
-                    ? fullBranch.substring(Constants.R_HEADS.length())
-                    : RegistryRemoteBranches.USUAL_BRANCHES.getFirst();
-        } catch (IOException e) {
-            throw new RegistryStoreException("Failed reading the local registry branch", e);
-        }
-    }
-
-    /** Deletes a branch of the remote, unless someone moved it away from {@code expected}. */
-    private static void deleteBranch(
-            GitSchemaRegistryStore store,
-            OutboundJGitTransport transport,
-            String remoteName,
-            String branch,
-            ObjectId expected) {
-        String dstRef = Constants.R_HEADS + branch;
-        push(transport, remoteName, branch, store.git().push()
-                .setRefSpecs(new RefSpec(":" + dstRef))
-                .setRefLeaseSpecs(new RefLeaseSpec(dstRef, expected.getName())));
-    }
-
-    private static void push(
-            GitSchemaRegistryStore store,
-            OutboundJGitTransport transport,
-            String remoteName,
-            String branch,
-            ObjectId commitId) {
-        push(transport, remoteName, branch, store.git().push()
-                .setRefSpecs(new RefSpec(commitId.getName() + ":" + Constants.R_HEADS + branch)));
-    }
-
-    private static void push(
-            OutboundJGitTransport transport,
-            String remoteName,
-            String branch,
-            PushCommand push) {
-        String dstRef = Constants.R_HEADS + branch;
-        try {
-            transport.configure(push.setRemote(remoteName));
-            for (PushResult result : push.call()) {
-                RemoteRefUpdate update = result.getRemoteUpdate(dstRef);
-                if (update == null) {
-                    throw new RegistryStoreException("Remote '" + remoteName
-                            + "' reported nothing about the push to '" + dstRef + "'");
-                }
-                switch (update.getStatus()) {
-                    case OK, UP_TO_DATE -> {
-                        // Fast-forward push succeeded.
-                    }
-                    case REJECTED_NONFASTFORWARD ->
-                            throw new ConcurrentRegistrationConflictException(
-                                    "Remote '" + remoteName + "' branch '" + branch
-                                            + "' moved concurrently during selective push",
-                                    null);
-                    default -> throw new RegistryStoreException(
-                            "Remote '" + remoteName + "' rejected push to '" + dstRef
-                                    + "': " + update.getStatus()
-                                    + (update.getMessage() == null ? "" : " " + update.getMessage()));
-                }
-            }
-        } catch (OutboundChannelPolicyException | RegistryStoreException e) {
-            throw e;
-        } catch (Exception e) {
-            throw transportFailure(
-                    "Failed pushing selected subjects to remote '" + remoteName + "'", e);
-        }
     }
 
     private static Optional<ByteString> readCommitDescriptorBlob(
