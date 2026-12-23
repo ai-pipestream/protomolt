@@ -9,6 +9,8 @@ import ai.protomolt.proto.registry.FederationPeer.FederatedVersion;
 import ai.protomolt.proto.registry.FederationPeer.RegisteredVersion;
 import ai.protomolt.proto.registry.FederationSchemaIdentity.CompiledIdentity;
 import ai.protomolt.proto.registry.FederationSchemaIdentity.DecomposedBinary;
+import ai.protomolt.proto.registry.FederationSchemaIdentity.Schema;
+import ai.protomolt.proto.registry.FederationSchemaIdentity.SourceTexts;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.MirrorCounts;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.Options;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SubjectMirrorOutcome;
@@ -86,6 +88,9 @@ final class SelectiveMirrorSession {
         final List<FederatedVersion> pendingSplitOut;
         final List<FederatedVersion> destVersions = new ArrayList<>();
         final List<CompiledIdentity> destCompiled = new ArrayList<>();
+        /** The first destination version with these very texts, and with this schema. */
+        final Map<SourceTexts, Integer> byTexts = new HashMap<>();
+        final Map<Schema, Integer> bySchema = new HashMap<>();
         final BitSet accounted = new BitSet();
         final Map<Content, String> landed = new HashMap<>();
         final List<String> conflicts = new ArrayList<>();
@@ -131,9 +136,18 @@ final class SelectiveMirrorSession {
             return label;
         }
 
+        void addCompiled(CompiledIdentity identity) {
+            int index = destCompiled.size();
+            destCompiled.add(identity);
+            bySchema.putIfAbsent(identity.schema(), index);
+            if (identity.texts() != null) {
+                byTexts.putIfAbsent(identity.texts(), index);
+            }
+        }
+
         void append(FederatedVersion version, CompiledIdentity identity) {
             destVersions.add(version);
-            destCompiled.add(identity);
+            addCompiled(identity);
             account(destVersions.size() - 1);
         }
 
@@ -407,8 +421,7 @@ final class SelectiveMirrorSession {
         }
         for (FederatedVersion v : existing) {
             try {
-                state.destCompiled.add(
-                        FederationSchemaIdentity.compile(v, this::lookupDestVersion));
+                state.addCompiled(FederationSchemaIdentity.compile(v, this::lookupDestVersion));
             } catch (RegistryStoreException e) {
                 state.stop("existing target version " + v.versionLabel()
                         + " could not be compiled: " + e.getMessage());
@@ -494,32 +507,18 @@ final class SelectiveMirrorSession {
                 }
                 continue;
             }
-            int existing = indexOfSchema(state, candidate, identity);
-            if (existing >= 0) {
+            Integer existing = state.byTexts.get(identity.texts());
+            if (existing == null) {
+                // A destination that rewrites the text it stores still holds the same schema.
+                existing = state.bySchema.get(identity.schema());
+            }
+            if (existing != null) {
                 recordPresent(state, candidate, state.account(existing));
                 pending.remove();
                 progressed = true;
             }
         }
         return progressed;
-    }
-
-    /** The destination version with this schema, one with the same text by preference, or -1. */
-    private static int indexOfSchema(
-            SubjectState state, FederatedVersion candidate, CompiledIdentity identity) {
-        int equivalent = -1;
-        for (int i = 0; i < state.destVersions.size(); i++) {
-            if (!FederationSchemaIdentity.equivalent(identity, state.destCompiled.get(i))) {
-                continue;
-            }
-            if (candidate.schemaText().equals(state.destVersions.get(i).schemaText())) {
-                return i;
-            }
-            if (equivalent < 0) {
-                equivalent = i;
-            }
-        }
-        return equivalent;
     }
 
     /**
@@ -565,7 +564,7 @@ final class SelectiveMirrorSession {
         if (writesBinary(candidate) && state.destVersions.get(index).binaryArtifact() != null) {
             return false;
         }
-        return FederationSchemaIdentity.equivalent(identity, state.destCompiled.get(index));
+        return identity.schema().equals(state.destCompiled.get(index).schema());
     }
 
     /** Appends a version the destination lacks, or records why the subject stops here. */

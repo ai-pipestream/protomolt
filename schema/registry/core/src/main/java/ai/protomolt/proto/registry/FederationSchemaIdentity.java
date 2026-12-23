@@ -1,7 +1,5 @@
 package ai.protomolt.proto.registry;
 
-import ai.protomolt.proto.compat.SchemaDiff;
-import ai.protomolt.proto.descriptors.DescriptorFingerprints;
 import ai.protomolt.proto.registry.FederationPeer.FederatedReference;
 import ai.protomolt.proto.registry.FederationPeer.FederatedVersion;
 import ai.protomolt.proto.sources.CompiledProtos;
@@ -14,6 +12,7 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,19 +29,47 @@ import java.util.function.BiFunction;
 final class FederationSchemaIdentity {
 
     private static final String WELL_KNOWN_PREFIX = "google/protobuf/";
+    private static final String NEUTRAL_ROOT = "__root__.proto";
     private static final ProtoSourceCompiler COMPILER = new ProtoSourceCompiler();
 
     /**
-     * Compiled canonical representation of one {@link FederatedVersion} and its dependency closure.
+     * One {@link FederatedVersion} compiled with everything it imports.
      *
-     * @param closureSet          compiled {@link FileDescriptorSet} (stripped of source positions)
-     * @param normalizedRootProto root {@link FileDescriptorProto} with normalized name and no locations
-     * @param fingerprint         deterministic closure fingerprint
+     * @param closureSet compiled {@link FileDescriptorSet} (stripped of source positions)
+     * @param rootPath   path of the version's own file in {@code closureSet}
+     * @param schema     what the version says, whatever its texts look like
+     * @param texts      the texts it was compiled from, or null for a binary version
      */
     record CompiledIdentity(
-            FileDescriptorSet closureSet,
-            FileDescriptorProto normalizedRootProto,
-            String fingerprint) {
+            FileDescriptorSet closureSet, String rootPath, Schema schema, SourceTexts texts) {
+    }
+
+    /**
+     * The files of a closure: its root under a neutral name, and each import in full. The options,
+     * default values and extensions of an import count too, because the version above it is what
+     * leads a reader to one version of the import or to the other.
+     */
+    record Schema(FileDescriptorProto root, Map<String, FileDescriptorProto> imports) {
+
+        static Schema of(FileDescriptorSet closureSet, String rootPath) {
+            FileDescriptorProto root = null;
+            Map<String, FileDescriptorProto> imports = HashMap.newHashMap(closureSet.getFileCount());
+            for (FileDescriptorProto file : closureSet.getFileList()) {
+                if (file.getName().equals(rootPath)) {
+                    root = file.toBuilder().setName(NEUTRAL_ROOT).build();
+                } else {
+                    imports.put(file.getName(), file);
+                }
+            }
+            if (root == null) {
+                throw new IllegalStateException("compiled closure lacks its root " + rootPath);
+            }
+            return new Schema(root, imports);
+        }
+    }
+
+    /** The text of a version and, by import path, of everything it imports. */
+    record SourceTexts(String root, Map<String, String> imports) {
     }
 
     /**
@@ -80,19 +107,9 @@ final class FederationSchemaIdentity {
         } catch (ProtoCompilationException e) {
             throw new InvalidSchemaException(version.subject(), e.getMessage(), e);
         }
-        FileDescriptorSet stripped = stripSourceLocations(compiled.descriptorSet());
-        FileDescriptorProto rootProto = findFileProto(stripped, rootPath);
-        return new CompiledIdentity(
-                stripped,
-                normalizeRootProto(rootProto),
-                DescriptorFingerprints.fingerprint(stripped));
-    }
-
-    static boolean equivalent(CompiledIdentity left, CompiledIdentity right) {
-        if (!left.normalizedRootProto().equals(right.normalizedRootProto())) {
-            return false;
-        }
-        return SchemaDiff.diff(left.closureSet(), right.closureSet()).isEmpty();
+        FileDescriptorSet stripped = stripSourceLocations(compiled.descriptorSet(), rootPath);
+        return new CompiledIdentity(stripped, rootPath, Schema.of(stripped, rootPath),
+                new SourceTexts(version.schemaText(), files));
     }
 
     static DecomposedBinary decomposeForTextTarget(FederatedVersion binaryVersion) {
@@ -147,7 +164,7 @@ final class FederationSchemaIdentity {
                     binaryVersion.subject(), "cyclic import at '" + path + "'");
         }
         try {
-            for (String dependency : fd.toProto().getDependencyList()) {
+            for (String dependency : BinaryDescriptorValidator.importsOf(fd.toProto())) {
                 labelDependenciesFirst(
                         dependency, linked, validated, labels, deps, visiting, binaryVersion);
             }
@@ -160,7 +177,7 @@ final class FederationSchemaIdentity {
         String text = validated.renderedFiles().get(path);
         StringBuilder framed = new StringBuilder();
         frame(framed, text);
-        for (String dependency : fd.toProto().getDependencyList()) {
+        for (String dependency : BinaryDescriptorValidator.importsOf(fd.toProto())) {
             if (!isBundledWellKnown(dependency)) {
                 frame(framed, dependency);
                 frame(framed, labels.get(dependency));
@@ -192,12 +209,9 @@ final class FederationSchemaIdentity {
                 nonWkt.addFile(fd.toProto().toBuilder().clearSourceCodeInfo().build());
             }
         }
-        FileDescriptorSet stripped = nonWkt.build();
-        FileDescriptorProto rootProto = findFileProto(stripped, artifact.entryFile());
-        return new CompiledIdentity(
-                stripped,
-                normalizeRootProto(rootProto),
-                DescriptorFingerprints.fingerprint(stripped));
+        FileDescriptorSet closureSet = nonWkt.build();
+        return new CompiledIdentity(closureSet, artifact.entryFile(),
+                Schema.of(closureSet, artifact.entryFile()), null);
     }
 
     private static List<FederatedReference> directNonWktReferences(
@@ -205,7 +219,7 @@ final class FederationSchemaIdentity {
             Map<String, String> depLabels,
             String fallbackVersionLabel) {
         List<FederatedReference> refs = new ArrayList<>();
-        for (String dep : fd.toProto().getDependencyList()) {
+        for (String dep : BinaryDescriptorValidator.importsOf(fd.toProto())) {
             if (!isBundledWellKnown(dep)) {
                 String label = depLabels.getOrDefault(dep, fallbackVersionLabel);
                 refs.add(new FederatedReference(dep, dep, label));
@@ -253,38 +267,14 @@ final class FederationSchemaIdentity {
         }
     }
 
-    private static FileDescriptorSet stripSourceLocations(FileDescriptorSet raw) {
+    private static FileDescriptorSet stripSourceLocations(FileDescriptorSet raw, String rootPath) {
         FileDescriptorSet.Builder out = FileDescriptorSet.newBuilder();
-        Set<String> seen = new HashSet<>();
         for (FileDescriptorProto file : raw.getFileList()) {
-            if (!isBundledWellKnown(file.getName()) && seen.add(file.getName())) {
-                out.addFile(file.toBuilder().clearSourceCodeInfo().build());
-            }
-        }
-        if (out.getFileCount() == 0) {
-            for (FileDescriptorProto file : raw.getFileList()) {
+            if (!isBundledWellKnown(file.getName()) || file.getName().equals(rootPath)) {
                 out.addFile(file.toBuilder().clearSourceCodeInfo().build());
             }
         }
         return out.build();
-    }
-
-    private static FileDescriptorProto findFileProto(FileDescriptorSet set, String name) {
-        for (FileDescriptorProto file : set.getFileList()) {
-            if (file.getName().equals(name)) {
-                return file;
-            }
-        }
-        return set.getFileCount() > 0
-                ? set.getFile(set.getFileCount() - 1)
-                : FileDescriptorProto.getDefaultInstance();
-    }
-
-    private static FileDescriptorProto normalizeRootProto(FileDescriptorProto root) {
-        return root.toBuilder()
-                .setName("__root__.proto")
-                .clearSourceCodeInfo()
-                .build();
     }
 
     private static String synthesizeRootFileName(String subject, Map<String, String> files) {
