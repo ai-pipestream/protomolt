@@ -14,6 +14,10 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -62,11 +66,41 @@ public final class ConformanceServer {
         http.createContext("/", gateway);
         http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         http.start();
+        warmUp(http.getAddress().getPort(), service);
         writeResponse(ServerCompatResponse.newBuilder()
                 .setHost("127.0.0.1")
                 .setPort(http.getAddress().getPort())
                 .build());
         new CountDownLatch(1).await();
+    }
+
+    /**
+     * Answers a few unary and streaming calls before the server reports itself ready. The suite
+     * allows 500 ms between a request's timeout and the deadline the service sees, and a fresh
+     * JVM on a busy machine can spend that long on its first calls.
+     */
+    private static void warmUp(int port, String service) throws IOException, InterruptedException {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            for (int i = 0; i < 20; i++) {
+                // An empty message, bare for the unary call and enveloped for the stream.
+                call(client, port, service + "/Unary", ConnectGateway.UNARY_CONTENT_TYPE, new byte[0]);
+                call(client, port, service + "/ServerStream", ConnectGateway.STREAM_CONTENT_TYPE, new byte[5]);
+            }
+        }
+    }
+
+    private static void call(HttpClient client, int port, String procedure, String contentType, byte[] body)
+            throws IOException, InterruptedException {
+        HttpResponse<byte[]> response = client.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/" + procedure))
+                        .header("Content-Type", contentType)
+                        .header("Connect-Timeout-Ms", "60000")
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException(procedure + " answered HTTP " + response.statusCode() + " before the run");
+        }
     }
 
     private static ServerCompatRequest readRequest() throws IOException {
