@@ -22,8 +22,7 @@
         <section>
           <h3>Rejections by source</h3>
           <p>Open a topic or method for activity by direction or side.</p>
-          <details v-for="(source, i) in report.sources" :key="i" :open="expanded.has('source' + i)"
-                   @toggle="toggle('source' + i, $event)">
+          <details v-for="(source, i) in report.sources" :key="i">
             <summary>
               <span class="label">
                 <span><strong>{{ source.transport }}</strong> <bdi>{{ source.name }}</bdi></span>
@@ -61,8 +60,7 @@
           <h3>Violations by rule</h3>
           <p>Open a rule to see where it failed, most frequent first.</p>
           <p v-if="!report.rules.length">No rule counters reported.</p>
-          <details v-for="(rule, i) in report.rules" :key="i" :open="expanded.has('rule' + i)"
-                   @toggle="toggle('rule' + i, $event)">
+          <details v-for="(rule, i) in report.rules" :key="i">
             <summary>
               <span class="label">
                 <bdi>{{ rule.name }}</bdi>
@@ -98,11 +96,7 @@
 import type { ValidationReport } from './report'
 import './report.css'
 
-defineProps<{ report: ValidationReport; expanded: ReadonlySet<string> }>()
-const emit = defineEmits<{ disclose: [id: string, open: boolean] }>()
-function toggle(id: string, event: Event) {
-  emit('disclose', id, (event.currentTarget as HTMLDetailsElement).open)
-}
+defineProps<{ report: ValidationReport }>()
 function count(value?: number) {
   return value === undefined ? '—' : value.toLocaleString('en-US')
 }
