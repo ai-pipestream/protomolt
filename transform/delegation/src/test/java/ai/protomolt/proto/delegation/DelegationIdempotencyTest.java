@@ -289,6 +289,36 @@ class DelegationIdempotencyTest {
         }
     }
 
+    /** The agent host sends later checkpoints after {@code delegation-rejected}, so it must not be that. */
+    @Test
+    void aFailedSaveOfAKeyedCheckpointIsNotReportedAsARefusalOfItsContents() throws Exception {
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            String taskId = UUID.randomUUID().toString();
+            bridge.offer(WORKER, taskId, spec("save it later"), Duration.ofMinutes(5), null);
+            bridge.accept(WORKER, taskId, 1);
+            RecordCheckpointRequest request = RecordCheckpointRequest.newBuilder()
+                    .setWorkerId(WORKER).setTaskId(taskId).setAttempt(1)
+                    .setResumeToken("half-done").setIdempotencyKey("checkpoint-save").build();
+
+            for (int stream = 1; stream <= 2; stream++) {
+                transcripts.rejectNextSaves(1);
+                assertThatThrownBy(() -> catalog.execute("delegation-checkpoint", request))
+                        .isInstanceOfSatisfying(ActionException.class, failure ->
+                                assertThat(failure.code()).isEqualTo("worker-stream-failed"));
+                bridge.registerWorker(hello());
+            }
+            assertThat(((RecordCheckpointResponse) catalog.execute("delegation-checkpoint", request))
+                    .getCheckpointSeq()).isEqualTo(1);
+        }
+    }
+
     @Test
     void aLostAcknowledgementOnAKeyedMessageReplaysTheCommittedMessageInsteadOfAppendingASecond()
             throws Exception {

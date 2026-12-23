@@ -289,8 +289,9 @@ A sidecar turn always runs for exactly one task attempt:
   the turn's own accept, so they are published durably and in order; if the
   turn does not accept, the turn fails.
 - A frame that does not get through is sent again while the turn runs, with pauses
-  that grow from 200 milliseconds to 5 seconds. Its key stays the same, so it is
-  recorded once. When the MCP session is gone the host opens a new one, and when
+  that grow from 200 milliseconds to 5 seconds. A new checkpoint cuts the pause of the
+  checkpoint it waits for down to 200 milliseconds, because the lease can end during a
+  pause. The key of a frame stays the same, so it is recorded once. When the MCP session is gone the host opens a new one, and when
   the coordinator has closed or forgotten the worker's stream it registers the
   worker again. Every later frame waits behind a checkpoint that did not get
   through, so checkpoints are recorded in the order in which they were streamed,

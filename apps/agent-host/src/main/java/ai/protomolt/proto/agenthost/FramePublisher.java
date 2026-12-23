@@ -296,7 +296,9 @@ final class FramePublisher implements AutoCloseable {
             return notes.waiting.getFirst().order() < checkpoints.waiting.getFirst().order()
                     ? notes : checkpoints;
         }
-        return checkpoints.losses == 0 || checkpoints.dueAt - notes.dueAt < 0 ? checkpoints : notes;
+        return checkpoints.losses == 0
+                || checkpoints.nanosUntilDue(pauses.first()) < notes.nanosUntilDue(pauses.first())
+                ? checkpoints : notes;
     }
 
     private Frame first(Lane lane) {

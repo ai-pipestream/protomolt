@@ -209,6 +209,32 @@ class FramePublisherTest {
         assertThat(sender.recorded).containsExactly("c1", "c2");
     }
 
+    /** The note is due first, but only the pause of the checkpoint is cut short. */
+    @Test
+    void aNewCheckpointCutsALongPauseShortWhileANoteWaitsToo() {
+        // The pause is half a second then.
+        int losses = 10;
+        // A round in which this thread is held up until the note is due says nothing.
+        for (int round = 1; ; round++) {
+            String note = "n" + round;
+            String first = "c" + round;
+            sender.lose(note, Integer.MAX_VALUE);
+            sender.lose(first, losses);
+            FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM);
+            offer(publisher, note, first);
+            while (sender.tries(first) < losses) {
+                Thread.onSpinWait();
+            }
+            offer(publisher, first + "b");
+            sender.awaitRecorded(first + "b");
+            int tries = sender.tries(note);
+            assertThatThrownBy(publisher::close).hasMessageContaining("0 checkpoint(s) and 1 progress note(s)");
+            if (tries == losses) {
+                return;
+            }
+        }
+    }
+
     @Test
     void aUsedUpBudgetIsNotAskedAgainBeforeTheLongestPause() throws Exception {
         sender.throttle("c1", 1);
@@ -454,6 +480,10 @@ class FramePublisherTest {
                 throw failures.get(name);
             }
             recorded.add(name);
+        }
+
+        int tries(String name) {
+            return Collections.frequency(List.copyOf(sent), name);
         }
 
         void awaitRecorded(String name) {

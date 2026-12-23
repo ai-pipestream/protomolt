@@ -8,7 +8,10 @@ import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -78,6 +81,29 @@ class ActiveTaskTurnPublicationTest {
             turn.context(1L, false).checkpointListener().accept(checkpoint(1));
             assertThatThrownBy(turn::close).hasCauseInstanceOf(ToolRefusedException.class);
             assertThat(rejoins).hasValue(2);
+        });
+    }
+
+    @Test
+    void aBudgetThatIsUsedUpByTheRegistrationIsWaitedForLikeAnyOther() {
+        withTurnForAMissingTask((turn, rejoins, register) -> {
+            register.set(() -> {
+                throw new ThrottledException("no budget");
+            });
+            ByteArrayOutputStream reported = new ByteArrayOutputStream();
+            PrintStream original = System.err;
+            System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
+            try {
+                turn.context(1L, false).checkpointListener().accept(checkpoint(1));
+                while (!reported.toString(StandardCharsets.UTF_8).contains("trying again")) {
+                    Thread.onSpinWait();
+                }
+            } finally {
+                System.setErr(original);
+            }
+            assertThat(reported.toString(StandardCharsets.UTF_8)).contains("did not get through: no budget; trying"
+                    + " again in " + FramePublisher.Pauses.DEFAULT.longest().toMillis() + " ms");
+            assertThatThrownBy(turn::close).hasCauseInstanceOf(ThrottledException.class);
         });
     }
 
