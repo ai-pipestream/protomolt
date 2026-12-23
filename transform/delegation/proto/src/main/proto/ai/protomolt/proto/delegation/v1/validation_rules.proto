@@ -1,0 +1,95 @@
+syntax = "proto2";
+
+package ai.protomolt.proto.delegation.v1;
+
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.delegation.v1";
+
+// Portable equivalents of the native delegation formats.
+// Length limits and optionality belong to the individual fields.
+extend buf.validate.StringRules {
+  // Require a lowercase slug with single interior separators.
+  optional bool delegation_slug = 51001 [(buf.validate.predefined).cel = {
+    id: "delegation.slug"
+    message: "must be a lowercase slug with single interior separators"
+    expression:
+        "!rule || (this.replace('_', '.').replace('-', '.').split('.').all(part, size(part) > 0 && "
+        "part.split('').all(c, size(c) == 1 && "
+        "'abcdefghijklmnopqrstuvwxyz0123456789'.contains(c))))"
+  }];
+  // Require an ASCII scoped identifier.
+  optional bool scoped_token = 51002 [(buf.validate.predefined).cel = {
+    id: "delegation.scoped_token"
+    message: "must be an ASCII scoped identifier"
+    expression:
+        "!rule || (size(this) > 0 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.contains(this.charAt(0)) && "
+        "this.split('').all(c, size(c) == 1 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/-'.contains(c)))"
+  }];
+  // Require a lowercase UUID.
+  optional bool lower_uuid = 51003 [(buf.validate.predefined).cel = {
+    id: "delegation.lower_uuid"
+    message: "must be a lowercase UUID"
+    expression: "!rule || (this == this.lowerAscii())"
+  }];
+  // Require a lowercase hexadecimal SHA-256 digest.
+  optional bool sha256_digest = 51004 [(buf.validate.predefined).cel = {
+    id: "delegation.sha256_digest"
+    message: "must be a lowercase hexadecimal SHA-256 digest"
+    expression: "!rule || (size(this) == 64 && this.split('').all(c, size(c) == 1 && '0123456789abcdef'.contains(c)))"
+  }];
+  // Require a lowercase hexadecimal SHA-1 digest.
+  optional bool sha1_digest = 51005 [(buf.validate.predefined).cel = {
+    id: "delegation.sha1_digest"
+    message: "must be a lowercase hexadecimal SHA-1 digest"
+    expression: "!rule || (size(this) == 40 && this.split('').all(c, size(c) == 1 && '0123456789abcdef'.contains(c)))"
+  }];
+  // Require a qualified protobuf message name.
+  optional bool message_name = 51006 [(buf.validate.predefined).cel = {
+    id: "delegation.message_name"
+    message: "must be a qualified protobuf message name"
+    expression:
+        "!rule || (this.split('.').all(part, size(part) > 0 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_'.contains(part.charAt(0)) && "
+        "part.split('').all(c, size(c) == 1 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789'.contains(c))))"
+  }];
+  // Require a scheme and key identifier.
+  optional bool storage_key_ref = 51007 [(buf.validate.predefined).cel = {
+    id: "delegation.storage_key_ref"
+    message: "must be a scheme and key identifier"
+    expression:
+        "[this.split(':')].all(parts, !rule || (size(parts) == 2 && "
+        "size(parts[0]) <= 32 && "
+        "size(parts[0]) > 0 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'.contains(parts[0].charAt(0)) && "
+        "parts[0].split('').all(c, size(c) == 1 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-'.contains(c)) && "
+        "size(parts[1]) <= 128 && "
+        "size(parts[1]) > 0 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_'.contains(parts[1].charAt(0)) && "
+        "parts[1].split('').all(c, size(c) == 1 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789'.contains(c))))"
+  }];
+  // Require standard base64 with valid optional padding.
+  optional bool standard_base64 = 51008 [(buf.validate.predefined).cel = {
+    id: "delegation.standard_base64"
+    message: "must be standard base64 with valid optional padding"
+    expression:
+        "!rule || (size(this) % 4 != 1 && "
+        "(!this.contains('=') || (size(this) % 4 == 0 && "
+        "this.indexOf('=') >= size(this) - 2 && "
+        "this.endsWith('='))) && "
+        "this.replace('=', '').split('').all(c, size(c) == 1 && "
+        "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.contains(c)))"
+  }];
+  // Require three uppercase ASCII letters.
+  optional bool currency_letters = 51009 [(buf.validate.predefined).cel = {
+    id: "delegation.currency_letters"
+    message: "must be three uppercase ASCII letters"
+    expression: "!rule || (size(this) == 3 && this.split('').all(c, size(c) == 1 && 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.contains(c)))"
+  }];
+}

@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.ReportProgressRequest;
 import ai.protomolt.proto.delegation.v1.ReportProgressResponse;
@@ -38,17 +39,18 @@ final class DelegationProgressAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         ReportProgressRequest request = CatalogContract.as(
                 input, ReportProgressRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> ReportProgressResponse.newBuilder()
                         .setOk(true)
                         .setProgressSeq(committedFrame(committed,
                                 entry -> entry.getWorkerFrame().hasProgress(), "progress")
                                 .getWorkerFrame().getProgress().getProgressSeq())
                         .build(),
-                () -> {
+                ignored -> {
                     int progressSeq;
                     try {
                         progressSeq = bridge.progress(request.getWorkerId(), request.getTaskId(),

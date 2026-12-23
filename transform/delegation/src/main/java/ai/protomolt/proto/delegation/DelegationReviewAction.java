@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.ReviewCandidateRequest;
 import ai.protomolt.proto.delegation.v1.ReviewCandidateResponse;
@@ -40,10 +41,11 @@ final class DelegationReviewAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         ReviewCandidateRequest request = CatalogContract.as(
                 input, ReviewCandidateRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> {
                     committedFrame(committed,
                             entry -> entry.getCoordinatorFrame().hasAccepted()
@@ -55,7 +57,7 @@ final class DelegationReviewAction extends DelegationAction {
                             .setDecision(request.getDecision())
                             .build();
                 },
-                () -> executeReview(request));
+                ignored -> executeReview(request));
     }
 
     private ReviewCandidateResponse executeReview(ReviewCandidateRequest request)

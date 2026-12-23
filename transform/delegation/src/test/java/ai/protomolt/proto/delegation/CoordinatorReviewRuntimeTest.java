@@ -24,6 +24,12 @@ import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import org.junit.jupiter.api.Test;
+import ai.protomolt.proto.actions.ActionCatalog;
+import ai.protomolt.proto.actions.ActionContext;
+import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.actions.Scopes;
+import java.util.Set;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -246,6 +252,52 @@ class CoordinatorReviewRuntimeTest {
             assertThat(originalCalls.get()).isEqualTo(1);
         } finally {
             release.countDown();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void catalogRetryBelongsToItsCallerAcrossRestart(boolean loseAcknowledgement) throws Exception {
+        var stored = new AtomicReference<>(Transcript.getDefaultInstance());
+        var repository = new SnapshotRepository(stored);
+        var invocations = new AtomicInteger();
+        var owner = Caller.scoped("operator", Set.of(Scopes.WORKER_COORDINATE));
+        var other = Caller.scoped("other", Set.of(Scopes.WORKER_COORDINATE));
+        String verb = "delegation-review-retry";
+        RetryCandidateReviewRequest request;
+        com.google.protobuf.Message response;
+        try (Harness harness = new Harness(repository, new MutableClock(START), context -> {
+            if (invocations.incrementAndGet() == 1) throw new IOException("temporary failure");
+            return CandidateReviewer.ReviewDecision.accept("verified on retry");
+        }); var bridge = new DelegationBridge(harness.coordinator)) {
+            harness.start();
+            harness.coordinator.offer(WORKER, TASK, DelegationFixtures.spec("build"), Duration.ofMinutes(2));
+            harness.releaseCandidate();
+            var failed = harness.await(entry -> entry.getCoordinatorFrame().hasReviewFailed());
+            request = RetryCandidateReviewRequest.newBuilder().setTaskId(TASK).setAttempt(1).setRevision(1)
+                    .setExpectedInvocationId(failed.getCoordinatorFrame().getReviewFailed().getIdentity().getInvocationId())
+                    .setRetryId("11111111-1111-4111-8111-111111111111").build();
+            var catalog = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            repository.loseRetryAcknowledgement = loseAcknowledgement;
+            response = catalog.execute(verb, request, owner);
+            if (!loseAcknowledgement) {
+                harness.await(entry -> entry.getCoordinatorFrame().hasAccepted());
+            }
+            assertThatThrownBy(() -> catalog.execute(verb, request, other)).isInstanceOf(ActionException.class);
+            assertThatThrownBy(() -> catalog.execute(verb, request)).isInstanceOf(ActionException.class);
+        }
+        try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                CandidateReviewer.manual(), new MutableClock(START), repository, REVIEW_WINDOW, false, false);
+             var bridge = new DelegationBridge(coordinator)) {
+            var catalog = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            var before = coordinator.transcript();
+            var rotated = Caller.scoped("operator", Set.of(Scopes.WORKER_COORDINATE));
+            assertThat(catalog.execute(verb, request, rotated)).isEqualTo(response);
+            assertThatThrownBy(() -> catalog.execute(verb, request, other)).isInstanceOf(ActionException.class);
+            assertThatThrownBy(() -> catalog.execute(verb, request.toBuilder().setAttempt(2).build(), owner))
+                    .isInstanceOf(ActionException.class);
+            assertThat(coordinator.transcript()).isEqualTo(before);
+            assertThat(invocations.get()).isEqualTo(loseAcknowledgement ? 1 : 2);
         }
     }
 
@@ -482,6 +534,7 @@ class CoordinatorReviewRuntimeTest {
 
     private static final class SnapshotRepository implements TranscriptRepository {
         private final AtomicReference<Transcript> stored;
+        private volatile boolean loseRetryAcknowledgement;
         private volatile boolean failCandidateSave;
         private volatile boolean commitThenFail;
         private final CountDownLatch saveAttempted = new CountDownLatch(1);
@@ -505,6 +558,11 @@ class CoordinatorReviewRuntimeTest {
                 throw new IllegalStateException("injected uncertain transcript write");
             }
             stored.set(transcript);
+            if (loseRetryAcknowledgement && !transcript.getEntries(transcript.getEntriesCount() - 1)
+                    .getCoordinatorFrame().getReviewStarted().getRetryId().isEmpty()) {
+                loseRetryAcknowledgement = false;
+                throw new IllegalStateException("lost retry acknowledgement");
+            }
         }
         void failNextCandidateSave(boolean commit) {
             commitThenFail = commit;

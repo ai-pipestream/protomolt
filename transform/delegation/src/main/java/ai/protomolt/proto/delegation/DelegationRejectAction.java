@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.RejectTaskRequest;
 import ai.protomolt.proto.delegation.v1.RejectTaskResponse;
@@ -24,10 +25,11 @@ final class DelegationRejectAction extends DelegationAction {
 
     @Override public Descriptor responseType() { return RejectTaskResponse.getDescriptor(); }
 
-    @Override public Message execute(Message input, ActionContext context) throws ActionException {
+    @Override public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         RejectTaskRequest request = CatalogContract.as(
                 input, RejectTaskRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> {
                     committedFrame(committed, entry -> entry.getWorkerFrame().hasReject(),
                             "reject");
@@ -35,7 +37,7 @@ final class DelegationRejectAction extends DelegationAction {
                             .setTaskId(request.getTaskId()).setAttempt(request.getAttempt())
                             .build();
                 },
-                () -> {
+                ignored -> {
                     try {
                         bridge.reject(request.getWorkerId(), request.getTaskId(),
                                 request.getAttempt(), request.getReason(), request.getRetryable());

@@ -269,11 +269,11 @@ final class CoordinatorRoutingRuntime {
         if (!bidProfileId.isEmpty()) {
             if (!eval.allows(bidProfileId)) {
                 throw new IllegalArgumentException("poster routing policy rejected profile '"
-                        + bidProfileId + "': " + eval.refusalSummary());
+                        + bidProfileId + "'");
             }
         } else if (eval.eligible().isEmpty()) {
             throw new IllegalArgumentException("poster routing policy rejected worker '"
-                    + session.workerId + "': " + eval.refusalSummary());
+                    + session.workerId + "'");
         }
     }
 

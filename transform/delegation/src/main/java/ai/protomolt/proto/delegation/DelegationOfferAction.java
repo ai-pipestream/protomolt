@@ -1,20 +1,22 @@
 package ai.protomolt.proto.delegation;
 
-import ai.protomolt.proto.delegation.contract.DeliverableContracts;
-
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
-import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import ai.protomolt.proto.delegation.contract.DeliverableContracts;
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.OfferTaskRequest;
 import ai.protomolt.proto.delegation.v1.OfferTaskResponse;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import ai.protomolt.proto.descriptors.MessageFingerprints;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
 
-import com.google.protobuf.Descriptors.Descriptor;
 import java.time.Duration;
-import java.util.UUID;
 
 /** Offers one bounded task attempt to an admitted worker, with its lease. */
 final class DelegationOfferAction extends DelegationAction {
@@ -40,7 +42,9 @@ final class DelegationOfferAction extends DelegationAction {
                 + "serialized FileDescriptorSet as base64 bytes plus the full name of the "
                 + "message the candidate must produce. The returned offer carries that "
                 + "contract's JSON schema, rendered from the descriptor set. Returns the "
-                + "emitted offer. The coordinator owns the lifecycle; this only adapts.";
+                + "emitted offer. For workflow author assignments omit idempotency_key. "
+                + "Author discovery needs the exact offer entry and cannot "
+                + "expose a private request binding or routing policy.";
     }
 
     @Override
@@ -54,27 +58,28 @@ final class DelegationOfferAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         OfferTaskRequest request = CatalogContract.as(
                 input, OfferTaskRequest.getDefaultInstance(), name());
         String scope = request.getTaskId().isEmpty() ? request.getWorkerId() : request.getTaskId();
-        return executeIdempotent(scope, request.getIdempotencyKey(), request,
+        return executeIdempotent(scope, request.getIdempotencyKey(), request, caller,
                 committed -> {
                     TranscriptEntry offer = committedFrame(committed,
                             entry -> entry.getCoordinatorFrame().hasOffer(), "offer");
                     return OfferTaskResponse.newBuilder()
                             .setOk(true)
                             .setTaskId(offer.getCoordinatorFrame().getTaskId())
-                            .setOffer(offer.getCoordinatorFrame().getOffer())
+                            .setOffer(DelegationWorkerView.offer(offer.getCoordinatorFrame().getOffer()))
                             .build();
                 },
-                () -> executeOffer(request, scope));
+                binding -> executeOffer(request, binding));
     }
 
-    private OfferTaskResponse executeOffer(OfferTaskRequest request, String scope)
+    private OfferTaskResponse executeOffer(OfferTaskRequest request, RequestBinding binding)
             throws ActionException {
         String idempotencyKey = request.getIdempotencyKey();
-        String taskId = resolveTaskId(request, scope, idempotencyKey);
+        String taskId = DelegationIdempotency.taskId(request.getTaskId(), binding);
         int leaseSeconds = request.getLeaseSeconds() == 0
                 ? DEFAULT_LEASE_SECONDS
                 : request.getLeaseSeconds();
@@ -88,9 +93,7 @@ final class DelegationOfferAction extends DelegationAction {
             }
         }
         CheckpointReference resumeFrom = request.hasResumeFrom() ? request.getResumeFrom() : null;
-        String startBinding = idempotencyKey.isEmpty()
-                ? ""
-                : DelegationIdempotency.fingerprint(request);
+        String startBinding = binding == null ? "" : MessageFingerprints.fingerprint(binding);
         TaskOffer offer;
         try {
             offer = bridge.offerIdempotent(request.getWorkerId(), taskId, request.getSpec(),
@@ -103,17 +106,7 @@ final class DelegationOfferAction extends DelegationAction {
         return OfferTaskResponse.newBuilder()
                 .setOk(true)
                 .setTaskId(taskId)
-                .setOffer(offer)
+                .setOffer(DelegationWorkerView.offer(offer))
                 .build();
-    }
-
-    private String resolveTaskId(OfferTaskRequest request, String scope, String idempotencyKey) {
-        if (!request.getTaskId().isEmpty()) {
-            return request.getTaskId();
-        }
-        if (!idempotencyKey.isEmpty()) {
-            return DelegationIdempotency.deterministicTaskId(name(), scope, idempotencyKey);
-        }
-        return UUID.randomUUID().toString();
     }
 }
