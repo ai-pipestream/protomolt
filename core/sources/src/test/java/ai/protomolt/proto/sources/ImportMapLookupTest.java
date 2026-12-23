@@ -101,6 +101,31 @@ class ImportMapLookupTest {
         assertTimeoutPreemptively(Duration.ofSeconds(20), () -> compiler.compile(sources));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"x/b.proto", "x//b.proto", "./x/b.proto", "x/./b.proto"})
+    void aDirectLookupReachesTheEntryAndItsLockInEverySpelling(String spelling) throws Exception {
+        ImportMap map = locked("x/b.proto");
+
+        assertThat(map.contains(spelling)).isTrue();
+        assertThatThrownBy(() -> map.resolve(spelling))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("SHA-256");
+        assertThatThrownBy(() -> map.resolveRequired(spelling))
+                .isInstanceOf(ImportMapException.class)
+                .hasMessageContaining("SHA-256");
+    }
+
+    @Test
+    void aDirectLookupKeepsDifferentImportsApart() throws Exception {
+        Files.writeString(dir.resolve("a.proto"), PROTO3 + "message A {}");
+        ImportMap map = ImportMap.builder(dir).put("https://x/a.proto", "a.proto").build();
+
+        assertThat(map.resolve("https://x/a.proto")).isPresent();
+        assertThat(map.contains("https:/x/a.proto")).isFalse();
+        assertThat(map.contains("x/a.proto")).isFalse();
+        assertThat(map.resolve("")).isEmpty();
+    }
+
     private ImportMap locked(String key) throws IOException {
         Files.writeString(dir.resolve("tampered.proto"), PROTO3 + "message Tampered {}");
         return ImportMap.builder(dir).put(key, "tampered.proto", WRONG_DIGEST).build();

@@ -232,19 +232,21 @@ public final class ImportMap {
     }
 
     /**
-     * Whether {@code key} is mapped in this import map.
+     * Whether {@code key} is mapped in this import map. Every spelling the compiler reads as the
+     * same import, such as {@code a//b.proto} and {@code a/b.proto}, gives the same answer.
      *
      * @param key import path or schema IRI
      * @return {@code true} if {@code key} is mapped
      */
     public boolean contains(String key) {
         Objects.requireNonNull(key, "key");
-        return entries.containsKey(key);
+        return entries.containsKey(ProtoImports.lookupPath(key));
     }
 
     /**
      * Resolves {@code key} to a verified {@link ProtoSource} if {@code key} is present in this
-     * import map, or returns {@link Optional#empty()} when {@code key} is unmapped.
+     * import map, or returns {@link Optional#empty()} when {@code key} is unmapped. As in
+     * {@link #contains(String)}, the authored spelling of an import reaches its entry.
      *
      * <p>When {@code key} is mapped, resolution is fail-closed: missing files, non-regular files,
      * symlink escapes outside {@link #confinedRoot()}, files exceeding the configured byte cap,
@@ -256,7 +258,7 @@ public final class ImportMap {
      */
     public Optional<ProtoSource> resolve(String key) {
         Objects.requireNonNull(key, "key");
-        ImportMapEntry entry = entries.get(key);
+        ImportMapEntry entry = entries.get(ProtoImports.lookupPath(key));
         if (entry == null) {
             return Optional.empty();
         }
@@ -272,7 +274,7 @@ public final class ImportMap {
      */
     ProtoSource resolveRequired(String key) {
         Objects.requireNonNull(key, "key");
-        ImportMapEntry entry = entries.get(key);
+        ImportMapEntry entry = entries.get(ProtoImports.lookupPath(key));
         if (entry == null) {
             throw new ImportMapException("Import key is not mapped: '" + key + "'");
         }
