@@ -124,6 +124,12 @@ class SolrLiveIntegrationTest {
     }
 
     @Test
+    @Order(0)
+    void theRunningContainerIsTheCataloguedImage() {
+        assertThat(SOLR.getContainerInfo().getConfig().getImage()).isEqualTo(SolrCloudContainer.image());
+    }
+
+    @Test
     @Order(1)
     void generatedSchemaIsAcceptedByTheSchemaApi() throws Exception {
         SolrSchemaGenerator.SolrSchema schema = new SolrSchemaGenerator().generate(mapping);

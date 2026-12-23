@@ -153,6 +153,12 @@ class QdrantLiveIntegrationTest {
     }
 
     @Test
+    @Order(0)
+    void theRunningContainerIsTheCataloguedImage() {
+        assertThat(QDRANT.getContainerInfo().getConfig().getImage()).isEqualTo(QdrantContainer.image());
+    }
+
+    @Test
     @Order(1)
     void ensureCollectionCreatesFromThePoints() {
         assertThat(sink.ensureCollectionForPoints(collection, points, mapping)).isTrue();

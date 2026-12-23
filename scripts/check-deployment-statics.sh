@@ -625,7 +625,14 @@ say "Apicurio and Solr images in Compose agree with the catalog"
 # compare the image they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
+import sys
 import tomllib
+
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(0)
 
 PINS = {"apicurio-image": "apicurio/apicurio-registry", "solr-image": "solr"}
 
@@ -634,19 +641,35 @@ def repository_of(reference):
     head, colon, tag = name.rpartition(":")
     return head if colon and "/" not in tag else name
 
+def scalars(node, field=""):
+    """Every text value in a Compose document, with the field that holds it."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from scalars(value, key)
+    elif isinstance(node, list):
+        for value in node:
+            yield from scalars(value, field)
+    elif isinstance(node, str):
+        yield field, node
+
+def names_image(field, value, repository):
+    # The reference may be a variable's default, or stand inside a longer value.
+    for word in value.replace(":-", " ").replace("}", " ").split():
+        if "://" in word:
+            continue
+        name = repository_of(word)
+        # Outside an image field, a bare word such as a host name is not a reference.
+        if name == word and field != "image":
+            continue
+        # A registry prefix is the same image under another name, so it counts too.
+        if f"/{name}".endswith(f"/{repository}"):
+            return True
+    return False
+
 def image_gap(versions, key, compose):
     repository = PINS[key]
     image = f"{repository}:{versions[key]}"
-    pins = []
-    for line in compose.splitlines():
-        entry = line.split(" #")[0].strip()
-        if entry.startswith("#"):
-            continue
-        field, _, value = entry.partition(":")
-        value = value.strip().strip("\"'")
-        # A registry prefix is the same image under another name, so it counts too.
-        if f"/{repository_of(value)}".endswith(f"/{repository}"):
-            pins.append((field, value))
+    pins = [pin for pin in scalars(yaml.safe_load(compose)) if names_image(*pin, repository)]
     if not pins or any(pin != ("image", image) for pin in pins):
         return f"every {repository} image in Compose must be {image}"
     return None
@@ -662,15 +685,25 @@ for key in PINS:
 # Self-tests on small inputs, so they do not depend on how the tree is laid out.
 for key, repository in PINS.items():
     catalogued = {key: "1.0.0"}
-    pin = f"    image: {repository}:1.0.0\n"
-    stale = pin.replace("1.0.0", "0.0.0")
-    if image_gap(catalogued, key, f'    image:  "{repository}:1.0.0" # pinned\n') is not None:
-        raise SystemExit(f"self-test refused a quoted, commented {repository} pin")
+    pin = f"  s1:\n    image: {repository}:1.0.0\n"
+    if image_gap(catalogued, key, f"""
+        services:
+          {repository.rpartition("/")[2]}:
+            image:  "{repository}:1.0.0" # pinned
+            hostname: {repository}
+            environment: ["ENGINE_URL=http://{repository}:8983"]
+        """) is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin")
     for label, compose in (
-        ("a stale pin", stale),
-        ("a second pin", pin + stale),
-        ("a second pin behind a registry", pin + f"    image: docker.io/{repository}:0.0.0\n"),
-        ("an untagged pin", f"    image: {repository}\n"),
+        ("a stale pin", pin.replace("1.0.0", "0.0.0")),
+        ("a second pin", pin + f"  s2:\n    image: {repository}:0.0.0\n"),
+        ("a second pin behind a registry", pin + f"  s2:\n    image: docker.io/{repository}:0.0.0\n"),
+        ("a second pin as a variable's default", pin + f"  s2:\n    image: ${{IMAGE:-{repository}:0.0.0}}\n"),
+        ("a second pin in one line", pin + f'  s2: {{image: "{repository}:0.0.0"}}\n'),
+        ("a second pin with an anchor", pin + f"  s2:\n    image: &image {repository}:0.0.0\n"),
+        ("a second pin by digest", pin + f"  s2:\n    image: {repository}@sha256:00\n"),
+        ("a second pin outside an image field", pin + f"  s2:\n    command: run {repository}:0.0.0\n"),
+        ("an untagged pin", f"  s1:\n    image: {repository}\n"),
         ("no pin", f"  {repository}:\n    # image: {repository}:1.0.0\n"),
     ):
         if image_gap(catalogued, key, compose) is None:
