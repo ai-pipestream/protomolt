@@ -194,8 +194,8 @@ public final class InProcessDelegationCoordinator
         CoordinatorCheckpointReoffer checkpointReoffer = new CoordinatorCheckpointReoffer(
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
-        this.leaseSchedule.beforeUnconnectedExpiry(
-                () -> publication.catchUpWithTranscript(this::afterCatchUp));
+        this.leaseSchedule.onConflict(
+                () -> publication.recoverFromTranscript(carried -> afterCatchUp()));
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -601,11 +601,12 @@ public final class InProcessDelegationCoordinator
 
     /**
      * Like {@link #afterReload}, but leaves running reviews alone: the coordinator that wrote
-     * the newer entries may still be running them. Callers hold the coordinator monitor.
+     * the newer entries may still be running them. An elapsed lease is left to its timer, which
+     * can take another conflict. Callers hold the coordinator monitor.
      */
-    private void afterCatchUp(List<Session> carried) {
+    private void afterCatchUp() {
         restoreProfiles();
-        leaseSchedule.resumeReloadedLeases(carried);
+        leaseSchedule.resumeReloadedLeases(List.of());
     }
 
     private void restoreProfiles() {
@@ -613,6 +614,14 @@ public final class InProcessDelegationCoordinator
                 .filter(s -> s.admitted)
                 .forEach(s -> routing.recordWorkerProfiles(s.hello));
         routing.syncPersistedProfiles();
+    }
+
+    /**
+     * The lock that guards the projection and every append. A keyed request holds it from the
+     * search for an earlier commit to its own commit. It is taken after a bridge's mutation lock.
+     */
+    ReentrantLock publicationLock() {
+        return lock;
     }
 
     /**

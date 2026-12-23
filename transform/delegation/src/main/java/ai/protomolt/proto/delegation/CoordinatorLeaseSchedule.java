@@ -3,6 +3,7 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.LeaseExpired;
 import ai.protomolt.proto.delegation.v1.LeaseRenewal;
@@ -10,6 +11,7 @@ import com.google.protobuf.util.Durations;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -43,7 +45,9 @@ final class CoordinatorLeaseSchedule {
     private final ExecutorService runtimeTasks;
     private final CoordinatorFrames frames;
     private Consumer<TaskRuntime> onLeaseExpired = task -> { };
-    private Runnable beforeUnconnectedExpiry = () -> { };
+    private Runnable onConflict = () -> { };
+    /** The timers that have not fired yet. */
+    private final Set<LeaseTimer> armed = new HashSet<>();
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             boolean scheduleLeaseExpiries, ExecutorService runtimeTasks,
@@ -62,12 +66,12 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Registers a callback run under the coordinator lock before a timer expires the lease of a
-     * worker that is not connected here. Another coordinator on the same transcript may have
-     * renewed that lease, so the callback brings the projection up to date first.
+     * Registers a callback run under the coordinator lock when the save of a timer is refused
+     * because another coordinator wrote to the transcript. It must bring the projection up to
+     * date, lift the fence and arm the leases again.
      */
-    void beforeUnconnectedExpiry(Runnable refresh) {
-        this.beforeUnconnectedExpiry = Objects.requireNonNull(refresh, "refresh");
+    void onConflict(Runnable catchUp) {
+        this.onConflict = Objects.requireNonNull(catchUp, "catchUp");
     }
 
     /**
@@ -158,7 +162,8 @@ final class CoordinatorLeaseSchedule {
             if (!task.workerId.equals(session.workerId) || !needsTimer(task)) {
                 continue;
             }
-            if (task.phase == DelegationReducer.Phase.LEASED && !task.expiry.isAfter(clock.instant())) {
+            if (task.phase == DelegationReducer.Phase.LEASED
+                    && !task.expiry.isAfter(clock.instant())) {
                 expire(task, "lease deadline elapsed while the coordinator was offline");
             } else {
                 scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
@@ -169,9 +174,9 @@ final class CoordinatorLeaseSchedule {
     /**
      * Re-arms every live lease and open offer after a transcript reload. The workers whose
      * streams were {@code carried} across resume as after a hello. A lease of any other worker
-     * only gets its timer back, which fires at once when the lease has elapsed: that worker may never return,
-     * and a failure to expire its lease must not fail the reload. Callers hold the coordinator
-     * monitor.
+     * only gets its timer back, which fires at once when the lease has elapsed: that worker may
+     * never return, and a failure to expire its lease must not fail the reload. Callers hold the
+     * coordinator monitor.
      */
     void resumeReloadedLeases(List<Session> carried) {
         carried.forEach(this::resumeRestoredLeases);
@@ -189,47 +194,39 @@ final class CoordinatorLeaseSchedule {
                 || task.phase == DelegationReducer.Phase.OFFERED;
     }
 
-    private boolean isDue(String taskId, int attempt, long generation) {
-        TaskRuntime task = state.tasks.get(taskId);
-        return !state.closed && !state.publicationFenced()
-                && task != null && task.attempt == attempt
-                && task.leaseGeneration == generation
-                && !task.expiry.isAfter(clock.instant())
-                && task.phase == DelegationReducer.Phase.LEASED;
+    /** One armed expiry timer: the lease it was armed for, as the projection held it then. */
+    private record LeaseTimer(String taskId, int attempt, long generation, Instant expiry) {
     }
 
     /**
-     * Arms the expiry timer for one lease generation: a runtime task sleeps until the
-     * expiry and expires the lease only when the task is still on that attempt, that
-     * generation, and still leased. The generation counter makes a stale timer a no-op.
+     * Whether the lease {@code timer} was armed for is still the task's open lease or offer.
+     * Callers hold the coordinator monitor.
+     */
+    private boolean isCurrent(LeaseTimer timer) {
+        TaskRuntime task = state.tasks.get(timer.taskId());
+        return !state.closed && !state.publicationFenced()
+                && task != null && task.attempt == timer.attempt()
+                && task.leaseGeneration == timer.generation()
+                && task.expiry.equals(timer.expiry())
+                && needsTimer(task);
+    }
+
+    /**
+     * Arms the expiry timer for one lease generation, unless it already has one: a runtime task
+     * sleeps until the expiry and expires the lease only when the task is still on that attempt,
+     * that generation, and still leased. The generation counter makes a stale timer a no-op.
      * The timer has no caller to throw to, so a failed expiry or re-offer is logged with its
      * cause. A timer that fires while publication is fenced does nothing: the lease is armed
      * again by the reload that lifts the fence, whether or not its worker is connected.
+     * Callers hold the coordinator monitor.
      */
     void scheduleExpiry(String taskId, int attempt, long generation, Instant expiry) {
         if (!scheduleLeaseExpiries) return;
+        LeaseTimer timer = new LeaseTimer(taskId, attempt, generation, expiry);
+        if (!armed.add(timer)) return;
         runtimeTasks.submit(() -> {
             try {
-                java.time.Duration delay = java.time.Duration.between(
-                        clock.instant(), expiry);
-                if (!delay.isNegative() && !delay.isZero()) {
-                    Thread.sleep(delay);
-                }
-                lock.lock();
-                try {
-                    if (!isDue(taskId, attempt, generation)) {
-                        return;
-                    }
-                    Session session = state.sessions.get(state.tasks.get(taskId).workerId);
-                    if (session == null || !session.connected) {
-                        beforeUnconnectedExpiry.run();
-                    }
-                    if (isDue(taskId, attempt, generation)) {
-                        expire(state.tasks.get(taskId), "lease deadline elapsed");
-                    }
-                } finally {
-                    lock.unlock();
-                }
+                run(timer);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException | Error failure) {
@@ -239,5 +236,54 @@ final class CoordinatorLeaseSchedule {
                 throw failure;
             }
         });
+    }
+
+    /** Sleeps until the lease ends, again if the clock was set back in the meantime. */
+    private void run(LeaseTimer timer) throws InterruptedException {
+        while (true) {
+            java.time.Duration delay = java.time.Duration.between(clock.instant(), timer.expiry());
+            if (delay.isPositive()) {
+                Thread.sleep(delay);
+            }
+            lock.lock();
+            try {
+                if (isCurrent(timer) && timer.expiry().isAfter(clock.instant())) {
+                    continue;
+                }
+                armed.remove(timer);
+                if (isCurrent(timer)
+                        && state.tasks.get(timer.taskId()).phase == DelegationReducer.Phase.LEASED) {
+                    expireOrCatchUp(timer);
+                }
+                return;
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    /**
+     * Expires a lease that is due. When another coordinator has written to the transcript since
+     * this one last read it, the save is refused. The projection then takes over what the other
+     * one wrote, which arms the lease again if it is still live. An expiry that was saved before
+     * the conflict gets its re-offer from here, because no timer is left for it. Callers hold the
+     * coordinator monitor.
+     */
+    private void expireOrCatchUp(LeaseTimer timer) {
+        TaskRuntime task = state.tasks.get(timer.taskId());
+        try {
+            expire(task, "lease deadline elapsed");
+        } catch (TranscriptConflictException conflict) {
+            onConflict.run();
+            while (task.phase == DelegationReducer.Phase.EXPIRED) {
+                task = state.tasks.get(timer.taskId());
+                try {
+                    onLeaseExpired.accept(task);
+                    return;
+                } catch (TranscriptConflictException again) {
+                    onConflict.run();
+                }
+            }
+        }
     }
 }
