@@ -1,5 +1,6 @@
 package ai.protomolt.proto.http.connect;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import io.grpc.Attributes;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
@@ -15,6 +16,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Answers {@code invalid_argument} for a request body that is not a valid message of its type.
@@ -50,8 +52,20 @@ final class MalformedRequests {
         return ServerMethodDefinition.create(
                 descriptor.toBuilder(new ParsedMarshaller<>(descriptor.getRequestMarshaller()),
                         descriptor.getResponseMarshaller()).build(),
-                (call, headers) -> new Listener<>(call,
-                        handler.startCall(new TypedCall<>(call, descriptor), headers)));
+                (call, headers) -> {
+                    Ending ending = new Ending();
+                    return new Listener<>(call,
+                            handler.startCall(new TypedCall<>(call, descriptor, ending), headers), ending);
+                });
+    }
+
+    /**
+     * Who ended a call: the service side, which may close it before a malformed message arrives,
+     * or the refusal of that message. gRPC throws when a call is closed twice.
+     */
+    private static final class Ending {
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private volatile boolean refused;
     }
 
     /** A request message, or why its bytes are not one. */
@@ -70,8 +84,12 @@ final class MalformedRequests {
             try {
                 return new Parsed<>(marshaller.parse(stream), null);
             } catch (StatusRuntimeException e) {
-                // How gRPC's protobuf marshaller reports bytes that are not a message.
-                return new Parsed<>(null, e);
+                // How gRPC's protobuf marshaller reports bytes that are not a message. Any other
+                // failure is not the caller's.
+                if (e.getCause() instanceof InvalidProtocolBufferException) {
+                    return new Parsed<>(null, e);
+                }
+                throw e;
             }
         }
     }
@@ -80,23 +98,28 @@ final class MalformedRequests {
     private static final class Listener<Q, R> extends ServerCall.Listener<Parsed<Q>> {
         private final ServerCall<Parsed<Q>, R> call;
         private final ServerCall.Listener<Q> service;
-        private boolean refused;
+        private final Ending ending;
 
-        private Listener(ServerCall<Parsed<Q>, R> call, ServerCall.Listener<Q> service) {
+        private Listener(ServerCall<Parsed<Q>, R> call, ServerCall.Listener<Q> service, Ending ending) {
             this.call = call;
             this.service = service;
+            this.ending = ending;
         }
 
         @Override
         public void onMessage(Parsed<Q> parsed) {
-            if (refused) {
+            if (ending.refused) {
                 return;
             }
             if (parsed.malformed() == null) {
                 service.onMessage(parsed.message());
                 return;
             }
-            refused = true;
+            boolean first = ending.closed.compareAndSet(false, true);
+            ending.refused = true;
+            if (!first) {
+                return; // The service side ended the call; its status stands.
+            }
             call.close(Status.INVALID_ARGUMENT
                     .withDescription("the request body is not a valid message for "
                             + call.getMethodDescriptor().getFullMethodName())
@@ -105,21 +128,21 @@ final class MalformedRequests {
 
         @Override
         public void onHalfClose() {
-            if (!refused) {
+            if (!ending.refused) {
                 service.onHalfClose();
             }
         }
 
         @Override
         public void onReady() {
-            if (!refused) {
+            if (!ending.refused) {
                 service.onReady();
             }
         }
 
         @Override
         public void onEvent(Object event) {
-            if (!refused) {
+            if (!ending.refused) {
                 service.onEvent(event);
             }
         }
@@ -140,9 +163,12 @@ final class MalformedRequests {
         private final ServerCall<Parsed<Q>, R> call;
         private final MethodDescriptor<Q, R> descriptor;
 
-        private TypedCall(ServerCall<Parsed<Q>, R> call, MethodDescriptor<Q, R> descriptor) {
+        private final Ending ending;
+
+        private TypedCall(ServerCall<Parsed<Q>, R> call, MethodDescriptor<Q, R> descriptor, Ending ending) {
             this.call = call;
             this.descriptor = descriptor;
+            this.ending = ending;
         }
 
         @Override
@@ -167,7 +193,11 @@ final class MalformedRequests {
 
         @Override
         public void close(Status status, Metadata trailers) {
-            call.close(status, trailers);
+            // After a refusal the service side has nothing left to end. Its own second close
+            // still reaches gRPC, which reports it.
+            if (ending.closed.compareAndSet(false, true) || !ending.refused) {
+                call.close(status, trailers);
+            }
         }
 
         @Override
