@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.ChunkingPolicy;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -248,8 +250,9 @@ class PolicyDerivationTest {
 
         @Override
         public List<float[]> embedAllDocuments(List<String> texts) {
-            assertThat(texts).hasSize(2);
-            return answers.remove();
+            List<float[]> answer = answers.remove();
+            assertThat(texts).as("texts asked for").hasSize(answer.size());
+            return answer;
         }
     }
 
@@ -282,6 +285,57 @@ class PolicyDerivationTest {
                 assertThat(provider.answers).isEmpty();
             }
         }
+    }
+
+    @Test
+    void aCachedVectorThePolicyDoesNotAllowIsEmbeddedAgain() {
+        String text = "One short sentence.";
+        record Entry(boolean normalize, float[] vector, boolean served) {
+        }
+        for (var entry : List.of(
+                new Entry(false, new float[] {Float.NaN, 0, 0}, false),
+                new Entry(true, new float[] {0, Float.POSITIVE_INFINITY, 0}, false),
+                new Entry(false, new float[] {1, 0}, false),
+                new Entry(true, new float[] {3, 4, 0}, false),
+                new Entry(false, new float[] {3, 4, 0}, true),
+                new Entry(false, new float[] {Float.MAX_VALUE, Float.MAX_VALUE, 0}, true),
+                new Entry(true, new float[] {0.6f, 0.8f, 0}, true),
+                new Entry(true, new float[] {0, 0, 0}, true))) {
+            var policy = policy(entry.normalize());
+            var cache = EmbeddingCache.inMemory(16);
+            cache.put(new EmbeddingCache.Key(policy.digest(),
+                    ChunkEvidences.sha256Hex(text.getBytes(StandardCharsets.UTF_8))), entry.vector());
+            var provider = new ScriptedProvider();
+            provider.answers.add(List.of(new float[] {0, 0, 1}));
+
+            var derived = new PolicyDerivation(provider, cache).derive(text, policy);
+
+            assertThat(derived).hasSize(1);
+            assertThat(derived.getFirst().vector()).as("%s %s", entry.normalize(),
+                    java.util.Arrays.toString(entry.vector()))
+                    .containsExactly(entry.served() ? entry.vector() : new float[] {0, 0, 1});
+        }
+    }
+
+    @Test
+    void anAnswerThatComputesItsVectorsOnEveryReadIsReadOnce() {
+        var provider = new ScriptedProvider();
+        provider.answers.add(new java.util.AbstractList<>() {
+            @Override
+            public float[] get(int index) {
+                return new float[] {3, 4, 0};
+            }
+
+            @Override
+            public int size() {
+                return 1;
+            }
+        });
+
+        var derived = new PolicyDerivation(provider, EmbeddingCache.inMemory(16))
+                .derive("One short sentence.", policy(true));
+
+        assertThat(derived.getFirst().vector()).containsExactly(0.6f, 0.8f, 0);
     }
 
     @Test

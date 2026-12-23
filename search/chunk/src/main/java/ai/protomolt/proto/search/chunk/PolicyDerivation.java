@@ -19,6 +19,9 @@ import java.util.Map;
  */
 public final class PolicyDerivation {
 
+    /** Rounding error allowed in the squared length of a normalized vector. */
+    private static final double UNIT_NORM_TOLERANCE = 1e-3;
+
     private final SentencePackedChunker chunker = new SentencePackedChunker();
     private final EmbeddingProvider provider;
     private final EmbeddingCache cache;
@@ -115,7 +118,7 @@ public final class PolicyDerivation {
                     ChunkEvidences.sha256Hex(
                             chunks.get(i).text().getBytes(StandardCharsets.UTF_8)));
             var cached = cache.get(key);
-            if (cached.isPresent() && cached.get().length == embedding.dims()) {
+            if (cached.isPresent() && satisfies(cached.get(), embedding)) {
                 vectors[i] = cached.get();
             } else {
                 misses.computeIfAbsent(key, ignored -> new ArrayList<>()).add(i);
@@ -135,6 +138,9 @@ public final class PolicyDerivation {
                         + (embedded == null ? "null" : embedded.size() + " vectors")
                         + " for " + missKeys.size() + " chunks");
             }
+            // One read of the answer: a list that computes its elements on access would hand
+            // out other vectors than the ones checked below.
+            embedded = new ArrayList<>(embedded);
             // Accept the whole answer before storing any of it: a vector from a refused
             // answer must not come back later as a cache hit.
             for (float[] vector : embedded) {
@@ -161,6 +167,25 @@ public final class PolicyDerivation {
             derived.add(new DerivedChunk(chunks.get(i), vectors[i]));
         }
         return List.copyOf(derived);
+    }
+
+    /**
+     * Whether a cached vector is one this class could have stored. Any other is a miss, so an
+     * entry written by someone else is embedded again and never reaches an index.
+     */
+    private static boolean satisfies(float[] vector, ChunkingPolicy.EmbeddingSpec embedding) {
+        if (vector.length != embedding.dims()) {
+            return false;
+        }
+        double sum = 0;
+        for (float component : vector) {
+            sum += (double) component * component;
+        }
+        // The square of a finite float cannot overflow a double, so this finds NaN and infinity.
+        if (!Double.isFinite(sum)) {
+            return false;
+        }
+        return !embedding.normalize() || sum == 0 || Math.abs(sum - 1) <= UNIT_NORM_TOLERANCE;
     }
 
     private void requireFinite(float[] vector) {
