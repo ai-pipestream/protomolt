@@ -81,7 +81,7 @@
           </v-btn>
           <span class="text-body-2">Extract the ZIP and open <code>index.html</code> at its root.</span>
         </div>
-        <MetricReportView v-model:plan-open="planOpen" :report="result" />
+        <MetricReportView ref="displayed" :report="result" />
       </template>
     </template>
   </div>
@@ -113,7 +113,7 @@ const limit = ref(100)
 const describing = ref(false)
 const querying = ref(false)
 const error = ref('')
-const planOpen = ref(false)
+const displayed = ref<InstanceType<typeof MetricReportView> | null>(null)
 const result = shallowRef<MetricReport | null>(null)
 
 const measureNames = computed(() =>
@@ -155,7 +155,6 @@ async function run() {
   querying.value = true
   error.value = ''
   result.value = null
-  planOpen.value = false
   const profileName = profile.value
   const query = {
     mappingSubject: subject.value,
@@ -177,7 +176,7 @@ function exportReport() {
   if (!result.value) return
   error.value = ''
   try {
-    downloadMetricReport(result.value, planOpen.value)
+    downloadMetricReport(result.value, displayed.value?.$el)
   } catch (e) {
     error.value = `Could not export the metrics report. ${errorMessage(e)}`
   }
