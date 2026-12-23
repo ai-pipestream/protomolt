@@ -11,6 +11,8 @@ with `KafkaOutboxPublisher` framing and exact-revision `DocumentService` retaine
 - Revision-zero `PurgeMarked` and `PurgeCompleted` events erase all view graphs of the purged
   document and write a permanent purge fence in the control graph so delayed historical
   events return `SKIPPED_FENCED` and never resurrect purged triples.
+- Live operation IDs and purge IDs are scoped to the repository account before they reach the
+  dataset-wide operation ledger, because two accounts may use the same ID.
 - `GraphBackfillCoordinator` captures feed watermarks around paginated `ListDocuments`
   scans and replays concurrent feed events up to the post-scan high-water mark so rebuilt
   datasets converge deterministically with the live stream.
