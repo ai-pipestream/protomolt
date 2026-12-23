@@ -194,7 +194,7 @@ final class RegistryRouteContracts {
                 RegistryHttpSupport.JSON_CONTENT_TYPE,
                 "CompatibilityConfigRequest",
                 "CompatibilityConfigResponse",
-                List.of(200, 422),
+                List.of(200, 409, 422),
                 authRequired,
                 StabilityTier.STABLE));
         routes.add(new HttpRouteContract(
@@ -207,7 +207,7 @@ final class RegistryRouteContracts {
                 RegistryHttpSupport.JSON_CONTENT_TYPE,
                 "CompatibilityConfigRequest",
                 "CompatibilityConfigResponse",
-                List.of(200, 404, 422),
+                List.of(200, 404, 409, 422),
                 authRequired,
                 StabilityTier.STABLE));
     }
@@ -391,7 +391,7 @@ final class RegistryRouteContracts {
                 RegistryHttpSupport.JSON_CONTENT_TYPE,
                 "CompatibilityConfigRequest",
                 "CompatibilityConfigResponse",
-                List.of(200, 400, 403, 422),
+                List.of(200, 400, 403, 409, 422),
                 authRequired,
                 StabilityTier.STABLE));
         routes.add(new HttpRouteContract(
@@ -404,7 +404,7 @@ final class RegistryRouteContracts {
                 RegistryHttpSupport.JSON_CONTENT_TYPE,
                 "CompatibilityConfigRequest",
                 "CompatibilityConfigResponse",
-                List.of(200, 400, 403, 404, 422),
+                List.of(200, 400, 403, 404, 409, 422),
                 authRequired,
                 StabilityTier.STABLE));
         routes.add(new HttpRouteContract(

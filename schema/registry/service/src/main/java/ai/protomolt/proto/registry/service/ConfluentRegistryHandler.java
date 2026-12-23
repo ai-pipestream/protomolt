@@ -234,8 +234,7 @@ final class ConfluentRegistryHandler {
         if (mode == null) {
             return;
         }
-        store.setGlobalCompatibilityMode(mode);
-        http.writeJson(exchange, 200, http.json().createObjectNode().put(FIELD_COMPATIBILITY, mode));
+        writeConfig(exchange, mode, () -> store.setGlobalCompatibilityMode(mode));
     }
 
     /**
@@ -268,7 +267,17 @@ final class ConfluentRegistryHandler {
         if (mode == null) {
             return;
         }
-        store.setCompatibilityMode(subject, mode);
+        writeConfig(exchange, mode, () -> store.setCompatibilityMode(subject, mode));
+    }
+
+    /** Runs one compatibility write; losing a race to another writer is a conflict to retry. */
+    private void writeConfig(HttpExchange exchange, String mode, Runnable write) throws IOException {
+        try {
+            write.run();
+        } catch (ConcurrentRegistrationConflictException e) {
+            http.writeError(exchange, 409, 40902, e.getMessage());
+            return;
+        }
         http.writeJson(exchange, 200, http.json().createObjectNode().put(FIELD_COMPATIBILITY, mode));
     }
 
