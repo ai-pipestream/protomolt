@@ -5,6 +5,7 @@ import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
+import ai.protomolt.proto.registry.OperationConflictException;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation.SubjectMirrorOutcome;
@@ -13,6 +14,8 @@ import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
@@ -223,6 +226,103 @@ class SelectiveGitFederationTest {
             assertThatThrownBy(() -> defaultPolicyFed.addRemote("peerb", dirB.toUri().toString()))
                     .isInstanceOf(OutboundChannelPolicyException.class);
         }
+    }
+
+    @Test
+    void aPushRecordsItsOperationIdsOnTheRemote() throws Exception {
+        Path remoteDir = tempDir.resolve("operations-remote");
+        ByteString first = noteSet("title");
+        ByteString other = noteSet("subtitle");
+        try (GitSchemaRegistryStore local = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("operations-local")).build();
+             GitSchemaRegistryStore remote = GitSchemaRegistryStore.builder()
+                     .repositoryDir(remoteDir).bareInit(true).build()) {
+            remote.register("internal/b-only.proto", PRIVATE_PROTO, List.of());
+            local.registerDescriptorSet(DescriptorRegistrationRequest.of("note", first));
+            RegistryFederation federation = RegistryFederation.over(
+                    local, OutboundChannelPolicy.builder().allowScheme("file").build());
+            federation.addRemote("peer", remoteDir.toUri().toString());
+            SelectiveRegistryFederation.Options options = SelectiveRegistryFederation.Options
+                    .forSubjects(Set.of("note")).withOperationIdPrefix("fed");
+
+            assertThat(federation.pushSelected("peer", options).totalVersionsMirrored())
+                    .isEqualTo(1);
+            remote.refresh();
+
+            // The refusal comes first: a replay of the same bytes would record the id by itself.
+            assertThatThrownBy(() -> remote.registerDescriptorSet(DescriptorRegistrationRequest
+                    .withOperationId("note", other, "fed:note:v1")))
+                    .isInstanceOf(OperationConflictException.class);
+            assertThat(remote.registerDescriptorSet(DescriptorRegistrationRequest
+                    .withOperationId("note", first, "fed:note:v1")))
+                    .satisfies(replay -> assertThat(replay.replayed()).isTrue())
+                    .satisfies(replay -> assertThat(replay.schema().version()).isEqualTo(1));
+        }
+    }
+
+    @Test
+    void aPushIsRefusedWhenTheRemoteUsedTheOperationIdForOtherBytes() throws Exception {
+        Path remoteDir = tempDir.resolve("reused-remote");
+        try (GitSchemaRegistryStore local = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("reused-local")).build();
+             GitSchemaRegistryStore remote = GitSchemaRegistryStore.builder()
+                     .repositoryDir(remoteDir).bareInit(true).build()) {
+            remote.registerDescriptorSet(DescriptorRegistrationRequest
+                    .withOperationId("elsewhere", noteSet("subtitle"), "fed:note:v1"));
+            local.registerDescriptorSet(DescriptorRegistrationRequest.of("note", noteSet("title")));
+            RegistryFederation federation = RegistryFederation.over(
+                    local, OutboundChannelPolicy.builder().allowScheme("file").build());
+            federation.addRemote("peer", remoteDir.toUri().toString());
+            String before = RegistryGitTestSupport.head(remoteDir);
+
+            SelectiveRegistryFederation.SyncReport report = federation.pushSelected(
+                    "peer", SelectiveRegistryFederation.Options
+                            .forSubjects(Set.of("note")).withOperationIdPrefix("fed"));
+
+            assertThat(report.subjects()).singleElement().satisfies(outcome ->
+                    assertThat(outcome.conflicts()).singleElement().asString()
+                            .contains("fed:note:v1"));
+            assertThat(RegistryGitTestSupport.head(remoteDir)).isEqualTo(before);
+        }
+    }
+
+    @Test
+    void anOperationIdIsComparedOnTheEntryFileAnOmittedNameResolvesTo() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("b.proto").setPackage("b").setSyntax("proto3"))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("a.proto").setPackage("a").setSyntax("proto3")
+                        .addDependency("b.proto"))
+                .build()
+                .toByteString();
+        try (GitSchemaRegistryStore store = GitSchemaRegistryStore.builder()
+                .repositoryDir(tempDir.resolve("entry-file")).build()) {
+            store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "b.proto", "op-b"));
+
+            // Without a name the set's only root is a.proto, not the recorded b.proto.
+            assertThatThrownBy(() -> store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-b")))
+                    .isInstanceOf(OperationConflictException.class)
+                    .hasMessageContaining("a.proto");
+            store.registerDescriptorSet(new DescriptorRegistrationRequest("s", set, "", "op-a"));
+            assertThat(store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-a")).replayed()).isTrue();
+        }
+    }
+
+    private static ByteString noteSet(String field) {
+        return FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("note.proto").setPackage("note").setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Note")
+                                .addField(FieldDescriptorProto.newBuilder()
+                                        .setName(field).setNumber(1)
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                        .setType(FieldDescriptorProto.Type.TYPE_STRING))))
+                .build()
+                .toByteString();
     }
 
     private static ByteString buildBinarySet() throws Exception {

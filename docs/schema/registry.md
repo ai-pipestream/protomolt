@@ -105,7 +105,9 @@ configured native path prefix (`/protomolt` by default):
   `operation_id`) in the Git tree: replaying the same `operationId` with
   identical subject, entry file, and bytes returns the recorded registration
   (`replayed: true`), whereas reusing an `operationId` for a different subject
-  or altered payload fails with HTTP 409.
+  or altered payload fails with HTTP 409. An entry file left out is resolved
+  before it is compared, so it only replays a registration of the file it
+  resolves to.
 
   What the binary path accepts and how it reads the set:
   - The schema is the entry file's transitive import closure. Every file in
@@ -210,7 +212,8 @@ paths avoid touching unselected subjects:
   or push only the selected subjects and their transitive reference closure
   between Git-backed registries, preserving exact binary `FileDescriptorSet`
   bytes and SHA-256 descriptor artifacts while leaving unselected subjects in
-  the destination Git tree untouched.
+  the destination Git tree untouched. A push records its operation ids in the
+  remote, which then replays or refuses them like its own.
 - **Cross-registry selective federation.** `SelectiveRegistryFederation.mirror(
   source, target, options)` (in `protomolt-registry`) synchronizes an explicit
   subject set or predicate, together with transitive schema references of

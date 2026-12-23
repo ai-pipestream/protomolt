@@ -331,6 +331,41 @@ class BinaryDescriptorRegistrationTest {
                 .hasMessageContaining("group");
     }
 
+    @Test
+    void anOperationIdIsComparedOnTheEntryFileAnOmittedNameResolvesTo() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("b.proto").setPackage("b").setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("B")))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("a.proto").setPackage("a").setSyntax("proto3")
+                        .addDependency("b.proto")
+                        .addMessageType(DescriptorProto.newBuilder().setName("A")))
+                .build()
+                .toByteString();
+        try (SchemaRegistryStore store = new InMemorySchemaRegistryStore()) {
+            store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "b.proto", "op-b"));
+            // Without a name the set's only root is a.proto, not the recorded b.proto.
+            assertThatThrownBy(() -> store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-b")))
+                    .isInstanceOf(OperationConflictException.class)
+                    .hasMessageContaining("a.proto")
+                    .hasMessageContaining("b.proto");
+
+            DescriptorRegistrationResult first = store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-a"));
+            assertThat(first.entryFile()).isEqualTo("a.proto");
+            assertThat(store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-a")))
+                    .satisfies(replay -> assertThat(replay.replayed()).isTrue())
+                    .satisfies(replay -> assertThat(replay.schema()).isEqualTo(first.schema()));
+            assertThat(store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "a.proto", "op-a")).replayed())
+                    .isTrue();
+        }
+    }
+
     private static ByteString compileWithReverseOrderAndSourceInfo(
             String commonProto,
             String accountProto) throws Exception {

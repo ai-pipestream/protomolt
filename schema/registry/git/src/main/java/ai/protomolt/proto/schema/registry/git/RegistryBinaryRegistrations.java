@@ -135,11 +135,15 @@ final class RegistryBinaryRegistrations {
             StoredSchema stored) {
     }
 
-    private static Outcome verifyAndReplay(
-            Context ctx,
-            ObjectId expectedHead,
-            DescriptorRegistrationRequest request,
-            RegistryMetadata.CommittedOperation existingOp) throws IOException {
+    /**
+     * Checks that {@code request} repeats the registration {@code existingOp} recorded: same
+     * subject, same bytes, same resolved entry file.
+     *
+     * @throws OperationConflictException when any of them differs
+     */
+    static void requireSameIntent(
+            RegistryMetadata.CommittedOperation existingOp,
+            DescriptorRegistrationRequest request) {
         if (!existingOp.subject().equals(request.subject())) {
             throw new OperationConflictException(
                     existingOp.operationId(),
@@ -157,15 +161,27 @@ final class RegistryBinaryRegistrations {
                     "descriptor payload sha256 '" + candidateSha
                             + "' differs from recorded payload");
         }
-        if (!request.entryFile().isEmpty()
-                && !existingOp.entryFile().equals(request.entryFile())) {
+        // The bytes match, so an omitted entry file resolves as it would for a first registration.
+        String entryFile = request.entryFile().isEmpty()
+                ? BinaryDescriptorValidator.resolveEntryFile(
+                        request.subject(), request.descriptorSet(), "")
+                : request.entryFile();
+        if (!existingOp.entryFile().equals(entryFile)) {
             throw new OperationConflictException(
                     existingOp.operationId(),
                     existingOp.subject(),
                     existingOp.descriptorSha256(),
-                    "entryFile '" + request.entryFile()
+                    "entryFile '" + entryFile
                             + "' differs from '" + existingOp.entryFile() + "'");
         }
+    }
+
+    private static Outcome verifyAndReplay(
+            Context ctx,
+            ObjectId expectedHead,
+            DescriptorRegistrationRequest request,
+            RegistryMetadata.CommittedOperation existingOp) throws IOException {
+        requireSameIntent(existingOp, request);
 
         RegistryIndex fresh = RegistryIndex.load(ctx.repository(), ctx.json(), expectedHead);
         StoredSchema stored = fresh.version(existingOp.subject(), existingOp.version())

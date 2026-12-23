@@ -585,6 +585,29 @@ public final class BinaryDescriptorValidator {
         }
     }
 
+    /**
+     * Returns the entry file a registration of {@code rawBytes} records, without validating the
+     * rest of the set, so a repeated request that names no entry file can be compared with what
+     * the first one resolved to.
+     *
+     * @param subject            target subject name
+     * @param rawBytes           raw serialized {@link FileDescriptorSet} bytes
+     * @param requestedEntryFile explicit entry file name, or empty for automatic root selection
+     * @return the entry file name
+     * @throws InvalidSchemaException if the bytes do not parse, the named file is not in the set,
+     *                                or no single root file exists
+     */
+    public static String resolveEntryFile(
+            String subject,
+            ByteString rawBytes,
+            String requestedEntryFile) throws InvalidSchemaException {
+        Map<String, FileDescriptorProto> filesByName = new LinkedHashMap<>();
+        for (FileDescriptorProto file : parseStrictEnvelope(subject, rawBytes).getFileList()) {
+            filesByName.put(file.getName(), file);
+        }
+        return resolveEntryFile(subject, requestedEntryFile, filesByName);
+    }
+
     private static String resolveEntryFile(
             String subject,
             String entryHint,

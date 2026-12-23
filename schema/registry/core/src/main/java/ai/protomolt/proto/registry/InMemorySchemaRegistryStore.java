@@ -250,13 +250,17 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
                     "descriptor payload sha256 '" + candidateSha
                             + "' differs from recorded payload");
         }
-        if (!request.entryFile().isEmpty()
-                && !existingOp.entryFile().equals(request.entryFile())) {
+        // The bytes match, so an omitted entry file resolves as it would for a first registration.
+        String entryFile = request.entryFile().isEmpty()
+                ? BinaryDescriptorValidator.resolveEntryFile(
+                        request.subject(), request.descriptorSet(), "")
+                : request.entryFile();
+        if (!existingOp.entryFile().equals(entryFile)) {
             throw new OperationConflictException(
                     existingOp.operationId(),
                     existingOp.subject(),
                     existingOp.descriptorSha256(),
-                    "entryFile '" + request.entryFile()
+                    "entryFile '" + entryFile
                             + "' differs from '" + existingOp.entryFile() + "'");
         }
         StoredSchema stored = version(existingOp.subject(), existingOp.version())

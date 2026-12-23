@@ -4,6 +4,7 @@ import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundJGitTransport;
 import ai.protomolt.proto.registry.BinaryDescriptorValidator;
 import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
+import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.FederationPeer;
@@ -359,6 +360,8 @@ final class RegistryGitSelectiveSync {
         private final ObjectMapper json;
         private final Map<String, List<FederatedVersion>> workingHistories = new TreeMap<>();
         private final Map<String, ByteString> stagedDescriptors = new HashMap<>();
+        private final Map<String, RegistryMetadata.CommittedOperation> stagedOperations =
+                new HashMap<>();
         private final Map<String, Optional<byte[]>> stagedChanges = new TreeMap<>();
         private int nextGlobalId;
 
@@ -443,12 +446,27 @@ final class RegistryGitSelectiveSync {
                 String subject,
                 DescriptorRegistrationResult.Artifact artifact,
                 String operationId) {
+            DescriptorRegistrationRequest request = new DescriptorRegistrationRequest(
+                    subject, artifact.descriptorSet(), artifact.entryFile(), operationId);
             List<FederatedVersion> current = ensureHistory(subject);
+            Optional<RegistryMetadata.CommittedOperation> recorded =
+                    recordedOperation(request.operationId());
+            if (recorded.isPresent()) {
+                RegistryBinaryRegistrations.requireSameIntent(recorded.get(), request);
+                int version = recorded.get().version();
+                if (version > current.size()) {
+                    throw new RegistryStoreException(
+                            "Committed operation '" + request.operationId()
+                                    + "' references missing version " + version);
+                }
+                return new RegisteredVersion(Integer.toString(version), false);
+            }
             for (FederatedVersion v : current) {
                 if (v.binaryArtifact() != null
                         && v.binaryArtifact().descriptorSha256()
                                 .equals(artifact.descriptorSha256())
                         && v.binaryArtifact().entryFile().equals(artifact.entryFile())) {
+                    stageOperation(request, artifact, Integer.parseInt(v.versionLabel()));
                     return new RegisteredVersion(v.versionLabel(), false);
                 }
             }
@@ -470,6 +488,7 @@ final class RegistryGitSelectiveSync {
                     artifact.canonicalFingerprint());
             stageDescriptorBlob(artifact);
             stageVersionFiles(subject, stored, ref);
+            stageOperation(request, artifact, versionNum);
             current.add(new FederatedVersion(
                     subject,
                     Integer.toString(versionNum),
@@ -477,6 +496,50 @@ final class RegistryGitSelectiveSync {
                     List.of(),
                     artifact));
             return new RegisteredVersion(Integer.toString(versionNum), true);
+        }
+
+        /** The operation the remote commit, or this push so far, records under the id. */
+        private Optional<RegistryMetadata.CommittedOperation> recordedOperation(
+                String operationId) {
+            if (operationId.isEmpty()) {
+                return Optional.empty();
+            }
+            RegistryMetadata.CommittedOperation staged = stagedOperations.get(operationId);
+            if (staged != null) {
+                return Optional.of(staged);
+            }
+            String path = snapshot.layout().operationRelPath(operationId);
+            try {
+                byte[] raw = RegistryGitObjects.blob(
+                        snapshot.repository(), snapshot.commitId(), path);
+                return raw == null
+                        ? Optional.empty()
+                        : Optional.of(RegistryMetadata.readOperation(json, path, raw));
+            } catch (IOException e) {
+                throw new RegistryStoreException(
+                        "Failed reading operation record " + path + " from remote tree", e);
+            }
+        }
+
+        private void stageOperation(
+                DescriptorRegistrationRequest request,
+                DescriptorRegistrationResult.Artifact artifact,
+                int version) {
+            if (request.operationId().isEmpty()) {
+                return;
+            }
+            RegistryMetadata.CommittedOperation operation =
+                    new RegistryMetadata.CommittedOperation(
+                            request.operationId(),
+                            request.subject(),
+                            artifact.entryFile(),
+                            artifact.descriptorSha256(),
+                            version);
+            stagedOperations.put(request.operationId(), operation);
+            stagedChanges.put(
+                    snapshot.layout().operationRelPath(request.operationId()),
+                    Optional.of(RegistryMetadata.operationJson(json, operation)
+                            .getBytes(StandardCharsets.UTF_8)));
         }
 
         private List<FederatedVersion> ensureHistory(String subject) {
