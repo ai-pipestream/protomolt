@@ -76,13 +76,101 @@ class SolrChunkSearchTest {
     @Test
     void solrChunkSchemaMapperRecallAndRerankingPreserveCodePointOffsetsAndProvenance()
             throws Exception {
-        byte[] utf8 = SOURCE.getBytes(StandardCharsets.UTF_8);
         String c0 = "Cafe\u0301 \uD83E\uDDEA opening sentence.";
         String c1 = "Target \u4E2D\u6587 needle span.";
         int cp0End = c0.codePointCount(0, c0.length());
         int cp1Start = cp0End + 1;
         int cp1End = SOURCE.codePointCount(0, SOURCE.length());
 
+        Document doc = buildMultilingualDocument(c0, c1, cp0End, cp1Start, cp1End);
+        NodeAddress address = NodeAddress.newBuilder()
+                .setAccountId("acct-s").setGraphId("intake:acct-s")
+                .setGraphAddressId("ds-s").setDocId("solr-doc-9")
+                .build();
+        ChunkProvenance provenance = ChunkProvenance.repository(address, 12L, SCHEMA_SHA);
+        IndexMapping mapping = multilingualMapping();
+
+        SolrSchemaGenerator.SolrSchema schema = new SolrSchemaGenerator()
+                .generateChunkSchema(mapping, "embedding", 2, VectorSimilarity.COSINE);
+        assertThat(schema.fields()).extracting(f -> f.get("name"))
+                .contains(
+                        ChunkEvidences.DOC_ID_FIELD,
+                        ChunkEvidences.SOURCE_KEY_FIELD,
+                        ChunkEvidences.CHUNK_ID_FIELD,
+                        ChunkEvidences.EVIDENCE_FIELD,
+                        ChunkEvidences.CHUNK_TEXT_FIELD,
+                        "embedding");
+
+        SolrChunkMapper mapper =
+                new SolrChunkMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
+        List<Map<String, Object>> chunkDocs = mapper.mapChunks(doc, mapping, provenance);
+        assertThat(chunkDocs).hasSize(2);
+        assertMultiAddressIsolation(mapper, doc, mapping, address, chunkDocs);
+
+        List<Map<String, Object>> wireDocs = new ArrayList<>();
+        double[] scores = {0.91, 0.64};
+        for (int i = 0; i < chunkDocs.size(); i++) {
+            Map<String, Object> wire = new LinkedHashMap<>(chunkDocs.get(i));
+            // Simulate Solr stock text_general returning single-element lists.
+            wire.put("title", List.of(wire.get("title")));
+            wire.put("score", scores[i]);
+            wireDocs.add(wire);
+        }
+        responseBody = JSON.writeValueAsString(Map.of("response", Map.of("docs", wireDocs)));
+
+        try (SolrSearch solr = new SolrSearch(baseUrl)) {
+            SearchResponse recalled =
+                    solr.knnChunks("protomolt", "embedding", List.of(1f, 0f), 2, mapping);
+            assertThat(recalled.getHitsCount()).isEqualTo(2);
+            assertThat(recalled.getHits(0).hasRerankScore()).isFalse();
+            assertThat(recalled.getHits(0).getEngineScore()).isEqualTo(0.91);
+
+            SearchResponse lexical =
+                    solr.searchChunks("protomolt", "chunk_text:needle", 2, mapping);
+            assertThat(lexical.getHitsCount()).isEqualTo(2);
+            assertThat(lexical.getHits(0).getDocId()).isEqualTo("solr-doc-9");
+            assertThat(lexical.getHits(0).hasChunkEvidence()).isTrue();
+
+            SearchResponse reranked = solr.rerankChunks(
+                    new SolrRerankQuery("protomolt", "embedding", "needle", 2, 2),
+                    mapping,
+                    fixedEmbedder(),
+                    needleFirstReranker());
+            SearchHit top = reranked.getHits(0);
+            assertThat(top.getDocId()).isEqualTo("solr-doc-9");
+            assertThat(top.getChunkId()).isEqualTo("solr-doc-9#eeeeeeeeeeee#1");
+            assertThat(top.getEngineScore()).isEqualTo(0.64);
+            assertThat(top.getRerankScore()).isEqualTo(0.99);
+            assertThat(top.getScore()).isEqualTo(0.99f);
+            assertThat(top.getStoredOrThrow("title").getStringValue())
+                    .isEqualTo("Solr Multilingual");
+            assertThat(top.getStoredOrThrow("chunk_text").getStringValue()).isEqualTo(c1);
+            assertThat(top.getStoredMap())
+                    .doesNotContainKeys(
+                            ChunkEvidences.EVIDENCE_FIELD,
+                            ChunkEvidences.DOC_ID_FIELD,
+                            ChunkEvidences.SOURCE_KEY_FIELD,
+                            ChunkEvidences.CHUNK_ID_FIELD);
+
+            var evidence = top.getChunkEvidence();
+            assertThat(evidence.getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_CODE_POINT);
+            assertThat(evidence.getStartOffset()).isEqualTo(cp1Start);
+            assertThat(evidence.getEndOffset()).isEqualTo(cp1End);
+            assertThat(evidence.getRevision()).isEqualTo(12L);
+            assertThat(evidence.getSchemaVersion()).isEqualTo(SCHEMA_SHA);
+            assertThat(evidence.getSourceUri()).isEqualTo("https://corpus.example/solr-doc-9");
+            assertThat(evidence.getAddress()).isEqualTo(address);
+            assertThat(ChunkEvidences.sliceSpan(
+                    SOURCE,
+                    evidence.getOffsetUnit(),
+                    evidence.getStartOffset(),
+                    evidence.getEndOffset())).isEqualTo(c1);
+        }
+    }
+
+    private static Document buildMultilingualDocument(
+            String c0, String c1, int cp0End, int cp1Start, int cp1End) {
+        byte[] utf8 = SOURCE.getBytes(StandardCharsets.UTF_8);
         Segmentation segmentation = Segmentation.newBuilder()
                 .setSegmentationId("seg-cp")
                 .setContentDigest(SEG_DIGEST)
@@ -114,7 +202,7 @@ class SolrChunkSearchTest {
                 .addVectors(SegmentVector.newBuilder().setSegmentId("s-0").addValues(0.95f).addValues(0.05f))
                 .addVectors(SegmentVector.newBuilder().setSegmentId("s-1").addValues(0.65f).addValues(0.35f))
                 .build();
-        Document doc = Document.newBuilder()
+        return Document.newBuilder()
                 .setDocId("solr-doc-9")
                 .setSearchMetadata(SearchMetadata.newBuilder()
                         .setTitle("Solr Multilingual")
@@ -123,12 +211,10 @@ class SolrChunkSearchTest {
                         .addSegmentations(segmentation)
                         .addEmbeddingSets(embeddings))
                 .build();
-        NodeAddress address = NodeAddress.newBuilder()
-                .setAccountId("acct-s").setGraphId("intake:acct-s")
-                .setGraphAddressId("ds-s").setDocId("solr-doc-9")
-                .build();
-        ChunkProvenance provenance = ChunkProvenance.repository(address, 12L, SCHEMA_SHA);
-        IndexMapping mapping = new IndexMapping(Document.getDescriptor().getFullName(), List.of(
+    }
+
+    private static IndexMapping multilingualMapping() {
+        return new IndexMapping(Document.getDescriptor().getFullName(), List.of(
                 new IndexMapping.IndexedField("search_metadata.title", "title",
                         ResolvedFieldHint.of(IndexFieldKind.TEXT)),
                 new IndexMapping.IndexedField("search_metadata.body", "body",
@@ -136,21 +222,14 @@ class SolrChunkSearchTest {
                 new IndexMapping.IndexedField("search_metadata.embedding_sets.vectors.values",
                         "embedding",
                         ResolvedFieldHint.builder(IndexFieldKind.VECTOR).vectorDims(2).build())));
+    }
 
-        SolrSchemaGenerator.SolrSchema schema = new SolrSchemaGenerator()
-                .generateChunkSchema(mapping, "embedding", 2, VectorSimilarity.COSINE);
-        assertThat(schema.fields()).extracting(f -> f.get("name"))
-                .contains(
-                        ChunkEvidences.DOC_ID_FIELD,
-                        ChunkEvidences.CHUNK_ID_FIELD,
-                        ChunkEvidences.EVIDENCE_FIELD,
-                        ChunkEvidences.CHUNK_TEXT_FIELD,
-                        "embedding");
-
-        SolrChunkMapper mapper =
-                new SolrChunkMapper(new ProtoFieldMapperImpl(new DescriptorRegistry()));
-        List<Map<String, Object>> chunkDocs = mapper.mapChunks(doc, mapping, provenance);
-        assertThat(chunkDocs).hasSize(2);
+    private static void assertMultiAddressIsolation(
+            SolrChunkMapper mapper,
+            Document doc,
+            IndexMapping mapping,
+            NodeAddress address,
+            List<Map<String, Object>> chunkDocs) throws Exception {
         var other = address.toBuilder().setGraphAddressId("another-source").build();
         var index = new LinkedHashMap<Object, Map<String, Object>>();
         chunkDocs.forEach(row -> index.put(row.get("id"), row));
@@ -168,59 +247,6 @@ class SolrChunkSearchTest {
             assertThat(stored.getRevision()).isEqualTo(stored.getAddress().equals(other) ? 20L : 21L);
         }
         assertThat(sources).containsExactlyInAnyOrder(address, address, other, other);
-
-        List<Map<String, Object>> wireDocs = new ArrayList<>();
-        double[] scores = {0.91, 0.64};
-        for (int i = 0; i < chunkDocs.size(); i++) {
-            Map<String, Object> wire = new LinkedHashMap<>(chunkDocs.get(i));
-            // Simulate Solr stock text_general returning single-element lists.
-            wire.put("title", List.of(wire.get("title")));
-            wire.put("score", scores[i]);
-            wireDocs.add(wire);
-        }
-        responseBody = JSON.writeValueAsString(Map.of("response", Map.of("docs", wireDocs)));
-
-        try (SolrSearch solr = new SolrSearch(baseUrl)) {
-            SearchResponse recalled =
-                    solr.knnChunks("protomolt", "embedding", List.of(1f, 0f), 2, mapping);
-            assertThat(recalled.getHitsCount()).isEqualTo(2);
-            assertThat(recalled.getHits(0).hasRerankScore()).isFalse();
-            assertThat(recalled.getHits(0).getEngineScore()).isEqualTo(0.91);
-
-            SearchResponse reranked = solr.rerankChunks(
-                    new SolrRerankQuery("protomolt", "embedding", "needle", 2, 2),
-                    mapping,
-                    fixedEmbedder(),
-                    needleFirstReranker());
-            SearchHit top = reranked.getHits(0);
-            assertThat(top.getDocId()).isEqualTo("solr-doc-9");
-            assertThat(top.getChunkId()).isEqualTo("solr-doc-9#eeeeeeeeeeee#1");
-            assertThat(top.getEngineScore()).isEqualTo(0.64);
-            assertThat(top.getRerankScore()).isEqualTo(0.99);
-            assertThat(top.getScore()).isEqualTo(0.99f);
-            assertThat(top.getStoredOrThrow("title").getStringValue())
-                    .isEqualTo("Solr Multilingual");
-            assertThat(top.getStoredOrThrow("chunk_text").getStringValue()).isEqualTo(c1);
-            assertThat(top.getStoredMap())
-                    .doesNotContainKeys(
-                            ChunkEvidences.EVIDENCE_FIELD,
-                            ChunkEvidences.DOC_ID_FIELD,
-                            ChunkEvidences.CHUNK_ID_FIELD);
-
-            var evidence = top.getChunkEvidence();
-            assertThat(evidence.getOffsetUnit()).isEqualTo(OffsetUnit.OFFSET_UNIT_CODE_POINT);
-            assertThat(evidence.getStartOffset()).isEqualTo(cp1Start);
-            assertThat(evidence.getEndOffset()).isEqualTo(cp1End);
-            assertThat(evidence.getRevision()).isEqualTo(12L);
-            assertThat(evidence.getSchemaVersion()).isEqualTo(SCHEMA_SHA);
-            assertThat(evidence.getSourceUri()).isEqualTo("https://corpus.example/solr-doc-9");
-            assertThat(evidence.getAddress()).isEqualTo(address);
-            assertThat(ChunkEvidences.sliceSpan(
-                    SOURCE,
-                    evidence.getOffsetUnit(),
-                    evidence.getStartOffset(),
-                    evidence.getEndOffset())).isEqualTo(c1);
-        }
     }
 
     @Test

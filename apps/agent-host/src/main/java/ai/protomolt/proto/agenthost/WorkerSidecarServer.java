@@ -457,22 +457,45 @@ public final class WorkerSidecarServer implements AutoCloseable {
             // The attempt stays reserved, and cleanup waits, until the executor has returned
             // here and every process it handed over has exited. Both happen before the result
             // is sent, so a caller that gets it can start the attempt again at once.
+            Error fatal = executorError;
             try {
-                execution.reapOwnedProcesses();
-                onCleanup.accept(request);
-            } catch (RuntimeException e) {
-                failure = "cleanup-failed";
+                try {
+                    execution.reapOwnedProcesses();
+                } catch (RuntimeException | Error e) {
+                    failure = "cleanup-failed";
+                    fatal = chain(fatal, e);
+                }
+                try {
+                    onCleanup.accept(request);
+                } catch (RuntimeException | Error e) {
+                    failure = "cleanup-failed";
+                    fatal = chain(fatal, e);
+                }
             } finally {
                 activeTasks.release(taskKey(request.getTaskId(), request.getAttempt()), execution);
             }
             if (failure != null) {
                 finishWithException(request, observer, execution, failure);
-                if (executorError != null) {
-                    throw executorError;
+                if (fatal != null) {
+                    throw fatal;
                 }
             } else {
                 finishWithResult(request, observer, execution, result);
             }
+        }
+
+        /** Keeps the first fatal error and suppresses any later one onto it. */
+        private static Error chain(Error fatal, Throwable failure) {
+            if (!(failure instanceof Error error)) {
+                return fatal;
+            }
+            if (fatal == null) {
+                return error;
+            }
+            if (fatal != error) {
+                fatal.addSuppressed(error);
+            }
+            return fatal;
         }
 
         private void finishWithResult(ExecuteWorkspaceTaskRequest request,

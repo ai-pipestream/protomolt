@@ -9,7 +9,7 @@ import ai.protomolt.proto.delegation.v1.CancelTaskResponse;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
 
-/** Cancels a task's open offer, lease, or candidate review. */
+/** Cancels a task's open offer, lease, or candidate review, or holds an expired task. */
 final class DelegationCancelAction extends DelegationAction {
 
     DelegationCancelAction(DelegationBridge bridge) {
@@ -23,9 +23,11 @@ final class DelegationCancelAction extends DelegationAction {
 
     @Override
     public String description() {
-        return "Cancels a task's open attempt with a bounded reason. Cancellation is "
-                + "terminal the moment the coordinator emits it; a completion candidate "
-                + "that arrives afterwards races the cancellation and loses.";
+        return "Cancels a task's open attempt with a bounded reason; cancelling an "
+                + "expired task holds it so no automatic re-offer resumes it. "
+                + "Cancellation is terminal the moment the coordinator emits it; a "
+                + "completion candidate that arrives afterwards races the "
+                + "cancellation and loses.";
     }
 
     @Override
