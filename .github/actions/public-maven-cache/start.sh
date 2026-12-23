@@ -4,11 +4,13 @@ set -euo pipefail
 data="$RUNNER_TEMP/public-maven"
 mkdir -p "$data"
 jar="$data/reposilite.jar"
-if [[ ! -f "$jar" ]]; then
+checksum="4df50de5be2e772caa9574525f2adc54bbbf6c2b34c3acd403632cfea15971e8  $jar"
+# The restored cache may come from before a mirror upgrade and hold the old jar.
+if [[ ! -f "$jar" ]] || ! sha256sum --check --status <<< "$checksum"; then
   curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 --retry 2 \
     https://maven.reposilite.com/releases/com/reposilite/reposilite/3.6.8/reposilite-3.6.8-all.jar -o "$jar"
 fi
-echo "4df50de5be2e772caa9574525f2adc54bbbf6c2b34c3acd403632cfea15971e8  $jar" | sha256sum --check
+sha256sum --check <<< "$checksum"
 
 action_dir=$(cd "$GITHUB_ACTION_PATH" && pwd)
 (
