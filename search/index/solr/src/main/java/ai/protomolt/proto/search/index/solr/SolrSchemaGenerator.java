@@ -120,6 +120,12 @@ public final class SolrSchemaGenerator {
                 "stored", true,
                 "multiValued", false));
         fields.add(Map.of(
+                "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.SOURCE_KEY_FIELD,
+                "type", "string",
+                "indexed", true,
+                "stored", true,
+                "multiValued", false));
+        fields.add(Map.of(
                 "name", ai.protomolt.proto.search.index.spi.ChunkEvidences.CHUNK_ID_FIELD,
                 "type", "string",
                 "indexed", true,

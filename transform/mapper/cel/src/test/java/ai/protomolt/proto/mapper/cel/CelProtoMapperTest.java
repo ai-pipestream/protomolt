@@ -2,6 +2,7 @@ package ai.protomolt.proto.mapper.cel;
 
 import ai.protomolt.proto.cel.CelEnvironmentFactory;
 import ai.protomolt.proto.cel.CelEvaluator;
+import ai.protomolt.proto.cel.CelTreeFixtures;
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import com.google.protobuf.DescriptorProtos;
@@ -64,6 +65,25 @@ class CelProtoMapperTest {
 
         assertEquals("source-mapped",
                 target.buildPartial().getField(descriptor.findFieldByName("output")));
+    }
+
+    @Test
+    void selectorReadsTheTextOfATreeThroughDescendants() throws Exception {
+        Descriptor holder = CelTreeFixtures.HOLDER;
+        Message doc = CelTreeFixtures.tree(
+                CelTreeFixtures.node("Hello", CelTreeFixtures.linkNode("https://a.example")),
+                CelTreeFixtures.node("world"));
+        Message.Builder target = DynamicMessage.newBuilder(holder).setField(holder.findFieldByName("doc"), doc);
+        CelEvaluator evaluator = new CelEvaluator(CelEnvironmentFactory.builder()
+                .addMessageType(holder).addVar("input").build());
+        CelProtoMapper mapper = new CelProtoMapper(
+                new ProtoFieldMapperImpl(new DescriptorRegistry()), evaluator);
+
+        mapper.map(target, List.of(new CelMappingRule("has(input.doc)",
+                "input.doc.descendants('content').map(n, has(n.link) ? n.link.url : n.text).join(' ')",
+                "output")));
+
+        assertEquals("Hello https://a.example world", target.build().getField(holder.findFieldByName("output")));
     }
 
     private static FileDescriptor testFile() throws Exception {

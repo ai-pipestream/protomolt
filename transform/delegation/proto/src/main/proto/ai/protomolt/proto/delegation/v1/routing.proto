@@ -3,6 +3,7 @@ syntax = "proto3";
 package ai.protomolt.proto.delegation.v1;
 
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
 import "buf/validate/validate.proto";
 import "google/protobuf/duration.proto";
 
@@ -96,7 +97,6 @@ message ModelProfile {
         min_len: 1
         max_len: 128
         slug: true
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
       }
     },
     (buf.validate.field) = {
@@ -104,7 +104,7 @@ message ModelProfile {
       string: {
         min_len: 1
         max_len: 128
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
       }
     }
   ];
@@ -116,7 +116,6 @@ message ModelProfile {
         min_len: 1
         max_len: 128
         slug: true
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
       }
     },
     (buf.validate.field) = {
@@ -124,7 +123,7 @@ message ModelProfile {
       string: {
         min_len: 1
         max_len: 128
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
       }
     }
   ];
@@ -135,7 +134,11 @@ message ModelProfile {
       string: {
         min_len: 1
         max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+      cel: {
+        id: "delegation.scoped_token"
+        message: "must be an ASCII scoped identifier"
+        expression: "this.isScopedToken()"
       }
     },
     (buf.validate.field) = {
@@ -143,7 +146,7 @@ message ModelProfile {
       string: {
         min_len: 1
         max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+        [ai.protomolt.proto.delegation.v1.scoped_token]: true
       }
     }
   ];
@@ -166,7 +169,6 @@ message ModelProfile {
       unique: true
       items: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: ["tier-0", "tier-1", "tier-2", "tier-3"]
         }
       }
@@ -177,7 +179,6 @@ message ModelProfile {
       unique: true
       items: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: ["tier-0", "tier-1", "tier-2", "tier-3"]
         }
       }
@@ -190,7 +191,6 @@ message ModelProfile {
       unique: true
       items: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: [
             "java-gradle",
             "rust-cargo",
@@ -216,7 +216,6 @@ message ModelProfile {
       unique: true
       items: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: [
             "java-gradle",
             "rust-cargo",
@@ -307,14 +306,13 @@ message ModelProfile {
       string: {
         len: 3
         currency_code: true
-        pattern: "^[A-Z]{3}$"
       }
     },
     (buf.validate.field) = {
       required: true
       string: {
         len: 3
-        pattern: "^[A-Z]{3}$"
+        [ai.protomolt.proto.delegation.v1.currency_letters]: true
       }
     }
   ];
@@ -327,7 +325,6 @@ message ModelProfile {
       max_pairs: 64
       keys: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: [
             "tier-0",
             "tier-1",
@@ -356,7 +353,6 @@ message ModelProfile {
       max_pairs: 64
       keys: {
         string: {
-          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
           in: [
             "tier-0",
             "tier-1",
@@ -412,14 +408,14 @@ message RoutingContractMetadata {
       required: true
       string: {
         max_len: 512
-        pattern: "^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)*$"
+        protobuf_fqn: true
       }
     },
     (buf.validate.field) = {
       required: true
       string: {
         max_len: 512
-        pattern: "^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)*$"
+        [ai.protomolt.proto.delegation.v1.message_name]: true
       }
     }
   ];
@@ -495,7 +491,6 @@ message RoutingRule {
         min_len: 1
         max_len: 128
         slug: true
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
       }
     },
     (buf.validate.field) = {
@@ -503,7 +498,7 @@ message RoutingRule {
       string: {
         min_len: 1
         max_len: 128
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
       }
     }
   ];
@@ -562,14 +557,13 @@ message RoutingPolicy {
       string: {
         max_len: 128
         slug: true
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
       }
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
       string: {
         max_len: 128
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
       }
     }
   ];
@@ -595,14 +589,13 @@ message TaskSettlement {
       string: {
         max_len: 128
         slug: true
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
       }
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
       string: {
         max_len: 128
-        pattern: "^[a-z0-9]+([._-][a-z0-9]+)*$"
+        [ai.protomolt.proto.delegation.v1.delegation_slug]: true
       }
     }
   ];
@@ -612,14 +605,18 @@ message TaskSettlement {
       ignore_if_zero: true
       string: {
         max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+      cel: {
+        id: "delegation.scoped_token"
+        message: "must be an ASCII scoped identifier"
+        expression: "this.isScopedToken()"
       }
     },
     (buf.validate.field) = {
       ignore: IGNORE_IF_ZERO_VALUE
       string: {
         max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+        [ai.protomolt.proto.delegation.v1.scoped_token]: true
       }
     }
   ];

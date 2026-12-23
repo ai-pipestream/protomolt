@@ -21,6 +21,10 @@ public final class RoutingProtoSources {
     public static final String BUF_VALIDATE_PROTO_RESOURCE =
             "buf/validate/validate.proto";
 
+    /** Portable string rules imported by routing.proto, registered after Buf validation. */
+    public static final String VALIDATION_RULES_PROTO_RESOURCE =
+            "ai/protomolt/proto/delegation/v1/validation_rules.proto";
+
     /** Classpath resource path for delegation model profile and routing policy proto. */
     public static final String ROUTING_PROTO_RESOURCE =
             "ai/protomolt/proto/delegation/v1/routing.proto";

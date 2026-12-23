@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.RecordCheckpointRequest;
 import ai.protomolt.proto.delegation.v1.RecordCheckpointResponse;
@@ -40,10 +41,11 @@ final class DelegationCheckpointAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         RecordCheckpointRequest request = CatalogContract.as(
                 input, RecordCheckpointRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> RecordCheckpointResponse.newBuilder()
                         .setOk(true)
                         .setCheckpointSeq(committedFrame(committed,
@@ -51,7 +53,7 @@ final class DelegationCheckpointAction extends DelegationAction {
                                 .getWorkerFrame().getCheckpoint().getCheckpointSeq())
                         .setResumeToken(request.getResumeToken())
                         .build(),
-                () -> {
+                ignored -> {
                     ArtifactReference state = request.hasState() ? request.getState() : null;
                     int checkpointSeq;
                     try {

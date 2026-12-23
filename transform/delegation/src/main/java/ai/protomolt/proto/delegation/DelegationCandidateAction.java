@@ -4,6 +4,7 @@ import ai.protomolt.proto.delegation.contract.DeliverableContracts;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.SubmitCandidateRequest;
@@ -58,10 +59,11 @@ final class DelegationCandidateAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         SubmitCandidateRequest request = CatalogContract.as(
                 input, SubmitCandidateRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> {
                     committedFrame(committed, entry -> entry.getWorkerFrame().hasCompletion(),
                             "completion");
@@ -72,7 +74,7 @@ final class DelegationCandidateAction extends DelegationAction {
                             .setRevision(request.getCandidate().getRevision())
                             .build();
                 },
-                () -> executeSubmit(request));
+                ignored -> executeSubmit(request));
     }
 
     private SubmitCandidateResponse executeSubmit(SubmitCandidateRequest request)

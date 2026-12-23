@@ -68,6 +68,27 @@ expression fails fast on every use instead of recompiling. Compilation and
 evaluation problems surface as `CelCompilationException` and
 `CelEvaluationException`.
 
+Every environment the factory builds also has `descendants`, for messages that
+nest themselves (a document tree, a folder tree, a comment thread).
+`msg.descendants('content')` (or `descendants(msg, 'content')`) lists every
+message under `msg` reached through the repeated message field named
+`content`, in document order: parents before their children, siblings in field
+order. `msg` itself is not in the list; write `[msg] + msg.descendants('content')`
+to include it. A node whose type has no field of that name is a leaf, and nodes
+may be of other types than `msg`. `msg` must have that field as a repeated
+message field, or evaluation fails. The list macros then do the per-node work,
+for example the plain text of a document tree whose nodes carry a `oneof` of
+attributes:
+
+```cel
+input.body.descendants('content').map(n,
+  size(n.content) > 0 ? '\n'
+  : has(n.mention) ? n.mention.text
+  : has(n.inline_card) ? n.inline_card.url
+  : n.text
+).join('')
+```
+
 Beyond `map`, the mapper supports progressive builder state (later rules see
 earlier writes), extra per-call bindings, and candidate fallback via
 `tryMap` / `mapFirstCandidate`: try a list of rules and keep the first that
