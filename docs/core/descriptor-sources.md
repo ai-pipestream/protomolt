@@ -42,8 +42,11 @@ literals are read as `protoc` reads them, so `"\303\251"`, `"\u00e9"` and
 that `protoc` accepts are refused as well: a default, a `json_name` or a
 string option that is not valid UTF-8, and an escape above `\U0010FFFF`. A
 custom option may have the name of a known one, so `(default)` and `default`
-are different options of a field. The write-side counterpart of this SPI is
-[schema publishing](../schema/publishing.md).
+are different options of a field. The one exception is a custom option that is
+declared without a package and named like an option `descriptor.proto` has for
+the same kind of element, such as `lazy` for a field: its use is refused,
+because the linker cannot tell the two apart. The write-side counterpart of
+this SPI is [schema publishing](../schema/publishing.md).
 
 ## Classpath classes
 

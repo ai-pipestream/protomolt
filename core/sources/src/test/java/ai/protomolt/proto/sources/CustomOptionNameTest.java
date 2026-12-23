@@ -101,6 +101,24 @@ class CustomOptionNameTest {
         assertThat(text(field.getOptions(), 50009)).isEqualTo(value);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"(lazy)", "(.lazy)"})
+    void anOptionWithoutAPackageIsRefusedWhenItCannotBeToldFromTheKnownOne(String name) {
+        assertThatThrownBy(() -> withoutPackage("FieldOptions", "optional string f = 1 [" + name + " = true];"))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasMessageContainingAll("(lazy)", "m.proto", "declare it in a package");
+    }
+
+    @Test
+    void anOptionWithoutAPackageIsReadWhereNoKnownOneHasItsName() throws Exception {
+        assertThat(withoutPackage("FileOptions", "} option (lazy) = true; message N {")
+                .getOptions().getUnknownFields().hasField(50001)).isTrue();
+        FieldOptions known = withoutPackage("FieldOptions", "optional M f = 1 [lazy = true];")
+                .getMessageType(0).getField(0).getOptions();
+        assertThat(known.getLazy()).isTrue();
+        assertThat(known.getUnknownFields().asMap()).isEmpty();
+    }
+
     @Test
     void aPartOfACustomOptionIsSetInBothLinkingPaths() throws Exception {
         for (String iriImport : new String[] {"", "import \"https://example.org/other.proto\";\n"}) {
@@ -133,6 +151,15 @@ class CustomOptionNameTest {
                 message M { optional string f = 1 %s; }
                 """.formatted(options), "test").build()))
                 .isInstanceOf(ProtoCompilationException.class).hasMessageContaining("unable to resolve option");
+    }
+
+    private FileDescriptorProto withoutPackage(String extended, String body) throws ProtoCompilationException {
+        return compiler.compile(ProtoSourceSet.builder().add("m.proto", """
+                syntax = "proto2";
+                import "google/protobuf/descriptor.proto";
+                extend google.protobuf.%s { optional bool lazy = 50001; }
+                message M { %s }
+                """.formatted(extended, body), "test").build()).descriptorFor("m.proto").orElseThrow().toProto();
     }
 
     private FieldDescriptorProto field(String packageLine, String header, String type, String options)

@@ -102,10 +102,15 @@ final class SourceStaging extends LiteralScanner {
         pos++;
         skipGap();
         int start = pos;
+        boolean absolute = pos < text.length() && text.charAt(pos) == '.';
+        if (absolute) {
+            pos++;
+        }
+        int nameStart = pos;
         skipWord();
-        String name = text.substring(start, pos);
+        String name = text.substring(nameStart, pos);
         if (CustomOptionNames.isKnownToProtoc(name) && pos < text.length() && text.charAt(pos) != '.') {
-            replace(start, names.qualify(name, path));
+            replace(start, absolute ? names.qualifyWithoutPackage(name, path) : names.qualify(name, path));
         }
     }
 

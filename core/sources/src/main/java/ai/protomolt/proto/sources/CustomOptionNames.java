@@ -30,12 +30,18 @@ import java.util.Set;
  */
 final class CustomOptionNames {
 
+    private static final List<Descriptor> OPTIONS = List.of(FileOptions.getDescriptor(),
+            MessageOptions.getDescriptor(), FieldOptions.getDescriptor(), OneofOptions.getDescriptor(),
+            EnumOptions.getDescriptor(), EnumValueOptions.getDescriptor(), ServiceOptions.getDescriptor(),
+            MethodOptions.getDescriptor());
     private static final Set<String> KNOWN = known();
 
     private final ProtoSourceSet sources;
     /** Package of each source by path, null until a name is asked for, which is rare. */
     private Map<String, String> packages;
     private final Set<String> extensions = new HashSet<>();
+    /** Extensions without a package that Wire cannot tell from the option they are named like. */
+    private final Set<String> indistinct = new HashSet<>();
 
     CustomOptionNames(ProtoSourceSet sources) {
         this.sources = sources;
@@ -43,9 +49,7 @@ final class CustomOptionNames {
 
     private static Set<String> known() {
         Set<String> names = new HashSet<>(List.of("default", "json_name"));
-        for (Descriptor options : List.of(FileOptions.getDescriptor(), MessageOptions.getDescriptor(),
-                FieldOptions.getDescriptor(), OneofOptions.getDescriptor(), EnumOptions.getDescriptor(),
-                EnumValueOptions.getDescriptor(), ServiceOptions.getDescriptor(), MethodOptions.getDescriptor())) {
+        for (Descriptor options : OPTIONS) {
             for (FieldDescriptor field : options.getFields()) {
                 names.add(field.getName());
             }
@@ -61,14 +65,12 @@ final class CustomOptionNames {
      * The full name of the extension {@code name} stands for in the source {@code path}: the one in
      * its package or in the nearest package around it. A name that stands for none becomes one Wire
      * reports as unknown.
+     *
+     * @throws ProtoCompilationException if the extension has no package and extends the options that
+     *                                   have one of its name
      */
     String qualify(String name, String path) throws ProtoCompilationException {
-        if (packages == null) {
-            packages = new HashMap<>();
-            for (ProtoSource source : sources.sources()) {
-                read(source);
-            }
-        }
+        readOnce();
         String scope = packages.get(path);
         while (!scope.isEmpty()) {
             String candidate = scope + '.' + name;
@@ -77,7 +79,33 @@ final class CustomOptionNames {
             }
             scope = scope.substring(0, Math.max(0, scope.lastIndexOf('.')));
         }
+        return qualifyWithoutPackage(name, path);
+    }
+
+    /** Like {@link #qualify}, for a name that is written with a dot in front. */
+    String qualifyWithoutPackage(String name, String path) throws ProtoCompilationException {
+        readOnce();
+        if (indistinct.contains(name)) {
+            throw new ProtoCompilationException("The custom option (" + name + ") in " + path
+                    + " is declared without a package, so it cannot be told from the option " + name
+                    + " of descriptor.proto; declare it in a package");
+        }
         return '.' + name;
+    }
+
+    private void readOnce() throws ProtoCompilationException {
+        if (packages == null) {
+            packages = new HashMap<>();
+            for (ProtoSource source : sources.sources()) {
+                read(source);
+            }
+        }
+    }
+
+    private static boolean hasOption(String extended, String name) {
+        String message = extended.startsWith(".") ? extended.substring(1) : extended;
+        return OPTIONS.stream().anyMatch(options -> options.getFullName().equals(message)
+                && options.findFieldByName(name) != null);
     }
 
     private void read(ProtoSource source) throws ProtoCompilationException {
@@ -94,6 +122,9 @@ final class CustomOptionNames {
         for (ExtendElement extend : file.getExtendDeclarations()) {
             for (FieldElement extension : extend.getFields()) {
                 extensions.add(prefix + extension.getName());
+                if (packageName.isEmpty() && hasOption(extend.getName(), extension.getName())) {
+                    indistinct.add(extension.getName());
+                }
             }
         }
     }
