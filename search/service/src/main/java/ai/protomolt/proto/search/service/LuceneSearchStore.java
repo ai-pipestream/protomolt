@@ -2,6 +2,7 @@ package ai.protomolt.proto.search.service;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.search.chunk.EmbeddingCache;
 import ai.protomolt.proto.search.embedding.VectorizationPolicy;
 import ai.protomolt.proto.search.index.lucene.ProtoLuceneMapper;
 import ai.protomolt.proto.search.v1.SearchHit;
@@ -55,6 +56,9 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     /** The most hits one query may ask for; larger k is refused by name. */
     public static final int MAX_K = 10_000;
 
+    /** Derived chunk vectors kept for reuse across documents in this store. */
+    private static final int CHUNK_VECTOR_CACHE_ENTRIES = 8_192;
+
     /** Writes accumulated before a durability commit forces. */
     private static final int COMMIT_MAX_PENDING = 64;
 
@@ -95,6 +99,8 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
     private final boolean readOnly;
     private final ProtoFieldMapperImpl fieldMapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
     private final ProtoLuceneMapper mapper = new ProtoLuceneMapper(fieldMapper);
+    private final EmbeddingCache chunkVectorCache =
+            EmbeddingCache.inMemory(CHUNK_VECTOR_CACHE_ENTRIES);
     private final Analyzer analyzer = new StandardAnalyzer();
     private final ScheduledExecutorService committer;
 
@@ -297,7 +303,7 @@ public final class LuceneSearchStore implements SubjectIndex, SubjectSearch, Clo
         }
         List<Document> block = new ArrayList<>();
         ChunkEvidenceProjection.ChunkWrite write = new ChunkEvidenceProjection.ChunkWrite(
-                served, subject.embedder(), fieldMapper, provenance);
+                served, subject.embedder(), fieldMapper, provenance, chunkVectorCache);
         String digest = ChunkEvidenceProjection.appendChunkChildren(
                 write, docId, document, block);
         int chunks = block.size();

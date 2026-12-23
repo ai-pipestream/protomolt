@@ -16,21 +16,30 @@ import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
 import org.apache.jena.query.QueryFactory;
+import org.apache.jena.query.SortCondition;
 import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
 import org.apache.jena.sparql.algebra.op.OpDatasetNames;
 import org.apache.jena.sparql.algebra.op.OpGraph;
+import org.apache.jena.sparql.algebra.op.OpGroup;
+import org.apache.jena.sparql.algebra.op.OpOrder;
 import org.apache.jena.sparql.algebra.op.OpService;
 import org.apache.jena.sparql.algebra.walker.Walker;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DynamicDatasets;
 import org.apache.jena.sparql.core.Quad;
+import org.apache.jena.sparql.expr.ExprAggregator;
+import org.apache.jena.sparql.expr.ExprVisitor;
+import org.apache.jena.sparql.expr.ExprVisitorBase;
+import org.apache.jena.sparql.modify.request.UpdateModify;
 import org.apache.jena.sparql.syntax.ElementNamedGraph;
 import org.apache.jena.sparql.syntax.ElementService;
 import org.apache.jena.sparql.syntax.ElementVisitorBase;
 import org.apache.jena.sparql.syntax.ElementWalker;
+import org.apache.jena.update.Update;
+import org.apache.jena.update.UpdateRequest;
 
 /**
  * Parses SPARQL queries through Apache Jena's AST and algebra compiler (zero regex) and
@@ -196,9 +205,7 @@ public final class SparqlDatasetAuthorizer {
                 }
             });
         }
-        Op algebra = Algebra.compile(parsed);
-        // EXISTS and NOT EXISTS can carry a graph pattern inside a filter or projection expression.
-        Walker.walk(algebra, new OpVisitorBase() {
+        walkEveryExpression(Algebra.compile(parsed), new PatternVisitor() {
             @Override
             public void visit(OpService opService) {
                 if (!federationAllowed) {
@@ -223,6 +230,63 @@ public final class SparqlDatasetAuthorizer {
                 }
             }
         });
+    }
+
+    /**
+     * Refuses {@code SERVICE} in the {@code WHERE} clause of any operation of {@code update},
+     * unless {@code capabilities} declares federation. An update has no per-request graph
+     * restriction: it is reserved for the trusted control plane.
+     */
+    static void requireUpdateFederationAllowed(GraphProviderCapabilities capabilities, UpdateRequest update) {
+        if (capabilities.getCapabilitiesList().contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION)) {
+            return;
+        }
+        for (Update operation : update.getOperations()) {
+            if (operation instanceof UpdateModify modify) {
+                walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor() {
+                    @Override
+                    public void visit(OpService opService) {
+                        throw GraphProviderException.permissionDenied(
+                                "SPARQL SERVICE federated updates are refused");
+                    }
+                });
+            }
+        }
+    }
+
+    /**
+     * Visits every operator of {@code algebra}, including those of an {@code EXISTS} or
+     * {@code NOT EXISTS} inside any expression.
+     */
+    private static void walkEveryExpression(Op algebra, PatternVisitor visitor) {
+        Walker.walk(algebra, visitor, visitor.expressions);
+    }
+
+    /**
+     * Operator visitor that also reaches sort conditions and aggregate arguments, which Jena's
+     * {@link Walker} leaves to the visitor.
+     */
+    private abstract static class PatternVisitor extends OpVisitorBase {
+        private final ExprVisitor expressions = new ExprVisitorBase() {
+            @Override
+            public void visit(ExprAggregator aggregate) {
+                Walker.walk(aggregate.getAggregator().getExprList(), PatternVisitor.this, this);
+            }
+        };
+
+        @Override
+        public final void visit(OpOrder order) {
+            for (SortCondition condition : order.getConditions()) {
+                Walker.walk(condition.getExpression(), this, expressions);
+            }
+        }
+
+        @Override
+        public final void visit(OpGroup group) {
+            for (ExprAggregator aggregate : group.getAggregators()) {
+                Walker.walk(aggregate, this, expressions);
+            }
+        }
     }
 
     private static void requireAuthorizedGraphReference(

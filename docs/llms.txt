@@ -1,0 +1,138 @@
+# ProtoMolt
+
+> ProtoMolt is a descriptor-grounded Protobuf and gRPC toolkit, workflow runtime, parts-based document repository, and multi-agent delegation platform. Internal service communication stays binary Protobuf over gRPC, while JSON surfaces (MCP, ACP, REST/OpenAPI, and CLI) are generated edge adapters backed by the same `ProtoAction` catalog and descriptor validation rules.
+
+This file lives at `docs/llms.txt` rather than the repository root because `docs/` is the published documentation root; all links below are relative to it. Agents operating ProtoMolt over MCP or `protomolt-cli` can also install the skills plugin under `plugins/protomolt/` (`protomolt-mcp`, `protomolt-schema`, `protomolt-transform`, and `protomolt-workflow`) from the marketplace at `.claude-plugin/marketplace.json`, see [Install the agent skills](surface/mcp.md#install-the-agent-skills), and the delegation worker skill under `.claude/skills/protomolt-worker/`.
+
+## Overview
+
+- [ProtoMolt documentation](README.md): Entry index mapping toolkit layers and platform guides to the repository layout.
+- [ProtoMolt components](COMPONENTS.md): Complete inventory of Gradle modules, action catalog surfaces, and descriptor-option families.
+
+## Surfaces and Agent Protocols
+
+- [Actions](surface/actions.md): Self-describing verb catalog, JSON Schema input manifests, error codes, and authorization scopes.
+- [MCP server](surface/mcp.md): Model Context Protocol stdio and streamable HTTP surfaces, workspace resources, and the gRPC agent workflow.
+- [ACP agent](surface/acp.md): Stdio integration for Agent Client Protocol hosts with streaming action execution.
+- [gRPC service](surface/grpc-service.md): Typed `ProtoMoltService` RPCs, server reflection, JSON/REST transcoding, OpenAPI, and launcher wiring.
+- [REST gateway](surface/rest-gateway.md): Protobuf-to-JSON HTTP transcoding and embedded server adapters.
+- [Service workspaces](surface/service-workspace.md): Durable gRPC service connection profiles and content-addressed reflected descriptor storage.
+- [Framework integrations](surface/framework-integrations.md): Embedding ProtoMolt catalogs and endpoints inside Spring Boot and Quarkus hosts.
+- [Generated action inventory](generated/action-inventory.json): Machine-generated roster of default, standalone MCP, and full catalog verb names.
+
+## Applications and Operations
+
+- [Command line](apps/cli.md): Running any action catalog verb from a shell or interactive console via `protomolt-cli`.
+- [Console](apps/console.md): Browser workbench for schemas, workflows, service workspaces, search, metrics, and signed receipts.
+- [gRPC tools over MCP](apps/grpc-mcp.md): Focused stdio MCP application that reflects and invokes a single target gRPC endpoint.
+- [Agent host](apps/agent-host.md): Attaching resumable Codex, Kimi, and local provider processes to the delegation coordinator.
+- [Task console](apps/task-console.md): Browser UI for inspecting, messaging, and reviewing durable delegated tasks.
+- [Coding workers](apps/coding-workers.md): Java and C++ worker container images, state ownership, credential boundaries, and transport rules.
+- [Record verifier](apps/record-verifier.md): Zero-dependency offline verification CLI and library for Ed25519 signed work records.
+- [Document platform](apps/document-platform.md): Composed document ingestion, parsing, repository, registry, jobs, and search runtime.
+- [Role nodes](apps/role-nodes.md): Running specialized node topologies from one binary via `PROTOMOLT_ROLES` and remote role targets.
+- [Bounded Redis archive](apps/bounded-archive.md): Running or embedding managed archive entries and retained versions on Redis and PostgreSQL.
+- [Docker](apps/docker.md): Container images, multi-architecture builds, and Docker Compose stacks.
+- [macOS (.dmg)](apps/serve-macos.md): Self-contained Apple-silicon `protomolt-serve` desktop package with an embedded JDK runtime.
+- [Building and testing](operations/building.md): Gradle build lanes, zero-regex and test-naming guards, Buf lint, and Maven publication.
+- [Environment variables](operations/environment-variables.md): Exhaustive reference of service environment variables, defaults, and startup failure modes.
+- [Outbound gRPC channel policy](operations/grpc-channel-policy.md): CIDR allowances, TLS requirements, deadlines, and concurrency caps for outbound gRPC calls.
+- [Archive backup and cold restore](operations/archive-backup-and-restore.md): Qualified offline PostgreSQL and object-store backup and cold-restore procedure.
+
+## Core and Schema
+
+- [Descriptor sources](core/descriptor-sources.md): Loading, linking, fingerprinting, and hygiene checks for `FileDescriptorSet` inputs.
+- [Cluster directory](core/cluster-directory.md): Fenced memory-resident mesh node and processor discovery with encrypted restart persistence.
+- [Distributed config](core/config.md): Typed, validated Protobuf configuration documents served through a pluggable `ConfigSource`.
+- [Core utilities](core/helpers.md): Typed `Any` unpacking, binary payload codecs, message comparison, and identifier checks.
+- [Compatibility checking](schema/compatibility.md): Binary wire, proto3 JSON, and generated-source compatibility rules plus five-surface release baselines.
+- [JSON Schema generation](schema/json-schema.md): Draft 2020-12 JSON Schema rendering from Protobuf descriptors and validation annotations.
+- [Schema metadata](schema/metadata.md): Ownership, sensitivity classes, field descriptions, and descriptor metadata extraction.
+- [Publishing schemas](schema/publishing.md): Pushing compiled Protobuf schemas to Confluent and Apicurio schema registries.
+- [Registry](schema/registry.md): Git-backed schema registry storage, compatibility write gates, Confluent protocol routes, and remote federation.
+
+## Acquire
+
+- [Stream connectors](acquire/connector.md): Bounded, flow-controlled streaming ingestion connectors.
+- [Pull connectors](acquire/pull-connectors.md): Watermark-tracked S3 and JDBC pull actions feeding the intake service with stable document identity.
+- [Gathering proto sources](acquire/gathering.md): Acquiring and compiling `.proto` trees from filesystems, JARs, Git repositories, and Maven coordinates.
+- [Microsoft Graph](acquire/msgraph.md): OneDrive, SharePoint, and Microsoft 365 Copilot acquisition connectors.
+
+## Transform, Workflows, and Delegation
+
+- [Field mapping](transform/mapping.md): Descriptor-grounded field-path assignments (`=`, `+=`, `-`) and conditional CEL rules.
+- [Field masking](transform/masking.md): Sensitivity-driven field removal, redaction, and field-bound AES-GCM encryption and decryption.
+- [Projections](transform/projection.md): Option-declared message-to-message projections with nested children and derived `FieldMask`s.
+- [Validation](transform/validation.md): Runtime message validation across `validate.v1`, `buf.validate` (protovalidate), and `google.api` dialects.
+- [Quality scoring](transform/quality.md): CEL quality dimensions and weighted completeness or conformance scores.
+- [Joins and derived shapes](transform/join-shapes.md): Synthesized projections, envelopes, oneof unions, multi-source joins, schema merges, and static rule checking.
+- [Workflow manager](transform/workflow-manager.md): Checked serial compositions of unary gRPC calls with scoped mappings and nested deadlines.
+- [Workflows and run evidence](transform/workflows.md): Workflow compilation, sensitivity-redacted fixture recording, offline drift replay, registry promotion, and structured steps.
+- [Pipelines](transform/pipeline.md): Checked in-process execution across unary, client-streaming, server-streaming, and bidirectional gRPC methods.
+- [Agent delegation](transform/delegation.md): Durable coordinator-to-worker task offers, leases, checkpoints, typed deliverable contracts, and reviews.
+
+## Repository, Search, Metrics, and Sinks
+
+- [Save and read document parts](repo/publication.md): Canonical parts-based `DocumentService` guide for selected-part saves, retained schemas, and selective reads.
+- [Local catalog maintenance](repo/catalog-maintenance.md): Operator `verify-core` audit, conditional `rebuild-entry` projection repair, and offline restore qualification.
+- [External bindings and publication receipts](repo/external-links.md): Versioned `ExternalSystemBinding` definitions, fenced external publication ledgers, and verified `ExternalLink` projections.
+- [Search indexing](search/indexing.md): Descriptor indexing hints compiled into Lucene, OpenSearch, and Solr field mappings.
+- [Index shapes](search/index-shapes.md): Declarative one-to-many document projection, map carving, and metadata propagation for search.
+- [Chunking](search/chunking.md): Deterministic sentence-packed text chunking policies and offset tracking.
+- [Text embeddings](search/embeddings.md): Embedding providers for Model2Vec, Hugging Face TEI, and OpenVINO Model Server.
+- [Reranking](search/rerank.md): Cross-encoder reranking providers over TEI and OpenVINO Model Server.
+- [Search service](search/service.md): Lexical, vector, and hybrid search RPCs, workflow-driven indexing, and the search console.
+- [Metrics](metric/metrics.md): Descriptor-declared measures and dimensions, aggregate query compilation, and the Lucene metric engine.
+- [Emitting bundles](sink/emitting.md): Rendering schemas and artifacts into directory, Git, ZIP, Open Knowledge Format (OKF), and Parquet outputs.
+- [Apache Iceberg](sink/iceberg.md): Descriptor-driven Iceberg table schemas and atomic snapshot appends.
+- [Kafka serde](sink/kafka-serde.md): Confluent wire-format serializers and deserializers with schema registry enforcement.
+- [Kafka Connect](sink/kafka-connect.md): Dynamic gRPC source and sink connectors plus Protobuf Single Message Transforms.
+- [Kafka Connect: OpenSearch](sink/kafka-connect-opensearch.md): Hint-driven OpenSearch document sink connector for Kafka topics.
+- [Repository sink](sink/repository-sink.md): Explicit `RepositorySinkService` boundary for publishing workflow outputs into `DocumentArchive`.
+
+## Tutorials
+
+- [Run your first workflow](tutorials/first-workflow.md): Launching the published Compose starter, running a workflow in the browser, and diagnosing failures.
+- [Connect a gRPC service](tutorials/connect-grpc-service.md): Registering, inspecting, and invoking a live gRPC service workspace over MCP and ACP.
+- [Project data and run an accepted workflow](tutorials/projected-workflow.md): Local message projection and validation followed by asynchronous job execution.
+- [Optional Kafka and JDBC inputs](tutorials/optional-inputs.md): Runnable broker and database integration checks and deployment boundaries.
+- [OpenVINO from an AI agent](tutorials/openvino.md): Reflecting or loading KServe schemas to run model inference from an MCP agent without `protoc`.
+- [Python clients without protoc](tutorials/python.md): Generating and using native Python Protobuf clients from a live server address.
+- [Streaming through the ACP agent](tutorials/streaming.md): End-to-end server-streaming gRPC invocation delivered incrementally over ACP.
+- [Earning a signed receipt from a delegated task](tutorials/delegation-receipt.md): Completing the full delegation lifecycle and verifying the resulting signed work record offline.
+- [Recorded correction with a verifiable assessment](tutorials/recorded-correction.md): Bounded structured generation, validation, support evaluation, and receipt signing.
+- [Forward an accepted workflow launch through Kafka](tutorials/kafka-accepted-workflow.md): Bridging local Kafka launch requests into the workflow coordinator.
+- [Adoption walkthrough checklist](tutorials/adoption-checklist.md): Uncoached first-run verification checklist for new operators and integrators.
+
+## Architecture and Design
+
+- [Optional action providers](architecture/action-providers.md): Runtime discovery and composition of `ProtoAction` providers via Java SPI.
+- [SPI composition and dependency boundaries](architecture/spi-modularity.md): Module dependency rules and extension seams across the codebase.
+- [Parts-based repository requirements](design/parts-based-repository-requirements.md): Authoritative architectural specification for parts storage, schema retention, and document revisions.
+- [Document platform architecture](design/document-platform.md): Service boundaries across account, intake, parsing, repository, and search modules.
+- [Intake and parsing](design/intake-and-parsing.md): Ingestion envelopes, parser dispatch, and claim-check handling.
+- [The archive](design/archive.md): Archive entries, named renditions, content-addressed retained versions, and upload paths.
+- [Archive version metadata](design/archive-version-metadata.md): Immutable descriptive metadata snapshots attached to retained archive versions.
+- [Asset formats and characterization](design/asset-formats.md): Strict format contracts, classification state machines, and format bridging.
+- [Authorization scopes](design/authorization-scopes.md): Principal resolution, the closed scope vocabulary, and per-operation permission refusals.
+- [Signed work records](design/receipts.md): Canonical manifest projection, Ed25519 signing, trust snapshots, and offline receipt verification.
+- [Config distribution](design/config-distribution.md): Propagating validated configuration documents across multi-node deployments.
+- [Well-known types](design/well-known-types.md): Shared structural Protobuf types (`ConceptRef`, `Taxonomy`, `TreePath`, ranges, postal, and access policy).
+- [Screening](design/screening.md): Model-driven PII and entity screening contracts.
+- [Metric mappings](design/metric-mapping.md): Governed aggregate query design, option dialect, and Cube comparison.
+- [Metric joins](design/metric-joins.md): Multi-subject join semantics on the metric query surface.
+- [Work tiers and skill tags](design/work-tags.md): Capability tag vocabulary and tier rules used by delegation offers and workers.
+- [Worker harness guide](design/worker-harness-guide.md): Verified CLI and container harness invocations for delegation coding workers.
+- [Graph standards contracts](design/graph-standards-contracts.md): Proposed RDF/W3C graph capability contracts and provider SPI.
+- [Planned work](design/planned-work.md): Open product roadmap and hardening items.
+
+## Optional
+
+- [Managed search publication proposal](search/managed-publication.md): Unimplemented design proposal for segmented managed-search epochs and status reporting.
+- [Repository Rust search integration plan](search/repository-rust-integration.md): Cross-repository integration plan connecting repository revisions to Rust search shards.
+- [PipeStream protobuf mesh proposal](design/pipestream-protobuf-mesh/README.md): Historical multi-chapter proposal for `Any` routing and distributed mesh processors.
+- [Repo v2 contract component mapping](design/repo-v2-contract-draft/component-mapping.md): Historical draft mapping early v2 repository contracts to modules.
+- [Protobuf toolkit audit](design/protobuf-toolkit-audit.md): Dated source reconciliation audit and repository repair boundary record.
+- [Toolkit source index](design/protobuf-toolkit-source-index.md): Dated module-by-module source and test inventory from the October reconciliation.
+- [Plans archive](plans/README.md): Non-normative historical goal plans, starter inventories, and qualification logs.
+- [Website feature inventory](website-feature-inventory.md): Capability summary prepared for the public website documentation audit.
