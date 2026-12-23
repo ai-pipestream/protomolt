@@ -53,7 +53,7 @@ import java.util.Set;
  * <p>Rejects empty or oversized payloads, malformed wire bytes, structural unknown fields outside
  * {@code *Options} extension containers, missing or unsafe file names (absolute, dotted or with
  * control characters), duplicate file names, illegal protobuf identifiers, proto2 {@code group}
- * and editions delimited fields, duplicate or cyclic imports,
+ * and editions delimited fields, extension range options, duplicate or cyclic imports,
  * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
  * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files. Files are
  * linked iteratively in topological order, so neither a long import chain nor a cycle can exhaust
