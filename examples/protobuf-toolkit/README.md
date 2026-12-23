@@ -49,9 +49,9 @@ from the wrapper's checksum-pinned distribution URL on a cache miss.
 In Actions, check **Restore public releases** for the cache key and hit or miss.
 The key includes the job, platform, dependency declarations, wrappers and mirror
 configuration. An exact hit restores the public release files. On a miss, a run
-that only reads the cache starts from the newest cache of the same job, and a
-push to main starts empty. Reposilite stores successful upstream fetches,
-including redirects.
+that only reads the cache starts from the newest cache of the same job. A push
+to main does so only while the files in the key are unchanged, and starts empty
+otherwise. Reposilite stores successful upstream fetches, including redirects.
 For example, the osdetector POM and JAR appear under
 `$RUNNER_TEMP/public-maven/repositories/releases/com/google/gradle/osdetector-gradle-plugin/1.7.3/`.
 Only successful main pushes save the release files, checksum-verified Reposilite

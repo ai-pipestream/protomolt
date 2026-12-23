@@ -52,8 +52,8 @@ runs:
         # do not change once published, so only the new ones are fetched. An
         # empty mirror asks upstream for all of them, and the job fails when
         # upstream still refuses one after Gradle's retries. The step below
-        # saves, so it does not use this fallback: each new key on main starts
-        # clean and drops releases no longer used.
+        # saves, so it does not use this fallback: after such a change main
+        # starts clean and drops releases no longer used.
         restore-keys: |
           ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
           ${{ env.PUBLIC_MAVEN_CACHE_JOB }}

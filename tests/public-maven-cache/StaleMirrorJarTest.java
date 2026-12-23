@@ -47,6 +47,9 @@ class StaleMirrorJarTest {
             if (requests.size() != 1 || !requests.getFirst().contains("https://maven.reposilite.com/releases/")) {
                 throw new AssertionError("Expected one download of the pinned jar but saw " + requests);
             }
+            if (!"wrong download".equals(Files.readString(jar))) {
+                throw new AssertionError("The download did not replace " + jar);
+            }
             if (exit == 0) {
                 throw new AssertionError("A download with the wrong checksum was accepted");
             }
