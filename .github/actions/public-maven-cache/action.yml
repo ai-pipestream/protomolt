@@ -32,8 +32,8 @@ runs:
         # A snapshot dependency can be republished without any Gradle file
         # changing, and actions/cache never re-saves an existing key. The ISO
         # week rotates the key so main saves new release transitives at least
-        # weekly; the restore keys below start from the newest cache of the
-        # same build graph.
+        # weekly; the first restore key below starts from the newest cache of
+        # the same build graph.
         echo "PUBLIC_MAVEN_CACHE_JOB=$CACHE_JOB" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_PREFIX=$CACHE_PREFIX-" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_PREFIX-$(date -u +%G-W%V)" >> "$GITHUB_ENV"
@@ -50,9 +50,10 @@ runs:
         # After a Gradle file changes, no cache has the new key until main's own
         # run saves one. Until then start from this job's newest cache: releases
         # do not change once published, so only the new ones are fetched. An
-        # empty mirror asks upstream for all of them, and one refused request
-        # fails the job. The step below saves, so it does not use this fallback:
-        # each new key on main starts clean and drops releases no longer used.
+        # empty mirror asks upstream for all of them, and the job fails when
+        # upstream still refuses one after Gradle's retries. The step below
+        # saves, so it does not use this fallback: each new key on main starts
+        # clean and drops releases no longer used.
         restore-keys: |
           ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
           ${{ env.PUBLIC_MAVEN_CACHE_JOB }}
