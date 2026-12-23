@@ -225,7 +225,9 @@ worker stops at the first such rule, so one warning names one rule. A later
 sweep that stops at another rule logs that one too. A restarted coordinator
 warns again. If an expiry or a re-offer fails on the lease timer, the
 coordinator logs an error with the cause. When the failure was a save, later
-calls carry the same cause until the transcript is reloaded.
+calls carry the same cause until the transcript is reloaded. The reload arms
+every live lease again, also when its worker is disconnected, so a lease that
+elapsed in the meantime expires and its task can move to another worker.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the

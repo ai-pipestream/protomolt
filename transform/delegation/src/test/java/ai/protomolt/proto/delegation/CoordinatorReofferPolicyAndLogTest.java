@@ -410,6 +410,77 @@ class CoordinatorReofferPolicyAndLogTest {
         }
     }
 
+    @Test
+    void aLeaseOfADisconnectedWorkerThatElapsedWhileFencedExpiresAfterTheReload() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        var repository = new ReofferRefusingRepository(new IllegalStateException("storage went away"));
+        try (CoordinatorLog log = CoordinatorLog.capture();
+             var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                     CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(bothProfiles());
+            try (var leaving = new DelegationBridge(coordinator)) {
+                leaving.registerWorker(hello(OTHER_WORKER,
+                        profile("enforced", StructuredOutput.STRUCTURED_OUTPUT_ENFORCED)));
+                leaving.offer(OTHER_WORKER, OTHER_TASK, reoffering(), TIMED_LEASE.plusSeconds(2), null);
+                leaving.accept(OTHER_WORKER, OTHER_TASK, 1, "enforced");
+                leaving.checkpoint(OTHER_WORKER, OTHER_TASK, 1, "other-token", "saved", null);
+            }
+            bridge.offer(WORKER, TASK, reoffering(), TIMED_LEASE, null);
+            bridge.accept(WORKER, TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+            clock.advance(TIMED_LEASE.multipliedBy(2));
+            log.awaitFirst(Duration.ofSeconds(20));
+            Thread.sleep(TIMED_LEASE.toMillis()); // The other task's timer fires in here.
+            assertThat(coordinator.isPublicationFenced()).isTrue();
+
+            repository.failure = null;
+            coordinator.reloadFromTranscript();
+
+            long beforeExpiry = coordinator.transcript().getEntriesList().stream()
+                    .takeWhile(entry -> !entry.getCoordinatorFrame().hasExpired()).count();
+            assertThat(awaitOffer(coordinator, OTHER_TASK, 2, beforeExpiry).workerId()).isEqualTo(WORKER);
+            assertThat(coordinator.state().tasks().get(OTHER_TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.OFFERED);
+            assertThat(coordinator.state().clean()).isTrue();
+            assertThat(log.records()).hasSize(1);
+        }
+    }
+
+    @Test
+    void aLeaseOfADisconnectedWorkerIsNotExpiredByAReloadBeforeItsTime() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                CandidateReviewer.manual(), clock, new InMemoryTranscriptRepository())) {
+            try (var leaving = new DelegationBridge(coordinator)) {
+                leaving.registerWorker(bothProfiles());
+                leaving.offer(WORKER, TASK, reoffering(), LEASE, null);
+                leaving.accept(WORKER, TASK, 1, "enforced");
+            }
+            long cursor = coordinator.transcript().getEntriesCount();
+
+            coordinator.reloadFromTranscript();
+
+            assertThat(coordinator.waitForEvent(TASK, cursor, Duration.ofMillis(500))).isEmpty();
+            assertThat(coordinator.state().tasks().get(TASK).phase())
+                    .isEqualTo(DelegationReducer.Phase.LEASED);
+        }
+    }
+
+    /** Waits for the offer that opens {@code attempt} of a task after {@code cursor}. */
+    private static InProcessDelegationCoordinator.Event awaitOffer(
+            InProcessDelegationCoordinator coordinator, String taskId, int attempt, long cursor)
+            throws InterruptedException {
+        while (true) {
+            var event = coordinator.waitForEvent(taskId, cursor, Duration.ofSeconds(20));
+            assertThat(event).as("offer of attempt " + attempt).isPresent();
+            if (event.get().entry().getCoordinatorFrame().getOffer().getAttempt() == attempt) {
+                return event.get();
+            }
+            cursor = event.get().cursor();
+        }
+    }
+
     private static void assertAttemptTwoIsEnforcedOnly(InProcessDelegationCoordinator coordinator) {
         assertThat(coordinator.state().tasks().get(TASK).attempt()).isEqualTo(2);
         assertThat(coordinator.state().tasks().get(TASK).phase())

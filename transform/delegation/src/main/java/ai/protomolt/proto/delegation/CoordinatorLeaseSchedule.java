@@ -10,10 +10,13 @@ import com.google.protobuf.util.Durations;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * The coordinator's lease clock: renewals, re-arming after a revision request, expiry
@@ -154,12 +157,30 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
+     * Re-arms every live lease after a transcript reload. The workers whose streams were
+     * {@code carried} across resume as after a hello. A lease of any other worker only gets its
+     * timer back, which fires at once when the lease has elapsed: that worker may never return,
+     * and a failure to expire its lease must not fail the reload. Callers hold the coordinator
+     * monitor.
+     */
+    void resumeReloadedLeases(List<Session> carried) {
+        carried.forEach(this::resumeRestoredLeases);
+        Set<String> resumed = carried.stream()
+                .map(session -> session.workerId).collect(Collectors.toSet());
+        for (TaskRuntime task : state.tasks.values()) {
+            if (task.phase == DelegationReducer.Phase.LEASED && !resumed.contains(task.workerId)) {
+                scheduleExpiry(task.taskId, task.attempt, task.leaseGeneration, task.expiry);
+            }
+        }
+    }
+
+    /**
      * Arms the expiry timer for one lease generation: a runtime task sleeps until the
      * expiry and expires the lease only when the task is still on that attempt, that
      * generation, and still leased. The generation counter makes a stale timer a no-op.
      * The timer has no caller to throw to, so a failed expiry or re-offer is logged with its
      * cause. A timer that fires while publication is fenced does nothing: the lease is armed
-     * again by the reload that lifts the fence or by the worker's next hello.
+     * again by the reload that lifts the fence, whether or not its worker is connected.
      */
     void scheduleExpiry(String taskId, int attempt, long generation, Instant expiry) {
         if (!scheduleLeaseExpiries) return;

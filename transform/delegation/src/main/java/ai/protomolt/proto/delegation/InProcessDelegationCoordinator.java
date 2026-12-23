@@ -588,7 +588,7 @@ public final class InProcessDelegationCoordinator
 
     /**
      * Re-derives what a reload replaced: routing profiles of admitted workers, interrupted
-     * reviews, and the lease timers of the live worker streams carried across the reload.
+     * reviews, and the timers of every live lease, whether or not its worker is connected.
      * Callers hold the coordinator monitor.
      */
     private void afterReload(List<Session> carried) {
@@ -597,7 +597,7 @@ public final class InProcessDelegationCoordinator
                 .forEach(s -> routing.recordWorkerProfiles(s.hello));
         routing.syncPersistedProfiles();
         reviewRuntime.recordInterruptedReviews();
-        carried.forEach(leaseSchedule::resumeRestoredLeases);
+        leaseSchedule.resumeReloadedLeases(carried);
     }
 
     /**
