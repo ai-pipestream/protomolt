@@ -288,8 +288,10 @@ final class SelectiveMirrorSession {
             }
         }
         // Another subject's binary closure can plan versions of a subject whose own history
-        // fails. A failed subject writes nothing and is reported once.
+        // fails or cannot be read. Written alone, they would take the places of that history's
+        // earlier versions. A failed subject writes nothing and is reported once.
         sourcePlan.keySet().removeAll(preFailures.keySet());
+        sourcePlan.keySet().removeAll(unreadable);
     }
 
     /** Stages the history as the destination can store it, each binary closure split if needed. */
@@ -314,7 +316,8 @@ final class SelectiveMirrorSession {
      */
     private final class StagedPlan {
         final List<FederatedVersion> history = new ArrayList<>();
-        final List<FederatedVersion> splitOut = new ArrayList<>();
+        /** A set: most versions of a binary subject repeat the files the one before imported. */
+        final Set<FederatedVersion> splitOut = new LinkedHashSet<>();
 
         List<FederatedVersion> versions() {
             List<FederatedVersion> all = new ArrayList<>(splitOut);
