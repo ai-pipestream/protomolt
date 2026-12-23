@@ -244,6 +244,16 @@ class ImportMapTest {
     }
 
     @Test
+    void rejectsLiteralUnpairedSurrogates() {
+        for (char surrogate : new char[] {'\ud800', '\udc00'}) {
+            String document = "{\"imports\": {\"unpaired" + surrogate + ".proto\": \"a.proto\"}}";
+            assertThatThrownBy(() -> ImportMap.parse(document, tempDir))
+                    .as("Expected failure for literal surrogate U+%04X", (int) surrogate)
+                    .isInstanceOf(ImportMapException.class);
+        }
+    }
+
+    @Test
     void rejectsMalformedJsonUnknownFieldsAndDuplicateKeys() {
         String[] invalidDocuments = {
                 "",

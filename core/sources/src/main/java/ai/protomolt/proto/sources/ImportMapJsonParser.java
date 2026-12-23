@@ -208,6 +208,16 @@ final class ImportMapJsonParser {
                 appendEscaped(out);
                 continue;
             }
+            if (Character.isHighSurrogate(c)) {
+                if (pos >= length || !Character.isLowSurrogate(text.charAt(pos))) {
+                    throw error("Unpaired UTF-16 high surrogate in JSON string");
+                }
+                out.append(c).append(text.charAt(pos++));
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                throw error("Unpaired UTF-16 low surrogate in JSON string");
+            }
             if (c < MIN_PRINTABLE_CHAR) {
                 throw error("Unescaped control character in JSON string");
             }
