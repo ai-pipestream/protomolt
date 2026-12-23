@@ -434,6 +434,24 @@ class ImportMapProtoGathererTest {
     }
 
     @Test
+    void aFallbackFileCannotReachAMappedFileThroughABundledOneWithoutItsLock() throws Exception {
+        writeUtf8(tempDir.resolve("descriptor.proto"), "syntax = \"proto2\";\npackage google.protobuf;\n");
+        ImportMap map = ImportMap.builder(tempDir)
+                .put("google/protobuf/descriptor.proto", "descriptor.proto", "0".repeat(64))
+                .build();
+        ProtoGatherer gatherer = ImportMapProtoGatherer.builder()
+                .importMap(map)
+                .source(fixed("primary.proto", "syntax = \"proto3\";\nimport \"extra.proto\";\n"))
+                .fallback(fixed("extra.proto", "syntax = \"proto3\";\nimport \"wire/extensions.proto\";\n"))
+                .build();
+
+        assertThatThrownBy(gatherer::gather)
+                .isInstanceOf(GatherException.class)
+                .hasCauseInstanceOf(ImportMapException.class)
+                .hasMessageContaining("SHA-256");
+    }
+
+    @Test
     void mergesOnlyNeededUnresolvedClosureFromFallbackAndEnforcesMappedTransitiveLocks()
             throws Exception {
         Path appRoot = Files.createDirectories(tempDir.resolve("closure-app"));

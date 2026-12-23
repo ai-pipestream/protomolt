@@ -155,7 +155,9 @@ Format and validation rules:
   shortest form (`a//b.proto`, `./b.proto`) or a key ending in `/` could never be
   looked up, so it is rejected.
 - A mapped `google/protobuf/*` file replaces the one the compiler bundles, and
-  its lock applies wherever the import comes from, fallback files included.
+  its lock applies wherever the import comes from: fallback files and bundled
+  files such as `wire/extensions.proto` included. A file that sets options but
+  imports nothing is compiled against the bundled `descriptor.proto`.
 - Each entry value is either an object with required `"path"` and optional
   `"sha256"`, or a string shorthand for an unlocked `"path"`.
 - `"path"` resolves relative to the import-map's base directory (for

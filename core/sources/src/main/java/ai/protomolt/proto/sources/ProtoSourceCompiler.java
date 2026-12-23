@@ -6,6 +6,7 @@ import com.google.common.jimfs.Jimfs;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import com.squareup.wire.schema.CoreLoader;
 import com.squareup.wire.schema.CoreLoaderKt;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.ProtoFile;
@@ -81,6 +82,20 @@ public final class ProtoSourceCompiler {
     public static boolean isCompilerSuppliedImport(String importPath) {
         Objects.requireNonNull(importPath, "importPath");
         return FIELD_MASK_PATH.equals(importPath) || CoreLoaderKt.isWireRuntimeProto(importPath);
+    }
+
+    /**
+     * Returns the imports declared by the copy of {@code importPath} that the compiler supplies.
+     * They become part of the compiled output too, so an import map has to be asked for them.
+     *
+     * @param importPath path the compiler looks up
+     * @return declared imports, empty when the compiler supplies no such file
+     */
+    public static List<String> importsOfCompilerSupplied(String importPath) {
+        Objects.requireNonNull(importPath, "importPath");
+        return CoreLoaderKt.isWireRuntimeProto(importPath)
+                ? List.copyOf(CoreLoader.INSTANCE.load(importPath).getImports())
+                : List.of();
     }
 
     /**

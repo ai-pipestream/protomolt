@@ -1,5 +1,6 @@
 package ai.protomolt.proto.sources;
 
+import com.google.protobuf.DescriptorProtos;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -149,6 +150,18 @@ class ImportMapLookupTest {
                     .isInstanceOf(ImportMapException.class)
                     .hasMessageContaining("escapes confined root");
         }
+    }
+
+    @Test
+    void aWrongLockOnAFileThatOnlyABundledFileImportsIsRefused() throws Exception {
+        ImportMap map = locked("google/protobuf/descriptor.proto");
+        ProtoSourceSet sources = set("a.proto", PROTO3 + "import \"wire/extensions.proto\";\nmessage A {}");
+
+        assertThat(compiler.compile(sources).descriptorSet().getFileList())
+                .extracting(DescriptorProtos.FileDescriptorProto::getName)
+                .contains("google/protobuf/descriptor.proto");
+        assertThatThrownBy(() -> sources.resolveImports(map))
+                .isInstanceOf(ImportMapException.class).hasMessageContaining("SHA-256");
     }
 
     private ImportMap locked(String key) throws IOException {

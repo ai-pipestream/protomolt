@@ -209,6 +209,10 @@ public final class ProtoSourceSet {
                 for (String transitive : declaredImports(mappedSource, true)) {
                     frontier.addLast(transitive);
                 }
+            } else {
+                // A bundled file brings its own imports, and one of those may be mapped.
+                resolvedPaths.add(candidate);
+                frontier.addAll(ProtoSourceCompiler.importsOfCompilerSupplied(candidate));
             }
         }
         return builder.build();

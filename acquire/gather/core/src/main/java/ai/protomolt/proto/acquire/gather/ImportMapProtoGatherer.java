@@ -167,6 +167,7 @@ public final class ImportMapProtoGatherer implements ProtoGatherer {
                 continue;
             }
             if (ProtoSourceCompiler.isCompilerSuppliedImport(candidate)) {
+                frontier.addAll(ProtoSourceCompiler.importsOfCompilerSupplied(candidate));
                 continue;
             }
             Optional<ProtoSource> fromFallback = fallbackSet.get(candidate);
