@@ -330,6 +330,43 @@ embedding inference: is in [Operating an OpenVINO server](../tutorials/openvino.
   `X-Schema-Flavor: moonshot` request header. All other clients receive the
   standard rendering unchanged.
 
+## Install the agent skills
+
+The repository ships an installable Claude Code plugin under
+`plugins/protomolt/` with four skills that teach an agent this server's
+tools: `protomolt-mcp` (connecting, bootstrap resources, service workspaces),
+`protomolt-schema` (descriptor loading, validation, compatibility),
+`protomolt-transform` (mapping, projection, masking, quality) and
+`protomolt-workflow` (compiling, recording and promoting workflows). Every
+JSON-RPC example in the skills is executed verbatim against a live
+`protomolt-serve` by `AgentSkillsAndLlmsTxtSystemTest`, so the skills cannot
+drift from the tool catalog without the build failing.
+
+The repository root is also a plugin marketplace
+(`.claude-plugin/marketplace.json`, name `protomolt-plugins`). Register it and
+install the plugin:
+
+```shell
+claude plugin marketplace add ai-pipestream/protomolt
+claude plugin install protomolt@protomolt-plugins
+```
+
+Inside a Claude Code session the same install is one step:
+
+```text
+/plugin install protomolt --marketplace ai-pipestream/protomolt
+```
+
+From a checkout, load the plugin for one session without installing it:
+
+```shell
+claude --plugin-dir plugins/protomolt
+```
+
+The skills name their guides by repository-relative `docs/` paths.
+[`docs/llms.txt`](../llms.txt) indexes the same guides for agents that read
+documentation directly.
+
 ## Framework hosts
 
 Spring AI and the Quarkus MCP server extension both accept programmatic tool
