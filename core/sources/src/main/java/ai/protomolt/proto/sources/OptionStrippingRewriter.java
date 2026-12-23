@@ -15,7 +15,10 @@ import com.squareup.wire.schema.internal.parser.RpcElement;
 import com.squareup.wire.schema.internal.parser.ServiceElement;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 /**
@@ -36,15 +39,21 @@ import java.util.List;
  */
 final class OptionStrippingRewriter {
 
-    private OptionStrippingRewriter() {
+    private final String path;
+    /** The characters in the source that an escape could also produce: 0x80 to octal 777. */
+    private final BitSet spelledOut = new BitSet();
+
+    private OptionStrippingRewriter(String path, String content) {
+        this.path = path;
+        content.chars().filter(c -> c >= 0x80 && c <= 0x1FF).forEach(spelledOut::set);
     }
 
     /**
      * Returns {@code content} with every option statement removed.
      *
      * @param path source path, used for error messages and the parse location
-     * @throws ProtoCompilationException if the source does not parse or the element tree holds
-     *     a shape this rewriter does not know
+     * @throws ProtoCompilationException if the source does not parse, the element tree holds a
+     *     shape this rewriter does not know, or the bytes of a default cannot be told
      */
     static String strip(String path, String content) throws ProtoCompilationException {
         ProtoFileElement parsed;
@@ -54,10 +63,10 @@ final class OptionStrippingRewriter {
             throw new ProtoCompilationException("Failed to parse " + path + " for option stripping"
                     + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
         }
-        return stripFile(parsed).toSchema();
+        return new OptionStrippingRewriter(path, content).stripFile(parsed).toSchema();
     }
 
-    private static ProtoFileElement stripFile(ProtoFileElement file) throws ProtoCompilationException {
+    private ProtoFileElement stripFile(ProtoFileElement file) throws ProtoCompilationException {
         List<TypeElement> types = new ArrayList<>();
         for (TypeElement type : file.getTypes()) {
             types.add(stripType(type));
@@ -68,7 +77,7 @@ final class OptionStrippingRewriter {
                 List.of());
     }
 
-    private static TypeElement stripType(TypeElement type) throws ProtoCompilationException {
+    private TypeElement stripType(TypeElement type) throws ProtoCompilationException {
         if (type instanceof MessageElement message) {
             return stripMessage(message);
         }
@@ -79,7 +88,7 @@ final class OptionStrippingRewriter {
                 + " (" + type.getName() + ") — extend the option-stripping rewriter");
     }
 
-    private static MessageElement stripMessage(MessageElement message) throws ProtoCompilationException {
+    private MessageElement stripMessage(MessageElement message) throws ProtoCompilationException {
         List<TypeElement> nested = new ArrayList<>();
         for (TypeElement type : message.getNestedTypes()) {
             nested.add(stripType(type));
@@ -131,7 +140,7 @@ final class OptionStrippingRewriter {
         return stripped;
     }
 
-    private static List<ExtendElement> stripExtends(List<ExtendElement> extendsList) {
+    private List<ExtendElement> stripExtends(List<ExtendElement> extendsList) throws ProtoCompilationException {
         List<ExtendElement> stripped = new ArrayList<>();
         for (ExtendElement extend : extendsList) {
             stripped.add(new ExtendElement(extend.getLocation(), extend.getName(),
@@ -140,7 +149,7 @@ final class OptionStrippingRewriter {
         return stripped;
     }
 
-    private static List<OneOfElement> stripOneOfs(List<OneOfElement> oneOfs) {
+    private List<OneOfElement> stripOneOfs(List<OneOfElement> oneOfs) throws ProtoCompilationException {
         List<OneOfElement> stripped = new ArrayList<>();
         for (OneOfElement oneOf : oneOfs) {
             stripped.add(new OneOfElement(oneOf.getName(), oneOf.getDocumentation(),
@@ -150,7 +159,7 @@ final class OptionStrippingRewriter {
         return stripped;
     }
 
-    private static List<GroupElement> stripGroups(List<GroupElement> groups) {
+    private List<GroupElement> stripGroups(List<GroupElement> groups) throws ProtoCompilationException {
         List<GroupElement> stripped = new ArrayList<>();
         for (GroupElement group : groups) {
             stripped.add(new GroupElement(group.getLabel(), group.getLocation(), group.getName(),
@@ -159,13 +168,81 @@ final class OptionStrippingRewriter {
         return stripped;
     }
 
-    private static List<FieldElement> stripFields(List<FieldElement> fields) {
+    private List<FieldElement> stripFields(List<FieldElement> fields) throws ProtoCompilationException {
         List<FieldElement> stripped = new ArrayList<>();
         for (FieldElement field : fields) {
             stripped.add(new FieldElement(field.getLocation(), field.getLabel(), field.getType(),
-                    field.getName(), field.getDefaultValue(), field.getJsonName(), field.getTag(),
+                    field.getName(), structuralDefault(field), field.getJsonName(), field.getTag(),
                     field.getDocumentation(), List.of()));
         }
         return stripped;
+    }
+
+    /**
+     * Wire renders the default of a {@code bytes} field without quotes, and a descriptor holds it
+     * escaped the way {@code protoc} does. Every other default renders as it was parsed.
+     */
+    private String structuralDefault(FieldElement field) throws ProtoCompilationException {
+        String value = field.getDefaultValue();
+        if (value == null || !field.getType().equals("bytes")) {
+            return value;
+        }
+        String escaped = escapeBytes(defaultBytes(field.getName(), value));
+        StringBuilder literal = new StringBuilder(escaped.length() + 2).append('"');
+        for (int i = 0; i < escaped.length(); i++) {
+            char c = escaped.charAt(i);
+            if (c == '"' || c == '\\') {
+                literal.append('\\');
+            }
+            literal.append(c);
+        }
+        return literal.append('"').toString();
+    }
+
+    /**
+     * The bytes a parsed default stands for. Wire decodes the escape {@code \xe9} (one byte) and
+     * the letter with that code point (two bytes in UTF-8) to the same character, so the value is
+     * read as an escape when the source never spells the letter, and refused when it does.
+     */
+    private byte[] defaultBytes(String fieldName, String value) throws ProtoCompilationException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(value.length());
+        int codePoint;
+        for (int i = 0; i < value.length(); i += Character.charCount(codePoint)) {
+            codePoint = value.codePointAt(i);
+            boolean authored = codePoint > 0x1FF || spelledOut.get(codePoint);
+            if (codePoint < 0x80 || (codePoint <= 0xFF && !authored)) {
+                bytes.write(codePoint);
+            } else if (codePoint > 0xFF && authored) {
+                bytes.writeBytes(Character.toString(codePoint).getBytes(StandardCharsets.UTF_8));
+            } else {
+                throw new ProtoCompilationException("Cannot tell the bytes of the default of field "
+                        + fieldName + " in " + path + ": write each byte above 0x7F as an escape,"
+                        + " and keep the character with the same code out of the file");
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    /** Escapes bytes as {@code protoc} writes them into {@code default_value}. */
+    private static String escapeBytes(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length);
+        for (byte b : bytes) {
+            int c = b & 0xFF;
+            switch (c) {
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '"', '\'', '\\' -> out.append('\\').append((char) c);
+                default -> {
+                    if (c >= 0x20 && c < 0x7F) {
+                        out.append((char) c);
+                    } else {
+                        out.append('\\').append((char) ('0' + (c >> 6)))
+                                .append((char) ('0' + (c >> 3 & 7))).append((char) ('0' + (c & 7)));
+                    }
+                }
+            }
+        }
+        return out.toString();
     }
 }
