@@ -132,7 +132,9 @@ final class FederationSchemaIdentity {
             List<FederatedVersion> deps,
             Set<String> visiting,
             FederatedVersion binaryVersion) {
-        if (isBundledWellKnown(path) || labels.containsKey(path)) {
+        boolean entry = path.equals(binaryVersion.binaryArtifact().entryFile());
+        // An entry file may carry a well-known name and still import files of its own.
+        if ((!entry && isBundledWellKnown(path)) || labels.containsKey(path)) {
             return;
         }
         FileDescriptor fd = linked.get(path);
@@ -152,7 +154,7 @@ final class FederationSchemaIdentity {
         } finally {
             visiting.remove(path);
         }
-        if (path.equals(binaryVersion.binaryArtifact().entryFile())) {
+        if (entry) {
             return;
         }
         String text = validated.renderedFiles().get(path);

@@ -204,6 +204,40 @@ class SelectiveRegistryFederationTest {
     }
 
     @Test
+    void anEntryFileNamedLikeAWellKnownFileStillBringsItsImports() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("leaf.proto").setPackage("leaf").setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Leaf")))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("google/protobuf/any.proto").setPackage("google.protobuf")
+                        .setSyntax("proto3").addDependency("leaf.proto")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Any")
+                                .addField(FieldDescriptorProto.newBuilder()
+                                        .setName("leaf").setNumber(1)
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                        .setTypeName(".leaf.Leaf"))))
+                .build()
+                .toByteString();
+        try (SchemaRegistryStore source = new InMemorySchemaRegistryStore()) {
+            source.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "custom-any", set, "google/protobuf/any.proto", ""));
+            FakePeer destination = new FakePeer("destination");
+
+            SyncReport report = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source, "source"),
+                    destination,
+                    SelectiveRegistryFederation.Options.forSubjects(Set.of("custom-any")));
+
+            assertThat(report.subjects())
+                    .allSatisfy(outcome -> assertThat(outcome.conflicts()).isEmpty());
+            assertThat(destination.subjects())
+                    .containsExactlyInAnyOrder("leaf.proto", "custom-any");
+        }
+    }
+
+    @Test
     void aSubjectMapperThatMergesTwoSubjectsIsRefusedBeforeAnyWrite() {
         FakePeer source = new FakePeer("source");
         source.addVersion("orders", ORDERS_V1);
