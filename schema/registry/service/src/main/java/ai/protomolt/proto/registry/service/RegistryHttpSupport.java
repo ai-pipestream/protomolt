@@ -17,6 +17,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,7 @@ final class RegistryHttpSupport {
     private static final String HEADER_ALLOW = "Allow";
     private static final String BEARER_PREFIX = "Bearer ";
     private static final int READ_BUFFER_BYTES = 8192;
+    private static final HexFormat HEADER_HEX = HexFormat.of().withUpperCase();
 
     private final SchemaRegistryServerConfig config;
     private final ObjectMapper json;
@@ -304,6 +306,26 @@ final class RegistryHttpSupport {
                     URLDecoder.decode(value, StandardCharsets.UTF_8));
         }
         return params;
+    }
+
+    /**
+     * Percent-encodes {@code value} as UTF-8 for a response header. The JDK server writes each
+     * header character as one byte, which would mangle anything outside Latin-1. Printable ASCII
+     * stays as it is, except {@code %} and {@code +}, so {@link URLDecoder} restores the value.
+     *
+     * @param value header value
+     * @return ASCII form without spaces or control characters
+     */
+    static String encodeHeaderValue(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (byte octet : value.getBytes(StandardCharsets.UTF_8)) {
+            if (octet > ' ' && octet < 0x7F && octet != '%' && octet != '+') {
+                out.append((char) octet);
+            } else {
+                out.append('%').append(HEADER_HEX.toHexDigits(octet));
+            }
+        }
+        return out.toString();
     }
 
     /**

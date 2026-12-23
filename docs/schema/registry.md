@@ -109,6 +109,11 @@ configured native path prefix (`/protomolt` by default):
   before it is compared, so it only replays a registration of the file it
   resolves to.
 
+  The entry file and the operation id may come as a header (`X-Entry-File`,
+  `X-Operation-Id`) or as a query parameter. A request header carries ASCII
+  only; send any other name in the URL-encoded query parameter. In a response,
+  both headers are percent-encoded UTF-8.
+
   What the binary path accepts and how it reads the set:
   - The schema is the entry file's transitive import closure. Every file in
     the set is validated and linked and the exact bytes are kept, but a file
@@ -242,8 +247,9 @@ paths avoid touching unselected subjects:
   validation, a reference into another Apicurio group, or an unreadable
   descriptor-set or compatibility answer from a peer fails that subject or the
   run instead of being read as absent. So does a version recorded as binary
-  whose bytes are missing: its derived text never stands in for it. A
-  `subjectMapper` that maps two source
+  whose bytes are missing: its derived text never stands in for it. A write that
+  loses a race on the peer (HTTP 409 with `error_code` 40902) is reported as a
+  race, not as an incompatible schema. A `subjectMapper` that maps two source
   subjects to one destination subject is refused before any write, and binary
   operation ids longer than 256 characters are written as
   `<prefix>:sha256:<hex>`.
