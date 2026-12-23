@@ -38,7 +38,7 @@ final class QdrantHitProjection {
             throw new IOException("Ranking score on Qdrant hit '" + hitId + "' overflows float");
         }
         Map<String, Value> payload = point.getPayloadMap();
-        String docId = requiredString(payload, "doc_id", hitId);
+        String docId = resolveDocId(payload, hitId);
         String chunkId = requiredString(payload, ChunkEvidences.CHUNK_ID_FIELD, hitId);
         Value rawEvidence = payload.get(ChunkEvidences.EVIDENCE_FIELD);
         Object encodedEvidence = rawEvidence != null
@@ -161,6 +161,24 @@ final class QdrantHitProjection {
             throw new IllegalArgumentException(
                     "Expected " + expected + " but found " + value.getKindCase());
         }
+    }
+
+    private static String resolveDocId(Map<String, Value> payload, String hitId) throws IOException {
+        boolean hasReserved = payload.containsKey(ChunkEvidences.DOC_ID_FIELD);
+        boolean hasLegacy = payload.containsKey("doc_id");
+        if (hasReserved) {
+            String reserved = requiredString(payload, ChunkEvidences.DOC_ID_FIELD, hitId);
+            if (hasLegacy) {
+                String legacy = requiredString(payload, "doc_id", hitId);
+                if (!reserved.equals(legacy)) {
+                    throw new IOException("Qdrant hit '" + hitId + "' has conflicting "
+                            + ChunkEvidences.DOC_ID_FIELD + " '" + reserved
+                            + "' and doc_id '" + legacy + "'");
+                }
+            }
+            return reserved;
+        }
+        return requiredString(payload, "doc_id", hitId);
     }
 
     private static String requiredString(

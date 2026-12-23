@@ -213,6 +213,13 @@ original one may take it (`allow_other_workers`). A task without the policy,
 including every task recorded before the field existed, waits for an explicit
 offer with `resume_from`.
 
+The first offer committed for an expired task wins, whether a poster or the
+automatic re-offer committed it. An explicit offer that arrives after the
+automatic re-offer is refused with the attempt and worker already open. A
+poster who opted in but no longer wants the task resumed cancels the expired
+task: that holds it stopped across worker reconnects, and an explicit offer
+still resumes it later.
+
 ## Transcript validation
 
 `DelegationReducer` replays a `Transcript` without external calls or state

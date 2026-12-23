@@ -60,3 +60,9 @@ protobuf {
         artifact = "com.google.protobuf:protoc:${libs.versions.protobuf.asProvider().get()}"
     }
 }
+
+// SerdeRepositoryRoutingIntegrationTest judges this file, the root build, the version catalog and
+// gradle/public-maven.init.gradle through a nested build, none of which are inputs of the task.
+tasks.named('integrationTest') {
+    doNotTrackState('its nested Gradle build reads build files and repositories Gradle does not track here')
+}

@@ -207,7 +207,7 @@ final class CoordinatorTransitionReducer {
         String frameId = frame.getFrameId();
         int attempt = frame.getCancellation().getAttempt();
         if (task.phase != Phase.OFFERED && task.phase != Phase.LEASED
-                && task.phase != Phase.CANDIDATE) {
+                && task.phase != Phase.CANDIDATE && task.phase != Phase.EXPIRED) {
             state.addFinding(taskId, frameId, DelegationReductionState.KIND_TRANSITION,
                     "cancellation but the task is " + task.phase
                             + "; there is no open attempt to cancel");
