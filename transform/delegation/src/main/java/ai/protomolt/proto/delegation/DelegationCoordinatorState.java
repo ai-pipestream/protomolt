@@ -52,7 +52,8 @@ final class DelegationCoordinatorState {
     UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
-    boolean publicationFailed;
+    /** Why transcript publication is fenced, or {@code null} while it is available. */
+    Throwable publicationFailure;
 
     /**
      * Monotonic version of {@link #entries}, bumped by every {@link #record} call. Readers
@@ -129,7 +130,7 @@ final class DelegationCoordinatorState {
         transcriptUnknownFields = rebuilt.transcriptUnknownFields;
         cursor = rebuilt.cursor;
         transcriptVersion++;
-        publicationFailed = false;
+        publicationFailure = null;
         return carried;
     }
 
@@ -138,9 +139,15 @@ final class DelegationCoordinatorState {
         if (closed) {
             throw new IllegalStateException("coordinator is closed");
         }
-        if (publicationFailed) {
-            throw new IllegalStateException("transcript publication is unavailable");
+        if (publicationFenced()) {
+            throw new IllegalStateException(
+                    "transcript publication is unavailable", publicationFailure);
         }
+    }
+
+    /** Whether a failed save or reload has fenced transcript publication. */
+    boolean publicationFenced() {
+        return publicationFailure != null;
     }
 
     /**
@@ -234,6 +241,8 @@ final class DelegationCoordinatorState {
         long leaseGeneration;
         CompletionCandidate candidate;
         CheckpointReference latestCheckpoint;
+        /** The attempt whose refused automatic re-offer was already warned about. */
+        int warnedReofferAttempt;
         String acceptedProfileId = "";
         String latestModelUsed = "";
 

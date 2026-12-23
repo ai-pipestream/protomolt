@@ -30,6 +30,9 @@ import java.util.function.Consumer;
  */
 final class CoordinatorLeaseSchedule {
 
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
+
     private final ReentrantLock lock;
     private final DelegationCoordinatorState state;
     private final Clock clock;
@@ -154,6 +157,9 @@ final class CoordinatorLeaseSchedule {
      * Arms the expiry timer for one lease generation: a runtime task sleeps until the
      * expiry and expires the lease only when the task is still on that attempt, that
      * generation, and still leased. The generation counter makes a stale timer a no-op.
+     * The timer has no caller to throw to, so a failed expiry or re-offer is logged with its
+     * cause. A timer that fires while publication is fenced does nothing: the lease is armed
+     * again by the reload that lifts the fence or by the worker's next hello.
      */
     void scheduleExpiry(String taskId, int attempt, long generation, Instant expiry) {
         if (!scheduleLeaseExpiries) return;
@@ -167,7 +173,8 @@ final class CoordinatorLeaseSchedule {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(taskId);
-                    if (!state.closed && task != null && task.attempt == attempt
+                    if (!state.closed && !state.publicationFenced()
+                            && task != null && task.attempt == attempt
                             && task.leaseGeneration == generation
                             && !task.expiry.isAfter(clock.instant())
                             && task.phase == DelegationReducer.Phase.LEASED) {
@@ -178,6 +185,11 @@ final class CoordinatorLeaseSchedule {
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } catch (RuntimeException | Error failure) {
+                LOG.log(System.Logger.Level.ERROR,
+                        "lease expiry timer failed for task " + taskId + " attempt " + attempt,
+                        failure);
+                throw failure;
             }
         });
     }

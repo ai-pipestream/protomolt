@@ -197,17 +197,17 @@ final class CoordinatorPublication {
         try {
             transcripts.save(candidate);
         } catch (TranscriptConflictException conflict) {
-            fencePublication();
+            fencePublication(conflict);
             throw conflict;
         } catch (RuntimeException uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             if (isCasConflict(uncertain)) {
                 throw new TranscriptConflictException(
                         "transcript compare-and-set revision conflict", uncertain);
             }
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             throw uncertain;
         }
         for (TranscriptEntry entry : batch) {
@@ -238,7 +238,7 @@ final class CoordinatorPublication {
             transcripts = fresh;
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
-            fencePublication();
+            fencePublication(failure);
             throw failure;
         }
         eventAvailable.signalAll();
@@ -289,8 +289,8 @@ final class CoordinatorPublication {
         }
     }
 
-    private void fencePublication() {
-        state.publicationFailed = true;
+    private void fencePublication(Throwable failure) {
+        state.publicationFailure = failure;
         eventAvailable.signalAll();
     }
 
