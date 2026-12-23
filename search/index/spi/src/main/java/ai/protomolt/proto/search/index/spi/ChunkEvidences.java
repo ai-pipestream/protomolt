@@ -432,6 +432,7 @@ public final class ChunkEvidences {
                 .setEndOffset(segment.getEnd())
                 .setOffsetUnit(segmentation.getOffsetUnit())
                 .setSourceTextBinding(binding)
+                .setContentDigest(sha256Hex(segment.getText().getBytes(StandardCharsets.UTF_8)))
                 .setSegmentationId(segmentation.getSegmentationId());
         if (!segmentation.getContentDigest().isEmpty()) {
             builder.setSegmentationDigest(segmentation.getContentDigest());
@@ -624,6 +625,10 @@ public final class ChunkEvidences {
     }
 
     private static void checkOptionalProvenance(ChunkEvidence evidence) throws IOException {
+        if (evidence.hasContentDigest() && !Formats.isSha256Hex(evidence.getContentDigest())) {
+            throw new IOException(
+                    "invalid stored chunk evidence: content_digest must be a SHA-256 hex digest");
+        }
         if (evidence.hasSourceUri() && evidence.getSourceUri().isBlank()) {
             throw new IOException("invalid stored chunk evidence: source_uri must not be blank");
         }
