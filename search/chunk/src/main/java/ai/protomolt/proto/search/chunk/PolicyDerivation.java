@@ -132,15 +132,15 @@ public final class PolicyDerivation {
             }
             // One batched document-purpose call; a provider with a batch API sends
             // the whole text's chunks together instead of one request per chunk.
-            List<float[]> embedded = provider.embedAllDocuments(texts);
+            List<float[]> answer = provider.embedAllDocuments(texts);
+            // Read the answer once and check that copy: a list that computes its elements on
+            // access could otherwise hand out other vectors, or fewer, than the checked ones.
+            List<float[]> embedded = answer == null ? null : new ArrayList<>(answer);
             if (embedded == null || embedded.size() != missKeys.size()) {
                 throw new IllegalStateException("provider " + provider.providerId() + " returned "
                         + (embedded == null ? "null" : embedded.size() + " vectors")
                         + " for " + missKeys.size() + " chunks");
             }
-            // One read of the answer: a list that computes its elements on access would hand
-            // out other vectors than the ones checked below.
-            embedded = new ArrayList<>(embedded);
             // Accept the whole answer before storing any of it: a vector from a refused
             // answer must not come back later as a cache hit.
             for (float[] vector : embedded) {

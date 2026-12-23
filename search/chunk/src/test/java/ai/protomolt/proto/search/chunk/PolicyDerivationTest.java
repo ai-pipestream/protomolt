@@ -339,6 +339,28 @@ class PolicyDerivationTest {
     }
 
     @Test
+    void anAnswerThatYieldsFewerVectorsThanItsSizeIsRefusedWhole() {
+        String text = "First sentence here now. Second sentence here too. Third one closes it.";
+        var provider = new ScriptedProvider();
+        provider.answers.add(new java.util.ArrayList<float[]>(List.of(new float[] {9, 9, 9})) {
+            @Override
+            public int size() {
+                return 2;
+            }
+        });
+        provider.answers.add(List.of(new float[] {0, 1, 0}, new float[] {0, 0, 1}));
+        var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(16));
+
+        assertThatThrownBy(() -> derivation.derive(text, policy(false)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("provider fake returned 1 vectors for 2 chunks");
+
+        assertThat(derivation.derive(text, policy(false)))
+                .extracting(PolicyDerivation.DerivedChunk::vector)
+                .containsExactly(new float[] {0, 1, 0}, new float[] {0, 0, 1});
+    }
+
+    @Test
     void aDifferentPolicyMissesTheCacheAndAMutatedVectorCannotPoisonIt() {
         var provider = new CountingProvider();
         var derivation = new PolicyDerivation(provider, EmbeddingCache.inMemory(16));
