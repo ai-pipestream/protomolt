@@ -229,6 +229,7 @@ final class CoordinatorPublication {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
+        boolean restored = false;
         try {
             TranscriptRepository fresh = transcripts.freshForRecovery();
             Optional<Transcript> loaded = fresh.load();
@@ -236,9 +237,13 @@ final class CoordinatorPublication {
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             List<Session> carried = state.adoptReloaded(rebuilt);
             transcripts = fresh;
+            restored = true;
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
-            fencePublication(failure);
+            // A save that failed after the restore has already fenced with its own cause.
+            if (!restored || !state.publicationFenced()) {
+                fencePublication(failure);
+            }
             throw failure;
         }
         eventAvailable.signalAll();

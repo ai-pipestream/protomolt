@@ -220,9 +220,9 @@ refuses every connected worker that may take the task, or one of its
 rules cannot be evaluated, the task stays expired and the next worker
 registration tries again. The coordinator logs one warning per refused attempt
 with the task id and attempt number. The warning leaves out the policy's rules;
-only a rule that could not be evaluated is named, with its error, even when an
-ordinary refusal of the same attempt was logged before. A restarted coordinator
-warns again. If an expiry or a re-offer fails on the lease timer, the coordinator logs an error with the
+only a rule that could not be evaluated is named, with its error. Each such error
+gets its own warning, even when the attempt was already warned about. A restarted
+coordinator warns again. If an expiry or a re-offer fails on the lease timer, the coordinator logs an error with the
 cause. When the failure was a save, later calls carry the same cause until the
 transcript is reloaded.
 

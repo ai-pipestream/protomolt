@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The coordinator's mutable in-memory projection: worker sessions, task runtimes, the
@@ -122,7 +123,7 @@ final class DelegationCoordinatorState {
             TaskRuntime live = tasks.get(taskId);
             if (live != null) {
                 restored.warnedReofferAttempt = live.warnedReofferAttempt;
-                restored.warnedBrokenRuleAttempt = live.warnedBrokenRuleAttempt;
+                restored.warnedReofferReasons = live.warnedReofferReasons;
             }
         });
         tasks.clear();
@@ -251,8 +252,8 @@ final class DelegationCoordinatorState {
         CheckpointReference latestCheckpoint;
         /** The attempt whose refused automatic re-offer was already warned about. */
         int warnedReofferAttempt;
-        /** The attempt whose re-offer warning named a rule that could not be evaluated. */
-        int warnedBrokenRuleAttempt;
+        /** The reasons already logged for {@link #warnedReofferAttempt}. */
+        Set<String> warnedReofferReasons = Set.of();
         String acceptedProfileId = "";
         String latestModelUsed = "";
 

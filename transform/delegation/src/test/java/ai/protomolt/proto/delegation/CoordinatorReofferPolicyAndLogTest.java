@@ -265,6 +265,66 @@ class CoordinatorReofferPolicyAndLogTest {
     }
 
     @Test
+    void everyRuleThatCannotBeEvaluatedIsNamedOnce() {
+        RoutingPolicy policy = RoutingPolicy.newBuilder().setPolicyId("reoffer-policy")
+                .addRules(requireRule("prompted-rule", "profile.structured_output != PROMPTED"
+                        + " || 10 / (2 - offer.attempt) > 0"))
+                .addRules(requireRule("enforced-rule", "profile.structured_output != ENFORCED"
+                        + " || 10 / (2 - offer.attempt) > 0")).build();
+        WorkerHello promptedOnly = hello(WORKER,
+                profile("prompted", StructuredOutput.STRUCTURED_OUTPUT_PROMPTED));
+        WorkerHello enforcedOnly = hello(WORKER,
+                profile("enforced", StructuredOutput.STRUCTURED_OUTPUT_ENFORCED));
+        MutableClock clock = new MutableClock(START);
+        try (CoordinatorLog log = CoordinatorLog.capture();
+             var coordinator = coordinator(clock, new InMemoryTranscriptRepository())) {
+            try (var bridge = new DelegationBridge(coordinator)) {
+                bridge.registerWorker(bothProfiles());
+                startUnder(bridge, policy, "enforced");
+            }
+            clock.advance(LEASE);
+            assertThat(coordinator.expireLeases(clock.instant())).isEqualTo(1);
+
+            for (WorkerHello hello : List.of(promptedOnly, enforcedOnly, promptedOnly, enforcedOnly)) {
+                try (var bridge = new DelegationBridge(coordinator)) {
+                    assertThat(bridge.registerWorker(hello).admitted()).isTrue();
+                }
+            }
+
+            assertExpiredOnAttemptOne(coordinator);
+            assertThat(log.records()).extracting(LogRecord::getMessage).satisfiesExactly(
+                    first -> assertThat(first).contains(TASK, "attempt 2", "prompted-rule"),
+                    second -> assertThat(second).contains(TASK, "attempt 2", "enforced-rule"));
+        }
+    }
+
+    @Test
+    void aSaveThatFailsWhileReloadingStaysTheDirectCauseOfLaterCalls() {
+        MutableClock clock = new MutableClock(START);
+        IllegalStateException storageDown = new IllegalStateException("storage went away");
+        try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                     CandidateReviewer.manual(), clock, new ReofferRefusingRepository(storageDown), false);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(bothProfiles());
+            bridge.offer(WORKER, TASK, reoffering(), LEASE, null);
+            bridge.accept(WORKER, TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
+            bridge.offer(WORKER, OTHER_TASK, reoffering(), LEASE, null);
+            bridge.accept(WORKER, OTHER_TASK, 1, "enforced");
+            bridge.checkpoint(WORKER, OTHER_TASK, 1, "other-token", "saved", null);
+            clock.advance(LEASE);
+            assertThatThrownBy(() -> coordinator.expireLeases(clock.instant())).hasCause(storageDown);
+            assertThatThrownBy(coordinator::transcript).hasCause(storageDown);
+
+            assertThatThrownBy(coordinator::reloadFromTranscript).hasCause(storageDown);
+
+            assertThatThrownBy(coordinator::transcript)
+                    .hasMessage("transcript publication is unavailable")
+                    .hasCause(storageDown);
+        }
+    }
+
+    @Test
     void aReofferUnderAnOverrideIsAcceptedAfterTheCoordinatorPolicyChanges() {
         MutableClock clock = new MutableClock(START);
         try (var coordinator = coordinator(clock, new InMemoryTranscriptRepository());
@@ -383,9 +443,13 @@ class CoordinatorReofferPolicyAndLogTest {
 
     private static RoutingPolicy require(String when) {
         return RoutingPolicy.newBuilder().setPolicyId("reoffer-policy")
-                .addRules(RoutingRule.newBuilder().setId("reoffer-rule").setWhen(when)
-                        .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
-                        .setMessage("the reoffer rule decides")).build();
+                .addRules(requireRule("reoffer-rule", when)).build();
+    }
+
+    private static RoutingRule requireRule(String id, String when) {
+        return RoutingRule.newBuilder().setId(id).setWhen(when)
+                .setAction(RoutingAction.ROUTING_ACTION_REQUIRE)
+                .setMessage("the reoffer rule decides").build();
     }
 
     private static TaskSpec reoffering() {
