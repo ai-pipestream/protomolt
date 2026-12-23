@@ -312,10 +312,11 @@ Guidance is a durable `TaskMessage`, not an ephemeral chat packet. The browser
 chooses a recipient from the worker directory and one of `guidance`, `question`,
 `answer`, or `note`, and writes at most 16384 characters
 (`POST /api/tasks/{id}/messages`, answering 201 with the recorded message). The
-coordinator persists the message before it becomes visible to watchers. The
-worker sees it in its next relevant event batch and its response returns through
-the same transcript. A message never moves the lifecycle: it is not progress,
-not a checkpoint, and not a review path.
+recipient has to be the worker that has the task now; any other is refused with
+400. The coordinator persists the message before it becomes visible to watchers.
+The worker sees it in its next relevant event batch and its response returns
+through the same transcript. A message never moves the lifecycle: it is not
+progress, not a checkpoint, and not a review path.
 
 ## The bounded API
 
