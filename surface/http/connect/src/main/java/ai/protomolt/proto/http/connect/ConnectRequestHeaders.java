@@ -53,13 +53,10 @@ final class ConnectRequestHeaders {
         }
         String value = values.size() == 1 ? values.getFirst().trim() : "";
         if (value.isEmpty() || value.length() > 10 || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
-            throw new IllegalArgumentException("connect-timeout-ms must be a positive integer of at most 10 digits");
+            throw new IllegalArgumentException("connect-timeout-ms must be 1 to 10 digits");
         }
-        long millis = Long.parseLong(value);
-        if (millis < 1) {
-            throw new IllegalArgumentException("connect-timeout-ms must be a positive integer of at most 10 digits");
-        }
-        return Deadline.after(millis, TimeUnit.MILLISECONDS);
+        // Zero is a deadline that has already passed: the call answers deadline_exceeded.
+        return Deadline.after(Long.parseLong(value), TimeUnit.MILLISECONDS);
     }
 
     static RequestHeaders view(Headers headers) {

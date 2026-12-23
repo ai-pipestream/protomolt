@@ -26,9 +26,9 @@ import java.util.zip.GZIPInputStream;
 /** Fetches and installs the pinned Connect conformance runner after archive verification. */
 final class ConnectConformanceRunner {
 
-    static final String VERSION = "1.0.6";
+    static final String VERSION = "1.0.9";
     private static final String ARCHIVE = "connectconformance-v" + VERSION + "-Linux-x86_64.tar.gz";
-    private static final String SHA256 = "803a9ed1778583f9b98f44b4b77ab06897d1027183ef2064de32a0fb7d688ab0";
+    private static final String SHA256 = "c29bea3bacd3c3432253dd93a0dac42314b51bc16de4b402d7b5b962af8a487f";
     private static final URI DOWNLOAD = URI.create(
             "https://github.com/connectrpc/conformance/releases/download/v" + VERSION + "/" + ARCHIVE);
     private static final int MAX_ATTEMPTS = 4;

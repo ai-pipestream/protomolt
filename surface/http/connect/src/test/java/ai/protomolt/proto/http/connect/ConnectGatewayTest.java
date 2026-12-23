@@ -362,11 +362,46 @@ class ConnectGatewayTest {
         assertThat(text(response)).contains("\"code\":\"deadline_exceeded\"");
         assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
 
-        for (String bad : List.of("abc", "0", "-5", "12345678901")) {
+        for (String bad : List.of("abc", "", "-5", "12345678901")) {
             HttpResponse<byte[]> refused = say("x", "api_token", OPERATOR, "Connect-Timeout-Ms", bad);
             assertThat(refused.statusCode()).as(bad).isEqualTo(400);
             assertThat(text(refused)).contains("invalid_argument", "connect-timeout-ms");
         }
+    }
+
+    @Test
+    void aZeroTimeoutHasAlreadyPassedAndReachesNoService() throws Exception {
+        for (String zero : List.of("0", "0000000000")) {
+            HttpResponse<byte[]> unary = say("x", "api_token", OPERATOR, "Connect-Timeout-Ms", zero);
+            assertThat(unary.statusCode()).as(zero).isEqualTo(504);
+            assertThat(text(unary)).contains("\"code\":\"deadline_exceeded\"");
+        }
+
+        HttpResponse<byte[]> stream = count(3, "api_token", OPERATOR, "Connect-Timeout-Ms", "0");
+        assertThat(frames(stream.body())).singleElement()
+                .satisfies(frame -> assertThat(frame.text()).contains("\"code\":\"deadline_exceeded\""));
+        assertThat(invocations).hasValue(0);
+    }
+
+    @Test
+    void aBodyThatIsNotAMessageIsAnInvalidArgumentAndReachesNoService() throws Exception {
+        // A string field that declares five bytes and carries one.
+        byte[] truncated = {0x0a, 0x05, 'x'};
+        HttpResponse<byte[]> unary = post(SERVICE + "/Say", ConnectGateway.UNARY_CONTENT_TYPE, truncated,
+                "api_token", OPERATOR);
+        assertThat(unary.statusCode()).isEqualTo(400);
+        assertThat(text(unary)).contains("\"code\":\"invalid_argument\"", SERVICE + "/Say");
+
+        // A varint that never ends.
+        HttpResponse<byte[]> stream = post(SERVICE + "/Count", ConnectGateway.STREAM_CONTENT_TYPE,
+                envelope(0, new byte[] {0x08, (byte) 0x80}), "api_token", OPERATOR);
+        assertThat(frames(stream.body())).singleElement()
+                .satisfies(frame -> assertThat(frame.text())
+                        .contains("\"code\":\"invalid_argument\"", SERVICE + "/Count"));
+        assertThat(invocations).hasValue(0);
+
+        // The gateway still serves the next call.
+        assertThat(say("ada", "api_token", OPERATOR).statusCode()).isEqualTo(200);
     }
 
     @Test
