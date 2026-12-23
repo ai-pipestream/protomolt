@@ -45,7 +45,7 @@ final class EncodedFileCompletion {
     /**
      * Completes one file.
      *
-     * @param source the file as {@link LiteralStaging} wrote it. The reserved numbers come from it,
+     * @param source the file as {@link SourceStaging} wrote it. The reserved numbers come from it,
      *               because Wire prints a high end of a range as {@code max} in the twin
      * @param twin the option-free twin of the file, which has the JSON names {@code protoc} reads
      * @param content the text of {@code source}
@@ -101,7 +101,7 @@ final class EncodedFileCompletion {
         for (ReservedElement reserved : message.getReserveds()) {
             for (Object value : reserved.getValues()) {
                 switch (value) {
-                    case String name -> encoded.addReservedNameBytes(LiteralStaging.bytes(name));
+                    case String name -> encoded.addReservedNameBytes(SourceStaging.bytes(name));
                     case Integer number -> encoded.addReservedRange(messageRange(reserved, number, number));
                     case IntRange range -> encoded.addReservedRange(
                             messageRange(reserved, range.getFirst(), range.getLast()));
@@ -124,7 +124,7 @@ final class EncodedFileCompletion {
         for (ReservedElement reserved : type.getReserveds()) {
             for (Object value : reserved.getValues()) {
                 switch (value) {
-                    case String name -> encoded.addReservedNameBytes(LiteralStaging.bytes(name));
+                    case String name -> encoded.addReservedNameBytes(SourceStaging.bytes(name));
                     case Integer number -> encoded.addReservedRange(enumRange(reserved, number, number));
                     case IntRange range -> encoded.addReservedRange(
                             enumRange(reserved, range.getFirst(), range.getLast()));

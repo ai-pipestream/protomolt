@@ -243,8 +243,8 @@ final class LinkedOptionsEncoder {
                 case FLOAT -> parseFloat(text);
                 case DOUBLE -> parseDouble(text);
                 case BOOL -> parseBoolean(text, context);
-                case STRING -> LiteralStaging.text(text, context);
-                case BYTES -> LiteralStaging.bytes(text);
+                case STRING -> SourceStaging.text(text, context);
+                case BYTES -> SourceStaging.bytes(text);
                 default -> throw new OptionEncodingException(context + ": cannot coerce '" + text
                         + "' to " + field.getType() + " of " + field.getFullName());
             };

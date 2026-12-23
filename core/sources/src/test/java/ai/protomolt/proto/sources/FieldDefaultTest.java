@@ -154,19 +154,10 @@ class FieldDefaultTest {
     }
 
     @Test
-    void theDefaultIsReadWhenTheCustomOptionOfThatNameFollows() throws Exception {
-        String source = PROTO2 + """
-                import "google/protobuf/descriptor.proto";
-                extend google.protobuf.FieldOptions { optional string default = 50001; }
-                message M {
-                  optional string a = 1 [default = "a", ( default ) = "no"];
-                  optional bytes b = 2 [default = "b", (default) = "no"];
-                }
-                """;
-        ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
-
-        assertThat(compiler.compile(sources).descriptorSet().getFile(0).getMessageType(0).getFieldList())
-                .extracting(FieldDescriptorProto::getDefaultValue).containsExactly("a", "b");
+    void aStringDefaultThatIsNotAStringLiteralIsRefused() {
+        assertThatThrownBy(() -> field("string", "abc"))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasMessageContaining("string field f in m.proto is not a string literal");
     }
 
     /** Wire's line numbers count decoded line feeds, and skip those in a comment behind a field. */
@@ -177,7 +168,6 @@ class FieldDefaultTest {
             "optional string a = 1 [default = \"\\n\\n\\n\\n\\n\\n\\n\\n\"];\n",
             "optional string a = 1 [default = \"x\\012y\\x0az\"];\n",
             "optional string a = 1 [default = 'x' /* \\n */ '\\ny']; // \\n\n",
-            "optional string a = 1 [default = \"x\ny\"];\n",
             "optional string a = 1 [default = \"x\\\\ny\", json_name = \"\\n\"];\n",
             "option deprecated_legacy_json_field_conflicts = true; reserved \"r\\n\"; optional string a = 1 [default = \"x\"];\n",
             "optional string a = 1 [default = \"x\"]; /* one\n two\n three */\n",

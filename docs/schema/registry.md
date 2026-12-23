@@ -168,7 +168,7 @@ configured native path prefix (`/protomolt` by default):
   A text schema keeps what its source says: `reserved` numbers and names,
   `json_name`, defaults and escaped bytes are in the compiled descriptor set.
   A default, a `json_name` or a string option whose bytes are not valid UTF-8 is
-  refused, and so is a literal with an escape that does not exist.
+  refused, and so is a string literal that `protoc` refuses.
 - `GET /protomolt/subjects/{subject}/parquet-schema?message={fqn}[&version={n}]`:
   the Parquet schema of one message of the subject as canonical schema
   text (`text/plain`). The schema is a pure function of the descriptor, so

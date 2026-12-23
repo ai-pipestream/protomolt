@@ -52,8 +52,8 @@ import java.util.Objects;
  *   {@link EncodedFileCompletion}, because the encoder leaves them out.</li>
  * </ul>
  *
- * <p>Before all of this {@link LiteralStaging} rewrites the string literals of the sources, because
- * Wire decodes some escapes differently from {@code protoc}.</p>
+ * <p>Before all of this {@link SourceStaging} rewrites the string literals and some option names of
+ * the sources, because Wire reads them differently from {@code protoc}.</p>
  *
  * <p>The encoded files are built into linked {@link FileDescriptor}s; well-known-type imports
  * the encoder cannot supply are linked from protobuf-java's runtime by
@@ -149,7 +149,7 @@ public final class ProtoSourceCompiler {
         if (sources.isEmpty()) {
             return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
         }
-        ProtoSourceSet staged = LiteralStaging.stage(sources);
+        ProtoSourceSet staged = SourceStaging.stage(sources);
         if (IriProtoSourceLinker.requiresIriResolution(staged)) {
             Schema linked = IriProtoSourceLinker.link(staged, false);
             Schema structural = IriProtoSourceLinker.link(staged, true);

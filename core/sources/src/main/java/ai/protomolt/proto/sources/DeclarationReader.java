@@ -18,8 +18,7 @@ import java.util.Map;
 
 /**
  * Reads from the source text what Wire's parser loses of a declaration: the literal an option of a
- * field holds, whether that option is a custom one of the same name, and whether a reserved range
- * was written with {@code max}.
+ * field holds, and whether a reserved range was written with {@code max}.
  *
  * <p>The source must have parsed, so every literal, comment and option list here is complete.</p>
  */
@@ -32,8 +31,6 @@ final class DeclarationReader extends LiteralScanner {
     private Boolean linesDrift;
     /** Offset of each declaration by the position Wire reports for it, if that position is wrong. */
     private Map<Location, Integer> offsets;
-    /** Whether the last {@link #seek} passed a custom option of the name it looked for. */
-    private boolean custom;
 
     /**
      * @param path source path, for error messages
@@ -59,22 +56,20 @@ final class DeclarationReader extends LiteralScanner {
     }
 
     /**
-     * Moves to the value of an option of {@code field}. A custom option of that name, written
-     * {@code (default)}, is another option.
+     * Moves to the value of an option that Wire found on {@code field}. {@link SourceStaging} has
+     * seen to it that Wire did not take a custom option of that name for it.
      *
      * @param option {@code default} or {@code json_name}
-     * @param wireValue the value Wire gives the option, not null
-     * @return whether the field declares the option; if not, Wire took the custom one for it
+     * @param wireValue the value Wire gives the option
      * @throws ProtoCompilationException if the source and what Wire parsed do not agree
      */
-    boolean seek(FieldElement field, String option, String wireValue) throws ProtoCompilationException {
+    void seek(FieldElement field, String option, String wireValue) throws ProtoCompilationException {
         pos = offsetOf(field.getLocation());
         while (skipGapToChar() && text.charAt(pos) != '[' && text.charAt(pos) != ';') {
             pos++;
         }
         pos++;
         int value = -1;
-        custom = false;
         int depth = 0;
         boolean optionStart = true;
         while (skipGapToChar()) {
@@ -97,14 +92,6 @@ final class DeclarationReader extends LiteralScanner {
             if (c == ']' && depth == 0) {
                 break;
             }
-            if (optionStart && c == '(') {
-                pos++;
-                skipGap();
-                custom |= atNameInParentheses(option);
-                depth++;
-                optionStart = false;
-                continue;
-            }
             depth += switch (c) {
                 case '[', '{', '(' -> 1;
                 case ']', '}', ')' -> -1;
@@ -114,29 +101,10 @@ final class DeclarationReader extends LiteralScanner {
             pos++;
         }
         pos = value;
-        // With a custom option of the same name, Wire's value may be the one of either.
-        if (!custom && (value < 0 || atLiteral() && !wireText().equals(wireValue))) {
+        if (value < 0 || atLiteral() && !wireText().equals(wireValue)) {
             throw new ProtoCompilationException("Failed to find the " + option + " of field "
                     + field.getName() + " in " + path);
         }
-        return value >= 0;
-    }
-
-    private boolean atNameInParentheses(String name) {
-        if (!text.startsWith(name, pos)) {
-            return false;
-        }
-        int start = pos;
-        pos += name.length();
-        skipGap();
-        boolean closed = text.charAt(pos) == ')';
-        pos = start;
-        return closed;
-    }
-
-    /** Whether {@link #seek} passed a custom option of the same name, which Wire then loses. */
-    boolean passedCustomOption() {
-        return custom;
     }
 
     /** Whether a {@code reserved} statement holds a range that ends at the word {@code max}. */

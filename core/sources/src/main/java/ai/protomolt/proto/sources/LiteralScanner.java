@@ -24,22 +24,36 @@ abstract class LiteralScanner extends ProtoScanner {
      * Reads the literal whose opening quote is at {@link #pos} and moves past it. The closing quote
      * must be there.
      *
-     * @throws ProtoCompilationException if it holds an escape that {@code protoc} refuses
+     * @throws ProtoCompilationException if it is one {@code protoc} refuses: with an escape that is
+     *     cut short or does not exist, or with a line break or null character in it
      */
     final void readLiteral(ByteArrayOutputStream out) throws ProtoCompilationException {
         char quote = text.charAt(pos++);
         int plain = pos;
         while (text.charAt(pos) != quote) {
-            if (text.charAt(pos) == '\\') {
+            char c = text.charAt(pos);
+            if (c == '\\') {
                 writeUtf8(plain, out);
                 readEscape(out);
                 plain = pos;
+            } else if (endsLiteral(c)) {
+                throw invalid(c == '\n' ? "Line break" : "Null character", pos);
+            } else if (Character.isSurrogate(c)) {
+                if (!Character.isSurrogatePair(c, text.charAt(pos + 1))) {
+                    throw invalid("Half of a surrogate pair", pos); // it has no UTF-8 form
+                }
+                pos += 2;
             } else {
                 pos++;
             }
         }
         writeUtf8(plain, out);
         pos++;
+    }
+
+    /** Whether a raw character may not stand in a literal. */
+    static boolean endsLiteral(char c) {
+        return c == '\n' || c == '\0';
     }
 
     private void writeUtf8(int start, ByteArrayOutputStream out) {
@@ -56,7 +70,7 @@ abstract class LiteralScanner extends ProtoScanner {
         }
         pos++;
         switch (c) {
-            case 'x', 'X' -> out.write(readDigits(16, 2));
+            case 'x', 'X' -> out.write(readHexByte(start));
             case 'u' -> writeCodePoint(readUnicode(start, 4), out);
             case 'U' -> writeCodePoint(readUnicode(start, 8), out);
             case 'a' -> out.write(0x07);
@@ -69,6 +83,15 @@ abstract class LiteralScanner extends ProtoScanner {
             case '\\', '\'', '"', '?' -> out.write(c);
             default -> throw invalidEscape(start);
         }
+    }
+
+    private int readHexByte(int start) throws ProtoCompilationException {
+        int first = pos;
+        int value = readDigits(16, 2);
+        if (pos == first) {
+            throw invalidEscape(start);
+        }
+        return value;
     }
 
     private int readUnicode(int start, int digits) throws ProtoCompilationException {
@@ -110,13 +133,17 @@ abstract class LiteralScanner extends ProtoScanner {
     }
 
     private ProtoCompilationException invalidEscape(int start) {
+        return invalid("Invalid escape sequence", start);
+    }
+
+    private ProtoCompilationException invalid(String what, int start) {
         int line = 1;
         int lineStart = 0;
         for (int feed = text.indexOf('\n'); feed >= 0 && feed < start; feed = text.indexOf('\n', lineStart)) {
             line++;
             lineStart = feed + 1;
         }
-        return new ProtoCompilationException("Invalid escape sequence in the string literal at " + path
+        return new ProtoCompilationException(what + " in the string literal at " + path
                 + ":" + line + ":" + (start - lineStart + 1));
     }
 

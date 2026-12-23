@@ -81,23 +81,11 @@ class FieldJsonNameTest {
                 field.getOptions().getUnknownFields().hasField(50001)).isTrue());
     }
 
-    /** Wire drops such an option and takes its value for the JSON name. */
-    @ParameterizedTest
-    @ValueSource(strings = {"(json_name) = \"no\"", "json_name = \"A\", ( json_name ) = \"no\""})
-    void aCustomOptionNamedLikeTheJsonNameIsRefused(String options) {
-        assertThatThrownBy(() -> fields(PROTO3 + """
-                import "google/protobuf/descriptor.proto";
-                extend google.protobuf.FieldOptions { string json_name = 50001; }
-                message M { string a = 1 [%s]; }
-                """.formatted(options)))
-                .isInstanceOf(ProtoCompilationException.class)
-                .hasMessageContaining("custom option (json_name) of field a in m.proto");
-    }
-
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             "\"\\d\"   | Invalid escape sequence in the string literal at m.proto:3:32",
             "\"\\xff\" | JSON name of field f in m.proto is not valid UTF-8",
+            "\"a\\0\" | JSON name of field f in m.proto holds a null character",
             "name      | JSON name of field f in m.proto is not a string literal"})
     void aNameThatIsNoTextIsRefused(String value, String message) {
         assertThatThrownBy(() -> fields(PROTO3 + "message M {\n  string f = 1 [json_name =   " + value + "]; }\n"))
