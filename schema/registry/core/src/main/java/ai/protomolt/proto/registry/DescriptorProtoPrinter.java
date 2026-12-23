@@ -556,6 +556,13 @@ public final class DescriptorProtoPrinter {
         List<String> out = new ArrayList<>();
         for (Map.Entry<FieldDescriptor, Object> entry : decoded.getAllFields().entrySet()) {
             FieldDescriptor field = entry.getKey();
+            if (!field.isExtension()
+                    && field.getNumber() == FieldOptions.UNINTERPRETED_OPTION_FIELD_NUMBER) {
+                throw new IllegalArgumentException(
+                        targetDescriptor.getFullName()
+                                + " carries uninterpreted options, which a compiled set resolves "
+                                + "and .proto text cannot name");
+            }
             if (!field.isExtension() && ignoredFieldNames.contains(field.getName())) {
                 continue;
             }

@@ -18,6 +18,7 @@ import com.google.protobuf.DescriptorProtos.FileOptions;
 import com.google.protobuf.DescriptorProtos.MessageOptions;
 import com.google.protobuf.DescriptorProtos.OneofDescriptorProto;
 import com.google.protobuf.DescriptorProtos.SymbolVisibility;
+import com.google.protobuf.DescriptorProtos.UninterpretedOption;
 import com.google.protobuf.JavaFeaturesProto;
 import com.google.protobuf.JavaFeaturesProto.JavaFeatures;
 import com.google.protobuf.UnknownFieldSet;
@@ -198,6 +199,31 @@ class LosslessRenderingTest {
                 .build();
 
         assertRefused(file, "google.protobuf.FieldOptions", "do not define");
+    }
+
+    @Test
+    void anUninterpretedOptionIsRefusedInEveryOptionsMessage() {
+        UninterpretedOption option = UninterpretedOption.newBuilder()
+                .addName(UninterpretedOption.NamePart.newBuilder()
+                        .setNamePart("my_custom_thing").setIsExtension(false))
+                .setIdentifierValue("hello")
+                .build();
+        FileDescriptorProto onField = proto3("o/field.proto")
+                .addMessageType(message("M", string("s", 1).setOptions(
+                        FieldOptions.newBuilder().addUninterpretedOption(option))))
+                .build();
+        FileDescriptorProto onFile = proto3("o/file.proto")
+                .setOptions(FileOptions.newBuilder().addUninterpretedOption(option))
+                .addMessageType(message("M", string("s", 1)))
+                .build();
+        FileDescriptorProto onMessage = proto3("o/message.proto")
+                .addMessageType(message("M", string("s", 1)).setOptions(
+                        MessageOptions.newBuilder().addUninterpretedOption(option)))
+                .build();
+
+        assertRefused(onField, "google.protobuf.FieldOptions", "uninterpreted");
+        assertRefused(onFile, "google.protobuf.FileOptions", "uninterpreted");
+        assertRefused(onMessage, "google.protobuf.MessageOptions", "uninterpreted");
     }
 
     @Test
