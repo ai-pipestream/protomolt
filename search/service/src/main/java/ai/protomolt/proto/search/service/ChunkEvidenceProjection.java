@@ -6,6 +6,7 @@ import ai.protomolt.proto.repo.semantic.v1.Lineage;
 import ai.protomolt.proto.repo.semantic.v1.OffsetUnit;
 import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.search.chunk.Chunk;
+import ai.protomolt.proto.search.chunk.EmbeddingCache;
 import ai.protomolt.proto.search.chunk.PolicyDerivation;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.index.lucene.LuceneFieldSpecs;
@@ -48,12 +49,14 @@ final class ChunkEvidenceProjection {
      * @param embedder embedding provider for the chunk lane (required when text is non-blank)
      * @param mapper protobuf field mapper for verifying {@code source_field_path}
      * @param provenance optional repository and source provenance
+     * @param cache derived chunk vectors shared across writes; null stores nothing
      */
     record ChunkWrite(
             ServedMapping served,
             EmbeddingProvider embedder,
             ProtoFieldMapper mapper,
-            ChunkProvenance provenance) {
+            ChunkProvenance provenance,
+            EmbeddingCache cache) {
 
         ChunkWrite {
             if (served == null) {
@@ -63,6 +66,15 @@ final class ChunkEvidenceProjection {
                 throw new IllegalArgumentException("field mapper must not be null");
             }
             provenance = provenance == null ? ChunkProvenance.NONE : provenance;
+            cache = cache == null ? EmbeddingCache.none() : cache;
+        }
+
+        ChunkWrite(
+                ServedMapping served,
+                EmbeddingProvider embedder,
+                ProtoFieldMapper mapper,
+                ChunkProvenance provenance) {
+            this(served, embedder, mapper, provenance, EmbeddingCache.none());
         }
     }
 
@@ -251,7 +263,7 @@ final class ChunkEvidenceProjection {
         ChunkEvidence sourceEvidence =
                 source(served, document, text, write.mapper(), write.provenance());
         List<PolicyDerivation.DerivedChunk> derived =
-                new PolicyDerivation(write.embedder()).derive(text, lane.policy());
+                new PolicyDerivation(write.embedder(), write.cache()).derive(text, lane.policy());
         if (derived.isEmpty()) {
             return "";
         }

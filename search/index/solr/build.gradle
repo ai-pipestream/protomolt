@@ -14,3 +14,10 @@ dependencies {
     // Canonical range types for the range-resolution tests.
     testImplementation project(':protomolt-protobuf-types')
 }
+
+// SolrImagePinTest reads the catalog, so a catalog edit must rerun it.
+tasks.withType(Test).configureEach {
+    inputs.file(rootProject.file('gradle/libs.versions.toml'))
+            .withPropertyName('versionCatalog')
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+}

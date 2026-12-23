@@ -45,11 +45,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.solr.SolrContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * Live Testcontainers verification of Solr chunk schema generation ({@code BinaryField}
@@ -64,16 +61,7 @@ import org.testcontainers.utility.DockerImageName;
 class SolrChunkLiveIntegrationTest {
 
     @Container
-    static final SolrContainer SOLR = new SolrContainer(DockerImageName.parse("solr:latest")) {
-        @Override
-        protected void configure() {
-            super.configure();
-            setCommand("-Dsolr.zookeeper.server.enabled=true", "--host", "localhost");
-        }
-    }
-            .withCollection("protomolt_chunks")
-            .waitingFor(Wait.forHttp("/solr/admin/info/health?wt=json")
-                    .forPort(8983).forStatusCode(200));
+    static final SolrCloudContainer SOLR = new SolrCloudContainer("protomolt_chunks");
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder()

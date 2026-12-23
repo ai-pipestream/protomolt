@@ -567,7 +567,7 @@ public final class InProcessDelegationCoordinator
     public boolean isPublicationFenced() {
         lock.lock();
         try {
-            return projection.publicationFailed;
+            return projection.publicationFenced();
         } finally {
             lock.unlock();
         }

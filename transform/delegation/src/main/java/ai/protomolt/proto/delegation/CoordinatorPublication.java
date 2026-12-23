@@ -197,17 +197,17 @@ final class CoordinatorPublication {
         try {
             transcripts.save(candidate);
         } catch (TranscriptConflictException conflict) {
-            fencePublication();
+            fencePublication(conflict);
             throw conflict;
         } catch (RuntimeException uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             if (isCasConflict(uncertain)) {
                 throw new TranscriptConflictException(
                         "transcript compare-and-set revision conflict", uncertain);
             }
             throw new IllegalStateException("transcript publication is unavailable", uncertain);
         } catch (Error uncertain) {
-            fencePublication();
+            fencePublication(uncertain);
             throw uncertain;
         }
         for (TranscriptEntry entry : batch) {
@@ -229,6 +229,7 @@ final class CoordinatorPublication {
         if (state.closed) {
             throw new IllegalStateException("coordinator is closed");
         }
+        boolean restored = false;
         try {
             TranscriptRepository fresh = transcripts.freshForRecovery();
             Optional<Transcript> loaded = fresh.load();
@@ -236,9 +237,13 @@ final class CoordinatorPublication {
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             List<Session> carried = state.adoptReloaded(rebuilt);
             transcripts = fresh;
+            restored = true;
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
-            fencePublication();
+            // A save that failed after the restore has already fenced with its own cause.
+            if (!restored || !state.publicationFenced()) {
+                fencePublication(failure);
+            }
             throw failure;
         }
         eventAvailable.signalAll();
@@ -289,8 +294,8 @@ final class CoordinatorPublication {
         }
     }
 
-    private void fencePublication() {
-        state.publicationFailed = true;
+    private void fencePublication(Throwable failure) {
+        state.publicationFailure = failure;
         eventAvailable.signalAll();
     }
 

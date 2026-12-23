@@ -39,7 +39,11 @@ calls.
   binary content types need a preflight the gateway never answers, so a cross-site page
   cannot call it.
 - `connect-timeout-ms` becomes the call's gRPC deadline; an expired call answers
-  `deadline_exceeded` and the service sees the cancellation.
+  `deadline_exceeded` and the service sees the cancellation. Zero has already expired, so
+  that call never reaches the service. gRPC carries a timeout in at most eight digits, so
+  one above 99999999 ms (about 27 hours) is rounded down to whole seconds.
+- A body that is not a valid protobuf message of the request type answers `invalid_argument` and
+  never reaches the service.
 - A client that disconnects mid-stream cancels the call.
 - Custom request headers become call metadata (`-bin` headers as bytes from base64). The
   service's response headers come back as HTTP headers, unary trailers as `trailer-`
@@ -85,9 +89,12 @@ error details travel as base64 protobuf bytes inside the record.
 ## Conformance
 
 `ConnectConformanceIT` runs the [Connect conformance suite](https://github.com/connectrpc/conformance)
-(`connectconformance` v1.0.6, fetched once into `build/connect-conformance` and checked against
+(`connectconformance` v1.0.9, fetched once into `build/connect-conformance` and checked against
 its published SHA-256) in server mode against `ConformanceServer`, with the features in
 `src/test/resources/.../conformance/server-config.yaml`: Connect over HTTP/1.1, binary protobuf,
-identity compression, unary and server streaming. All 78 selected cases pass. The suite's
+identity compression, unary and server streaming. 107 of the 109 selected cases pass. The
+other two, unary and server-streaming `ten-digits`, send a timeout of about 115 days and
+need it to within half a second; the rounding above misses that, so they are declared as
+known failures, and the run fails if either starts to pass. The suite's
 service protos are vendored under `src/test/proto/connectrpc` (Apache License 2.0) and compiled
 for the tests only.

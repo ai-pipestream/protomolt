@@ -7,6 +7,8 @@ and dispatches to it with one JSON document in and one JSON document out. The
 surface names. Verbs whose jobs, inference, or service-workspace backends are
 not configured remain discoverable and answer `unavailable`. The standalone
 [MCP server](../surface/mcp.md) exposes a smaller host-independent subset.
+Agents that drive these verbs can install the skills plugin described under
+[Install the agent skills](../surface/mcp.md#install-the-agent-skills).
 
 ```shell
 ./gradlew :protomolt-cli:installDist

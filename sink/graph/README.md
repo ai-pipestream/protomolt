@@ -233,7 +233,9 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
 - `SparqlDatasetAuthorizer`: parses queries with Apache Jena's `QueryFactory` and `Algebra`
   compiler (zero regex), overrides query `FROM` and `FROM NAMED` with protocol dataset
   restrictions, rejects unauthorized named graphs and unapproved `SERVICE` federation with
-  `PERMISSION_DENIED` before execution, never exposes the union of all named graphs as the
+  `PERMISSION_DENIED` before execution wherever a query carries a pattern (including sort
+  conditions and aggregate arguments), refuses `SERVICE` in an update without the federation
+  capability, never exposes the union of all named graphs as the
   default graph to a scoped caller, and applies ACL revocations on the next request.
 
 `:protomolt-repo-service` remains completely independent of Jena.

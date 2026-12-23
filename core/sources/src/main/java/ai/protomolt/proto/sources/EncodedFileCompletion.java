@@ -1,13 +1,11 @@
 package ai.protomolt.proto.sources;
 
-import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.DescriptorProto.ReservedRange;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto.EnumReservedRange;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
-import com.google.protobuf.TextFormat;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.EnumElement;
 import com.squareup.wire.schema.internal.parser.ExtendElement;
@@ -25,10 +23,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Writes the declarations Wire's {@code SchemaEncoder} leaves out of a file or gets wrong: every
- * {@code reserved} number and name; the {@code json_name} of a field, which the encoder writes in
- * proto2 only and only when it is not the name of the field; and the default of a string or
- * bytes field, whose escapes it does not know.
+ * Writes the declarations Wire's {@code SchemaEncoder} leaves out of a file: every
+ * {@code reserved} number and name, and the {@code json_name} of a field, which the encoder writes
+ * in proto2 only and only when it is not the name of the field.
  */
 final class EncodedFileCompletion {
 
@@ -170,13 +167,13 @@ final class EncodedFileCompletion {
         return fields;
     }
 
-    /** Writes the JSON name and the text default of each field that declares one. */
+    /** Writes the JSON name of each field that declares one. */
     private static void completeFields(
             List<FieldElement> fields, List<FieldDescriptorProto.Builder> encoded)
             throws ProtoCompilationException {
         Map<String, FieldElement> declaring = new HashMap<>();
         for (FieldElement field : fields) {
-            if (field.getJsonName() != null || hasTextDefault(field)) {
+            if (field.getJsonName() != null) {
                 declaring.put(field.getName(), field);
             }
         }
@@ -185,27 +182,13 @@ final class EncodedFileCompletion {
         }
         for (FieldDescriptorProto.Builder target : encoded) {
             FieldElement field = declaring.remove(target.getName());
-            if (field == null) {
-                continue;
-            }
-            if (field.getJsonName() != null) {
+            if (field != null) {
                 target.setJsonNameBytes(ByteChars.bytes(field.getJsonName()));
-            }
-            if (hasTextDefault(field)) {
-                ByteString value = ByteChars.bytes(field.getDefaultValue());
-                // A descriptor holds the default of a bytes field in escaped form.
-                target.setDefaultValueBytes(field.getType().equals("bytes")
-                        ? ByteString.copyFromUtf8(TextFormat.escapeBytes(value)) : value);
             }
         }
         for (FieldElement missing : declaring.values()) {
             throw new ProtoCompilationException("encoded descriptor has no field named "
                     + missing.getName() + " (" + missing.getLocation() + ")");
         }
-    }
-
-    private static boolean hasTextDefault(FieldElement field) {
-        return field.getDefaultValue() != null
-                && (field.getType().equals("string") || field.getType().equals("bytes"));
     }
 }
