@@ -20,19 +20,15 @@ import java.util.List;
  * <p>The scan is linear in the length of the text: the search for a missing comment terminator
  * or closing quote runs once, not once per opener.</p>
  */
-public final class ProtoImports {
+public final class ProtoImports extends ProtoScanner {
 
-    private final String text;
     private final boolean includeWeak;
     private final List<String> imports = new ArrayList<>();
-    private int pos;
-    /** Set once a comment has no terminator; every later opener is then plain text as well. */
-    private boolean commentsExhausted;
     /** Set once a literal has no closing quote; later quotes are then plain text. */
     private boolean literalsExhausted;
 
     private ProtoImports(String text, boolean includeWeak) {
-        this.text = text;
+        super(text);
         this.includeWeak = includeWeak;
     }
 
@@ -86,7 +82,7 @@ public final class ProtoImports {
                 continue; // past the ';', so still at a statement start
             }
             if (isQuote(c) && !literalsExhausted) {
-                if (readLiteral(null)) {
+                if (readWireLiteral(null)) {
                     statementStart = false;
                     continue;
                 }
@@ -136,110 +132,13 @@ public final class ProtoImports {
             return false;
         }
         while (pos < text.length() && isQuote(text.charAt(pos))) {
-            if (!readLiteral(out)) {
+            if (!readWireLiteral(out)) {
                 literalsExhausted = true;
                 return false;
             }
             skipGap();
         }
         return true;
-    }
-
-    /**
-     * Reads the literal whose opening quote is at {@link #pos}, appending its decoded text to
-     * {@code out} unless that is {@code null}. Leaves the position unchanged when the closing
-     * quote is missing.
-     */
-    private boolean readLiteral(StringBuilder out) {
-        int length = text.length();
-        char quote = text.charAt(pos);
-        int i = pos + 1;
-        while (i < length) {
-            char c = text.charAt(i++);
-            if (c == quote) {
-                pos = i;
-                return true;
-            }
-            if (c == '\\' && i < length) {
-                i = readEscape(i, out);
-            } else if (out != null) {
-                out.append(c);
-            }
-        }
-        return false;
-    }
-
-    /** Decodes the escape whose character after the backslash is at {@code i}. */
-    private int readEscape(int i, StringBuilder out) {
-        char c = text.charAt(i);
-        int radix = c == 'x' || c == 'X' ? 16 : 8;
-        int digits = radix == 16 ? i + 1 : i;
-        int limit = Math.min(text.length(), digits + (radix == 16 ? 2 : 3));
-        int end = digits;
-        int value = 0;
-        while (end < limit && digit(text.charAt(end), radix) >= 0) {
-            value = value * radix + digit(text.charAt(end), radix);
-            end++;
-        }
-        if (end > digits) {
-            append(out, (char) value);
-            return end;
-        }
-        append(out, switch (c) {
-            case 'a' -> '\u0007';
-            case 'b' -> '\b';
-            case 'f' -> '\f';
-            case 'n' -> '\n';
-            case 'r' -> '\r';
-            case 't' -> '\t';
-            case 'v' -> '\u000B';
-            default -> c;
-        });
-        return i + 1;
-    }
-
-    /** The value of an ASCII digit, or -1; {@link Character#digit(char, int)} knows other scripts too. */
-    private static int digit(char c, int radix) {
-        return c < 0x80 ? Character.digit(c, radix) : -1;
-    }
-
-    private static void append(StringBuilder out, char c) {
-        if (out != null) {
-            out.append(c);
-        }
-    }
-
-    /** Skips whitespace and comments; returns whether there was any. */
-    private boolean skipGap() {
-        int start = pos;
-        int length = text.length();
-        while (pos < length) {
-            char c = text.charAt(pos);
-            if (isWhitespace(c)) {
-                pos++;
-            } else if (c == '/' && text.startsWith("//", pos)) {
-                skipLineComment();
-            } else if (c != '/' || commentsExhausted || !text.startsWith("/*", pos)) {
-                break;
-            } else {
-                int close = text.indexOf("*/", pos + 2);
-                if (close < 0) {
-                    commentsExhausted = true;
-                    break;
-                }
-                pos = close + 2;
-            }
-        }
-        return pos > start;
-    }
-
-    /**
-     * Skips a line comment, stopping at (and not consuming) the closing line feed. A carriage
-     * return alone does not end it for the compiler, so what follows one is still comment.
-     */
-    private void skipLineComment() {
-        int close = text.indexOf('\n', pos);
-        pos = close < 0 ? text.length() : close;
     }
 
     private boolean crossesLineBreak(int start, int end) {
@@ -253,14 +152,5 @@ public final class ProtoImports {
 
     private static boolean isLineBreak(char c) {
         return c == '\n' || c == '\r';
-    }
-
-    private static boolean isQuote(char c) {
-        return c == '"' || c == '\'';
-    }
-
-    /** Space, tab, line feed, vertical tab, form feed, carriage return. */
-    private static boolean isWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }
 }

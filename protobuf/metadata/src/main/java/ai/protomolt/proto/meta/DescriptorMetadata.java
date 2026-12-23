@@ -73,10 +73,10 @@ public final class DescriptorMetadata {
 
     /**
      * Materializes annotation-carried JSON names into real {@code json_name}s: the
-     * descriptor's own {@code json_name} does not survive every text round-trip (Wire's
-     * encoder drops it), but the {@code meta.v1} option does — so loaders call this after
-     * parsing a descriptor set (with the extensions registered) and fields regain the
-     * original keys their documents use.
+     * descriptor's own {@code json_name} does not survive every tool that rewrites a schema,
+     * but the {@code meta.v1} option does. Loaders therefore call this after parsing a
+     * descriptor set (with the extensions registered), and fields regain the original keys
+     * their documents use.
      */
     public static DescriptorProtos.FileDescriptorSet materializeJsonNames(
             DescriptorProtos.FileDescriptorSet set) {

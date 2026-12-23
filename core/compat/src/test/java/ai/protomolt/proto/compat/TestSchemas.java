@@ -14,8 +14,8 @@ import java.util.function.Consumer;
 
 /**
  * Test fixtures: compiles {@code .proto} text through the real {@link ProtoSourceCompiler} and
- * patches in the descriptor details Wire's encoder drops (reserved ranges/names, explicit
- * {@code json_name}), so every rule can be exercised from readable source pairs.
+ * edits single details of the result (reserved ranges/names, explicit {@code json_name}), so
+ * every rule can be exercised from readable source pairs.
  */
 final class TestSchemas {
 
@@ -54,10 +54,7 @@ final class TestSchemas {
         return SchemaDiff.diff(compile(oldSource), compile(newSource));
     }
 
-    /**
-     * Adds {@code reserved n;} declarations to the named top-level message. Wire's encoder
-     * drops reserved ranges from compiled descriptors, so tests patch them in.
-     */
+    /** Adds {@code reserved n;} declarations to the named top-level message. */
     static FileDescriptorSet reserveNumbers(FileDescriptorSet set, String messageName,
                                             int... numbers) {
         return transformMessage(set, messageName, message -> {
@@ -83,10 +80,7 @@ final class TestSchemas {
                 message -> List.of(names).forEach(message::addReservedName));
     }
 
-    /**
-     * Sets an explicit {@code json_name} on a field. Wire's encoder drops the option from
-     * compiled descriptors, so tests patch it in.
-     */
+    /** Sets an explicit {@code json_name} on a field. */
     static FileDescriptorSet withJsonName(FileDescriptorSet set, String messageName,
                                           String fieldName, String jsonName) {
         return transformMessage(set, messageName, message -> {

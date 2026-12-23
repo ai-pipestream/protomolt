@@ -6,6 +6,12 @@ package ai.protomolt.proto.registry;
  */
 public class InvalidSchemaException extends RegistryStoreException {
 
+    private static final long serialVersionUID = 1L;
+
+    public InvalidSchemaException(String subject, String compileMessage) {
+        this(subject, compileMessage, null);
+    }
+
     public InvalidSchemaException(String subject, String compileMessage, Throwable cause) {
         super("Invalid schema for subject " + subject + ": " + compileMessage, cause);
     }

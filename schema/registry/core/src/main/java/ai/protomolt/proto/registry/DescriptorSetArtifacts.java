@@ -81,7 +81,9 @@ public final class DescriptorSetArtifacts {
         return descriptorSet;
     }
 
-    private static String sha256(ByteString bytes) {
+    /** Computes the lowercase 64-character SHA-256 hex digest of {@code bytes}. */
+    public static String sha256(ByteString bytes) {
+        Objects.requireNonNull(bytes, "bytes");
         try {
             return HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));

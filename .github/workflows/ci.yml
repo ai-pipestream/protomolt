@@ -450,6 +450,19 @@ jobs:
           echo "skipped integration tests: $skipped"
           test "$skipped" -eq 0
 
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
+
+      - name: Save public Maven cache diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-public-maven-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-maven/server.log
+          if-no-files-found: warn
+          retention-days: 3
+
       - name: Save integration test reports
         if: failure()
         uses: actions/upload-artifact@v7

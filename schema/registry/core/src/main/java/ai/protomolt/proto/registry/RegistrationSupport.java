@@ -88,6 +88,45 @@ public final class RegistrationSupport {
     }
 
     /**
+     * Runs the write gate for a binary {@code FileDescriptorSet} registration under the subject's
+     * effective compatibility mode, using direct descriptor-set comparison when backed by
+     * {@link CompatibilityWriteGate} and delegating to {@link WriteGate#validate} for custom gates.
+     *
+     * @param gate      configured write gate, or {@code null}
+     * @param store     read view of the store
+     * @param subject   target subject name
+     * @param history   existing ascending subject history
+     * @param candidate validated binary descriptor set
+     * @throws IncompatibleRegistrationException carrying the gate's violations
+     */
+    public static void enforceDescriptorWriteGate(
+            WriteGate gate,
+            SchemaRegistryStore store,
+            String subject,
+            List<StoredSchema> history,
+            BinaryDescriptorValidator.ValidatedDescriptorSet candidate)
+            throws IncompatibleRegistrationException {
+        if (gate == null) {
+            return;
+        }
+        String mode = store.compatibilityMode(subject).orElseGet(store::globalCompatibilityMode);
+        if (CompatibilityModes.NONE.equals(mode)) {
+            return;
+        }
+        List<String> violations;
+        if (gate instanceof CompatibilityWriteGate compatGate) {
+            violations = compatGate.validateDescriptorSet(
+                    mode, history, candidate.parsedSet(), store);
+        } else {
+            violations = gate.validate(
+                    subject, mode, history, candidate.entrySchemaText(), List.of(), store);
+        }
+        if (!violations.isEmpty()) {
+            throw new IncompatibleRegistrationException(subject, violations);
+        }
+    }
+
+    /**
      * Compiles the candidate together with its resolved transitive reference texts, rejecting
      * syntactically invalid or unlinkable schemas.
      *
