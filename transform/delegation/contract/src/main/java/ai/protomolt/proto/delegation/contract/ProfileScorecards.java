@@ -219,7 +219,8 @@ public final class ProfileScorecards {
             return;
         }
         AttemptLedger attempt = ctx.latestAttemptByTask.get(frame.getTaskId());
-        if (attempt == null) {
+        // An older transcript can hold a message about a task that belongs to another worker.
+        if (attempt == null || !attempt.ref.workerId().equals(workerId)) {
             return;
         }
         if (frame.hasSettlement()) {

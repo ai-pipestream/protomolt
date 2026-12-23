@@ -363,6 +363,45 @@ class RoutingEvaluatorAndScorecardTest {
         assertThat(javaOpenAi.getWallTime().getSeconds()).isEqualTo(35L);
     }
 
+    @Test
+    void aStoredMessageOfAWorkerWithoutTheTaskDoesNotCountForTheTask() {
+        ModelProfile auto = profile("cursor-auto", "cursor", "auto",
+                StructuredOutput.STRUCTURED_OUTPUT_PROMPTED, 3.0, 15.0, true,
+                List.of("tier-1"), List.of("java-gradle"));
+        Transcript own = Transcript.newBuilder()
+                .addEntries(coordEntry("w-1", "t-1", 1L, 105L, DelegateResponse.newBuilder()
+                        .setOffer(TaskOffer.newBuilder()
+                                .setAttempt(1)
+                                .setSelectedProfileId("cursor-auto")
+                                .setSpec(TaskSpec.newBuilder()
+                                        .setObjective("Fix parser")
+                                        .addConstraints("tier: tier-1; tags: java-gradle")))))
+                .addEntries(settlementNote("w-1", 110L, "claude-4-sonnet", 100L))
+                .build();
+        Transcript withStray = own.toBuilder()
+                .addEntries(settlementNote("w-2", 120L, "gpt-other", 90_000L))
+                .build();
+
+        assertThat(ProfileScorecards.project(withStray, List.of(auto)))
+                .isEqualTo(ProfileScorecards.project(own, List.of(auto)));
+        assertThat(ProfileScorecards.project(own, List.of(auto))
+                .settlementsByTask().get("t-1").inputTokens()).isEqualTo(100L);
+    }
+
+    private static TranscriptEntry settlementNote(String workerId, long epochSeconds,
+                                                  String model, long inputTokens) {
+        return workerEntry(workerId, "t-1", 1L, epochSeconds, DelegateRequest.newBuilder()
+                .setTaskMessage(TaskMessage.newBuilder()
+                        .setMessageId("m-" + workerId)
+                        .setSender(workerId)
+                        .setRecipient("coordinator")
+                        .setTaskId("t-1")
+                        .setKind(TaskMessageKind.TASK_MESSAGE_KIND_NOTE)
+                        .setText("settled")
+                        .setSettlement(TaskSettlement.newBuilder()
+                                .setModelUsed(model).setInputTokens(inputTokens))));
+    }
+
     private static ModelProfile profile(String id, String provider, String modelId,
                                         StructuredOutput structuredOutput,
                                         double costInput, double costOutput,

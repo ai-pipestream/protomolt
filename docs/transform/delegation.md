@@ -480,6 +480,22 @@ message must address the stream's worker. Messages are also the only frames
 allowed after acceptance, so a task can close its token accounting after the
 verdict; any other post-terminal frame is a finding.
 
+A message belongs to the worker that has the task at that moment, in both
+directions. The coordinator refuses a worker's message about another worker's
+task, and a coordinator message to a worker that does not have the task, before
+anything is stored. The same holds for every other frame that a worker sends
+about a task. A worker whose task has moved to another worker can therefore not
+send a late message about it. `delegation-message` refuses a coordinator message
+to such a worker with `task-not-assigned`. Sending the same request again does
+not help. Address the worker that has the task now.
+
+Earlier versions stored such messages, and then no coordinator could load the
+transcript again. It loads now. The entries stay in the transcript and in the
+event feed, but they change no task and do not count for a model profile. Each
+load logs one warning with their number and the first of them. A stored frame
+that would change another worker's task still stops the load, with an error that
+names the frame.
+
 Messages obey the same durability rule as lifecycle frames: a message is
 durable before it becomes visible to watchers and cursors, a failed
 repository append never publishes it, and a restart restores recorded
