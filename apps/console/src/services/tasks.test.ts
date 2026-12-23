@@ -167,9 +167,15 @@ describe('coordination recovery', () => {
   })
 
   it('offers a new attempt only for recoverable terminal states', () => {
-    for (const phase of ['rejected', 'blocked', 'failed', 'cancelled', 'expired']) {
+    for (const phase of ['rejected', 'blocked', 'failed', 'cancelled']) {
       expect(taskRecovery({ ...task, phase })).toMatchObject({ actor: 'Coordinator', retry: true, cancel: false })
     }
+    const expired = taskRecovery({ ...task, phase: 'expired' })
+    expect(expired).toMatchObject({ actor: 'Coordinator', retry: true, cancel: true })
+    expect(expired.action).toContain('automatic re-offer')
+    expect(expired.action).toContain('an eligible worker can resume from a saved checkpoint')
+    expect(expired.action).toContain('within the time and attempt limits')
+    expect(expired.action).toContain('Cancel to prevent automatic recovery')
     expect(taskRecovery({ ...task, phase: 'accepted' })).toMatchObject({ retry: false, cancel: false })
     expect(taskRecovery({ ...task, phase: 'accepted' }).action).toContain('new task')
   })

@@ -257,6 +257,10 @@ public final class DelegationValidation {
      */
     public static void validate(RequestBinding binding) {
         ValidationChecks.require(binding != null, "request_binding must not be null");
+        if (binding.hasPrincipal() || binding.getProcessAuthority()) {
+            ValidationChecks.require(!binding.getPrincipal().isBlank(),
+                    "request_binding.principal must not be blank");
+        }
         ValidationChecks.validateName(binding.getOperation(), "request_binding.operation");
         ValidationChecks.require(!binding.getScope().isEmpty(),
                 "request_binding.scope must not be empty");
@@ -333,6 +337,9 @@ public final class DelegationValidation {
         ValidationChecks.validateTimestamp(offer.getExpiresAt(), "offer.expires_at");
         if (offer.hasResumeFrom()) {
             validate(offer.getResumeFrom());
+        }
+        if (offer.hasRoutingPolicy()) {
+            validate(offer.getRoutingPolicy());
         }
         RoutingValidation.validateOfferProfiles(
                 offer.getSelectedProfileId(), offer.getAllowedProfileIdsList());

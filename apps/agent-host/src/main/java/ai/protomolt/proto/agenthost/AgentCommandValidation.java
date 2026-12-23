@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Validates a turn's command arguments against the delegation request
@@ -192,13 +193,10 @@ final class AgentCommandValidation {
     }
 
     private static String violations(String where, ValidationResult result) {
-        StringBuilder out = new StringBuilder(where).append(':');
-        for (ValidationResult.Violation violation : result.violations()) {
-            out.append(' ').append(jsonPath(violation.path())).append(' ')
-                    .append(violation.message()).append(';');
-        }
-        out.setLength(out.length() - 1);
-        return out.toString();
+        return result.violations().stream()
+                .map(violation -> jsonPath(violation.path()) + " " + violation.message())
+                .distinct()
+                .collect(Collectors.joining("; ", where + ": ", ""));
     }
 
     /**

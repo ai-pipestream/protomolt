@@ -164,7 +164,8 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
         List<EmbeddingSet> allEmbeddingSets = document.getSearchMetadata().getEmbeddingSetsList();
         Map<String, String> modelByVectorName = new LinkedHashMap<>();
         Map<String, Distance> distanceByVectorName = new LinkedHashMap<>();
-        Set<String> usedChunkIds = new LinkedHashSet<>();
+        PointContext context = new PointContext(
+                document, expanded, provenance, documentPayload, new LinkedHashSet<>());
         for (Segmentation segmentation : document.getSearchMetadata().getSegmentationsList()) {
             List<EmbeddingSet> matchingSets = matchingEmbeddingSets(
                     segmentation, allEmbeddingSets, vectorHint,
@@ -196,45 +197,69 @@ public final class QdrantPointMapper implements SearchEngineIndexer {
                 if (namedVectors.getVectorsCount() == 0) {
                     continue; // no embeddings on this segment: nothing to index
                 }
-                Map<String, Value> payload = new LinkedHashMap<>(documentPayload);
-                payload.put("doc_id", stringValue(document.getDocId()));
-                payload.put("result_id", stringValue(segmentation.getSegmentationId()));
-                payload.put("segmentation_id", stringValue(segmentation.getSegmentationId()));
-                String chunkId;
-                try {
-                    chunkId = ChunkEvidences.uniqueChunkId(
-                            document.getDocId(), segmentation, segment, usedChunkIds);
-                } catch (IllegalArgumentException duplicate) {
-                    throw new MappingException(duplicate.getMessage(),
-                            "search_metadata.segmentations.segments.segment_id");
-                }
-                // The cross-engine SearchHit.chunk_id; chunk_id/segment_id below stay the bare
-                // segment id for payload filters that already use them.
-                payload.put(ChunkEvidences.CHUNK_ID_FIELD, stringValue(chunkId));
-                payload.put("chunk_id", stringValue(segment.getSegmentId()));
-                payload.put("segment_id", stringValue(segment.getSegmentId()));
-                payload.put("chunk_number", Value.newBuilder()
-                        .setIntegerValue(segment.getOrdinal()).build());
-                payload.put("chunk_text", stringValue(segment.getText()));
-                var evidence = ChunkEvidences.fromSegment(
-                        new ChunkEvidences.SegmentSource(
-                                document, segmentation, segment, expanded, fieldMapper),
-                        provenance);
-                payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(ChunkEvidences.encodeBase64(evidence)));
-                ListValue.Builder modelList = ListValue.newBuilder();
-                models.forEach(model -> modelList.addValues(stringValue(model)));
-                payload.put("models", Value.newBuilder().setListValue(modelList).build());
-                PointStruct point = PointStruct.newBuilder()
-                        .setId(PointId.newBuilder().setUuid(
-                                pointUuid(evidence.getAddress(), document.getDocId(),
-                                        segmentation.getSegmentationId(), segment.getSegmentId()).toString()))
-                        .setVectors(Vectors.newBuilder().setVectors(namedVectors))
-                        .putAllPayload(payload)
-                        .build();
-                points.add(point);
+                points.add(buildPoint(
+                        context, new SegmentEmbeddings(segmentation, segment, namedVectors, models)));
             }
         }
         return points;
+    }
+
+    private record PointContext(
+            Document document,
+            IndexMapping expanded,
+            ChunkProvenance provenance,
+            Map<String, Value> documentPayload,
+            Set<String> usedChunkIds) {}
+
+    private record SegmentEmbeddings(
+            Segmentation segmentation,
+            Segment segment,
+            NamedVectors.Builder namedVectors,
+            List<String> models) {}
+
+    private PointStruct buildPoint(PointContext context, SegmentEmbeddings current)
+            throws MappingException {
+        Document document = context.document();
+        Segmentation segmentation = current.segmentation();
+        Segment segment = current.segment();
+        Map<String, Value> payload = new LinkedHashMap<>(context.documentPayload());
+        payload.put(ChunkEvidences.DOC_ID_FIELD, stringValue(document.getDocId()));
+        payload.put("doc_id", stringValue(document.getDocId()));
+        payload.put("result_id", stringValue(segmentation.getSegmentationId()));
+        payload.put("segmentation_id", stringValue(segmentation.getSegmentationId()));
+        String chunkId;
+        try {
+            chunkId = ChunkEvidences.uniqueChunkId(
+                    document.getDocId(), segmentation, segment, context.usedChunkIds());
+        } catch (IllegalArgumentException duplicate) {
+            throw new MappingException(duplicate.getMessage(),
+                    "search_metadata.segmentations.segments.segment_id");
+        }
+        // The cross-engine SearchHit.chunk_id; chunk_id/segment_id below stay the bare
+        // segment id for payload filters that already use them.
+        payload.put(ChunkEvidences.CHUNK_ID_FIELD, stringValue(chunkId));
+        payload.put("chunk_id", stringValue(segment.getSegmentId()));
+        payload.put("segment_id", stringValue(segment.getSegmentId()));
+        payload.put("chunk_number", Value.newBuilder()
+                .setIntegerValue(segment.getOrdinal()).build());
+        payload.put("chunk_text", stringValue(segment.getText()));
+        var evidence = ChunkEvidences.fromSegment(
+                new ChunkEvidences.SegmentSource(
+                        document, segmentation, segment, context.expanded(), fieldMapper),
+                context.provenance());
+        payload.put(ChunkEvidences.SOURCE_KEY_FIELD,
+                stringValue(ChunkEvidences.sourceKey(evidence.getAddress(), document.getDocId())));
+        payload.put(ChunkEvidences.EVIDENCE_FIELD, stringValue(ChunkEvidences.encodeBase64(evidence)));
+        ListValue.Builder modelList = ListValue.newBuilder();
+        current.models().forEach(model -> modelList.addValues(stringValue(model)));
+        payload.put("models", Value.newBuilder().setListValue(modelList).build());
+        return PointStruct.newBuilder()
+                .setId(PointId.newBuilder().setUuid(
+                        pointUuid(evidence.getAddress(), document.getDocId(),
+                                segmentation.getSegmentationId(), segment.getSegmentId()).toString()))
+                .setVectors(Vectors.newBuilder().setVectors(current.namedVectors()))
+                .putAllPayload(payload)
+                .build();
     }
 
     private static List<EmbeddingSet> matchingEmbeddingSets(
