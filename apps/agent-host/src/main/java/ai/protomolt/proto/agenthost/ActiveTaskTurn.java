@@ -9,9 +9,15 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -100,26 +106,29 @@ final class ActiveTaskTurn implements AutoCloseable {
         return closingReason;
     }
 
-    /** The first event stays fixed when the host replays a turn with a longer feed batch.
-     * A repair starts another execution with its own sequence numbers. */
+    /**
+     * The context of one execution call. Its frames are identified by the first event, which
+     * stays fixed when the host replays a turn with a longer feed batch, by the prompt phase,
+     * and by what the call has streamed so far. A replay that streams the same frames is
+     * therefore recorded once, and a retry that streams others records its own.
+     */
     AgentProvider.TurnContext context(long firstCursor, boolean repair) {
-        String execution = firstCursor + (repair ? ":repair" : ":initial");
+        Execution execution = new Execution(firstCursor + (repair ? ":repair" : ":initial"));
         return new AgentProvider.TurnContext(
                 attempt.taskId(), attempt.attempt(), attempt.allowedPaths(), List.of(), false,
                 attempt.resumeFrom(), frame -> progress(execution, frame), frame -> checkpoint(execution, frame));
     }
 
     /** Publishes, or holds, one progress frame the provider streamed. */
-    private void progress(String execution, WorkspaceTaskProgress progress) {
-        ObjectNode arguments = base(execution, "progress", progress.getProgressSeq())
-                .put("message", progress.getMessage());
+    private void progress(Execution execution, WorkspaceTaskProgress progress) {
+        ObjectNode arguments = base().put("message", progress.getMessage());
+        execution.identify(arguments, "progress", progress.getProgressSeq());
         submit(new AgentTurn.Command("delegation-progress", arguments));
     }
 
     /** Publishes, or holds, one checkpoint the provider streamed. */
-    private void checkpoint(String execution, WorkspaceTaskCheckpoint checkpoint) {
-        ObjectNode arguments = base(execution, "checkpoint", checkpoint.getCheckpointSeq())
-                .put("resumeToken", checkpoint.getResumeToken());
+    private void checkpoint(Execution execution, WorkspaceTaskCheckpoint checkpoint) {
+        ObjectNode arguments = base().put("resumeToken", checkpoint.getResumeToken());
         if (!checkpoint.getNote().isEmpty()) {
             arguments.put("note", checkpoint.getNote());
         }
@@ -131,6 +140,7 @@ final class ActiveTaskTurn implements AutoCloseable {
                         + checkpoint.getCheckpointSeq() + " for task " + attempt.taskId(), e);
             }
         }
+        execution.identify(arguments, "checkpoint", checkpoint.getCheckpointSeq());
         submit(new AgentTurn.Command("delegation-checkpoint", arguments));
     }
 
@@ -178,13 +188,43 @@ final class ActiveTaskTurn implements AutoCloseable {
         }
     }
 
-    private ObjectNode base(String execution, String kind, int seq) {
+    private ObjectNode base() {
         return MAPPER.createObjectNode()
                 .put("workerId", workerId)
                 .put("taskId", attempt.taskId())
-                .put("attempt", attempt.attempt())
-                .put("idempotencyKey", "sidecar:" + attempt.taskId() + ":" + attempt.attempt()
-                        + ":" + execution + ":" + kind + ":" + seq);
+                .put("attempt", attempt.attempt());
+    }
+
+    /**
+     * Names the frames of one execution call. Each name digests the request and every earlier
+     * frame of its kind in the call, so a call that repeats a later checkpoint after a
+     * different earlier one still records it. A call whose frames open exactly as an earlier
+     * call's did is answered from the records of that call, for as long as they stay the same.
+     */
+    private final class Execution {
+        private final Map<String, String> digests = new HashMap<>();
+        private final String seed;
+
+        Execution(String seed) {
+            this.seed = seed;
+        }
+
+        synchronized void identify(ObjectNode arguments, String kind, int seq) {
+            String digest = sha256(digests.getOrDefault(kind, seed) + "\n" + arguments);
+            digests.put(kind, digest);
+            // Half the digest keeps the key inside the coordinator's 128 characters.
+            arguments.put("idempotencyKey", "sidecar:" + attempt.taskId() + ":" + attempt.attempt()
+                    + ":" + kind + ":" + seq + ":" + digest.substring(0, 32));
+        }
+    }
+
+    private static String sha256(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
     }
 
     private void submit(AgentTurn.Command command) {

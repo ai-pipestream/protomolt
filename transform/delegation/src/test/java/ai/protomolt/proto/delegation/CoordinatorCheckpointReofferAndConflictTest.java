@@ -42,6 +42,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -222,6 +223,30 @@ class CoordinatorCheckpointReofferAndConflictTest {
             assertThat(resumed.attempt()).isEqualTo(2);
             assertThat(resumed.phase()).isEqualTo(DelegationReducer.Phase.OFFERED);
             assertThat(restarted.state().clean()).isTrue();
+        }
+    }
+
+    @Test
+    void reofferResumesFromTheLatestOfTwoCheckpointsOnOneAttempt() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        String taskId = UUID.randomUUID().toString();
+        try (var coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+                CandidateReviewer.manual(), clock, new InMemoryTranscriptRepository(), false);
+             var bridge = new DelegationBridge(coordinator)) {
+            bridge.registerWorker(hello(WORKER_A));
+            bridge.offer(WORKER_A, taskId, reofferingSpec("retried turn", false),
+                    Duration.ofSeconds(30), null);
+            bridge.accept(WORKER_A, taskId, 1);
+            var actions = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), bridge);
+            for (String call : List.of("first-call", "second-call")) {
+                actions.execute("delegation-checkpoint", RecordCheckpointRequest.newBuilder()
+                        .setWorkerId(WORKER_A).setTaskId(taskId).setAttempt(1)
+                        .setResumeToken(call).setIdempotencyKey(call).build());
+            }
+            clock.advance(Duration.ofSeconds(30));
+            assertThat(coordinator.expireLeases(clock.instant())).isEqualTo(1);
+            assertThat(latestOffer(coordinator.transcript(), taskId).getResumeFrom().getResumeToken())
+                    .isEqualTo("second-call");
         }
     }
 
