@@ -13,10 +13,11 @@ import java.util.function.UnaryOperator;
  * Schema Registry endpoints, and Apicurio Registry v3 endpoints.
  *
  * <p>Synchronizes only explicitly selected subjects and the transitive reference closure required
- * to link them. Unselected subjects in both source and destination remain untouched. Existing
- * synchronized prefix versions short-circuit idempotently without version bumps; incompatible or
- * diverged target histories report explicit per-subject conflicts without corrupting dependencies
- * or aborting unrelated selected subjects.</p>
+ * to link them. Unselected subjects in both source and destination remain untouched. A source
+ * version the destination already holds is matched by its content, not by its number, and
+ * short-circuits without a version bump; incompatible or diverged target histories report explicit
+ * per-subject conflicts without corrupting dependencies or aborting unrelated selected
+ * subjects.</p>
  */
 public final class SelectiveRegistryFederation {
 
