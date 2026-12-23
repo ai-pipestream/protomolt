@@ -30,10 +30,12 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Progress and checkpoints the provider streams while the turn runs are published as
  * {@code delegation-progress} and {@code delegation-checkpoint} calls, in order, each with a
- * deterministic idempotency key, so a retried publication cannot record a frame twice. Only a
- * leased attempt (this worker's accept already recorded) can take them; for an attempt this
- * turn is still deciding to accept, they are held and returned as commands placed right after
- * the turn's own accept, so the pending-command log publishes them durably and in order.
+ * deterministic idempotency key, so a retried publication cannot record a frame twice. Once one
+ * of them is not recorded, the turn publishes no further frame and fails, so that its retry
+ * records the missing frame and the later ones in order. Only a leased attempt (this worker's
+ * accept already recorded) can take them; for an attempt this turn is still deciding to accept,
+ * they are held and returned as commands placed right after the turn's own accept, so the
+ * pending-command log publishes them durably and in order.
  *
  * <p>A watcher long-polls the coordinator's feed past the batch for a cancellation or expiry
  * of this attempt and delivers it to the provider while the turn runs, retrying until the
@@ -58,6 +60,7 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final List<AgentTurn.Command> held = new ArrayList<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
+    /** Why a frame of this turn was not recorded; no later frame is published once it is set. */
     private final AtomicReference<AgentHostException> publicationFailure = new AtomicReference<>();
     private volatile String closingReason = "";
 
@@ -235,12 +238,18 @@ final class ActiveTaskTurn implements AutoCloseable {
             return;
         }
         publisher.execute(() -> {
+            if (publicationFailure.get() != null) {
+                // Recorded now, this frame would come before the lost one that the retry records,
+                // and a re-offer would resume from the older checkpoint.
+                return;
+            }
             try {
                 mcp.callTool(command.tool(), command.arguments());
             } catch (AgentHostException refused) {
-                publicationFailure.compareAndSet(null, new AgentHostException(
+                publicationFailure.set(new AgentHostException(
                         command.tool() + " for task " + attempt.taskId() + " attempt "
-                                + attempt.attempt() + " was not recorded: " + refused.getMessage(),
+                                + attempt.attempt() + " was not recorded, and no later frame of"
+                                + " the turn was sent: " + refused.getMessage(),
                         refused));
             }
         });

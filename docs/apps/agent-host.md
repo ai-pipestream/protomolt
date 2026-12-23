@@ -287,8 +287,10 @@ A sidecar turn always runs for exactly one task attempt:
   this worker already accepted they are published while the turn runs. For an
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, the turn fails. A publication the coordinator refuses
-  also fails the turn.
+  turn does not accept, the turn fails. A publication the coordinator refuses,
+  or that does not reach it, also fails the turn, and the turn publishes nothing
+  after it: the retry records the missing frame and the later ones in order, so
+  a re-offer resumes from the latest checkpoint.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the
