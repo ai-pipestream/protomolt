@@ -6,6 +6,7 @@ import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.Edition;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto;
+import com.google.protobuf.DescriptorProtos.ExtensionRangeOptions;
 import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Label;
@@ -48,6 +49,53 @@ class LosslessRenderingTest {
                 .build();
 
         assertRefused(file, "test.M.s", "default value");
+    }
+
+    /** A descriptor stores a bytes default escaped, but nothing checks that a quote in it is. */
+    @Test
+    void aBytesDefaultStaysInsideItsLiteral() {
+        assertThat(renderBytesDefault("a\", deprecated = true, json_name = \"x"))
+                .contains("bytes b = 1 [default = \"a\\\", deprecated = true, json_name = \\\"x\"];");
+        assertThat(renderBytesDefault("\\000\\377\\\"\\\\\\n"))
+                .contains("bytes b = 1 [default = \"\\000\\377\\\"\\\\\\n\"];");
+        assertThat(renderBytesDefault("\\x41'\u00e9"))
+                .contains("bytes b = 1 [default = \"A'\\303\\251\"];");
+    }
+
+    private static String renderBytesDefault(String stored) {
+        return render(FileDescriptorProto.newBuilder()
+                .setName("p2/bytes.proto").setPackage("test").setSyntax("proto2")
+                .addMessageType(message("M", FieldDescriptorProto.newBuilder()
+                        .setName("b").setNumber(1).setLabel(Label.LABEL_OPTIONAL)
+                        .setType(Type.TYPE_BYTES).setDefaultValue(stored)))
+                .build());
+    }
+
+    @Test
+    void theOptionsOfAnExtensionRangeAreRendered() {
+        FileDescriptorProto file = editions("ed/ranges.proto", Edition.EDITION_2023)
+                .addMessageType(message("M").addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                        .setStart(100).setEnd(200)
+                        .setOptions(ExtensionRangeOptions.newBuilder()
+                                .setVerification(ExtensionRangeOptions.VerificationState.DECLARATION)
+                                .addDeclaration(ExtensionRangeOptions.Declaration.newBuilder()
+                                        .setNumber(100).setFullName(".test.ext").setType(".test.M")))))
+                .build();
+
+        assertThat(render(file)).contains("extensions 100 to 199 [")
+                .contains("verification = DECLARATION")
+                .contains("declaration = { number: 100, full_name: \".test.ext\", type: \".test.M\" }");
+    }
+
+    @Test
+    void anUndefinedOptionOfAnExtensionRangeIsRefused() {
+        FileDescriptorProto file = editions("ed/range_option.proto", Edition.EDITION_2023)
+                .addMessageType(message("M").addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                        .setStart(100).setEnd(200)
+                        .setOptions(ExtensionRangeOptions.newBuilder().setUnknownFields(varint(51_234, 7)))))
+                .build();
+
+        assertRefused(file, "google.protobuf.ExtensionRangeOptions", "do not define");
     }
 
     @Test
