@@ -229,8 +229,9 @@ $ grpcurl -plaintext -d '{"sources": {"shop/v1/order.proto":
 
 Action failures map to gRPC statuses: client-repairable codes
 (`invalid-input`, `unknown-type`, …) become `INVALID_ARGUMENT`,
-`unknown-action` becomes `UNIMPLEMENTED`, and internal faults become
-`INTERNAL`. The status description carries `code: message`; trailers carry
+`unknown-action` becomes `UNIMPLEMENTED`, `delegation-unavailable` becomes
+`UNAVAILABLE` because the same request can succeed later, and internal faults
+become `INTERNAL`. The status description carries `code: message`; trailers carry
 the stable code (`protomolt-error`) and, when present, the details document
 (`protomolt-error-details-bin`).
 
