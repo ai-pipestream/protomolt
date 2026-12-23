@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,8 @@ import java.util.TreeMap;
  * through two meshes reads as a provenance chain ({@code b:a:s}). References between remote
  * subjects are rewritten to the namespaced names, so imported schemas resolve and compile
  * locally without touching the schema text (import paths in the text are reference
- * <em>names</em>, which do not change).</p>
+ * <em>names</em>, which do not change). Reference versions are rewritten too: two remote binary
+ * versions that derive the same text land on one local version, so the numbers can differ.</p>
  *
  * <p><b>Imports run the full local registration pipeline.</b> Each remote version is registered
  * through {@link GitSchemaRegistryStore#register}, so it is assigned a local global id, compiled
@@ -70,8 +72,8 @@ import java.util.TreeMap;
  * deployment facts, not registry content — so adding one is not a commit.</p>
  *
  * <p>Sync is idempotent: re-running reports already-present versions and imports nothing new. A
- * remote whose history diverged from what was already imported (same version, different
- * content) is refused at the divergence point and reported — registry histories are append-only,
+ * remote whose history diverged from what was already imported (different content in the same
+ * place) is refused at the divergence point and reported — registry histories are append-only,
  * and federation never rewrites what it already imported.</p>
  */
 public final class RegistryFederation {
@@ -463,7 +465,13 @@ public final class RegistryFederation {
         final String localSubject;
         final List<RemoteVersion> versions;
         final List<String> rejections = new ArrayList<>();
+        /**
+         * Local version by remote version. The numbers can differ: two remote binary versions
+         * may derive the same text, which this registry stores once.
+         */
+        final Map<Integer, Integer> localVersions = new HashMap<>();
         int next; // index into versions
+        int cursor; // index into the local history: what the versions before next landed on
         int imported;
         int alreadyPresent;
         boolean done;
@@ -487,20 +495,20 @@ public final class RegistryFederation {
      */
     private List<SubjectSync> importSubjects(String remoteName,
                                              Map<String, List<RemoteVersion>> remoteSubjects) {
-        List<SubjectImport> imports = remoteSubjects.entrySet().stream()
-                .map(entry -> new SubjectImport(remoteName, entry.getKey(), entry.getValue()))
-                .toList();
+        Map<String, SubjectImport> imports = new LinkedHashMap<>();
+        remoteSubjects.forEach((subject, versions) ->
+                imports.put(subject, new SubjectImport(remoteName, subject, versions)));
 
         boolean progressed = true;
         while (progressed) {
             progressed = false;
-            for (SubjectImport subject : imports) {
+            for (SubjectImport subject : imports.values()) {
                 if (!subject.done) {
-                    progressed |= advance(remoteName, subject);
+                    progressed |= advance(subject, imports);
                 }
             }
         }
-        for (SubjectImport subject : imports) {
+        for (SubjectImport subject : imports.values()) {
             if (!subject.done) {
                 RemoteVersion stuck = subject.versions.get(subject.next);
                 subject.rejections.add("v" + stuck.version()
@@ -510,44 +518,75 @@ public final class RegistryFederation {
                                 .reduce((a, b) -> a + ", " + b).orElse("(none)"));
             }
         }
-        return imports.stream().map(SubjectImport::report).toList();
+        return imports.values().stream().map(SubjectImport::report).toList();
+    }
+
+    /**
+     * The candidate's references as this registry names and numbers them, or null while one of
+     * them has not landed.
+     */
+    private static List<SchemaReference> localReferences(
+            RemoteVersion candidate, Map<String, SubjectImport> imports) {
+        List<SchemaReference> rewritten = new ArrayList<>(candidate.references().size());
+        for (SchemaReference reference : candidate.references()) {
+            SubjectImport target = imports.get(reference.subject());
+            Integer version = target == null ? null : target.localVersions.get(reference.version());
+            if (version == null) {
+                return null;
+            }
+            rewritten.add(new SchemaReference(reference.name(), target.localSubject, version));
+        }
+        return List.copyOf(rewritten);
+    }
+
+    /** The local version that holds this content: the next one in order, or an earlier one. */
+    private static StoredSchema present(SubjectImport subject, List<StoredSchema> history,
+                                        String schemaText, List<SchemaReference> references) {
+        if (subject.cursor < history.size() && SchemaContents.sameContent(
+                history.get(subject.cursor), schemaText, references)) {
+            return history.get(subject.cursor++);
+        }
+        for (StoredSchema landed : history.subList(0, subject.cursor)) {
+            if (SchemaContents.sameContent(landed, schemaText, references)) {
+                return landed;
+            }
+        }
+        return null;
     }
 
     /** One pass over one subject; returns whether any version advanced. */
-    private boolean advance(String remoteName, SubjectImport subject) {
+    private boolean advance(SubjectImport subject, Map<String, SubjectImport> imports) {
         boolean progressed = false;
         while (subject.next < subject.versions.size()) {
             RemoteVersion candidate = subject.versions.get(subject.next);
-            List<SchemaReference> rewritten = candidate.references().stream()
-                    .map(ref -> new SchemaReference(ref.name(),
-                            remoteName + ORIGIN_SEPARATOR + ref.subject(), ref.version()))
-                    .toList();
+            List<SchemaReference> rewritten = localReferences(candidate, imports);
+            if (rewritten == null) {
+                return progressed; // defer: a referenced import has not landed yet
+            }
 
             List<StoredSchema> history = RegistrationSupport.history(store, subject.localSubject);
-            if (subject.next < history.size()) {
-                StoredSchema existing = history.get(subject.next);
-                if (SchemaContents.sameContent(existing, candidate.schemaText(), rewritten)) {
-                    subject.alreadyPresent++;
-                    subject.next++;
-                    progressed = true;
-                    continue;
-                }
+            StoredSchema existing = present(subject, history, candidate.schemaText(), rewritten);
+            if (existing != null) {
+                subject.localVersions.put(candidate.version(), existing.version());
+                subject.alreadyPresent++;
+                subject.next++;
+                progressed = true;
+                continue;
+            }
+            if (subject.cursor < history.size()) {
                 subject.rejections.add("v" + candidate.version()
                         + ": remote history diverged from the local import; refusing to rewrite");
                 subject.done = true;
                 return progressed;
             }
-
-            for (SchemaReference reference : rewritten) {
-                if (store.version(reference.subject(), reference.version()).isEmpty()) {
-                    return progressed; // defer: the referenced import has not landed yet
-                }
-            }
             try {
                 RegistrationSupport.enforceWriteGate(syncGate, store, subject.localSubject,
                         history, candidate.schemaText(), rewritten);
-                store.register(subject.localSubject, candidate.schemaText(), rewritten);
+                StoredSchema registered = store.register(
+                        subject.localSubject, candidate.schemaText(), rewritten);
+                subject.localVersions.put(candidate.version(), registered.version());
                 subject.imported++;
+                subject.cursor++;
                 subject.next++;
                 progressed = true;
             } catch (IncompatibleRegistrationException e) {

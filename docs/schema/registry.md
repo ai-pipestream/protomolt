@@ -201,14 +201,15 @@ Subjects carry their origin in the name: remote subject `s` imports as
 `<remote>:<s>`, so a subject federated through two meshes reads as a
 provenance chain (`b:a:s`). References between remote subjects are
 rewritten to the namespaced names; the schema text (whose import paths are
-reference *names*) is untouched. Descriptor artifacts are content-addressed
-and import verbatim when missing. A version the remote records as binary but
-whose descriptor it does not carry is an error in the report, and its subject
-is skipped. Sync is idempotent, and a remote whose
-history diverged from what was already imported is refused at the
-divergence point: local registry history is append-only, federation
-included. The remote's global IDs, compatibility modes, and workflows never
-sync: those are local concerns on both sides.
+reference *names*) is untouched. Reference versions are rewritten as well: two
+remote binary versions that differ only in comments derive one text and land
+on one local version. Descriptor artifacts are content-addressed and import
+verbatim when missing. A version the remote records as binary but whose
+descriptor it does not carry is an error in the report, and its subject is
+skipped. Sync is idempotent, and a remote whose history diverged from what was
+already imported is refused at the divergence point: local registry history is
+append-only, federation included. The remote's global IDs, compatibility
+modes, and workflows never sync: those are local concerns on both sides.
 
 When a deployment mirrors only an explicit subset of subjects, two selective
 paths avoid touching unselected subjects:
