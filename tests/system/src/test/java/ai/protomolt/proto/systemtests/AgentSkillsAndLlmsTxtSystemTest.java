@@ -207,10 +207,17 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 .hasMessageContaining("surface/missing.md");
 
         MarkdownLink anchoredLink = new MarkdownLink(
-                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#top", 9);
+                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#docs", 9);
         assertThat(MarkdownLinkChecker.requirePublishedDocsLink(
                 docsRoot, "test/SKILL.md", anchoredLink))
                 .isEqualTo("README.md");
+
+        MarkdownLink deadAnchorLink = new MarkdownLink(
+                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#top", 10);
+        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
+                docsRoot, "test/SKILL.md", deadAnchorLink))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("README.md#top");
 
         String missingTargetLlms = """
                 # ProtoMolt
@@ -262,6 +269,63 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 .hasMessageContaining("unclosed");
     }
 
+    @Test
+    void llmsTxtValidatorChecksProseLinksAndAnchors(@TempDir Path docsRoot) throws Exception {
+        Files.writeString(docsRoot.resolve("README.md"), "# Docs\n", StandardCharsets.UTF_8);
+        String page = """
+                # ProtoMolt
+
+                > Summary line.
+
+                Start at [%s](%s).
+
+                ## One
+
+                - [Docs](%s): Existing file.
+
+                ## Two
+
+                ## Three
+
+                ## Four
+
+                ## Five
+                """;
+
+        assertThat(MarkdownLinkChecker.validateLlmsTxt(docsRoot,
+                page.formatted("Docs", "README.md#docs", "README.md#docs")))
+                .containsExactly("README.md");
+        for (String dead : List.of("missing.md", "README.md#no-such-heading")) {
+            assertThatThrownBy(() -> MarkdownLinkChecker.validateLlmsTxt(docsRoot,
+                    page.formatted("Docs", dead, "README.md")))
+                    .as("prose link to " + dead)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("line 5")
+                    .hasMessageContaining(dead);
+        }
+        assertThatThrownBy(() -> MarkdownLinkChecker.validateLlmsTxt(docsRoot,
+                page.formatted("Docs", "README.md", "README.md#no-such-heading")))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("line 9")
+                .hasMessageContaining("README.md#no-such-heading");
+    }
+
+    @Test
+    void headingAnchorsFollowTheRenderedHeadingText() {
+        assertThat(MarkdownLinkChecker.headingAnchors("""
+                # The `call_action` verb, step 1.2
+                ## See [the guide](guide.md#part)
+                ## Notes
+                ## Notes
+                #not-a-heading
+                ```sh
+                # a shell comment
+                ```
+                """))
+                .containsExactly("the-call_action-verb-step-12", "see-the-guide",
+                        "notes", "notes-1");
+    }
+
     private static void validateSkillDocument(Path root, Path docsRoot, Path skillFile)
             throws IOException {
         String label = root.relativize(skillFile).toString();
@@ -295,6 +359,7 @@ class AgentSkillsAndLlmsTxtSystemTest {
             assertThat(resolved)
                     .as(label + " broken inline docs path: " + inlineDocPath)
                     .isRegularFile();
+            MarkdownLinkChecker.requireAnchorNamesHeading(resolved, label, inlineDocPath);
         }
     }
 
