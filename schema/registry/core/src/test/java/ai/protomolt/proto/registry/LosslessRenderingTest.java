@@ -6,6 +6,7 @@ import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.Edition;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto;
+import com.google.protobuf.DescriptorProtos.ExtensionRangeOptions;
 import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Label;
@@ -15,10 +16,14 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.FileOptions;
 import com.google.protobuf.DescriptorProtos.SymbolVisibility;
+import com.google.protobuf.Descriptors.DescriptorValidationException;
+import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.JavaFeaturesProto;
 import com.google.protobuf.JavaFeaturesProto.JavaFeatures;
 import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -48,6 +53,58 @@ class LosslessRenderingTest {
                 .build();
 
         assertRefused(file, "test.M.s", "default value");
+    }
+
+    /** A descriptor stores a bytes default escaped, but nothing checks that a quote in it is. */
+    @Test
+    void aBytesDefaultStaysInsideItsLiteral() {
+        assertThat(renderBytesDefault("a\", deprecated = true, json_name = \"x"))
+                .contains("bytes b = 1 [default = \"a\\\", deprecated = true, json_name = \\\"x\"];");
+        assertThat(renderBytesDefault("\\000\\377\\\"\\\\\\n"))
+                .contains("bytes b = 1 [default = \"\\000\\377\\\"\\\\\\n\"];");
+        assertThat(renderBytesDefault("\\x41'\u00e9"))
+                .contains("bytes b = 1 [default = \"A'\\303\\251\"];");
+    }
+
+    private static String renderBytesDefault(String stored) {
+        return render(FileDescriptorProto.newBuilder()
+                .setName("p2/bytes.proto").setPackage("test").setSyntax("proto2")
+                .addMessageType(message("M", FieldDescriptorProto.newBuilder()
+                        .setName("b").setNumber(1).setLabel(Label.LABEL_OPTIONAL)
+                        .setType(Type.TYPE_BYTES).setDefaultValue(stored)))
+                .build());
+    }
+
+    /** A registration refuses such a range, because the text compiler would drop its options. */
+    @Test
+    void theOptionsOfAnExtensionRangeAreRendered() throws Exception {
+        FileDescriptorProto file = editions("ed/ranges.proto", Edition.EDITION_2023)
+                .addMessageType(message("M").addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                        .setStart(100).setEnd(200)
+                        .setOptions(ExtensionRangeOptions.newBuilder()
+                                .setVerification(ExtensionRangeOptions.VerificationState.DECLARATION)
+                                .addDeclaration(ExtensionRangeOptions.Declaration.newBuilder()
+                                        .setNumber(100).setFullName(".test.ext").setType(".test.M")))))
+                .build();
+
+        assertRefused(file, "extension range options", "ed/ranges.proto");
+        assertThat(print(file)).contains("extensions 100 to 199 [")
+                .contains("verification = DECLARATION")
+                .contains("declaration = { number: 100, full_name: \".test.ext\", type: \".test.M\" }");
+    }
+
+    @Test
+    void anUndefinedOptionOfAnExtensionRangeIsRefused() {
+        FileDescriptorProto file = editions("ed/range_option.proto", Edition.EDITION_2023)
+                .addMessageType(message("M").addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                        .setStart(100).setEnd(200)
+                        .setOptions(ExtensionRangeOptions.newBuilder().setUnknownFields(varint(51_234, 7)))))
+                .build();
+
+        assertRefused(file, "extension range options", "ed/range_option.proto");
+        assertThatThrownBy(() -> print(file))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContainingAll("google.protobuf.ExtensionRangeOptions", "do not define");
     }
 
     @Test
@@ -155,6 +212,12 @@ class LosslessRenderingTest {
 
     private static String render(FileDescriptorProto file) {
         return validate(file);
+    }
+
+    /** The derived text of a file without imports, printed without registering it. */
+    private static String print(FileDescriptorProto file) throws DescriptorValidationException {
+        FileDescriptor linked = FileDescriptor.buildFrom(file, new FileDescriptor[0]);
+        return DescriptorProtoPrinter.print(linked, List.of(linked));
     }
 
     /** The derived text of the last file, registered with the others as its imports. */

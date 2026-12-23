@@ -411,10 +411,9 @@ public final class DescriptorProtoPrinter {
                                 ? "max"
                                 : Integer.toString(inclusiveEnd));
             }
-            List<String> assignments =
-                    formatOptionAssignments(range.getOptions(), registry, Set.of());
-            if (!assignments.isEmpty()) {
-                out.append(" [").append(String.join(", ", assignments)).append("]");
+            List<String> options = formatOptionAssignments(range.getOptions(), registry, Set.of());
+            if (!options.isEmpty()) {
+                out.append(" [").append(String.join(", ", options)).append(']');
             }
             out.append(";\n");
         }
@@ -599,7 +598,8 @@ public final class DescriptorProtoPrinter {
     private static String formatDefaultValue(FieldDescriptor field, String rawDefault) {
         return switch (field.getType()) {
             case STRING -> "\"" + escapeText(rawDefault) + "\"";
-            case BYTES -> "\"" + rawDefault + "\"";
+            // Stored escaped, but nothing makes the escaping complete, so write it again.
+            case BYTES -> "\"" + escapeBytes((ByteString) field.getDefaultValue()) + "\"";
             default -> rawDefault;
         };
     }
