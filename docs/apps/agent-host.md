@@ -279,13 +279,16 @@ A sidecar turn always runs for exactly one task attempt:
   offer that names another attempt, fails the batch rather than guess.
 - Progress and checkpoints the sidecar streams are published as
   `delegation-progress` and `delegation-checkpoint`, with idempotency keys
-  `sidecar:<task>:<attempt>:<first-cursor>:<initial-or-repair>:<kind>:<seq>`.
-  Each execution can restart its sequence at one. Replaying the same event
-  and prompt phase reuses its publication keys. For an attempt this worker already
-  accepted they are published while the turn runs. For an attempt the turn is
-  still deciding on, they are written into the pending-command log right after
+  `sidecar:<task>:<attempt>:<kind>:<seq>:<digest>`. The digest covers the turn's
+  first event cursor, the prompt phase (initial or repair), the frame and the
+  earlier frames of its kind in the same execution. Each execution can restart
+  its sequence at one: a replay that streams the same frames records nothing
+  twice, and a retry that streams different ones records them. For an attempt
+  this worker already accepted they are published while the turn runs. For an
+  attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, they are reported and dropped.
+  turn does not accept, the turn fails. A publication the coordinator refuses
+  also fails the turn.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the

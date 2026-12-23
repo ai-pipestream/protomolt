@@ -65,6 +65,8 @@ jobs:
         run: java tests/public-maven-cache/RetryPropertiesTest.java
       - name: Check the mirror diagnostics
         run: java tests/public-maven-cache/DiagnoseWarningsTest.java
+      - name: Check that a stale mirror jar is replaced
+        run: java tests/public-maven-cache/StaleMirrorJarTest.java
       - uses: ./.github/actions/public-maven-cache
       - name: Stage candidate Maven artifacts
         run: >-

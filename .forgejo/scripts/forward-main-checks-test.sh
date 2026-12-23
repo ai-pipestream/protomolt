@@ -171,6 +171,64 @@ assert_eq "queued rerun supersedes a completed check" "1|" "${pending_checks}|${
   echo "ok a diverged GitHub main stops the forward"
 )
 
+# A queued forward must give way to the run of a newer main, and to nothing else.
+newer_main_cases() (
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  git init -q -b main "$scratch/forgejo"
+  cd "$scratch/forgejo"
+  git config user.name "Forward test"
+  git config user.email "forward@example.invalid"
+  git commit -q --allow-empty -m "First merge"
+  first=$(git rev-parse HEAD)
+  git clone -q "$scratch/forgejo" "$scratch/checkout"
+  cd "$scratch/checkout"
+  echo "head|$(newer_forgejo_main "$first")"
+  git -C "$scratch/forgejo" commit -q --allow-empty -m "Second merge"
+  second=$(git -C "$scratch/forgejo" rev-parse HEAD)
+  [ "$(newer_forgejo_main "$first")" = "$second" ] && echo "passed|second"
+  unrelated=$(git -c user.name=t -c user.email=t@example.invalid commit-tree "$(git mktree </dev/null)" -m "Unrelated")
+  echo "unrelated|$(newer_forgejo_main "$unrelated")"
+  ahead=$(git -c user.name=t -c user.email=t@example.invalid commit-tree "$(git mktree </dev/null)" -p "$second" -m "Ahead")
+  echo "ahead|$(newer_forgejo_main "$ahead")"
+  # The whole script. Git may only use local files, so a run that goes on to
+  # GitHub fails there and says so.
+  forward() { # label
+    local out status=0
+    out=$(GITHUB_REPOSITORY_SLUG=local/test GITHUB_FORWARD_TOKEN=fixture GIT_ALLOW_PROTOCOL=file \
+      bash "$here/forward-main-to-github.sh" 2>&1) || status=$?
+    case "$out" in
+      *"transport 'https' not allowed"*) echo "$1|asked GitHub, exit $status" ;;
+      *"Forgejo main could not be read"*) echo "$1|stopped, exit $status" ;;
+      *) echo "$1|ended, exit $status" ;;
+    esac
+  }
+  git checkout -q "$first"
+  forward replaced
+  git checkout -q "$second"
+  forward newest
+  git remote set-url origin "$scratch/missing"
+  forward unreadable
+  return 0
+)
+newer_main_results=$(newer_main_cases 2>&1)
+assert_eq "only a newer main ends a forward" \
+  "$(printf '%s\n' 'head|' 'passed|second' 'unrelated|' 'ahead|')" "$(head -4 <<< "$newer_main_results")"
+assert_eq "only the newest commit is forwarded, and only when main can be read" \
+  "$(printf '%s\n' 'replaced|ended, exit 0' 'newest|asked GitHub, exit 128' 'unreadable|stopped, exit 1')" \
+  "$(tail -n +5 <<< "$newer_main_results")"
+no_forgejo=$(mktemp -d)
+git init -q "$no_forgejo"
+unreadable_forgejo_main() { (cd "$no_forgejo" && newer_forgejo_main HEAD); }
+assert_fail "unreadable Forgejo main" unreadable_forgejo_main
+git -C "$no_forgejo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "Main"
+git -C "$no_forgejo" branch -q -M main
+git -C "$no_forgejo" remote add origin "$no_forgejo"
+unknown_commit() { (cd "$no_forgejo" && newer_forgejo_main 0123456789012345678901234567890123456789); }
+assert_fail "a commit that cannot be compared" unknown_commit
+rm -rf "$no_forgejo"
+
 script="$here/forward-main-to-github.sh"
 helper="$here/forward-main-checks.sh"
 grep -q 'require_github_main_ancestor' "$script"
