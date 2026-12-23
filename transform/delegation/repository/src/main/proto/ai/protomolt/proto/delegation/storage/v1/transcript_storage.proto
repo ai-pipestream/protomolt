@@ -4,6 +4,8 @@ package ai.protomolt.proto.delegation.storage.v1;
 
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
+import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 
 option java_multiple_files = true;
@@ -32,12 +34,15 @@ message EncryptedRepositoryState {
   // Envelope format version. Version 1 is the only accepted format.
   int32 format_version = 1 [
     (ai.protomolt.proto.validate.v1.field).int32.const = 1,
+    (buf.validate.field).int32.const = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Authenticated encryption algorithm used for ciphertext.
   RepositoryStateEncryptionAlgorithm algorithm = 2 [
     (ai.protomolt.proto.validate.v1.field).enum.defined_only = true,
+    (buf.validate.field).enum.defined_only = true,
     (ai.protomolt.proto.validate.v1.field).enum.not_in = 0,
+    (buf.validate.field).enum.not_in = 0,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Opaque local key reference. This value is not encryption key material.
@@ -46,7 +51,29 @@ message EncryptedRepositoryState {
       required: true
       string: {
         max_len: 256
-        pattern: "^[A-Za-z][A-Za-z0-9+.-]{0,31}:[A-Za-z_][A-Za-z0-9_]{0,127}$"
+      }
+      cel: {
+        id: "delegation.storage_key_ref"
+        message: "must be a scheme and key identifier"
+        expression:
+            "[this.split(':')].all(parts, size(parts) == 2 && "
+            "size(parts[0]) <= 32 && "
+            "size(parts[0]) > 0 && "
+            "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'.contains(parts[0].charAt(0)) && "
+            "parts[0].split('').all(c, size(c) == 1 && "
+            "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-'.contains(c)) && "
+            "size(parts[1]) <= 128 && "
+            "size(parts[1]) > 0 && "
+            "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_'.contains(parts[1].charAt(0)) && "
+            "parts[1].split('').all(c, size(c) == 1 && "
+            "'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789'.contains(c)))"
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        max_len: 256
+        [ai.protomolt.proto.delegation.v1.storage_key_ref]: true
       }
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
@@ -57,11 +84,16 @@ message EncryptedRepositoryState {
       min_len: 12
       max_len: 12
     },
+    (buf.validate.field).bytes = {len: 12},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "secret"
   ];
   // Serialized state encrypted with its 128-bit authentication tag.
   bytes ciphertext = 5 [
     (ai.protomolt.proto.validate.v1.field).bytes = {
+      min_len: 1
+      max_len: 8388624
+    },
+    (buf.validate.field).bytes = {
       min_len: 1
       max_len: 8388624
     },
@@ -73,21 +105,31 @@ message EncryptedRepositoryState {
       required: true
       string: {sha256_hex: true}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Number of logical records in the plaintext state.
   uint32 record_count = 7 [
     (ai.protomolt.proto.validate.v1.field).uint32.lte = 100000,
+    (buf.validate.field).uint32.lte = 100000,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Time at which this snapshot was encrypted and written.
   google.protobuf.Timestamp saved_at = 8 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Exact media type of the plaintext protobuf message.
   string content_type = 9 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 256}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 256}
     },

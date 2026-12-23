@@ -1,5 +1,7 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
@@ -11,6 +13,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -143,7 +147,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithIdsSendsOneNdjsonActionPerDocument() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
         Map<String, Map<String, Object>> documents = new LinkedHashMap<>();
         documents.put("1", Map.of("title", "the dog sat"));
@@ -165,7 +169,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithRefreshAppendsTheRefreshParameter() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
 
         sink.bulkWrite("books", Map.of("1", Map.of("title", "the dog sat")), true);
@@ -175,7 +179,7 @@ class OpenSearchSinkTest {
 
     @Test
     void bulkWriteWithoutIdsLeavesTheActionIdOut() throws IOException {
-        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[]}");
+        fake.stub("POST", "/books/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}");
         OpenSearchSink sink = new OpenSearchSink(baseUrl);
 
         sink.bulkWrite("books", List.of(Map.of("title", "the dog sat")), false);
@@ -266,10 +270,178 @@ class OpenSearchSinkTest {
         assertThat(second.ensureIndex("books", TEXT_MAPPING)).isFalse();
     }
 
+    @Test
+    void replaceChunksBulkWritesNewChunksThenDeletesStaleChunksOfTheSourceExceptTheNewIds()
+            throws IOException {
+        fake.stub("POST", "/chunks/_bulk", 200, "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}");
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":0,\"successful\":1}}");
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":false,\"deleted\":3,\"version_conflicts\":0,\"failures\":[]}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        String docId = "urn:corpus/alpha:doc-1";
+        NodeAddress address = NodeAddress.newBuilder()
+                .setAccountId("acct").setGraphId("g").setGraphAddressId("src-a").setDocId(docId)
+                .build();
+        String sourceKey = ChunkEvidences.sourceKey(address, docId);
+        Map<String, Map<String, Object>> chunks = new LinkedHashMap<>();
+        chunks.put("storage-key-0", chunk(docId, sourceKey, "#0", "fresh chunk"));
+        chunks.put("storage-key-1", chunk(docId, sourceKey, "#1", "second chunk"));
+
+        sink.replaceChunks("chunks", address, docId, chunks, true);
+
+        assertThat(fake.requests).hasSize(3);
+        FakeEngineHandler.RecordedRequest bulkReq = fake.requests.get(0);
+        assertThat(bulkReq.path()).isEqualTo("/chunks/_bulk");
+        assertThat(bulkReq.query()).isNull();
+        assertThat(fake.requests.get(1).path()).isEqualTo("/chunks/_refresh");
+
+        FakeEngineHandler.RecordedRequest deleteReq = fake.requests.get(2);
+        assertThat(deleteReq.method()).isEqualTo("POST");
+        assertThat(deleteReq.path()).isEqualTo("/chunks/_delete_by_query");
+        assertThat(deleteReq.query()).isEqualTo("conflicts=abort&refresh=true");
+        JsonNode bool = JSON.readTree(deleteReq.body()).path("query").path("bool");
+        assertThat(bool.path("filter").get(0).path("term")
+                .path(ChunkEvidences.SOURCE_KEY_FIELD).asText()).isEqualTo(sourceKey);
+        assertThat(bool.path("must_not").get(0).path("ids").path("values"))
+                .extracting(JsonNode::asText)
+                .containsExactly("storage-key-0", "storage-key-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"errors\":false,\"items\":[]}",
+            "{\"errors\":false,\"items\":[{\"index\":{\"status\":400}}]}",
+            "{\"errors\":false,\"items\":[{\"index\":{\"status\":201,\"error\":{}}}]}"
+    })
+    void incompleteBulkAcknowledgementCannotTriggerStaleDeletion(String response) {
+        fake.stub("POST", "/chunks/_bulk", 200, response);
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        String key = ChunkEvidences.sourceKey((NodeAddress) null, "doc");
+        var chunks = Map.of("id", chunk("doc", key, "#0", "text"));
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", null, "doc", chunks, true))
+                .isInstanceOf(IOException.class).hasMessageContaining("acknowledgement");
+        assertThat(fake.requests).singleElement().satisfies(req -> assertThat(req.path()).isEqualTo("/chunks/_bulk"));
+    }
+
+    @Test
+    void aFailedShardRefreshPreventsDeletion() {
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":1,\"successful\":1}}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", null, "doc", Map.of(), false))
+                .isInstanceOf(IOException.class).hasMessageContaining("Refresh");
+        assertThat(fake.requests).singleElement().satisfies(req -> assertThat(req.path()).isEqualTo("/chunks/_refresh"));
+    }
+
+    @Test
+    void replaceChunksLeavesTheOldChunksAloneWhenTheBulkWriteFails() {
+        fake.stub("POST", "/chunks/_bulk", 503, "{\"error\":\"unavailable\"}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        String docId = "urn:corpus/alpha:doc-1";
+        String sourceKey = ChunkEvidences.sourceKey((NodeAddress) null, docId);
+        Map<String, Map<String, Object>> chunks =
+                Map.of("storage-key-0", chunk(docId, sourceKey, "#0", "fresh chunk"));
+
+        assertThatThrownBy(() -> sink.replaceChunks("chunks", null, docId, chunks, true))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("HTTP 503");
+
+        assertThat(fake.requests).singleElement()
+                .satisfies(req -> assertThat(req.path()).isEqualTo("/chunks/_bulk"));
+    }
+
+    @Test
+    void replaceChunksWithEmptyMapDeletesEveryChunkOfTheSourceWithoutSendingBulk()
+            throws IOException {
+        fake.stub("POST", "/chunks/_refresh", 200, "{\"_shards\":{\"failed\":0,\"successful\":1}}");
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":false,\"deleted\":2,\"version_conflicts\":0,\"failures\":[]}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        String docId = "doc:empty/1";
+
+        sink.replaceChunks("chunks", null, docId, Map.of(), true);
+
+        assertThat(fake.requests).hasSize(2);
+        assertThat(fake.requests.get(0).path()).isEqualTo("/chunks/_refresh");
+        assertThat(fake.requests.get(1)).satisfies(req -> {
+            assertThat(req.path()).isEqualTo("/chunks/_delete_by_query");
+            JsonNode query = JSON.readTree(req.body()).path("query");
+            assertThat(query.path("term").path(ChunkEvidences.SOURCE_KEY_FIELD).asText())
+                    .isEqualTo(ChunkEvidences.sourceKey((NodeAddress) null, docId));
+        });
+    }
+
+    @Test
+    void deleteByQueryRefusesASuccessResponseWithoutADeletedCount() {
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":false,\"version_conflicts\":0,\"failures\":[]}");
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+
+        assertThatThrownBy(() -> sink.deleteChunksByDocId("chunks", "doc-1", true))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("no 'deleted' count");
+    }
+
+    @Test
+    void replaceChunksRefusesMismatchedDocIdOrSourceKeyBeforeAnyEngineCall() {
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+        Map<String, Map<String, Object>> mismatchedDoc = Map.of(
+                "storage-key-0", Map.of(
+                        ChunkEvidences.DOC_ID_FIELD, "other-doc",
+                        ChunkEvidences.SOURCE_KEY_FIELD,
+                        ChunkEvidences.sourceKey((NodeAddress) null, "target-doc")));
+        assertThatThrownBy(() ->
+                sink.replaceChunks("chunks", null, "target-doc", mismatchedDoc, true))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.DOC_ID_FIELD);
+
+        Map<String, Map<String, Object>> mismatchedSource = Map.of(
+                "storage-key-0", Map.of(
+                        ChunkEvidences.DOC_ID_FIELD, "target-doc",
+                        ChunkEvidences.SOURCE_KEY_FIELD, "wrong-source-key"));
+        assertThatThrownBy(() ->
+                sink.replaceChunks("chunks", null, "target-doc", mismatchedSource, true))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(ChunkEvidences.SOURCE_KEY_FIELD);
+        assertThat(fake.requests).isEmpty();
+    }
+
+    @Test
+    void deleteChunksByDocIdSurfacesConflictsTimeoutsAndFailures() {
+        OpenSearchSink sink = new OpenSearchSink(baseUrl);
+
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":false,\"deleted\":0,\"version_conflicts\":2,\"failures\":[]}");
+        assertThatThrownBy(() -> sink.deleteChunksByDocId("chunks", "doc-1", false))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("version conflicts");
+
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":true,\"deleted\":0,\"version_conflicts\":0,\"failures\":[]}");
+        assertThatThrownBy(() -> sink.deleteChunksByDocId("chunks", "doc-1", false))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("timed out");
+
+        fake.stub("POST", "/chunks/_delete_by_query", 200,
+                "{\"timed_out\":false,\"deleted\":0,\"version_conflicts\":0,\"failures\":[{\"status\":500}]}");
+        assertThatThrownBy(() -> sink.deleteChunksByDocId("chunks", "doc-1", false))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("failures");
+    }
+
     /**
      * Fake engine: records requests and answers from stubs keyed on {@code "METHOD path"}
      * (query excluded); anything unstubbed gets a 404.
      */
+    private static Map<String, Object> chunk(
+            String docId, String sourceKey, String chunkSuffix, String text) {
+        return Map.of(
+                ChunkEvidences.DOC_ID_FIELD, docId,
+                ChunkEvidences.SOURCE_KEY_FIELD, sourceKey,
+                ChunkEvidences.CHUNK_ID_FIELD, docId + "#aaaaaaaaaaaa" + chunkSuffix,
+                ChunkEvidences.CHUNK_TEXT_FIELD, text);
+    }
+
     private static final class FakeEngineHandler implements HttpHandler {
 
         private record RecordedRequest(String method, String path, String query,

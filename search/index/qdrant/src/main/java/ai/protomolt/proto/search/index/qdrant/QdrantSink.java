@@ -1,5 +1,10 @@
 package ai.protomolt.proto.search.index.qdrant;
 
+import ai.protomolt.proto.mapper.MappingException;
+import ai.protomolt.proto.repo.v1.Document;
+import ai.protomolt.proto.repo.v1.NodeAddress;
+import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -13,7 +18,16 @@ import qdrant.Collections.VectorParams;
 import qdrant.Collections.VectorParamsMap;
 import qdrant.Collections.VectorsConfig;
 import qdrant.CollectionsGrpc;
+import qdrant.Common.Condition;
+import qdrant.Common.FieldCondition;
+import qdrant.Common.Filter;
+import qdrant.Common.HasIdCondition;
+import qdrant.Common.Match;
+import qdrant.Common.PointId;
+import qdrant.JsonWithInt.Value;
+import qdrant.Points.DeletePoints;
 import qdrant.Points.PointStruct;
+import qdrant.Points.PointsSelector;
 import qdrant.Points.SearchPoints;
 import qdrant.Points.SearchResponse;
 import qdrant.Points.UpsertPoints;
@@ -217,6 +231,168 @@ public final class QdrantSink implements AutoCloseable {
     }
 
     /**
+     * Deletes every point in {@code collection} whose payload field
+     * {@link ChunkEvidences#DOC_ID_FIELD} equals {@code docId}, waiting for the operation
+     * to be applied before returning.
+     *
+     * @param collection collection name (non-blank)
+     * @param docId parent document identifier (non-blank)
+     * @throws StatusRuntimeException when Qdrant rejects the delete or cannot be reached
+     */
+    public void deleteChunksByDocId(String collection, String docId) {
+        requireNonBlank(docId, "docId");
+        deleteByKeywordPayload(collection, ChunkEvidences.DOC_ID_FIELD, docId);
+    }
+
+    /**
+     * Deletes every point in {@code collection} whose payload field
+     * {@link ChunkEvidences#SOURCE_KEY_FIELD} equals {@code sourceKey}, isolating sibling
+     * repository addresses that share a {@code doc_id}.
+     *
+     * @param collection collection name (non-blank)
+     * @param sourceKey deterministic address-scoped source key from
+     *        {@link ChunkEvidences#sourceKey} (non-blank)
+     * @throws StatusRuntimeException when Qdrant rejects the delete or cannot be reached
+     */
+    public void deleteChunksBySourceKey(String collection, String sourceKey) {
+        requireNonBlank(sourceKey, "sourceKey");
+        deleteByKeywordPayload(collection, ChunkEvidences.SOURCE_KEY_FIELD, sourceKey);
+    }
+
+    /**
+     * Replaces all chunk points for {@code (address, docId)} in {@code collection}. The new
+     * points are upserted first, under their deterministic ids, and only then are the stale
+     * points removed: every point whose payload {@link ChunkEvidences#SOURCE_KEY_FIELD} equals
+     * {@code ChunkEvidences.sourceKey(address, docId)} and whose id is not one of the ids just
+     * written. A failed upsert therefore leaves the previous points in place, and a search
+     * never observes the source without points in between. Sibling repository addresses
+     * sharing {@code docId} carry a different source key and stay intact. An empty
+     * {@code pointsBatch} removes every point of that source without issuing an
+     * {@code Upsert} call.
+     *
+     * <p>Points indexed before the source key existed carry no
+     * {@link ChunkEvidences#SOURCE_KEY_FIELD} and are not matched; such collections must be
+     * rebuilt (see {@code docs/search/indexing.md}).
+     *
+     * @param collection collection name (non-blank)
+     * @param address optional repository address ({@code null} for unaddressed documents)
+     * @param docId parent document identifier (non-blank)
+     * @param pointsBatch replacement points to upsert
+     * @throws StatusRuntimeException when the upsert or the stale-point deletion fails
+     * @throws IllegalArgumentException when a point carries another document's
+     *         {@link ChunkEvidences#DOC_ID_FIELD} or {@link ChunkEvidences#SOURCE_KEY_FIELD}
+     */
+    public void replaceChunks(
+            String collection, NodeAddress address, String docId, List<PointStruct> pointsBatch) {
+        requireNonBlank(collection, "collection");
+        requireNonBlank(docId, "docId");
+        Objects.requireNonNull(pointsBatch, "pointsBatch");
+        String sourceKey = ChunkEvidences.sourceKey(address, docId);
+        for (PointStruct point : pointsBatch) {
+            Objects.requireNonNull(point, "point");
+            ChunkEvidences.requireChunkIdentity(
+                    pointRef(point.getId()),
+                    docId,
+                    stringPayload(point, ChunkEvidences.DOC_ID_FIELD),
+                    sourceKey,
+                    stringPayload(point, ChunkEvidences.SOURCE_KEY_FIELD));
+        }
+        upsert(collection, pointsBatch);
+        Filter.Builder stale = Filter.newBuilder()
+                .addMust(keywordCondition(ChunkEvidences.SOURCE_KEY_FIELD, sourceKey));
+        if (!pointsBatch.isEmpty()) {
+            HasIdCondition.Builder written = HasIdCondition.newBuilder();
+            for (PointStruct point : pointsBatch) {
+                written.addHasId(point.getId());
+            }
+            stale.addMustNot(Condition.newBuilder().setHasId(written));
+        }
+        deleteByFilter(collection, stale.build());
+    }
+
+    /**
+     * Maps {@code document} with {@code mapper} (using {@link ChunkProvenance#NONE}) and
+     * replaces the unaddressed points of {@code document.getDocId()} through
+     * {@link #replaceChunks}.
+     *
+     * @param collection collection name (non-blank)
+     * @param document source repository document
+     * @param mapper Qdrant point mapper (validates rules, bindings, and spans before any write)
+     * @param mapping parent document mapping
+     * @throws MappingException when document validation or point mapping fails
+     */
+    public void indexChunks(
+            String collection,
+            Document document,
+            QdrantPointMapper mapper,
+            IndexMapping mapping) throws MappingException {
+        indexChunks(collection, document, mapper, mapping, ChunkProvenance.NONE);
+    }
+
+    /**
+     * Maps {@code document} with {@code mapper} and {@code provenance}, then hands the
+     * projected points to {@link #replaceChunks}: the new points are upserted first and the
+     * stale points of {@code (provenance.address(), document.getDocId())} are deleted after.
+     * Mapping and validation run before any engine call, so an invalid document leaves the
+     * existing points intact.
+     *
+     * @param collection collection name (non-blank)
+     * @param document source repository document
+     * @param mapper Qdrant point mapper (validates rules, bindings, and spans before any write)
+     * @param mapping parent document mapping
+     * @param provenance optional repository provenance
+     * @throws MappingException when document validation or point mapping fails
+     */
+    public void indexChunks(
+            String collection,
+            Document document,
+            QdrantPointMapper mapper,
+            IndexMapping mapping,
+            ChunkProvenance provenance) throws MappingException {
+        requireNonBlank(collection, "collection");
+        Objects.requireNonNull(document, "document");
+        Objects.requireNonNull(mapper, "mapper");
+        Objects.requireNonNull(mapping, "mapping");
+        ChunkProvenance effective = provenance == null ? ChunkProvenance.NONE : provenance;
+        List<PointStruct> mapped = mapper.map(document, mapping, effective);
+        replaceChunks(collection, effective.address(), document.getDocId(), mapped);
+    }
+
+    private void deleteByKeywordPayload(String collection, String payloadKey, String value) {
+        deleteByFilter(collection, Filter.newBuilder()
+                .addMust(keywordCondition(payloadKey, value))
+                .build());
+    }
+
+    private void deleteByFilter(String collection, Filter filter) {
+        requireNonBlank(collection, "collection");
+        points.delete(DeletePoints.newBuilder()
+                .setCollectionName(collection)
+                .setWait(true)
+                .setPoints(PointsSelector.newBuilder().setFilter(filter))
+                .build());
+    }
+
+    private static Condition keywordCondition(String payloadKey, String value) {
+        return Condition.newBuilder()
+                .setField(FieldCondition.newBuilder()
+                        .setKey(payloadKey)
+                        .setMatch(Match.newBuilder().setKeyword(value)))
+                .build();
+    }
+
+    private static String pointRef(PointId id) {
+        return id.hasUuid() ? id.getUuid() : Long.toUnsignedString(id.getNum());
+    }
+
+    private static String stringPayload(PointStruct point, String key) {
+        Value value = point.getPayloadMap().get(key);
+        return value != null && value.getKindCase() == Value.KindCase.STRING_VALUE
+                ? value.getStringValue()
+                : null;
+    }
+
+    /**
      * Dense-vector search over one named vector, returning full payloads.
      *
      * @param collection collection name
@@ -341,6 +517,13 @@ public final class QdrantSink implements AutoCloseable {
                     candidate.point(), mapping, candidate.rerankScore()));
         }
         return response.build();
+    }
+
+    private static void requireNonBlank(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
     }
 
     /** Shuts the channel down when this sink created it; caller-owned channels stay open. */

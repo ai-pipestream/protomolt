@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.RegisterWorkerRequest;
 import ai.protomolt.proto.delegation.v1.RegisterWorkerResponse;
@@ -50,7 +51,8 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         RegisterWorkerRequest request = CatalogContract.as(
                 input, RegisterWorkerRequest.getDefaultInstance(), name());
         String idempotencyKey = request.getIdempotencyKey();
@@ -58,7 +60,7 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
             return executeRegister(request, null);
         }
         RequestBinding binding = DelegationIdempotency.binding(
-                name(), request.getWorkerId(), idempotencyKey, request);
+                caller, name(), request.getWorkerId(), idempotencyKey, request);
         ReentrantLock lock = bridge.mutationLock();
         lock.lock();
         try {
@@ -68,8 +70,8 @@ final class DelegationWorkerRegisterAction extends DelegationAction {
             // same key opens a new session instead of returning a dead one.
             Optional<DelegationBridge.KeyedRegistration> live =
                     bridge.liveKeyedRegistration(request.getWorkerId());
-            if (live.isPresent()
-                    && live.get().binding().getIdempotencyKey().equals(idempotencyKey)) {
+            if (live.isPresent() && DelegationIdempotency.key(live.get().binding())
+                    .equals(DelegationIdempotency.key(binding))) {
                 if (!live.get().binding().getRequestSha256()
                         .equals(binding.getRequestSha256())) {
                     throw DelegationFailures.idempotencyConflict(name(), idempotencyKey);

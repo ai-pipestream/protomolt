@@ -114,11 +114,15 @@
           </v-col>
         </v-row>
 
-        <v-expand-transition>
-          <div v-if="showConceptBrowser" class="my-3" data-testid="inline-concept-browser">
-            <ConceptSchemeBrowser :account-id="accountId" embedded @select="applyPickedConcept" />
-          </div>
-        </v-expand-transition>
+        <!--
+          Rendered without v-expand-transition on purpose. The expand transition clips the
+          block with overflow: hidden while its height animates; focusing or scrolling to a
+          control inside the clipped part scrolls that container, and the offset unwinds as
+          the height grows, so the picker's controls move under the pointer mid-click.
+        -->
+        <div v-if="showConceptBrowser" class="my-3" data-testid="inline-concept-browser">
+          <ConceptSchemeBrowser :account-id="accountId" embedded @select="applyPickedConcept" />
+        </div>
 
         <v-expansion-panels variant="accordion" class="my-3">
           <v-expansion-panel title="Filters" data-testid="filter-panel">

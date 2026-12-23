@@ -173,7 +173,7 @@ final class CoordinatorWorkerSessions {
                 .setWorkerFrame(frame)
                 .build();
         if (frame.hasCompletion()) {
-            recordCompletion(workerId, frame, bytes, task, workerEntry);
+            recordCompletion(workerId, frame, bytes, task, publication.bind(workerEntry));
             return true;
         }
         publication.append(workerEntry);

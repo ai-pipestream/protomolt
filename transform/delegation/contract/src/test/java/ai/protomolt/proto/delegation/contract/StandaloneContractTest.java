@@ -34,6 +34,14 @@ class StandaloneContractTest {
     }
 
     @Test
+    void routingValidationRulesAreAvailableWithoutCoordinator() {
+        assertThat(RoutingProtoSources.readResource(RoutingProtoSources.ROUTING_PROTO_RESOURCE))
+                .contains(RoutingProtoSources.VALIDATION_RULES_PROTO_RESOURCE);
+        assertThat(RoutingProtoSources.readResource(RoutingProtoSources.VALIDATION_RULES_PROTO_RESOURCE))
+                .contains(RoutingProtoSources.BUF_VALIDATE_PROTO_RESOURCE);
+    }
+
+    @Test
     void preservesWireIdentity() {
         assertThat(DelegateRequest.getDescriptor().getFile().getName())
                 .isEqualTo("ai/protomolt/proto/delegation/v1/delegation.proto");

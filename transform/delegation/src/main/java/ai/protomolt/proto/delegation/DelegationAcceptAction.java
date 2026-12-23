@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.CatalogContract;
 import ai.protomolt.proto.delegation.v1.AcceptTaskRequest;
 import ai.protomolt.proto.delegation.v1.AcceptTaskResponse;
@@ -38,10 +39,11 @@ final class DelegationAcceptAction extends DelegationAction {
     }
 
     @Override
-    public Message execute(Message input, ActionContext context) throws ActionException {
+    public Message execute(Message input, ActionContext context, Caller caller)
+            throws ActionException {
         AcceptTaskRequest request = CatalogContract.as(
                 input, AcceptTaskRequest.getDefaultInstance(), name());
-        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request,
+        return executeIdempotent(request.getTaskId(), request.getIdempotencyKey(), request, caller,
                 committed -> {
                     committedFrame(committed, entry -> entry.getWorkerFrame().hasAccept(),
                             "accept");
@@ -51,7 +53,7 @@ final class DelegationAcceptAction extends DelegationAction {
                             .setAttempt(request.getAttempt())
                             .build();
                 },
-                () -> {
+                ignored -> {
                     try {
                         bridge.accept(request.getWorkerId(), request.getTaskId(),
                                 request.getAttempt(), request.getProfileId());
