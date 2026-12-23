@@ -480,7 +480,9 @@ directions. The coordinator refuses a worker's message about another worker's
 task, and a coordinator message to a worker that does not have the task, before
 anything is stored. The same holds for every other frame that a worker sends
 about a task. A worker whose task has moved to another worker can therefore not
-send a late message about it.
+send a late message about it. `delegation-message` refuses a coordinator message
+to such a worker with `task-not-assigned`. Sending the same request again does
+not help. Address the worker that has the task now.
 
 Earlier versions stored such messages, and then no coordinator could load the
 transcript again. It loads now. The entries stay in the transcript and in the

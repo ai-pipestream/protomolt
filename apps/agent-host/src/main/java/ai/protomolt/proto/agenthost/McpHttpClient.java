@@ -105,9 +105,9 @@ final class McpHttpClient implements AutoCloseable {
         }
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
-            String detail = result.path("structuredContent").path("message")
-                    .asText("tool rejected the command");
-            throw new AgentHostException("MCP tool '" + name + "' failed: " + detail);
+            JsonNode refusal = result.path("structuredContent");
+            throw new ToolRefusedException(refusal.path("error").asText(""), "MCP tool '" + name
+                    + "' failed: " + refusal.path("message").asText("tool rejected the command"));
         }
         JsonNode structured = result.path("structuredContent");
         if (!structured.isObject()) {

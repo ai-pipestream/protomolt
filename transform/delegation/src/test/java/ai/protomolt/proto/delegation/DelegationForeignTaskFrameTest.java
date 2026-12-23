@@ -16,6 +16,7 @@ import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -143,7 +144,8 @@ class DelegationForeignTaskFrameTest {
     /** A stored refusal would answer the retry of the same key as if the message had been sent. */
     @ParameterizedTest
     @MethodSource("messageDirections")
-    void aRefusedKeyedMessageIsRefusedAgainOnRetry(String sender, String recipient) throws Exception {
+    void aRefusedKeyedMessageIsRefusedAgainOnRetry(String sender, String recipient, String code)
+            throws Exception {
         try (var coordinator = coordinator(repository);
              var bridge = new DelegationBridge(coordinator)) {
             ActionCatalog catalog = DelegationActions.register(
@@ -159,7 +161,8 @@ class DelegationForeignTaskFrameTest {
                 bridge.ensureWorker(hello(OTHER));
                 Transcript before = coordinator.transcript();
                 assertThatThrownBy(() -> catalog.execute("delegation-message", request))
-                        .isInstanceOf(ActionException.class).hasMessageContaining("assigned to");
+                        .isInstanceOf(ActionException.class).hasMessageContaining("assigned to")
+                        .extracting(refusal -> ((ActionException) refusal).code()).isEqualTo(code);
                 assertThat(coordinator.transcript()).isEqualTo(before);
             }
             assertLoads(coordinator.transcript());
@@ -167,7 +170,69 @@ class DelegationForeignTaskFrameTest {
     }
 
     static Stream<Arguments> messageDirections() {
-        return Stream.of(arguments(OTHER, "coordinator"), arguments("coordinator", OTHER));
+        return Stream.of(arguments(OTHER, "coordinator", "worker-stream-failed"),
+                arguments("coordinator", OTHER, "task-not-assigned"));
+    }
+
+    /** A frame that was stored while its worker had the task is answered as stored, not refused. */
+    @ParameterizedTest
+    @MethodSource("framesOfTheFormerWorker")
+    void aRepeatedFrameOfTheFormerWorkerIsStillRecognised(UnaryOperator<TranscriptBuilder> stored) {
+        TranscriptBuilder log = stored.apply(offered().accept(TASK, WORKER, 1));
+        DelegateRequest repeated = log.lastEntry().getWorkerFrame();
+        if (!repeated.hasCancelled()) {
+            log.cancel(TASK, WORKER, 1, "start again");
+        }
+        repository.save(log.offer(TASK, OTHER, 2, SPEC).build());
+        try (var coordinator = coordinator(repository)) {
+            Responses responses = new Responses();
+            StreamObserver<DelegateRequest> stream = coordinator.delegate(responses);
+            stream.onNext(log.hello(WORKER).lastEntry().getWorkerFrame());
+            Transcript before = coordinator.transcript();
+
+            stream.onNext(repeated);
+
+            assertThat(responses.error).isNull();
+            assertThat(coordinator.transcript()).isEqualTo(before);
+            assertLoads(before);
+        }
+    }
+
+    static Stream<Named<UnaryOperator<TranscriptBuilder>>> framesOfTheFormerWorker() {
+        return Stream.of(
+                named("task message", log -> log.workerMessage(TASK, WORKER, "a question")),
+                named("progress", log -> log.progress(TASK, WORKER, 1, 1, "halfway")),
+                named("cancelled notice", log -> log.cancel(TASK, WORKER, 1, "start again")
+                        .cancelledNotice(TASK, WORKER, 1)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sendersOfTheFirstWorker")
+    void aRepeatedKeyedMessageIsStillAnsweredAfterTheTaskHasMoved(String sender, String recipient)
+            throws Exception {
+        try (var coordinator = coordinator(repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello(WORKER));
+            bridge.registerWorker(hello(OTHER));
+            bridge.offer(WORKER, TASK, SPEC, Duration.ofMinutes(5), null);
+            var request = SendTaskMessageRequest.newBuilder().setTaskId(TASK)
+                    .setSender(sender).setRecipient(recipient)
+                    .setKind(TaskMessageKind.TASK_MESSAGE_KIND_NOTE).setText("a note")
+                    .setIdempotencyKey("note-1").build();
+            var answer = catalog.execute("delegation-message", request);
+            bridge.reject(WORKER, TASK, 1, "busy", true);
+            bridge.offer(OTHER, TASK, SPEC, Duration.ofMinutes(5), null);
+            Transcript before = coordinator.transcript();
+
+            assertThat(catalog.execute("delegation-message", request)).isEqualTo(answer);
+            assertThat(coordinator.transcript()).isEqualTo(before);
+        }
+    }
+
+    static Stream<Arguments> sendersOfTheFirstWorker() {
+        return Stream.of(arguments(WORKER, "coordinator"), arguments("coordinator", WORKER));
     }
 
     /** What an earlier version stored: a note, a cancelled notice, and a coordinator message. */
