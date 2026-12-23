@@ -55,6 +55,12 @@ public final class ServiceRefreshAction implements ProtoAction {
         return Scopes.SERVICE_INVOKE;
     }
 
+    /** The reflected descriptor set, which the called endpoint chooses, is committed to main. */
+    @Override
+    public boolean writesRegistryMain() {
+        return ServiceActionSupport.supportsDescriptorSets(registry);
+    }
+
     @Override
     public String description() {
         return "Re-reflects a registered service endpoint, stores the descriptor as a "

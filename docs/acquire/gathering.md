@@ -116,10 +116,14 @@ var gatherer = MavenProtoGatherer.builder()
 ```
 
 Artifacts are resolved through Maven Resolver (using the standard local
-repository at `~/.m2/repository` unless overridden) and their jars are
-scanned with the same extraction rules as `JarProtoGatherer`. A local
-`file:` repository needs `allowLocalFileRepositories(true)`; that also
-admits `file:` repositories declared inside fetched POMs.
+repository at `~/.m2/repository` unless overridden, with every remote HTTP/HTTPS
+exchange routed through `OutboundChannelPolicy`) and their jars are scanned with
+the same extraction rules as `JarProtoGatherer`. A local `file:` repository
+needs `allowLocalFileRepositories(true)`; that also admits `file:` repositories
+declared inside fetched POMs. Descriptor artifacts published
+by `MavenDescriptorPublisher` (see [The registry](../schema/registry.md#reproducible-maven-descriptor-publication))
+carry both root-relative `.proto` entries for `MavenProtoGatherer` and a
+canonical binary `FileDescriptorSet` at `META-INF/protomolt/descriptor-set.pb`.
 
 ## Offline import maps
 

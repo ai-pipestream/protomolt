@@ -54,6 +54,12 @@ public final class ServiceRegisterAction implements ProtoAction {
         return Scopes.SERVICE_INVOKE;
     }
 
+    /** The reflected descriptor set, which the called endpoint chooses, is committed to main. */
+    @Override
+    public boolean writesRegistryMain() {
+        return ServiceActionSupport.supportsDescriptorSets(registry);
+    }
+
     @Override
     public String description() {
         return "Registers a stable gRPC service profile, reflects one named endpoint, stores the "
