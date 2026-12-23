@@ -4,6 +4,7 @@ import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.FederationPeer;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
 import ai.protomolt.proto.registry.InvalidSchemaException;
@@ -47,6 +48,9 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private static final String PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
     private static final String LATEST_VERSION_EXPRESSION = "branch=latest";
     private static final int PAGE_LIMIT = 100;
+
+    /** The error name Apicurio gives a schema that breaks a configured rule. */
+    private static final String RULE_VIOLATION = "RuleViolationException";
 
     private final RegistryClient client;
     private final String groupId;
@@ -197,10 +201,17 @@ public final class ApicurioFederationPeer implements FederationPeer {
             }
             ApiException apiEx = findApiException(e);
             if (apiEx != null) {
+                // The error name decides: the client maps every 400 and 409 of this route to
+                // RuleViolationProblemDetails, whatever went wrong.
                 int status = statusOf(apiEx);
-                if (apiEx instanceof RuleViolationProblemDetails || status == 409) {
+                String name = errorNameOf(apiEx);
+                if (RULE_VIOLATION.equals(name) || status == 409 && name.isEmpty()) {
                     throw new IncompatibleRegistrationException(
                             subject, List.of(rejectionMessage(apiEx)));
+                }
+                if (status == 409) {
+                    throw new ConcurrentRegistrationConflictException(
+                            rejectionMessage(apiEx), apiEx);
                 }
                 if (status == 422 || status == 400) {
                     throw new InvalidSchemaException(subject, rejectionMessage(apiEx), apiEx);
@@ -426,6 +437,17 @@ public final class ApicurioFederationPeer implements FederationPeer {
             status = problem.getStatus();
         }
         return status != null && status != 0 ? status : e.getResponseStatusCode();
+    }
+
+    /** The exception name Apicurio reports in its problem document, or empty without one. */
+    private static String errorNameOf(ApiException e) {
+        String name = null;
+        if (e instanceof RuleViolationProblemDetails problem) {
+            name = problem.getName();
+        } else if (e instanceof ProblemDetails problem) {
+            name = problem.getName();
+        }
+        return name == null ? "" : name.trim();
     }
 
     private static String rejectionMessage(ApiException e) {
