@@ -8,10 +8,15 @@ import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.Edition;
+import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.DescriptorProtos.FileOptions;
+import com.google.protobuf.JavaFeaturesProto;
+import com.google.protobuf.JavaFeaturesProto.JavaFeatures;
 import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.Test;
 
@@ -216,6 +221,141 @@ class BinaryDescriptorRenderingTest {
                 "many", many.build().toByteString(), "f0.proto"))
                 .isInstanceOf(InvalidSchemaException.class)
                 .hasMessageContaining("over the limit of " + BinaryDescriptorValidator.MAX_FILES);
+    }
+
+    private static FileDescriptorProto extensionRangeOptionsFile() {
+        var rangeOptions = DescriptorProtos.ExtensionRangeOptions.newBuilder()
+                .addDeclaration(DescriptorProtos.ExtensionRangeOptions.Declaration.newBuilder()
+                        .setNumber(110)
+                        .setFullName(".ranges.my_ext")
+                        .setType(".ranges.MyType"))
+                .setVerification(
+                        DescriptorProtos.ExtensionRangeOptions.VerificationState.DECLARATION)
+                .build();
+        return FileDescriptorProto.newBuilder()
+                .setName("ranges.proto")
+                .setPackage("ranges")
+                .setSyntax("proto2")
+                .addMessageType(DescriptorProto.newBuilder().setName("MyType"))
+                .addMessageType(DescriptorProto.newBuilder()
+                        .setName("Extensible")
+                        .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                                .setStart(100).setEnd(201).setOptions(rangeOptions)))
+                .addExtension(FieldDescriptorProto.newBuilder()
+                        .setName("my_ext")
+                        .setNumber(110)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".ranges.MyType")
+                        .setExtendee(".ranges.Extensible"))
+                .build();
+    }
+
+    @Test
+    void extensionRangeOptionsArePreservedInRenderedText() throws Exception {
+        var linked = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                extensionRangeOptionsFile(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        assertThat(DescriptorProtoPrinter.print(linked, List.of(linked)))
+                .contains("extensions 100 to 200")
+                .contains("declaration = { number: 110")
+                .contains(".ranges.my_ext")
+                .contains("verification = DECLARATION");
+    }
+
+    @Test
+    void extensionRangeOptionsAreRefusedBeforeWriting() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(extensionRangeOptionsFile()).build().toByteString();
+        assertThatThrownBy(() -> BinaryDescriptorValidator.validate("ranges", set, "ranges.proto"))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasMessageContaining("extension range options");
+    }
+
+    /** Buf keeps the range declarations of descriptor.proto in the images it builds. */
+    @Test
+    void aSetCarryingDescriptorProtoWithRangeDeclarationsIsAccepted() throws Exception {
+        FileDescriptorProto.Builder descriptorProto =
+                DescriptorProtos.getDescriptor().toProto().toBuilder();
+        var declaration = extensionRangeOptionsFile().getMessageType(1).getExtensionRange(0).getOptions();
+        int featureSet = DescriptorProtos.FeatureSet.getDescriptor().getIndex();
+        descriptorProto.getMessageTypeBuilder(featureSet).getExtensionRangeBuilder(0)
+                .setOptions(declaration);
+        FileDescriptorProto entry = FileDescriptorProto.newBuilder()
+                .setName("labels.proto").setPackage("labels").setSyntax("proto3")
+                .addDependency("google/protobuf/descriptor.proto")
+                .addMessageType(DescriptorProto.newBuilder().setName("Labelled"))
+                .build();
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(descriptorProto).addFile(entry).build().toByteString();
+
+        var validated = BinaryDescriptorValidator.validate("labels", set, "labels.proto");
+
+        assertThat(validated.artifact().descriptorSet()).isEqualTo(set);
+    }
+
+    @Test
+    void undecodableExtensionRangeOptionsAreRefusedAtRender() throws Exception {
+        UnknownFieldSet stray = UnknownFieldSet.newBuilder()
+                .addField(9999, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                .build();
+        FileDescriptorProto file = extensionRangeOptionsFile().toBuilder()
+                .setMessageType(1, DescriptorProto.newBuilder().setName("Extensible")
+                        .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                                .setStart(100).setEnd(201)
+                                .setOptions(extensionRangeOptionsFile()
+                                        .getMessageType(1).getExtensionRange(0).getOptions()
+                                        .toBuilder().setUnknownFields(stray))))
+                .build();
+        var linked = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                file,
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        assertThatThrownBy(() -> DescriptorProtoPrinter.print(linked, List.of(linked)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("do not define");
+    }
+
+    @Test
+    void aLanguageFeatureTheSetDefinesIsRendered() {
+        FileDescriptorProto javaFeatures = JavaFeaturesProto.getDescriptor().toProto();
+        FileDescriptorProto file = javaFeatureFile()
+                .addDependency(javaFeatures.getName()).build();
+
+        // protoc --include_imports puts descriptor.proto in the set, and pb.java extends that copy.
+        for (ByteString set : List.of(
+                setOf(javaFeatures, file),
+                setOf(DescriptorProtos.getDescriptor().toProto(), javaFeatures, file))) {
+            assertThat(BinaryDescriptorValidator.validate("java", set, file.getName())
+                    .entrySchemaText())
+                    .contains("option features = { [pb.java]: { utf8_validation: VERIFY } };");
+        }
+    }
+
+    @Test
+    void anUndefinedFieldInsideAMessageOptionIsRefused() {
+        FileDescriptorProto file = javaFeatureFile().build();
+
+        assertThatThrownBy(() -> BinaryDescriptorValidator.validate(
+                "java", setOf(file), file.getName()))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasMessageContaining(file.getName())
+                .hasMessageContaining("google.protobuf.FeatureSet")
+                .hasMessageContaining("does not define");
+    }
+
+    /** An editions file with a Java feature, without the import that defines the feature. */
+    private static FileDescriptorProto.Builder javaFeatureFile() {
+        return FileDescriptorProto.newBuilder()
+                .setName("java.proto").setPackage("java")
+                .setSyntax("editions").setEdition(Edition.EDITION_2023)
+                .setOptions(FileOptions.newBuilder().setFeatures(FeatureSet.newBuilder()
+                        .setExtension(JavaFeaturesProto.java_, JavaFeatures.newBuilder()
+                                .setUtf8Validation(JavaFeatures.Utf8Validation.VERIFY).build())))
+                .addMessageType(DescriptorProto.newBuilder().setName("M"));
+    }
+
+    private static ByteString setOf(FileDescriptorProto... files) {
+        return FileDescriptorSet.newBuilder().addAllFile(List.of(files)).build().toByteString();
     }
 
     @Test

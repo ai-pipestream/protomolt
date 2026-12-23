@@ -1,6 +1,8 @@
 package ai.protomolt.proto.registry;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.ExtensionRangeOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +51,14 @@ public abstract class SchemaRegistryStoreContractTest {
             import "common/v1/core.proto";
             message User {
               Core core = 1;
+            }
+            """;
+
+    protected static final String EXTENSION_RANGE_OPTIONS_PROTO = """
+            syntax = "proto2";
+            package ranges;
+            message Extensible {
+              extensions 100 to 200 [verification = DECLARATION];
             }
             """;
 
@@ -256,6 +266,50 @@ public abstract class SchemaRegistryStoreContractTest {
                 .isInstanceOf(InvalidSchemaException.class)
                 .hasMessageContaining(CORE_SUBJECT);
         assertThat(store.subjects()).isEmpty();
+    }
+
+    @Test
+    protected void refusedExtensionRangeOptionsWriteNoSubjectAndNoVersion() throws Exception {
+        SchemaRegistryStore store = store();
+        StoredSchema existing = store.register(CORE_SUBJECT, CORE_PROTO, List.of());
+
+        for (String subject : List.of(CORE_SUBJECT, "ranges")) {
+            assertThatThrownBy(() -> store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    subject, extensionRangeOptionsSet(), "ranges.proto", "ranges-op")))
+                    .isInstanceOf(InvalidSchemaException.class)
+                    .hasMessageContaining("extension range options")
+                    .hasMessageContaining("ranges.proto");
+            assertThatThrownBy(() -> store.register(
+                    subject, EXTENSION_RANGE_OPTIONS_PROTO, List.of()))
+                    .isInstanceOf(InvalidSchemaException.class)
+                    .hasMessageContaining("extension range options");
+        }
+
+        assertThat(store.subjects()).containsExactly(CORE_SUBJECT);
+        assertThat(store.versions(CORE_SUBJECT)).containsExactly(1);
+        assertThat(store.latest(CORE_SUBJECT)).contains(existing);
+        assertThat(store.versions("ranges")).isEmpty();
+        // The refused attempts used up neither the operation id nor a global id.
+        DescriptorRegistrationResult accepted = store.registerDescriptorSet(
+                new DescriptorRegistrationRequest(
+                        "ranges", descriptorSet(), "", "ranges-op"));
+        assertThat(accepted.replayed()).isFalse();
+        assertThat(accepted.schema().globalId()).isEqualTo(existing.globalId() + 1);
+    }
+
+    /** The binary form of {@link #EXTENSION_RANGE_OPTIONS_PROTO}. */
+    protected static ByteString extensionRangeOptionsSet() {
+        return FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("ranges.proto").setPackage("ranges").setSyntax("proto2")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Extensible")
+                                .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder()
+                                        .setStart(100).setEnd(201)
+                                        .setOptions(ExtensionRangeOptions.newBuilder()
+                                                .setVerification(ExtensionRangeOptions
+                                                        .VerificationState.DECLARATION)))))
+                .build()
+                .toByteString();
     }
 
     @Test

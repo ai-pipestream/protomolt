@@ -53,7 +53,7 @@ import java.util.Set;
  * <p>Rejects empty or oversized payloads, malformed wire bytes, structural unknown fields outside
  * {@code *Options} extension containers, missing or unsafe file names (absolute, dotted or with
  * control characters), duplicate file names, illegal protobuf identifiers, proto2 {@code group}
- * and editions delimited fields, duplicate or cyclic imports,
+ * and editions delimited fields, extension range options, duplicate or cyclic imports,
  * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
  * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files. Files are
  * linked iteratively in topological order, so neither a long import chain nor a cycle can exhaust
@@ -385,6 +385,15 @@ public final class BinaryDescriptorValidator {
                 throw new InvalidSchemaException(
                         subject,
                         "disallowed unknown fields on extension range in '" + fileName + "'");
+            }
+            if (!range.getOptions().toByteString().isEmpty()
+                    && wellKnownDescriptor(fileName) == null) {
+                // The text compiler carries no extension range options, so a text
+                // registration would drop them without a word. Refuse here instead.
+                // An imported descriptor.proto declares its own ranges and is not rewritten as text.
+                throw new InvalidSchemaException(
+                        subject,
+                        "extension range options are not supported in '" + fileName + "'");
             }
         }
         for (DescriptorProto.ReservedRange range : message.getReservedRangeList()) {

@@ -2,6 +2,8 @@ package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.SchemaRegistryStoreContractTest;
 
+import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
+import ai.protomolt.proto.registry.InvalidSchemaException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
@@ -217,6 +219,24 @@ class GitSchemaRegistryStoreTest extends SchemaRegistryStoreContractTest {
                 "Set compatibility " + CORE_SUBJECT + " FULL",
                 "Register " + CORE_SUBJECT + " v2",
                 "Register " + CORE_SUBJECT + " v1");
+    }
+
+    @Test
+    void refusedExtensionRangeOptionsLeaveNoCommit() throws Exception {
+        Path dir = tempDir.resolve("refused");
+        try (GitSchemaRegistryStore store = storeAt(dir)) {
+            store.register(CORE_SUBJECT, CORE_PROTO, List.of());
+            String head = RegistryGitTestSupport.head(dir);
+
+            assertThatThrownBy(() -> store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    CORE_SUBJECT, extensionRangeOptionsSet(), "ranges.proto", "ranges-op")))
+                    .isInstanceOf(InvalidSchemaException.class);
+            assertThatThrownBy(() -> store.register(
+                    "ranges", EXTENSION_RANGE_OPTIONS_PROTO, List.of()))
+                    .isInstanceOf(InvalidSchemaException.class);
+
+            assertThat(RegistryGitTestSupport.head(dir)).isEqualTo(head);
+        }
     }
 
     @Test

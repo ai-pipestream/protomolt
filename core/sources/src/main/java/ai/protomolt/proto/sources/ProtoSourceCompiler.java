@@ -56,7 +56,7 @@ public final class ProtoSourceCompiler {
     private static final String FIELD_MASK_PATH = "google/protobuf/field_mask.proto";
 
     /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
-    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
+    static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
 
     private static final String FIELD_MASK_PROTO = """
             syntax = "proto3";

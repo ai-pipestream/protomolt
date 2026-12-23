@@ -128,6 +128,10 @@ configured native path prefix (`/protomolt` by default):
     so accepting them would lose fields when the version is served as text or
     federated to a text-only registry. A default value in a proto3 file is
     refused for the same reason.
+  - Options on an extension range (`extensions 4 to 9 [verification = ...];`)
+    are refused, in binary sets and in text registrations: the text compiler
+    cannot carry them. A set may still include a
+    `google/protobuf/descriptor.proto` whose own ranges have them.
   - A file name must be a relative path without control characters.
   - Unknown fields are refused everywhere except inside `*Options` messages,
     where custom options live.
