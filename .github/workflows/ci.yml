@@ -241,7 +241,7 @@ jobs:
     env:
       CONFORMANCE_EXECUTOR: protobuf/validation-conformance/build/install/protomolt-protobuf-validation-conformance/bin/protomolt-protobuf-validation-conformance
       # The complete corpus at the pinned runner; move it together with the pin.
-      CONFORMANCE_SUMMARY: 'PASS (failed: 0, skipped: 0, passed: 2880, total: 2880)'
+      CONFORMANCE_SUMMARY: 'PASS (failed: 0, skipped: 0, passed: 2888, total: 2888)'
       CONFORMANCE_SUITE_TIMEOUT: 30s
     steps:
       - uses: actions/checkout@v7
@@ -259,7 +259,7 @@ jobs:
 
       - name: Install protovalidate-conformance
         # The validation guide records full default and strict results for this revision.
-        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
+        run: go install github.com/bufbuild/protovalidate/tools/protovalidate-conformance@e2ee03ed5d6c691984e0518eb4cbe711341e7a2d
 
       - name: Build the conformance executor
         run: >-

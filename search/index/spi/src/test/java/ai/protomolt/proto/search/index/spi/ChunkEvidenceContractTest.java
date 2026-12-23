@@ -93,6 +93,22 @@ class ChunkEvidenceContractTest {
     }
 
     @Test
+    void bothValidatorsRequireLowercaseSha256WhenContentDigestIsPresent() {
+        for (var validator : List.of(VALIDATOR, PROTOVALIDATE_VALIDATOR)) {
+            assertThat(validator.validate(ChunkEvidence.newBuilder()
+                    .setContentDigest("0123456789abcdef".repeat(4)).build()).violations()).isEmpty();
+            for (var digest : List.of("", "0".repeat(63), "1".repeat(65), "A".repeat(64),
+                    "a".repeat(63) + "g")) {
+                assertThat(validator.validate(ChunkEvidence.newBuilder()
+                        .setContentDigest(digest).build()).violations())
+                        .as("digest %s", digest)
+                        .extracting(ValidationResult.Violation::path)
+                        .contains("content_digest");
+            }
+        }
+    }
+
+    @Test
     void invalidPresentRevisionsDigestsAndAddressesAreRejected() {
         for (long revision : List.of(0L, -1L)) {
             assertInvalid(ChunkEvidence.newBuilder().setRevision(revision), "revision");

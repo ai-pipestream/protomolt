@@ -41,8 +41,7 @@
         </tbody>
       </table>
     </div>
-    <details v-if="report.physicalPlan" :open="planOpen"
-             @toggle="planOpen = ($event.currentTarget as HTMLDetailsElement).open">
+    <details v-if="report.physicalPlan">
       <summary>How the engine ran it</summary>
       <pre><code>{{ report.physicalPlan }}</code></pre>
     </details>
@@ -55,6 +54,5 @@ import type { MetricReport } from './metricReport'
 import './metricReport.css'
 
 const props = defineProps<{ report: MetricReport; offline?: boolean }>()
-const planOpen = defineModel<boolean>('planOpen')
 const count = computed(() => props.report.rows.length)
 </script>

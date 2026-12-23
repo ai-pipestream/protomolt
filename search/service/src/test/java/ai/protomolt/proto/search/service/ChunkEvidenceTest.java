@@ -335,6 +335,17 @@ class ChunkEvidenceTest {
     }
 
     @Test
+    void forChunkCarriesTheSha256OfTheChunkText() {
+        var mapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
+        var sourceEvidence = ChunkEvidenceProjection.source(mapping(), document(BODY), BODY, mapper);
+        assertThat(sourceEvidence.hasContentDigest()).isFalse();
+        var chunk = new Chunk(0, BODY.substring(0, 4), 0, 4, 1);
+        var evidence = ChunkEvidenceProjection.forChunk(sourceEvidence, chunk, BODY);
+        assertThat(evidence.getContentDigest())
+                .isEqualTo("73473dcc12b763085904a5279d048c4d5b3b008c46f1f32443b99de04aa83a14");
+    }
+
+    @Test
     void nullAndMissingLaneProjectionArgumentsFailFast() {
         var mapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
         var served = mapping();
