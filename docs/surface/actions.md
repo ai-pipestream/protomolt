@@ -20,6 +20,21 @@ stable kebab-case codes (`unknown-type`, `invalid-input`, `compile-failed`,
 `invalid-expression`, `mapping-failed`, …): distinct codes for distinct
 repair strategies, which matters when the caller is a model.
 
+## Gates
+
+A scoped caller may run an action when it holds the action's declared scope. A
+host that needs a finer check adds an `ActionGate` with `ActionCatalog.addGate`.
+A gate can only refuse, with `permission-denied`; it is asked after the scope
+check, on every dispatch path, on every fork of the catalog and while listing,
+so a refused action does not appear in the manifest either. The operator is not
+asked.
+
+The schema registry server uses one to keep a caller that is bound to a branch
+from writing `main` (see [The registry](../schema/registry.md)). It asks
+`ProtoAction.writesRegistryMain()`, which is true by default for an action whose
+scope is `schema-write`. An action that commits to the registry under another
+scope must override it.
+
 ## The built-in catalog
 
 `ActionCatalog.defaults(...)` registers installed action providers.

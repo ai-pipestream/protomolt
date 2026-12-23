@@ -273,9 +273,15 @@ configured alongside `CallerResolver`, each principal can be bound to explicit
 `READ_SCOPE`, `WRITE_SCOPE`, `WRITE_MAIN`, `PROMOTE_TO_MAIN`, and `PUBLISH_MAVEN`
 grants in addition to platform `schema-read`/`schema-write` scopes and budgets,
 preventing a scope-restricted caller from mutating another scope or bypassing
-review onto `main`. The builder defaults to `RegistryScopeAuthorizer.unrestricted()`,
-so any `schema-write` principal can promote to `main` and publish to any configured
-`repositoryUrl` until the operator sets an explicit authorizer.
+review onto `main`. `WRITE_MAIN` also covers every action that commits to
+`main` (`publish-config`, `registry-sync`, `registry-remotes`,
+`promote-workflow`, `launch-accepted-workflow`, `service-register`,
+`service-refresh`): the server adds the check to the [action
+catalog](../surface/actions.md#gates) it mounts, so it holds for the same
+catalog over HTTP, gRPC and MCP alike. The builder defaults to
+`RegistryScopeAuthorizer.unrestricted()`, so any `schema-write` principal can
+promote to `main` and publish to any configured `repositoryUrl` until the
+operator sets an explicit authorizer.
 
 ## Reproducible Maven descriptor publication
 

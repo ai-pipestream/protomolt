@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -251,6 +252,14 @@ public final class SchemaRegistryServer implements AutoCloseable {
         this.documentHandler = new NativeDocumentHandler(verifiedStore, builder.actions, http);
         this.scopedHandler = new ScopedRegistryHandler(
                 verifiedStore, http, builder.scopeAuthorizer, builder.outboundPolicy);
+        if (builder.actions != null) {
+            // On the catalog, not on this server's action route: the same catalog also answers
+            // gRPC, the REST gateway and MCP, and an action reaches main from any of them.
+            builder.actions.addGate((caller, action) -> action.writesRegistryMain()
+                    ? scopeAuthorizer.refuse(
+                            caller, RegistryScopeAuthorizer.AccessKind.WRITE_MAIN, "")
+                    : Optional.empty());
+        }
     }
 
     /**
@@ -443,6 +452,8 @@ public final class SchemaRegistryServer implements AutoCloseable {
             case ROUTE_NATIVE_SCOPE_SUBJECTS_LIST, ROUTE_NATIVE_SCOPE_SUBJECT_LOOKUP,
                     ROUTE_NATIVE_SCOPE_SUBJECT_VERSION_GET, ROUTE_NATIVE_SCOPE_DESCRIPTOR_SET ->
                     RegistryScopeAuthorizer.AccessKind.READ_SCOPE;
+            // Reads of main need no branch grant. An action does when it writes main, which
+            // only the catalog can tell; the gate this server adds to it decides there.
             default -> null;
         };
     }
@@ -564,7 +575,11 @@ public final class SchemaRegistryServer implements AutoCloseable {
             return this;
         }
 
-        /** Configures per-principal branch-scope, promotion, and Maven publication authorization. */
+        /**
+         * Configures per-principal branch-scope, promotion, and Maven publication authorization.
+         * With {@link #actions(ActionCatalog)} the {@code WRITE_MAIN} decision also applies to
+         * every action that writes main, on every surface that serves the same catalog.
+         */
         public Builder scopeAuthorizer(RegistryScopeAuthorizer scopeAuthorizer) {
             this.scopeAuthorizer = Objects.requireNonNull(scopeAuthorizer, "scopeAuthorizer");
             return this;
