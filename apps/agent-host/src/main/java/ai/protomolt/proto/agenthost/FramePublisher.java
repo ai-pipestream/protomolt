@@ -24,7 +24,10 @@ import java.util.concurrent.locks.ReentrantLock;
  *   <li>every later frame waits behind a checkpoint that did not get through;</li>
  *   <li>after a checkpoint that was refused or given up, no later checkpoint is sent.</li>
  * </ul>
- * A progress note does not decide where a task resumes. One that did not get through holds back
+ * A checkpoint over a size limit is the exception: a retry of the turn cannot record it either, so
+ * the later ones are sent.
+ *
+ * <p>A progress note does not decide where a task resumes. One that did not get through holds back
  * later notes only, and one that was refused holds back nothing.
  *
  * <p>A request budget that is used up ({@link ThrottledException}) is renewed within a minute, and
@@ -325,7 +328,7 @@ final class FramePublisher implements AutoCloseable {
         try {
             removeFirst(lane);
             lane.unrecorded++;
-            if (lane == checkpoints || attemptClosed) {
+            if (attemptClosed || (lane == checkpoints && !refused.tooLarge())) {
                 lane.dropWaiting();
             }
             fail(lane, command, refused);
@@ -358,15 +361,21 @@ final class FramePublisher implements AutoCloseable {
         }
     }
 
-    /** Keeps the first failure of a kind, and reports it now, because the turn may run for long. */
+    /**
+     * Keeps the first failure of a kind. Reports it now, because the turn may run for long, and
+     * also every later checkpoint that is not recorded.
+     */
     private void fail(Lane lane, AgentTurn.Command command, RuntimeException cause) {
-        if (lane.failure != null) {
+        if (lane.failure != null && lane != checkpoints) {
             return;
         }
-        lane.failure = new AgentHostException(command.tool() + " for " + attempt
+        AgentHostException failure = new AgentHostException(command.tool() + " for " + attempt
                 + " was not recorded: " + cause.getMessage(), cause);
-        System.err.println("agent-host: " + lane.failure.getMessage()
-                + (lane == checkpoints ? "; no later checkpoint of the turn is sent" : ""));
+        if (lane.failure == null) {
+            lane.failure = failure;
+        }
+        System.err.println("agent-host: " + failure.getMessage() + (lane == checkpoints && lane.closed
+                ? "; no later checkpoint of the turn is sent" : ""));
     }
 
     /** The publishing thread stops, so nothing that waits or comes later is sent. */

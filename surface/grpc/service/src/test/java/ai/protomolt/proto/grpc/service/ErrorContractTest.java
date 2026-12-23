@@ -98,6 +98,16 @@ class ErrorContractTest {
         assertThat(e.getTrailers().get(CatalogBridge.ERROR_CODE_KEY)).isEqualTo("delegation-unavailable");
     }
 
+    /** gRPC has one status for both limits, so the trailer says whether waiting helps. */
+    @Test
+    void bothBudgetRefusalsMapToResourceExhaustedAndKeepTheirCode() {
+        for (String code : new String[]{"resource-exhausted", "request-too-large"}) {
+            StatusRuntimeException e = CatalogBridge.toStatus(new ActionException(code, "over the budget"));
+            assertThat(e.getStatus().getCode()).as(code).isEqualTo(Status.Code.RESOURCE_EXHAUSTED);
+            assertThat(e.getTrailers().get(CatalogBridge.ERROR_CODE_KEY)).isEqualTo(code);
+        }
+    }
+
     @Test
     void permissionDeniedMapsToPermissionDenied() {
         StatusRuntimeException e = CatalogBridge.toStatus(

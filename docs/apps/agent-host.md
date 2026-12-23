@@ -299,17 +299,20 @@ A sidecar turn always runs for exactly one task attempt:
 - A refusal by the coordinator is not sent again. After a refused checkpoint no
   later checkpoint of the turn is sent, but progress notes are. A refused note
   holds back nothing. Every other failure counts as not getting through: no
-  connection, HTTP 401, 403, 404, 408, 410, 429 and 5xx, a JSON-RPC internal error,
-  and the tool failures `resource-exhausted`, `delegation-unavailable`,
-  `unknown-worker` and `worker-stream-failed`. The last one is a refusal when it
-  comes back on a stream that was opened for the frame.
+  connection, HTTP 5xx, an HTTP 4xx that is not about the request itself (such as
+  401, 403, 404, 408, 410 and 429), a JSON-RPC internal error, and the tool
+  failures `resource-exhausted`, `delegation-unavailable`, `unknown-worker` and
+  `worker-stream-failed`. The last one is a refusal when it comes back on a stream
+  that was opened for the frame.
+- A frame over a size limit (`request-too-large` or HTTP 413) can never be recorded,
+  not even by a retry of the turn. It is tried once and reported at once, and the
+  later checkpoints are still sent, in order.
 - `resource-exhausted` and HTTP 429 mean that the request budget of this worker is
   used up (see [scopes and budgets](../design/authorization-scopes.md)). The next
   try then comes after 5 seconds, or earlier when a new checkpoint arrives, but
   never less than 200 milliseconds after the last one. Until nothing waits any
   more, checkpoints go ahead of notes, and the notes are sent 5 seconds apart, so
-  that they do not use up the new budget as well. A request over the size limit of
-  a budget has the same code, so such a frame is tried until the turn ends.
+  that they do not use up the new budget as well.
 - When the turn ends, the frames that still wait are sent without pauses, and one
   that fails twice is given up. The end of a turn never waits for a new budget; if
   the budget is short, what is left goes to the checkpoints first. A turn with any

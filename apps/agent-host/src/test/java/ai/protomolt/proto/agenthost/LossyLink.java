@@ -27,13 +27,14 @@ final class LossyLink implements AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final List<String> PASSED_ON =
-            List.of("Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version");
+            List.of("Content-Type", "Accept", "Authorization", "Mcp-Session-Id", "MCP-Protocol-Version");
 
     private final URI coordinator;
     private final HttpClient client = HttpClient.newHttpClient();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final List<Rule> rules = new CopyOnWriteArrayList<>();
     private final List<String> calls = new CopyOnWriteArrayList<>();
+    private final List<String> bodies = new CopyOnWriteArrayList<>();
     private final AtomicInteger lost = new AtomicInteger();
     private final HttpServer server;
     private volatile Budget budget;
@@ -121,6 +122,11 @@ final class LossyLink implements AutoCloseable {
         budget = null;
     }
 
+    /** How many requests of the host held {@code text} so far, passed on or not. */
+    long sent(String text) {
+        return bodies.stream().filter(body -> body.contains(text)).count();
+    }
+
     /** How many requests were not passed on so far. */
     int lost() {
         return lost.get();
@@ -137,6 +143,7 @@ final class LossyLink implements AutoCloseable {
     }
 
     private Answer ownAnswer(String body) throws IOException {
+        bodies.add(body);
         JsonNode request = MAPPER.readTree(body);
         if ("tools/call".equals(request.path("method").asText())) {
             calls.add(request.path("params").path("name").asText());

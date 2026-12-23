@@ -8,6 +8,9 @@ package ai.protomolt.proto.agenthost;
  */
 final class ToolRefusedException extends AgentHostException {
 
+    private static final String REQUEST_TOO_LARGE = "request-too-large";
+    private static final String HTTP_CONTENT_TOO_LARGE = "http-413";
+
     private final String code;
 
     ToolRefusedException(String code, String message) {
@@ -22,5 +25,13 @@ final class ToolRefusedException extends AgentHostException {
      */
     String code() {
         return code;
+    }
+
+    /**
+     * Whether the call is over a size limit of the server or of the caller's budget. Such a limit
+     * is not renewed, so the same call is refused every time, also in a retry of the turn.
+     */
+    boolean tooLarge() {
+        return REQUEST_TOO_LARGE.equals(code) || HTTP_CONTENT_TOO_LARGE.equals(code);
     }
 }

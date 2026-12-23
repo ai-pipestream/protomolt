@@ -21,9 +21,9 @@ final class McpHttpClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PROTOCOL_VERSION = "2025-06-18";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
-    /** JSON-RPC: invalid request, unknown method, invalid parameters. */
-    private static final Set<Integer> REFUSAL_CODES = Set.of(-32600, -32601, -32602);
-    /** The tool error code of a used-up budget; the same limit is HTTP 429 on other surfaces. */
+    /** JSON-RPC: parse error, invalid request, unknown method, invalid parameters. */
+    private static final Set<Integer> REFUSAL_CODES = Set.of(-32700, -32600, -32601, -32602);
+    /** The tool error code of a used-up rate; the same limit is HTTP 429 on other surfaces. */
     private static final String RESOURCE_EXHAUSTED = "resource-exhausted";
 
     private final URI endpoint;
@@ -146,12 +146,13 @@ final class McpHttpClient implements AutoCloseable {
 
     /**
      * Whether the status says that the request itself is wrong, so sending it again cannot help.
-     * An unknown session, a credential to renew and a server error can all pass.
+     * An unknown session, a credential to renew, a conflict, a timeout and a server error can all
+     * pass.
      */
     private static boolean refusesRequest(int status) {
         return switch (status) {
-            case 400, 405, 406, 413, 415 -> true;
-            default -> false;
+            case 401, 403, 404, 407, 408, 409, 410, 421, 423, 425 -> false;
+            default -> status >= 400 && status < 500;
         };
     }
 

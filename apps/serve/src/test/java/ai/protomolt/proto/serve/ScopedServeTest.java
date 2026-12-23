@@ -9,10 +9,12 @@ import ai.protomolt.proto.authz.AccessPolicyCallers;
 import ai.protomolt.proto.authz.Principal;
 import ai.protomolt.proto.authz.ScopeBudget;
 import ai.protomolt.proto.grpc.service.contract.ProtoMoltServiceSchema;
+import ai.protomolt.proto.grpc.adapter.CatalogBridge;
 import ai.protomolt.proto.grpc.invoke.DynamicGrpcCalls;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import io.grpc.CallOptions;
 import io.grpc.ManagedChannel;
@@ -42,6 +44,7 @@ class ScopedServeTest {
     private static final String TOKEN = "operator-sekret";
     private static final String READER = "reader-sekret";
     private static final String METERED = "metered-sekret";
+    private static final String CAPPED = "capped-sekret";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** The schema-read slice of the serve catalog (45 typed verbs + delegation + mesh). */
@@ -67,6 +70,13 @@ class ScopedServeTest {
                         .addBudgets(ScopeBudget.newBuilder()
                                 .setScope(Scopes.SCHEMA_READ)
                                 .setRequestsPerMinute(2)))
+                .addPrincipals(Principal.newBuilder()
+                        .setName("capped")
+                        .addCredentialSha256(AccessPolicyCallers.sha256Hex(CAPPED))
+                        .addScopes(Scopes.SCHEMA_READ)
+                        .addBudgets(ScopeBudget.newBuilder()
+                                .setScope(Scopes.SCHEMA_READ)
+                                .setMaxPayloadBytes(64)))
                 .build();
         Files.writeString(policyFile, JsonFormat.printer().print(policy));
         serve = ProtoMoltServe.start(new ProtoMoltServe.Options(
@@ -82,20 +92,28 @@ class ScopedServeTest {
     }
 
     private static Object grpcCall(String method, String credential) {
+        return grpcCall(method, "{}", credential);
+    }
+
+    private static Object grpcCall(String method, String requestJson, String credential) {
         ManagedChannel channel = ManagedChannelBuilder
                 .forAddress("127.0.0.1", serve.grpcPort())
                 .usePlaintext()
                 .build();
         try {
             var descriptor = ProtoMoltServiceSchema.service().findMethodByName(method);
+            DynamicMessage.Builder request = DynamicMessage.newBuilder(descriptor.getInputType());
+            JsonFormat.parser().merge(requestJson, request);
             Metadata headers = new Metadata();
             headers.put(Metadata.Key.of("api_token", Metadata.ASCII_STRING_MARSHALLER),
                     credential);
             return DynamicGrpcCalls.call(channel, descriptor,
-                    DynamicMessage.newBuilder(descriptor.getInputType()).build(),
+                    request.build(),
                     CallOptions.DEFAULT.withDeadlineAfter(30, TimeUnit.SECONDS), headers, 4);
         } catch (StatusRuntimeException e) {
             return e;
+        } catch (InvalidProtocolBufferException e) {
+            throw new AssertionError(e);
         } finally {
             channel.shutdownNow();
         }
@@ -123,6 +141,38 @@ class ScopedServeTest {
                     .contains("metered").contains("2-per-minute")
                     .contains(Scopes.SCHEMA_READ);
         });
+    }
+
+    /** Waiting does not help here, so no surface may answer as for a used-up rate alone. */
+    @Test
+    void aRequestOverThePayloadCapNamesItsOwnCodeOnEverySurface() throws Exception {
+        String large = "{\"filter\":\"" + "x".repeat(100) + "\"}";
+        assertThat(grpcCall("ListTypes", large, CAPPED)).isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+            assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED);
+            assertThat(e.getStatus().getDescription()).contains("capped").contains("64-byte");
+            assertThat(e.getTrailers().get(CatalogBridge.ERROR_CODE_KEY)).isEqualTo("request-too-large");
+        });
+
+        HttpResponse<String> rest = post("/grpc-json/ProtoMoltService/ListTypes", large, "api_token", CAPPED);
+        assertThat(rest.statusCode()).isEqualTo(413);
+        assertThat(rest.body()).contains("request-too-large").contains("64-byte");
+
+        HttpResponse<String> initialized = post("/mcp", """
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":
+                 {"protocolVersion":"2025-06-18","capabilities":{},
+                  "clientInfo":{"name":"scope-test","version":"0"}}}
+                """, "api_token", CAPPED);
+        String session = initialized.headers().firstValue("Mcp-Session-Id").orElseThrow();
+        String[] headers = {"api_token", CAPPED, "Mcp-Session-Id", session, "MCP-Protocol-Version",
+                MAPPER.readTree(initialized.body()).path("result").path("protocolVersion").asText()};
+        post("/mcp", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", headers);
+        JsonNode result = MAPPER.readTree(post("/mcp", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"list-types\",\"arguments\":" + large + "}}", headers).body()).path("result");
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.path("structuredContent").path("error").asText()).isEqualTo("request-too-large");
+        assertThat(result.path("structuredContent").path("details").path("maxPayloadBytes").asLong()).isEqualTo(64);
+
+        assertThat(grpcCall("ListTypes", CAPPED)).isInstanceOf(List.class);
     }
 
     @Test

@@ -10,10 +10,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -33,6 +36,11 @@ class AgentHostTurnRetryIT {
 
     /** Long enough for two polls on a slow machine; the re-offer test waits until it has run out. */
     private static final int REOFFER_LEASE_SECONDS = 20;
+
+    private static final String TOKEN = "operator-token";
+    private static final String WORKER_TOKEN = "worker-token";
+    /** Enough for a registration and an ordinary frame. */
+    private static final int PAYLOAD_CAP = 800;
 
     private static final String CHECKPOINT_FIRST = "\"resumeToken\":\"first\"";
     private static final String NOTE_WORKING = "\"message\":\"working\"";
@@ -313,6 +321,31 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    /**
+     * The coordinator limits the size of the worker's requests. The cap is not renewed like a used-up
+     * rate, so a checkpoint over it is not sent again and does not hold the later ones back.
+     */
+    @Test
+    void aCheckpointOverThePayloadCapIsTriedOnceAndTheLaterOnesAreRecorded() throws Exception {
+        withLeasedTurn(REOFFER_LEASE_SECONDS, PAYLOAD_CAP, (host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                context.checkpointListener().accept(WorkspaceTaskCheckpoint.newBuilder().setCheckpointSeq(2)
+                        .setResumeToken("oversize").setNote("x".repeat(PAYLOAD_CAP)).build());
+                checkpoint(context, 3, "third");
+                checkpoint(context, 4, "fourth");
+                awaitRecorded(coord, taskId, List.of("checkpoint:fourth"));
+            };
+            assertThatThrownBy(host::pollOnce).isInstanceOf(AgentHostException.class)
+                    .hasMessageContaining("delegation-checkpoint").hasMessageContaining("was not recorded")
+                    .hasMessageContaining(PAYLOAD_CAP + "-byte budget").hasMessageContaining("1 checkpoint(s)");
+            assertThat(link.sent("\"resumeToken\":\"oversize\"")).isEqualTo(1);
+            assertThat(frames(coord, taskId))
+                    .containsExactly("checkpoint:first", "checkpoint:third", "checkpoint:fourth");
+            assertThat(resumeTokenOfTheReoffer(coord, taskId)).isEqualTo("fourth");
+        });
+    }
+
     /** The stream may belong to another live host with this identity, and opening one would end it. */
     @Test
     void theHostOpensNoStreamWhileItsWorkerIsConnected() throws Exception {
@@ -468,14 +501,19 @@ class AgentHostTurnRetryIT {
     }
 
     private void withLeasedTurn(int leaseSeconds, Scenario scenario) throws Exception {
+        withLeasedTurn(leaseSeconds, 0, scenario);
+    }
+
+    /** @param payloadCap the size limit for the worker's requests in bytes, or 0 for none */
+    private void withLeasedTurn(int leaseSeconds, int payloadCap, Scenario scenario) throws Exception {
         Path workspace = Files.createDirectories(dir.resolve("workspace"));
         String taskId = UUID.randomUUID().toString();
         var config = new AgentHost.Config(AgentRole.WORKER, WORKER, "gpt-5.2-codex", workspace,
                 Duration.ofMillis(200), 16);
-        try (ProtoMoltServe serve = ProtoMoltServe.start(new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
+        try (ProtoMoltServe serve = ProtoMoltServe.start(options(payloadCap));
              LossyLink lossy = new LossyLink(endpoint(serve));
-             McpHttpClient mcp = new McpHttpClient(lossy.endpoint(), () -> null);
-             McpHttpClient coord = new McpHttpClient(endpoint(serve), () -> null)) {
+             McpHttpClient mcp = new McpHttpClient(lossy.endpoint(), () -> payloadCap == 0 ? null : WORKER_TOKEN);
+             McpHttpClient coord = new McpHttpClient(endpoint(serve), () -> payloadCap == 0 ? null : TOKEN)) {
             link = lossy;
             var provider = new ScriptedProvider();
             var states = new AgentHostStateStore(dir.resolve("state.json"));
@@ -498,6 +536,20 @@ class AgentHostTurnRetryIT {
                 scenario.run(host, provider, coord, taskId);
             }
         }
+    }
+
+    private ProtoMoltServe.Options options(int payloadCap) throws Exception {
+        if (payloadCap == 0) {
+            return new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0);
+        }
+        String credential = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(WORKER_TOKEN.getBytes(StandardCharsets.UTF_8)));
+        Path file = Files.writeString(dir.resolve("policy.json"), """
+                {"principals": [{"name": "%s", "credentialSha256": ["%s"], "scopes": ["worker-coordinate"],
+                  "budgets": [{"scope": "worker-coordinate", "maxPayloadBytes": "%d"}]}]}
+                """.formatted(WORKER, credential, payloadCap));
+        return new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0, TOKEN, false, null, null,
+                List.of(), null, null, null, null, null, null, file);
     }
 
     private static void note(McpHttpClient coord, String taskId, String text) {

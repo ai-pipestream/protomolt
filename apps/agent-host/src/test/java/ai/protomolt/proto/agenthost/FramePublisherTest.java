@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -15,6 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The order, the retries and the limits of one turn's frames, without a coordinator. */
 @Timeout(60)
@@ -93,6 +98,54 @@ class FramePublisherTest {
                 .hasMessageContaining("3 checkpoint(s) and 0 progress note(s)")
                 .hasCauseInstanceOf(ToolRefusedException.class);
         assertThat(sender.sent).containsExactly("c1", "c2", "n1", "n2");
+    }
+
+    /** No retry can record it, so the later ones do not have to wait for one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"request-too-large", "http-413"})
+    void aCheckpointOverASizeLimitIsTriedOnceAndTheLaterOnesAreSentInOrder(String code) {
+        sender.refuse("c2", code);
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        offer(publisher, "c1", "c2", "c3", "n1", "c4");
+        sender.awaitRecorded("c4");
+        offer(publisher, "c5");
+        assertThatThrownBy(publisher::close).isExactlyInstanceOf(AgentHostException.class)
+                .hasMessageContaining("delegation-checkpoint for task 7 attempt 1 was not recorded: refused c2")
+                .hasMessageContaining("1 checkpoint(s) and 0 progress note(s)");
+        assertThat(sender.sent).containsExactly("c1", "c2", "c3", "n1", "c4", "c5");
+    }
+
+    @Test
+    void aCheckpointRefusedAfterOneOverASizeLimitStillEndsTheCheckpoints() {
+        sender.refuse("c1", "request-too-large");
+        sender.refuse("c3");
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        offer(publisher, "c1", "c2", "c3", "c4");
+        assertThatThrownBy(publisher::close).hasMessageContaining("refused c1")
+                .hasMessageContaining("3 checkpoint(s) and 0 progress note(s)");
+        assertThat(sender.sent).containsExactly("c1", "c2", "c3");
+    }
+
+    /** The turn may run for long after that, so its end is too late to hear of them. */
+    @Test
+    void everyCheckpointThatIsNotRecordedIsReportedWhileTheTurnRuns() {
+        sender.refuse("c1", "request-too-large");
+        sender.refuse("c2", "request-too-large");
+        sender.refuse("c4");
+        ByteArrayOutputStream reported = new ByteArrayOutputStream();
+        PrintStream original = System.err;
+        System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        try {
+            offer(publisher, "c1", "c2", "c3", "c4", "n1");
+            sender.awaitRecorded("n1");
+        } finally {
+            System.setErr(original);
+        }
+        String prefix = "agent-host: delegation-checkpoint for task 7 attempt 1 was not recorded: refused ";
+        assertThat(reported.toString(StandardCharsets.UTF_8).lines()).containsExactly(prefix + "c1", prefix + "c2",
+                prefix + "c4; no later checkpoint of the turn is sent");
+        assertThatThrownBy(publisher::close).hasMessageContaining("3 checkpoint(s)");
     }
 
     @Test
@@ -373,7 +426,11 @@ class FramePublisherTest {
         }
 
         void refuse(String name) {
-            failures.put(name, new ToolRefusedException("delegation-rejected", "refused " + name));
+            refuse(name, "delegation-rejected");
+        }
+
+        void refuse(String name, String code) {
+            failures.put(name, new ToolRefusedException(code, "refused " + name));
             losses.put(name, Integer.MAX_VALUE);
         }
 
