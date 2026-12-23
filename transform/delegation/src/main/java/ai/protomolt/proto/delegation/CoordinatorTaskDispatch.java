@@ -277,8 +277,9 @@ final class CoordinatorTaskDispatch {
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
-            Session session = state.requireAdmittedWorker(workerId);
+            // A worker that lost the task can also be refused admission. Losing the task lasts.
             state.requireTask(content.taskId()).requireAssignedTo(workerId);
+            Session session = state.requireAdmittedWorker(workerId);
             TaskMessage message = TaskMessage.newBuilder()
                     .setMessageId(UUID.randomUUID().toString())
                     .setSender(DelegationValidation.COORDINATOR)

@@ -169,6 +169,7 @@ class DelegationRefusedHelloTest {
             WorkerStream returned = new WorkerStream(coordinator).hello(WORKER, 2, REFUSED);
             assertThat(returned.received).singleElement()
                     .matches(frame -> frame.hasAdmission() && !frame.getAdmission().getAdmitted());
+            assertThatThrownBy(() -> message(coordinator)).hasMessageContaining("not admitted");
 
             clock.advance(LEASE);
 
@@ -178,9 +179,8 @@ class DelegationRefusedHelloTest {
             assertThat(coordinator.state().clean()).isTrue();
             assertThat(returned.error).isNull();
             assertThat(returned.received).as("frames about the task").hasSize(1);
-            assertThatThrownBy(() -> coordinator.sendMessage(WORKER, TASK,
-                    TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "hello?", "", List.of()))
-                    .hasMessageContaining("not admitted");
+            // The task is gone for good, so a sender must not wait for the worker to come back.
+            assertThatThrownBy(() -> message(coordinator)).isInstanceOf(TaskNotAssignedException.class);
             assertLoads(coordinator.transcript());
         }
     }
@@ -307,6 +307,10 @@ class DelegationRefusedHelloTest {
         worker.send(1, DelegateRequest.newBuilder().setCheckpoint(Checkpoint.newBuilder()
                 .setAttempt(1).setCheckpointSeq(1).setResumeToken("resume-here")));
         return worker;
+    }
+
+    private static void message(InProcessDelegationCoordinator coordinator) {
+        coordinator.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "hello?", "", List.of());
     }
 
     private void assertLoads(Transcript transcript) {
