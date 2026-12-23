@@ -300,6 +300,11 @@ class SelectiveRegistryFederationTest {
             FederatedVersion leaf = resolve(destination, middle.references().get(0));
             assertThat(leaf.schemaText()).contains("extra");
 
+            FederatedVersion rootV1 = destination.history("root-subject").get(0);
+            FederatedVersion middleV1 = resolve(destination, rootV1.references().get(0));
+            FederatedVersion leafV1 = resolve(destination, middleV1.references().get(0));
+            assertThat(leafV1.schemaText()).doesNotContain("extra");
+
             SyncReport repeat = SelectiveRegistryFederation.mirror(
                     StoreFederationPeer.of(source, "source"), destination, options);
             assertThat(repeat.hasConflicts()).isFalse();
@@ -326,6 +331,73 @@ class SelectiveRegistryFederationTest {
                 .anySatisfy(subject -> assertThat(subject.conflicts())
                         .anySatisfy(conflict -> assertThat(conflict).contains("conflicting")));
         assertThat(destination.subjects()).isEmpty();
+    }
+
+    @Test
+    void aConflictingBinaryCoordinateWritesNoneOfItsDependencies() {
+        FakePeer source = new FakePeer("source");
+        source.addBinaryVersion("root-subject", artifact("root.proto", transitiveSet(false)));
+        source.repeatLabelOfFirstVersion("root-subject", artifact("root.proto", transitiveSet(true)));
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("root-subject")));
+
+        assertThat(report.subjects()).singleElement().satisfies(subject -> {
+            assertThat(subject.sourceSubject()).isEqualTo("root-subject");
+            assertThat(subject.conflicts()).singleElement().asString().contains("conflicting");
+        });
+        assertThat(destination.subjects()).isEmpty();
+    }
+
+    @Test
+    void anInvalidLaterBinaryVersionWritesNoneOfTheEarlierDependencies() {
+        FakePeer source = new FakePeer("source");
+        source.addBinaryVersion("root-subject", artifact("root.proto", transitiveSet(false)));
+        source.addBinaryVersion("root-subject",
+                artifact("root.proto", ByteString.copyFromUtf8("not a descriptor set")));
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("root-subject")));
+
+        assertThat(report.subjects()).singleElement().satisfies(subject -> {
+            assertThat(subject.sourceSubject()).isEqualTo("root-subject");
+            assertThat(subject.conflicts()).singleElement().asString().contains("decompose");
+        });
+        assertThat(destination.subjects()).isEmpty();
+    }
+
+    @Test
+    void aDependencySubjectWithAConflictingHistoryIsReportedOnceAndNotWritten() {
+        FakePeer source = new FakePeer("source");
+        source.addBinaryVersion("root-subject", artifact("root.proto", transitiveSet(false)));
+        source.addLabelledVersion("leaf.proto", "1", ORDERS_V1);
+        source.addLabelledVersion("leaf.proto", "1", ORDERS_V2);
+        FakePeer destination = new FakePeer("destination");
+
+        SyncReport report = SelectiveRegistryFederation.mirror(
+                source, destination,
+                SelectiveRegistryFederation.Options.forSubjects(Set.of("root-subject")));
+
+        assertThat(report.subjects())
+                .filteredOn(subject -> subject.sourceSubject().equals("leaf.proto"))
+                .singleElement()
+                .satisfies(subject -> assertThat(subject.conflicts())
+                        .singleElement().asString().contains("conflicting"));
+        assertThat(report.subjects())
+                .filteredOn(subject -> subject.sourceSubject().equals("middle.proto"))
+                .singleElement()
+                .satisfies(subject -> assertThat(subject.conflicts())
+                        .singleElement().asString().contains("leaf.proto' is unavailable"));
+        assertThat(destination.subjects()).isEmpty();
+    }
+
+    private static DescriptorRegistrationResult.Artifact artifact(String entryFile, ByteString bytes) {
+        String digest = DescriptorSetArtifacts.sha256(bytes);
+        return new DescriptorRegistrationResult.Artifact(entryFile, digest, digest, bytes);
     }
 
     private static FederatedVersion resolve(FakePeer peer, FederatedReference ref) {
@@ -428,6 +500,13 @@ class SelectiveRegistryFederationTest {
                     histories.computeIfAbsent(subject, key -> new ArrayList<>());
             versions.add(new FederatedVersion(
                     subject, Integer.toString(versions.size() + 1), "", List.of(), artifact));
+        }
+
+        private void repeatLabelOfFirstVersion(
+                String subject, DescriptorRegistrationResult.Artifact artifact) {
+            List<FederatedVersion> versions = histories.get(subject);
+            versions.add(new FederatedVersion(
+                    subject, versions.getFirst().versionLabel(), "", List.of(), artifact));
         }
 
         private void addLabelledVersion(String subject, String label, String schemaText) {

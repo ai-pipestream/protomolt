@@ -166,9 +166,9 @@ final class SelectiveMirrorSession {
                 }
                 continue;
             }
-            List<FederatedVersion> effectiveHistory;
+            StagedPlan staged = new StagedPlan();
             try {
-                effectiveHistory = adaptSourceHistory(rawHistory, queue);
+                adaptSourceHistory(rawHistory, staged);
             } catch (RegistryStoreException e) {
                 // One source version that no longer passes validation (a tightened rule, say)
                 // stops this subject, not the whole mirror.
@@ -179,12 +179,13 @@ final class SelectiveMirrorSession {
                 continue;
             }
             try {
-                appendPlannedVersions(subject, effectiveHistory);
+                staged.requireNoConflicts();
             } catch (RegistryStoreException e) {
                 preFailures.put(subject, List.of("cannot plan '" + subject + "': " + e.getMessage()));
                 continue;
             }
-            for (FederatedVersion v : effectiveHistory) {
+            staged.commit();
+            for (FederatedVersion v : staged.versions) {
                 for (FederatedReference ref : v.references()) {
                     if (!visited.contains(ref.subject())) {
                         queue.addLast(ref.subject());
@@ -192,52 +193,56 @@ final class SelectiveMirrorSession {
                 }
             }
         }
+        // Another subject's binary closure can plan versions of a subject whose own history
+        // fails. A failed subject writes nothing and is reported once.
+        sourcePlan.keySet().removeAll(preFailures.keySet());
     }
 
-    private List<FederatedVersion> adaptSourceHistory(
-            List<FederatedVersion> rawHistory,
-            Deque<String> queue) {
-        if (destination.supportsBinaryDescriptorSets()) {
-            return rawHistory;
-        }
-        List<FederatedVersion> adapted = new ArrayList<>(rawHistory.size());
+    /** Stages the history as the destination can store it, each binary closure split if needed. */
+    private void adaptSourceHistory(List<FederatedVersion> rawHistory, StagedPlan staged) {
         for (FederatedVersion version : rawHistory) {
-            if (version.binaryArtifact() != null && version.references().isEmpty()) {
+            if (!destination.supportsBinaryDescriptorSets()
+                    && version.binaryArtifact() != null
+                    && version.references().isEmpty()) {
                 DecomposedBinary decomposed =
                         FederationSchemaIdentity.decomposeForTextTarget(version);
-                for (FederatedVersion dep : decomposed.dependencyVersions()) {
-                    appendPlannedVersions(dep.subject(), List.of(dep));
-                    for (FederatedReference ref : dep.references()) {
-                        queue.addLast(ref.subject());
-                    }
-                }
-                adapted.add(decomposed.rootVersion());
+                staged.versions.addAll(decomposed.dependencyVersions());
+                staged.versions.add(decomposed.rootVersion());
             } else {
-                adapted.add(version);
+                staged.versions.add(version);
             }
         }
-        return adapted;
     }
 
-    private void appendPlannedVersions(String subject, List<FederatedVersion> versions) {
-        // Check the whole batch first, so a conflicting coordinate plans nothing.
-        Map<VersionCoord, FederatedVersion> batch = new LinkedHashMap<>();
-        for (FederatedVersion v : versions) {
-            VersionCoord coord = new VersionCoord(subject, v.versionLabel());
-            FederatedVersion existing = sourceLookup.getOrDefault(coord, batch.get(coord));
-            if (existing != null && !existing.equals(v)) {
-                throw new InvalidSchemaException(subject,
-                        "conflicting duplicate source coordinate " + subject
-                                + "@" + v.versionLabel());
+    /**
+     * The versions one source subject adds to the plan, its own and those split out of its
+     * binary closures. They enter the plan together or not at all.
+     */
+    private final class StagedPlan {
+        final List<FederatedVersion> versions = new ArrayList<>();
+
+        void requireNoConflicts() {
+            Map<VersionCoord, FederatedVersion> batch = new HashMap<>();
+            for (FederatedVersion v : versions) {
+                VersionCoord coord = new VersionCoord(v.subject(), v.versionLabel());
+                FederatedVersion existing = sourceLookup.get(coord);
+                if (existing == null) {
+                    existing = batch.putIfAbsent(coord, v);
+                }
+                if (existing != null && !existing.equals(v)) {
+                    throw new InvalidSchemaException(v.subject(),
+                            "conflicting duplicate source coordinate " + v.subject()
+                                    + "@" + v.versionLabel());
+                }
             }
-            batch.putIfAbsent(coord, v);
         }
-        List<FederatedVersion> bucket =
-                sourcePlan.computeIfAbsent(subject, key -> new ArrayList<>());
-        for (Map.Entry<VersionCoord, FederatedVersion> entry : batch.entrySet()) {
-            if (!sourceLookup.containsKey(entry.getKey())) {
-                sourceLookup.put(entry.getKey(), entry.getValue());
-                bucket.add(entry.getValue());
+
+        void commit() {
+            for (FederatedVersion v : versions) {
+                if (sourceLookup.putIfAbsent(
+                        new VersionCoord(v.subject(), v.versionLabel()), v) == null) {
+                    sourcePlan.computeIfAbsent(v.subject(), key -> new ArrayList<>()).add(v);
+                }
             }
         }
     }

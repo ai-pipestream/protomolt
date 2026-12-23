@@ -124,7 +124,7 @@ final class FederationSchemaIdentity {
         return new DecomposedBinary(List.copyOf(deps), rewrittenRoot);
     }
 
-    private static String labelDependenciesFirst(
+    private static void labelDependenciesFirst(
             String path,
             Map<String, FileDescriptor> linked,
             BinaryDescriptorValidator.ValidatedDescriptorSet validated,
@@ -133,11 +133,12 @@ final class FederationSchemaIdentity {
             Set<String> visiting,
             FederatedVersion binaryVersion) {
         if (isBundledWellKnown(path) || labels.containsKey(path)) {
-            return labels.get(path);
+            return;
         }
         FileDescriptor fd = linked.get(path);
         if (fd == null) {
-            return null;
+            throw new InvalidSchemaException(
+                    binaryVersion.subject(), "import '" + path + "' is missing from the closure");
         }
         if (!visiting.add(path)) {
             throw new InvalidSchemaException(
@@ -152,7 +153,7 @@ final class FederationSchemaIdentity {
             visiting.remove(path);
         }
         if (path.equals(binaryVersion.binaryArtifact().entryFile())) {
-            return null;
+            return;
         }
         String text = validated.renderedFiles().get(path);
         StringBuilder framed = new StringBuilder();
@@ -160,7 +161,7 @@ final class FederationSchemaIdentity {
         for (String dependency : fd.toProto().getDependencyList()) {
             if (!isBundledWellKnown(dependency)) {
                 frame(framed, dependency);
-                frame(framed, labels.getOrDefault(dependency, binaryVersion.versionLabel()));
+                frame(framed, labels.get(dependency));
             }
         }
         String label = "sha256:" + DescriptorSetArtifacts.sha256(
@@ -172,7 +173,6 @@ final class FederationSchemaIdentity {
                 text,
                 directNonWktReferences(fd, labels, binaryVersion.versionLabel()),
                 null));
-        return label;
     }
 
     private static void frame(StringBuilder out, String value) {
