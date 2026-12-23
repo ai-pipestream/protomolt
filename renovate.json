@@ -13,6 +13,26 @@
     },
     {
       "customType": "regex",
+      "description": "Track the Solr live suite image tag declared in gradle/libs.versions.toml. The docker-compose manager tracks the same image in docker-compose.integration.yml, so both move together.",
+      "managerFilePatterns": ["/^gradle/libs\\.versions\\.toml$/"],
+      "matchStrings": [
+        "solr-image\\s*=\\s*\"(?<currentValue>[0-9][0-9A-Za-z._-]*)\""
+      ],
+      "depNameTemplate": "solr",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the Qdrant live suite image tag declared in gradle/libs.versions.toml.",
+      "managerFilePatterns": ["/^gradle/libs\\.versions\\.toml$/"],
+      "matchStrings": [
+        "qdrant-image\\s*=\\s*\"(?<currentValue>v[0-9][0-9A-Za-z._-]*)\""
+      ],
+      "depNameTemplate": "qdrant/qdrant",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "Track LocalStack container image literals in Java test and fixture sources, including IDE fallback constants.",
       "managerFilePatterns": [
         "/^(.+/)?src/(test|testFixtures|integrationTest|eval)/java/.+\\.java$/"

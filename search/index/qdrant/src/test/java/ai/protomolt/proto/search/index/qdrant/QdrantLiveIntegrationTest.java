@@ -27,10 +27,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import qdrant.Points.PointStruct;
 import qdrant.Points.ScoredPoint;
 import qdrant.Points.SearchResponse;
@@ -45,8 +43,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The mapper and the gRPC sink against a live Qdrant: the collection created by
  * {@link QdrantSink#ensureCollectionForPoints} must accept the mapped points, a named-vector
  * search must rank the right chunk first, and a second ensure must leave the collection
- * untouched. The engine is a Testcontainers Qdrant matching the vendored protos (v1.18.3);
- * Docker is required.
+ * untouched. The engine is a Testcontainers Qdrant at the version catalog's {@code qdrant-image},
+ * which may be newer than the vendored protos; Docker is required.
  */
 @Tag("integration")
 @Testcontainers
@@ -63,9 +61,7 @@ class QdrantLiveIntegrationTest {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     @Container
-    static final GenericContainer<?> QDRANT = new GenericContainer<>(
-            DockerImageName.parse("qdrant/qdrant:v1.18.3"))
-            .withExposedPorts(6334);
+    static final QdrantContainer QDRANT = new QdrantContainer();
 
     private static String collection;
     private static ManagedChannel channel;
@@ -77,7 +73,7 @@ class QdrantLiveIntegrationTest {
     static void setUp() throws Exception {
         collection = "it-" + UUID.randomUUID().toString().substring(0, 12);
         channel = ManagedChannelBuilder
-                .forAddress("localhost", QDRANT.getMappedPort(6334))
+                .forAddress("localhost", QDRANT.grpcPort())
                 .usePlaintext()
                 .build();
         sink = new QdrantSink(channel);

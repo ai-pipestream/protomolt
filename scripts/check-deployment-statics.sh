@@ -620,47 +620,68 @@ PYEOF
 say "redpanda fixture image pin agrees across catalog, compose, and Java tests"
 scripts/prepull-redpanda-image.sh --check-pins
 
-say "Apicurio registry image in Compose agrees with the catalog"
-# The Java suites are covered by ApicurioImagePinTest, which compares the image
-# they boot with the catalog. This covers Compose, which no test reads.
+say "Apicurio and Solr images in Compose agree with the catalog"
+# The Java suites are covered by ApicurioImagePinTest and SolrImagePinTest, which
+# compare the image they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
 import tomllib
 
-def apicurio_gap(versions, compose):
-    image = f"apicurio/apicurio-registry:{versions['apicurio-image']}"
+PINS = {"apicurio-image": "apicurio/apicurio-registry", "solr-image": "solr"}
+
+def repository_of(reference):
+    name = reference.partition("@")[0]
+    head, colon, tag = name.rpartition(":")
+    return head if colon and "/" not in tag else name
+
+def image_gap(versions, key, compose):
+    repository = PINS[key]
+    image = f"{repository}:{versions[key]}"
     pins = []
     for line in compose.splitlines():
         entry = line.split(" #")[0].strip()
-        if "apicurio/apicurio-registry" in entry and not entry.startswith("#"):
-            key, _, value = entry.partition(":")
-            pins.append((key, value.strip().strip("\"'")))
+        if entry.startswith("#"):
+            continue
+        field, _, value = entry.partition(":")
+        value = value.strip().strip("\"'")
+        # A registry prefix is the same image under another name, so it counts too.
+        if f"/{repository_of(value)}".endswith(f"/{repository}"):
+            pins.append((field, value))
     if not pins or any(pin != ("image", image) for pin in pins):
-        return f"every Apicurio registry in Compose must use {image}"
+        return f"every {repository} image in Compose must be {image}"
     return None
 
 with open("gradle/libs.versions.toml", "rb") as catalog:
     versions = tomllib.load(catalog)["versions"]
-gap = apicurio_gap(versions, Path("docker-compose.integration.yml").read_text())
-if gap:
-    raise SystemExit(gap)
+compose_file = Path("docker-compose.integration.yml").read_text()
+for key in PINS:
+    gap = image_gap(versions, key, compose_file)
+    if gap:
+        raise SystemExit(gap)
 
 # Self-tests on small inputs, so they do not depend on how the tree is laid out.
-catalogued = {"apicurio-image": "1.0.0"}
-pin = "    image: apicurio/apicurio-registry:1.0.0\n"
-stale = pin.replace("1.0.0", "0.0.0")
-if apicurio_gap(catalogued, '    image:  "apicurio/apicurio-registry:1.0.0" # registry\n') is not None:
-    raise SystemExit("self-test refused a quoted, commented Compose pin")
-for label, compose in (("a stale pin", stale), ("a second pin", pin + stale), ("no pin", "")):
-    if apicurio_gap(catalogued, compose) is None:
-        raise SystemExit(f"self-test accepted {label}")
-try:
-    apicurio_gap({"apicurio": "1.0.0"}, pin)
-except KeyError as missing:
-    if missing.args != ("apicurio-image",):
-        raise
-else:
-    raise SystemExit("self-test accepted a catalog without apicurio-image")
+for key, repository in PINS.items():
+    catalogued = {key: "1.0.0"}
+    pin = f"    image: {repository}:1.0.0\n"
+    stale = pin.replace("1.0.0", "0.0.0")
+    if image_gap(catalogued, key, f'    image:  "{repository}:1.0.0" # pinned\n') is not None:
+        raise SystemExit(f"self-test refused a quoted, commented {repository} pin")
+    for label, compose in (
+        ("a stale pin", stale),
+        ("a second pin", pin + stale),
+        ("a second pin behind a registry", pin + f"    image: docker.io/{repository}:0.0.0\n"),
+        ("an untagged pin", f"    image: {repository}\n"),
+        ("no pin", f"  {repository}:\n    # image: {repository}:1.0.0\n"),
+    ):
+        if image_gap(catalogued, key, compose) is None:
+            raise SystemExit(f"self-test accepted {label} for {repository}")
+    try:
+        image_gap({key.removesuffix("-image"): "1.0.0"}, key, pin)
+    except KeyError as missing:
+        if missing.args != (key,):
+            raise
+    else:
+        raise SystemExit(f"self-test accepted a catalog without {key}")
 PYEOF
 
 say "environment variables documented"

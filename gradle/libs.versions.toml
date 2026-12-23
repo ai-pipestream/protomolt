@@ -47,6 +47,11 @@ apicurio-image = "3.4.1"
 # properties, so the Testcontainers suites track this file instead of
 # hardcoding tags.
 opensearch-image = "3.10.1"
+# Container image tags for the Solr and Qdrant live suites. The compose stack pins
+# the same Solr tag. The vendored Qdrant protos are a separate version, recorded in
+# their provenance headers.
+solr-image = "10.1.0"
+qdrant-image = "v1.21.0"
 iggy = "0.10.0"
 # Pinned 0.10.0 server image matching org.apache.iggy:iggy:0.10.0 on Maven Central (VSR
 # protocol 0x3002). The 0.10.1-edge.1 server below bumped VSR protocol ahead of the next

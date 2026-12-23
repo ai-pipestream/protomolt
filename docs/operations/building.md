@@ -193,6 +193,16 @@ started through the OpenSearch project's `opensearch-testcontainers`
 module. It likewise needs Docker and fails without it, so the compose stack's
 `opensearch` service is not needed for tests.
 
+The Solr and Qdrant live suites (`:protomolt-search-index-solr` and
+`:protomolt-search-index-qdrant`) boot their own `solr` and `qdrant/qdrant`
+containers. The tags come from `solr-image` and `qdrant-image` in
+`gradle/libs.versions.toml`, and the compose stack pins the same Solr version.
+Gradle passes the images as `protomolt.test.solr.image` and
+`protomolt.test.qdrant.image`; when running these suites without Gradle, set
+those properties yourself. They need Docker and fail without it, so the compose
+stack's `solr` service is not needed for tests. The Qdrant server can be newer
+than the vendored Qdrant protos; the live suites check that the two work together.
+
 The Iceberg lanes self-provision the same way. The `:protomolt-iceberg`
 suites each boot an `apache/iceberg-rest-fixture` catalog (one suite uses
 `apache/gravitino-iceberg-rest` instead), the `:protomolt-iceberg-s3` suite
