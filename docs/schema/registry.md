@@ -73,6 +73,9 @@ to their entry file's import closure first. Violations reject the registration
 with the rule, path, and reason, surfaced to HTTP clients as the standard 409.
 Wire rules are the default; construct the gate with a configured
 `CompatibilityChecker` to enforce JSON or source rules as well.
+`reserved` statements count in text schemas as they do in binary sets: a new
+field that takes a number the previous version reserved is refused, and with the
+JSON rules so is one that takes a reserved name.
 
 ## The server
 
@@ -112,14 +115,30 @@ configured native path prefix (`/protomolt` by default):
   The entry file and the operation id may come as a header (`X-Entry-File`,
   `X-Operation-Id`) or as a query parameter. A request header carries ASCII
   only; send any other name in the URL-encoded query parameter. In a response,
-  both headers are percent-encoded UTF-8.
+  both headers are percent-encoded UTF-8. An operation id is a file name in the
+  Git tree; one whose encoded form is over 200 bytes is stored under its SHA-256
+  as `operations/sha256/<hex>.json`, so the repository can still be cloned.
 
   What the binary path accepts and how it reads the set:
-  - The schema is the entry file's transitive import closure. Every file in
-    the set is validated and linked and the exact bytes are kept, but a file
-    the entry never imports is not rendered, compared for compatibility, or
-    federated. Without `file`, the entry is the file named like the subject,
-    the only file, or the one non-well-known file nothing imports.
+  - The schema is the entry file's transitive import closure, `import option`
+    included. Every file in the set is validated and linked and the exact bytes
+    are kept, but a file the entry never imports is not rendered, compared for
+    compatibility, or federated. Without `file`, the entry is the file named
+    like the subject, the only file, or the one non-well-known file nothing
+    imports. protoc writes the files of an `import option` only for the files
+    named on its command line, so a set in which an imported file lacks one is
+    refused: name that file on the command line too.
+  - A set whose text protoc would not compile is refused, and the answer names
+    the element. protobuf-java links more than protoc accepts: enum aliases
+    without `allow_alias`, a proto3 enum that does not start at zero, clashing
+    JSON names, unknown syntaxes and editions, features outside their edition,
+    and more. The rules are those of protoc 37. What protoc checks only in files
+    it compiles, such as the field numbers 19000 to 19999, is checked in the
+    entry file only.
+  - `features.enforce_naming_style`, `features.default_symbol_visibility` and
+    `features.enforce_proto_limits` exist only in source: protoc checks them and
+    drops them from the sets it writes. When a file could not compile without
+    such an opt-out, the derived text states it again.
   - A set may carry at most 4096 files and an import chain at most 256 files
     deep; cyclic imports are refused and named.
   - Proto2 `group` fields, and editions fields with
@@ -145,6 +164,10 @@ configured native path prefix (`/protomolt` by default):
     version's closure is the entry file alone: the reference contributes the
     entry's derived text, not the binary's own imports, so a multi-file binary
     referenced from text fails to compile.
+
+  A text schema keeps what its source says: `reserved` numbers and names,
+  `json_name`, defaults and escaped bytes are in the compiled descriptor set.
+  A string option whose bytes are not valid UTF-8 is refused.
 - `GET /protomolt/subjects/{subject}/parquet-schema?message={fqn}[&version={n}]`:
   the Parquet schema of one message of the subject as canonical schema
   text (`text/plain`). The schema is a pure function of the descriptor, so
@@ -229,7 +252,14 @@ paths avoid touching unselected subjects:
   between Git-backed registries, preserving exact binary `FileDescriptorSet`
   bytes and SHA-256 descriptor artifacts while leaving unselected subjects in
   the destination Git tree untouched. A push records its operation ids in the
-  remote, which then replays or refuses them like its own.
+  remote, which then replays or refuses them like its own. It writes to the
+  branch the remote's `HEAD` names, whatever it is called, because a registry
+  opened there reads `HEAD`. An empty remote does not say which branch it waits
+  for, so the push tries the local branch name, `main` and `master` in turn until
+  the remote's `HEAD` shows the commit, and removes the branches that were not
+  it. When none of them is, or when a remote has branches but its `HEAD` names
+  none of them, the push fails and leaves the remote as it was. A sync and a
+  selective pull read the branch `HEAD` names too.
 - **Cross-registry selective federation.** `SelectiveRegistryFederation.mirror(
   source, target, options)` (in `protomolt-registry`) synchronizes an explicit
   subject set or predicate, together with transitive schema references of
@@ -242,15 +272,18 @@ paths avoid touching unselected subjects:
   versions is an idempotent no-op. Versions are matched by content, not by
   number, because a destination stores equal text once: two binary versions that
   differ only in comments land on one text version. A file split out of a binary
-  set takes the version that already holds its text, or is appended after the
-  subject's own history. A destination version that nothing in the selection
-  accounts for counts as a diverged history, so mirror all subjects that share an
-  imported file in one selection. Binary `FileDescriptorSet` payloads transfer
-  byte-for-byte between binary-capable peers and, when targeting text-only
-  registries, decompose into topologically ordered `.proto` files of the entry
-  file's import closure with explicit references; and incompatible or diverged
-  target subjects produce per-subject conflict reports without blocking other
-  selected subjects. The decomposition is not lossless: bundled well-known
+  set takes the version that already holds its text and the same imports, then
+  one whose compiled schema is equal, or is appended after the subject's own
+  history. Imported files are compared in full, so a change in an option, a
+  default, a `reserved` statement or a `json_name` of an imported file is a new
+  version of every subject that imports it. A destination version that nothing in
+  the selection accounts for counts as a diverged history, so mirror all subjects
+  that share an imported file in one selection. Binary `FileDescriptorSet`
+  payloads transfer byte-for-byte between binary-capable peers and, when
+  targeting text-only registries, decompose into topologically ordered `.proto`
+  files of the entry file's import closure with explicit references; and
+  incompatible or diverged target subjects produce per-subject conflict reports
+  without blocking other selected subjects. The decomposition is not lossless: bundled well-known
   files (`google/protobuf/*.proto`) are replaced by the target's own copies,
   and features the text form cannot carry (comments aside) are refused at
   registration rather than dropped. A binary version that no longer passes
@@ -259,7 +292,9 @@ paths avoid touching unselected subjects:
   run instead of being read as absent. So does a version recorded as binary
   whose bytes are missing: its derived text never stands in for it. A write that
   loses a race on the peer (HTTP 409 with `error_code` 40902) is reported as a
-  race, not as an incompatible schema. A `subjectMapper` that maps two source
+  race, not as an incompatible schema. A `nativePathPrefix` the peer does not
+  serve fails the read: taking its 404 for "no binary" would register printed
+  text in place of every binary version. A `subjectMapper` that maps two source
   subjects to one destination subject is refused before any write, and binary
   operation ids longer than 256 characters are written as
   `<prefix>:sha256:<hex>`.
@@ -310,7 +345,10 @@ catalog](../surface/actions.md#gates) it mounts, so it holds for the same
 catalog over HTTP, gRPC and MCP alike. The builder defaults to
 `RegistryScopeAuthorizer.unrestricted()`, so any `schema-write` principal can
 promote to `main` and publish to any configured `repositoryUrl` until the
-operator sets an explicit authorizer.
+operator sets an explicit authorizer. An unrestricted operator always passes; the
+authorizer is not asked. The check a server adds to an action catalog stays there
+after the server is closed, so give a server with other rules its own catalog: on
+a shared one both sets of rules apply.
 
 ## Reproducible Maven descriptor publication
 
@@ -349,9 +387,10 @@ registry version.
 `publishToDirectory(Path, MavenDescriptorArtifact)` writes a local Maven
 repository layout; `publishToRemote(URI, MavenDescriptorArtifact)` (and
 `POST /protomolt/maven/publish`) uploads over HTTP(S) exclusively through
-`OutboundHttpClient` (`OutboundChannelPolicy`). Both read `maven-metadata.xml`
-first, then handle the POM, the JAR and the metadata entry in turn. A file that
-already exists must hold the same bytes: re-publishing identical bytes returns
+`OutboundHttpClient` (`OutboundChannelPolicy`). A repository URI with a query or
+a fragment is refused, because the file paths could not keep it. Both read
+`maven-metadata.xml` first, then handle the POM, the JAR and the metadata entry
+in turn. A file that already exists must hold the same bytes: re-publishing identical bytes returns
 `replayed: true`, and different bytes (including a POM another tool wrote for the
 same version) fail closed with `MavenPublicationConflictException` (HTTP 409).
 Missing or stale checksum sidecars and a missing metadata entry are written on
