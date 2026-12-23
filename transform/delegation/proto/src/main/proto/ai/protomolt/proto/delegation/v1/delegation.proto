@@ -7,6 +7,8 @@ import "ai/protomolt/proto/delegation/v1/review.proto";
 import "ai/protomolt/proto/delegation/v1/routing.proto";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 import "ai/protomolt/proto/validate/v1/validate.proto";
+import "ai/protomolt/proto/delegation/v1/validation_rules.proto";
+import "buf/validate/validate.proto";
 import "google/protobuf/any.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
@@ -43,7 +45,7 @@ option java_package = "ai.protomolt.proto.delegation.v1";
 // non-transitioning task messages: recorded and sequenced like any other
 // frame, but never a lifecycle transition and never a review path.
 //
-// Every field carries validate.v1 bounds and meta.v1 sensitivity metadata.
+// Bounds use both validate.v1 and buf.validate. Sensitivity uses meta.v1.
 // No field carries index annotations: transcripts are replayed, not searched,
 // so no field is genuinely searchable.
 // ============================================================================
@@ -80,6 +82,18 @@ message DelegateRequest {
       expression: "has(this.task_message) ? this.task_message.task_id == this.task_id : true"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "hello-is-session-scoped"
+      message: "a hello frame leaves task_id empty; every other worker frame names its task"
+      expression: "has(this.hello) ? size(this.task_id) == 0 : size(this.task_id) > 0"
+    }
+    cel: {
+      id: "task-message-matches-envelope"
+      message: "a task message must name the envelope's task"
+      expression: "has(this.task_message) ? this.task_message.task_id == this.task_id : true"
+    }
+  };
 
   // Sender-generated uuid; the idempotency key. A redelivered frame with an
   // identical payload replays silently; the same id with a changed payload is
@@ -89,11 +103,16 @@ message DelegateRequest {
       required: true
       string: {uuid: true}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The task this frame concerns; empty on the session-scoped hello.
   string task_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // 1-based sequence inside this worker stream's (worker lane, task_id,
@@ -101,11 +120,13 @@ message DelegateRequest {
   // the empty task.
   int64 seq = 3 [
     (ai.protomolt.proto.validate.v1.field).int64.gte = 1,
+    (buf.validate.field).int64.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // When the sender emitted the frame.
   google.protobuf.Timestamp sent_at = 4 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The frame's payload.
@@ -165,10 +186,31 @@ message DelegateResponse {
       expression: "has(this.task_message) ? this.task_message.task_id == this.task_id : true"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "admission-is-session-scoped"
+      message: "an admission frame leaves task_id empty; every other coordinator frame names its task"
+      expression: "has(this.admission) ? size(this.task_id) == 0 : size(this.task_id) > 0"
+    }
+    cel: {
+      id: "review-event-matches-envelope"
+      message: "review identity must name the envelope task and start must match its time"
+      expression: "(!has(this.review_started) || (this.review_started.identity.task_id == this.task_id && this.review_started.started_at == this.sent_at)) && (!has(this.review_failed) || this.review_failed.identity.task_id == this.task_id) && (!has(this.review_deferred) || this.review_deferred.identity.task_id == this.task_id)"
+    }
+    cel: {
+      id: "task-message-matches-envelope"
+      message: "a task message must name the envelope's task"
+      expression: "has(this.task_message) ? this.task_message.task_id == this.task_id : true"
+    }
+  };
 
   // Coordinator-generated uuid; the idempotency key for this lane.
   string frame_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
       required: true
       string: {uuid: true}
     },
@@ -177,17 +219,20 @@ message DelegateResponse {
   // The task this frame concerns; empty on the session-scoped admission.
   string task_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // 1-based sequence inside this worker stream's (coordinator lane, task_id,
   // attempt) scope.
   int64 seq = 3 [
     (ai.protomolt.proto.validate.v1.field).int64.gte = 1,
+    (buf.validate.field).int64.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // When the coordinator emitted the frame.
   google.protobuf.Timestamp sent_at = 4 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The frame's payload.
@@ -234,32 +279,41 @@ message WorkerHello {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The delegation protocol version the worker speaks; only 1 exists.
   int32 protocol_version = 2 [
     (ai.protomolt.proto.validate.v1.field).int32.const = 1,
+    (buf.validate.field).int32.const = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The provider the runner invokes (for example "sol" or "kimi"); empty for
   // a deterministic worker. Metadata only.
   string provider = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 128,
+    (buf.validate.field).string.max_len = 128,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The model the provider runs, when one is configured. Metadata only.
   string model = 4 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 256,
+    (buf.validate.field).string.max_len = 256,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The provider-reported model version or digest, when reported.
   string model_version = 5 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 512,
+    (buf.validate.field).string.max_len = 512,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What the worker can do, most relevant first.
   repeated WorkerCapability capabilities = 6 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Registered ModelProfile identifiers this worker host can serve.
@@ -271,11 +325,19 @@ message WorkerHello {
         string: {slug: true, max_len: 128}
       }
     },
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Full ModelProfile declarations this worker host can serve.
   repeated ModelProfile profiles = 8 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -294,11 +356,16 @@ message WorkerCapability {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Human-readable detail with no admission semantics.
   string description = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 2048,
+    (buf.validate.field).string.max_len = 2048,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -317,17 +384,26 @@ message AdmissionDecision {
       expression: "this.admitted || size(this.reason) > 0"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "rejection-carries-reason"
+      message: "a rejected admission must say why"
+      expression: "this.admitted || size(this.reason) > 0"
+    }
+  };
 
   // Whether the worker may receive offers on this session.
   bool admitted = 1 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
   // The coordinator's session uuid; empty when rejected.
   string session_id = 2 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Why admission was refused; required when admitted is false.
   string reason = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 2048,
+    (buf.validate.field).string.max_len = 2048,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -350,16 +426,27 @@ message TaskOffer {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The bounded work itself.
   TaskSpec spec = 2 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // How long the lease runs without renewal.
   google.protobuf.Duration lease_duration = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      duration: {
+        gte: {nanos: 1}
+      }
+    },
+    (buf.validate.field) = {
       required: true
       duration: {
         gte: {nanos: 1}
@@ -371,6 +458,7 @@ message TaskOffer {
   // forward; an expiry declaration ends the attempt.
   google.protobuf.Timestamp expires_at = 4 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Resume point into a prior attempt's recorded checkpoints, when this offer
@@ -381,15 +469,25 @@ message TaskOffer {
   // generic offers. The entry handler defines a domain-separated digest over
   // its request, rendered spec and lease duration and checks the original offer
   // on replay. This digest alone grants no authority or semantic acceptance.
-  string start_binding_sha256 = 6 [(ai.protomolt.proto.validate.v1.field) = {
-    ignore_if_zero: true
-    string: {pattern: "^[0-9a-f]{64}$"}
-  }];
+  string start_binding_sha256 = 6 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      ignore_if_zero: true
+      string: {sha256_hex: true}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
+    }
+  ];
   // Top-ranked profile selected when the coordinator routed this offer by policy.
   string selected_profile_id = 7 [
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
       string: {slug: true, max_len: 128}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -402,11 +500,19 @@ message TaskOffer {
         string: {slug: true, max_len: 128}
       }
     },
+    (buf.validate.field).repeated = {
+      max_items: 64
+      unique: true
+      items: {
+        string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional per-task poster routing policy override recorded at offer time so
   // automatic checkpoint re-offers and restarted coordinators enforce the same
-  // policy on every subsequent attempt.
+  // policy on every subsequent attempt. Worker projections omit this field
+  // and retain only selected_profile_id and allowed_profile_ids for bidding.
   RoutingPolicy routing_policy = 9 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
@@ -427,12 +533,22 @@ message TaskSpec {
       required: true
       string: {max_len: 16384}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {max_len: 16384}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Where the worker may operate: path globs, module names, or capability
   // names the coordinator enforces out of band.
   repeated string allowed_scope = 2 [
     (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 256
+      items: {
+        string: {max_len: 512}
+      }
+    },
+    (buf.validate.field).repeated = {
       max_items: 256
       items: {
         string: {max_len: 512}
@@ -449,6 +565,12 @@ message TaskSpec {
         string: {max_len: 2048}
       }
     },
+    (buf.validate.field).repeated = {
+      max_items: 256
+      items: {
+        string: {max_len: 2048}
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The acceptance checks a completion candidate must prove ran. At least
@@ -458,18 +580,24 @@ message TaskSpec {
       min_items: 1
       max_items: 64
     },
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Content-addressed context the worker starts from (specs, fixtures, prior
   // outputs), by reference only.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference context = 5 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The task's own deadline, nested inside whatever budget the coordinator
   // holds. Absent means the lease expiry alone bounds the work.
   google.protobuf.Duration deadline = 6 [
     (ai.protomolt.proto.validate.v1.field).duration.gte = {nanos: 1},
+    (buf.validate.field).duration.gte = {nanos: 1},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The typed deliverable the task must produce. Absent means the task is
@@ -503,6 +631,7 @@ message AutoReofferPolicy {
   // that expires at or above it waits for an explicit offer.
   int32 max_attempt = 1 [
     (ai.protomolt.proto.validate.v1.field).int32 = {gte: 2, lte: 1024},
+    (buf.validate.field).int32 = {gte: 2, lte: 1024},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // How long after the expired lease's deadline the coordinator may still
@@ -510,6 +639,9 @@ message AutoReofferPolicy {
   // explicit offer.
   google.protobuf.Duration resume_window = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true, duration: {gte: {seconds: 1}, lte: {seconds: 604800}}
+    },
+    (buf.validate.field) = {
       required: true, duration: {gte: {seconds: 1}, lte: {seconds: 604800}}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
@@ -546,6 +678,13 @@ message DeliverableContract {
         max_len: 4194304
       }
     },
+    (buf.validate.field) = {
+      required: true
+      bytes: {
+        min_len: 1
+        max_len: 4194304
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The full proto name of the deliverable message, which must be declared in
@@ -555,7 +694,14 @@ message DeliverableContract {
       required: true
       string: {
         max_len: 512
-        pattern: "^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)*$"
+        protobuf_fqn: true
+      }
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {
+        max_len: 512
+        [ai.protomolt.proto.delegation.v1.message_name]: true
       }
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
@@ -565,6 +711,7 @@ message DeliverableContract {
   // so every worker reads the shape and its bounds without a toolchain.
   string json_schema = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 262144,
+    (buf.validate.field).string.max_len = 262144,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -583,11 +730,16 @@ message AcceptanceCheck {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What passing means, in human terms.
   string description = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 2048,
+    (buf.validate.field).string.max_len = 2048,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -606,16 +758,25 @@ message CheckpointReference {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The checkpoint's sequence inside that attempt.
   int32 checkpoint_seq = 2 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The opaque token the worker recorded with the checkpoint.
   string resume_token = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 512}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 512}
     },
@@ -637,6 +798,10 @@ message TaskAccept {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // ModelProfile identifier the worker host selected to execute this attempt.
@@ -644,6 +809,10 @@ message TaskAccept {
     (ai.protomolt.proto.validate.v1.field) = {
       ignore_if_zero: true
       string: {slug: true, max_len: 128}
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -664,11 +833,19 @@ message TaskReject {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Why the worker declined.
   string reason = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 2048}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 2048}
     },
@@ -693,11 +870,16 @@ message Heartbeat {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional bounded status note.
   string note = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 1024,
+    (buf.validate.field).string.max_len = 1024,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -717,16 +899,25 @@ message ProgressEvent {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // 1-based, strictly increasing inside the attempt.
   int32 progress_seq = 2 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What advanced, in bounded prose.
   string message = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 4096}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 4096}
     },
@@ -750,16 +941,25 @@ message Checkpoint {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // 1-based, strictly increasing inside the attempt.
   int32 checkpoint_seq = 2 [
     (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The opaque token a later offer's resume_from echoes back.
   string resume_token = 3 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 512}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 512}
     },
@@ -771,6 +971,7 @@ message Checkpoint {
   // Optional bounded note about what the checkpoint covers.
   string note = 5 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 1024,
+    (buf.validate.field).string.max_len = 1024,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -791,6 +992,10 @@ message BlockedReport {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Why the worker cannot proceed.
@@ -799,11 +1004,21 @@ message BlockedReport {
       required: true
       string: {max_len: 4096}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {max_len: 4096}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What would unblock the work (for example "write access to module X").
   repeated string needs = 3 [
     (ai.protomolt.proto.validate.v1.field).repeated = {
+      max_items: 32
+      items: {
+        string: {max_len: 1024}
+      }
+    },
+    (buf.validate.field).repeated = {
       max_items: 32
       items: {
         string: {max_len: 1024}
@@ -827,11 +1042,19 @@ message FailureReport {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The verbatim error, bounded.
   string error = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 8192}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 8192}
     },
@@ -857,11 +1080,16 @@ message CancelledNotice {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional bounded note (for example how far the worker got).
   string note = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 1024,
+    (buf.validate.field).string.max_len = 1024,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -886,11 +1114,22 @@ message TaskMessage {
       expression: "this.sender != this.recipient"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "sender-differs-from-recipient"
+      message: "a task message must not be addressed to its own sender"
+      expression: "this.sender != this.recipient"
+    }
+  };
 
   // Sender-generated uuid; the message's own identity, distinct from the
   // carrying frame's idempotency key.
   string message_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
       required: true
       string: {uuid: true}
     },
@@ -903,6 +1142,10 @@ message TaskMessage {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Who the message is for: a worker id or the literal "coordinator".
@@ -911,11 +1154,19 @@ message TaskMessage {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The task the message concerns; must equal the carrying frame's task_id.
   string task_id = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
       required: true
       string: {uuid: true}
     },
@@ -931,16 +1182,28 @@ message TaskMessage {
         not_in: [0]
       }
     },
+    (buf.validate.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The message this answers, when it continues a thread; empty otherwise.
   string reply_to = 6 [
     (ai.protomolt.proto.validate.v1.field) = {ignore_if_zero: true, string: {uuid: true}},
+    (buf.validate.field) = {ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true}},
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The message body, bounded. Long content belongs in artifacts.
   string text = 7 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 8192}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 8192}
     },
@@ -950,11 +1213,13 @@ message TaskMessage {
   // by reference only.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 8 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 32,
+    (buf.validate.field).repeated.max_items = 32,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // When the sender composed the message.
   google.protobuf.Timestamp sent_at = 9 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Optional structured token and model_used settlement note for this task.
@@ -995,6 +1260,13 @@ message CompletionCandidate {
       expression: "size(this.commits) + size(this.artifacts) > 0"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "candidate-references-output"
+      message: "a completion candidate must reference at least one commit or artifact; saying done is not evidence"
+      expression: "size(this.commits) + size(this.artifacts) > 0"
+    }
+  };
 
   // 1-based revision of this attempt's candidacy; increments by exactly one
   // after each revision request.
@@ -1003,11 +1275,19 @@ message CompletionCandidate {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What the worker believes it achieved, in bounded prose.
   string summary = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 4096}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 4096}
     },
@@ -1020,17 +1300,23 @@ message CompletionCandidate {
       min_items: 1
       max_items: 64
     },
+    (buf.validate.field).repeated = {
+      min_items: 1
+      max_items: 64
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The commits the work landed in.
   repeated CommitReference commits = 4 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Content-addressed outputs the work produced (reports, generated sources,
   // logs), by reference only.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 5 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.max_items = 64,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The lease attempt that produced this candidate. This prevents a delayed
@@ -1038,6 +1324,10 @@ message CompletionCandidate {
   // the same worker is re-offered the task.
   int32 attempt = 6 [
     (ai.protomolt.proto.validate.v1.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
+    (buf.validate.field).int32 = {
       gte: 1
       lte: 1024
     },
@@ -1069,6 +1359,10 @@ message CheckEvidence {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The check's verdict; UNSPECIFIED is invalid.
@@ -1080,22 +1374,32 @@ message CheckEvidence {
         not_in: [0]
       }
     },
+    (buf.validate.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // When the check ran, recorded by the worker.
   google.protobuf.Timestamp ran_at = 3 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Bounded detail (for example "312 tests, 0 failures"); raw output lives in
   // artifacts, never here.
   string detail = 4 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 4096,
+    (buf.validate.field).string.max_len = 4096,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Content-addressed check output (logs, reports), by reference only.
   repeated ai.protomolt.proto.grpc.workflow.v1.ArtifactReference artifacts = 5 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 32,
+    (buf.validate.field).repeated.max_items = 32,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -1115,6 +1419,10 @@ message CommitReference {
       required: true
       string: {max_len: 512}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {max_len: 512}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The full lowercase commit SHA.
@@ -1123,11 +1431,16 @@ message CommitReference {
       required: true
       string: {sha1_hex: true}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.sha1_digest]: true}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The bounded commit subject, for review display.
   string subject = 3 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 256,
+    (buf.validate.field).string.max_len = 256,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -1147,11 +1460,16 @@ message LeaseRenewal {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The new declared expiry; must be after the previously declared one.
   google.protobuf.Timestamp expires_at = 2 [
     (ai.protomolt.proto.validate.v1.field).required = true,
+    (buf.validate.field).required = true,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -1171,11 +1489,16 @@ message LeaseExpired {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Why the coordinator let the lease lapse (for example "no heartbeat").
   string reason = 2 [
     (ai.protomolt.proto.validate.v1.field).string.max_len = 2048,
+    (buf.validate.field).string.max_len = 2048,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }
@@ -1196,11 +1519,19 @@ message Cancellation {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Why the work is called off.
   string reason = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 2048}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 2048}
     },
@@ -1223,11 +1554,19 @@ message RevisionRequested {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // What must change, in bounded prose.
   string feedback = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 8192}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 8192}
     },
@@ -1241,11 +1580,21 @@ message RevisionRequested {
         string: {slug: true, max_len: 128}
       }
     },
+    (buf.validate.field).repeated = {
+      max_items: 64
+      items: {
+        string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+      }
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The open attempt whose candidate is being returned for revision.
   int32 attempt = 4 [
     (ai.protomolt.proto.validate.v1.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
+    (buf.validate.field).int32 = {
       gte: 1
       lte: 1024
     },
@@ -1256,7 +1605,15 @@ message RevisionRequested {
   // running, manual and automatic verdicts must name its exact invocation.
   string review_invocation_id = 5 [
     (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore_if_zero: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -1277,11 +1634,19 @@ message CompletionAccepted {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The one-line acceptance verdict, for review display.
   string verdict = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 2048}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 2048}
     },
@@ -1293,6 +1658,10 @@ message CompletionAccepted {
       gte: 1
       lte: 1024
     },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Invocation closed by this verdict, with the same manual/legacy semantics
@@ -1300,7 +1669,15 @@ message CompletionAccepted {
   // current candidate, attempt and revision before accepting the transition.
   string review_invocation_id = 4 [
     (ai.protomolt.proto.validate.v1.field) = {
-      ignore_if_zero: true, string: {uuid: true, pattern: "^[0-9a-f-]{36}$"}
+      ignore_if_zero: true, string: {uuid: true}
+      cel: {
+        id: "delegation.lower_uuid"
+        message: "must be a lowercase UUID"
+        expression: "this == this.lowerAscii()"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE, string: {uuid: true, [ai.protomolt.proto.delegation.v1.lower_uuid]: true}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -1310,6 +1687,10 @@ message CompletionAccepted {
       ignore_if_zero: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Concrete model identifier reported for the accepted attempt, when recorded.
@@ -1318,7 +1699,18 @@ message CompletionAccepted {
       ignore_if_zero: true
       string: {
         max_len: 256
-        pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+      }
+      cel: {
+        id: "delegation.scoped_token"
+        message: "must be an ASCII scoped identifier"
+        expression: "this.isScopedToken()"
+      }
+    },
+    (buf.validate.field) = {
+      ignore: IGNORE_IF_ZERO_VALUE
+      string: {
+        max_len: 256
+        [ai.protomolt.proto.delegation.v1.scoped_token]: true
       }
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
@@ -1361,10 +1753,24 @@ message TranscriptEntry {
       expression: "(this.lane == 1 && has(this.worker_frame)) || (this.lane == 2 && has(this.coordinator_frame))"
     }
   };
+  option (buf.validate.message) = {
+    cel: {
+      id: "lane-matches-frame"
+      message: "lane WORKER carries worker_frame, lane COORDINATOR carries coordinator_frame"
+      expression: "(this.lane == 1 && has(this.worker_frame)) || (this.lane == 2 && has(this.coordinator_frame))"
+    }
+  };
 
   // Which side emitted the frame; must match the frame field that is set.
   Lane lane = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    },
+    (buf.validate.field) = {
       required: true
       enum: {
         defined_only: true
@@ -1379,6 +1785,10 @@ message TranscriptEntry {
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {slug: true, max_len: 128}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
     },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
@@ -1396,7 +1806,7 @@ message TranscriptEntry {
   RequestBinding request_binding = 5 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
-// The identity of one keyed catalog request: the action, the scope the key is
+// The identity of one keyed catalog request: the principal, action, scope the key is
 // unique within, the caller's idempotency key, and the digest of the request
 // it was first used with. A retry with the same key and digest replays what
 // the first request committed; the same key with another digest is refused.
@@ -1407,17 +1817,36 @@ message RequestBinding {
     sensitivity: "internal"
   };
 
+  option (ai.protomolt.proto.validate.v1.message).cel = {
+    id: "process-requires-principal"
+    message: "process authority requires a principal"
+    expression: "!this.process_authority || has(this.principal)"
+  };
+  option (buf.validate.message).cel = {
+    id: "process-requires-principal"
+    message: "process authority requires a principal"
+    expression: "!this.process_authority || has(this.principal)"
+  };
+
   // The catalog action name, for example "delegation-message".
   string operation = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true
       string: {slug: true, max_len: 128}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.delegation_slug]: true, max_len: 128}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // The scope the key is unique within: a task id, a worker id, or "global".
   string scope = 2 [
     (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {max_len: 128}
+    },
+    (buf.validate.field) = {
       required: true
       string: {max_len: 128}
     },
@@ -1434,6 +1863,10 @@ message RequestBinding {
         expression: "this.isScopedToken()"
       }
     },
+    (buf.validate.field) = {
+      required: true
+      string: {max_len: 128, [ai.protomolt.proto.delegation.v1.scoped_token]: true}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
   // Lowercase hex SHA-256 of the request's deterministic protobuf encoding.
@@ -1442,8 +1875,20 @@ message RequestBinding {
       required: true
       string: {sha256_hex: true}
     },
+    (buf.validate.field) = {
+      required: true
+      string: {[ai.protomolt.proto.delegation.v1.sha256_digest]: true}
+    },
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
+  // Authenticated caller name. A binding without an identity cannot match a caller.
+  optional string principal = 5 [
+    (ai.protomolt.proto.validate.v1.field).string.min_len = 1,
+    (buf.validate.field).string.min_len = 1,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "pii"
+  ];
+  // Separates the process credential from a scoped principal with the same name.
+  bool process_authority = 6 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // An ordered recording of delegation frames, the offline reducer's input.
@@ -1459,6 +1904,7 @@ message Transcript {
   // The recorded frames, in the order they were observed.
   repeated TranscriptEntry entries = 1 [
     (ai.protomolt.proto.validate.v1.field).repeated.max_items = 65536,
+    (buf.validate.field).repeated.max_items = 65536,
     (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
   ];
 }

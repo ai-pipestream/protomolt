@@ -163,6 +163,9 @@ class QdrantPointMapperTest {
         Map<String, Value> payload = first.getPayloadMap();
         assertThat(payload.get("title").getStringValue()).isEqualTo("Qdrant in Practice");
         assertThat(payload.get("source_uri").getStringValue()).isEqualTo("s3://bucket/qdrant.html");
+        assertThat(payload.get(ChunkEvidences.DOC_ID_FIELD).getStringValue()).isEqualTo("doc-1");
+        assertThat(payload.get(ChunkEvidences.SOURCE_KEY_FIELD).getStringValue())
+                .isEqualTo(ChunkEvidences.sourceKey(NodeAddress.getDefaultInstance(), "doc-1"));
         assertThat(payload.get("doc_id").getStringValue()).isEqualTo("doc-1");
         assertThat(payload.get("result_id").getStringValue()).isEqualTo("rs-1");
         assertThat(payload.get("segmentation_id").getStringValue()).isEqualTo("rs-1");

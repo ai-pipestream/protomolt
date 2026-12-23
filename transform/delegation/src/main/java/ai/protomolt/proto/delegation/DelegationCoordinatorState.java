@@ -1,6 +1,7 @@
 package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
@@ -43,11 +44,11 @@ final class DelegationCoordinatorState {
     final List<TranscriptEntry> entries = new ArrayList<>();
     final List<InProcessDelegationCoordinator.Event> events = new ArrayList<>();
     /**
-     * The committed entries of each keyed catalog request, by {@link #bindingKey}. Built from
+     * The committed entries of each keyed catalog request, by {@link DelegationIdempotency#key}. Built from
      * {@link TranscriptEntry#getRequestBinding()} as entries are recorded, so a restored
      * coordinator answers a retried request from the same transcript that committed it.
      */
-    final Map<String, BoundCommit> boundCommits = new HashMap<>();
+    final Map<RequestBinding, BoundCommit> boundCommits = new HashMap<>();
     UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
@@ -71,18 +72,12 @@ final class DelegationCoordinatorState {
     void record(TranscriptEntry entry) {
         entries.add(entry);
         transcriptVersion++;
-        events.add(new InProcessDelegationCoordinator.Event(++cursor, entry));
+        events.add(new InProcessDelegationCoordinator.Event(++cursor, DelegationWorkerView.entry(entry)));
         if (entry.hasRequestBinding()) {
             RequestBinding binding = entry.getRequestBinding();
-            boundCommits.computeIfAbsent(bindingKey(binding),
+            boundCommits.computeIfAbsent(DelegationIdempotency.key(binding),
                     ignored -> new BoundCommit(binding, new ArrayList<>())).entries().add(entry);
         }
-    }
-
-    /** The lookup key of a request binding: operation, scope and caller key, NUL separated. */
-    static String bindingKey(RequestBinding binding) {
-        return binding.getOperation() + "\0" + binding.getScope() + "\0"
-                + binding.getIdempotencyKey();
     }
 
     /**

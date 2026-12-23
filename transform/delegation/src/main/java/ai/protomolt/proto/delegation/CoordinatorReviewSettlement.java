@@ -174,7 +174,7 @@ final class CoordinatorReviewSettlement {
         }
     }
 
-    private static Optional<RetryCandidateReviewResponse> findExistingRetry(
+    private Optional<RetryCandidateReviewResponse> findExistingRetry(
             DelegationCoordinatorState state, RetryCandidateReviewRequest request) {
         for (TranscriptEntry entry : state.entries) {
             if (!entry.hasCoordinatorFrame()
@@ -186,7 +186,8 @@ final class CoordinatorReviewSettlement {
                 continue;
             }
             var identity = existing.getIdentity();
-            if (!identity.getTaskId().equals(request.getTaskId())
+            if (!publication.matchesRequest(entry)
+                    || !identity.getTaskId().equals(request.getTaskId())
                     || identity.getAttempt() != request.getAttempt()
                     || identity.getRevision() != request.getRevision()
                     || !existing.getPreviousInvocationId().equals(

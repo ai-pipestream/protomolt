@@ -10,6 +10,30 @@ def routePublic = { repositories ->
     }
 }
 
+// These groups' poms carry Gradle's "published-with-gradle-metadata" marker, but
+// Central holds no .module for them (onnxruntime 1.29.0 is one). Gradle asks for
+// the .module first and falls back to the pom only on a 404. The mirror cannot
+// remember that 404, so every run asks Central again, and when Central throttles,
+// the mirror passes on a 429 that fails resolution. Reading these groups from the
+// pom alone gives the same result without the request.
+def pomOnlyGroups = ['com.microsoft.onnxruntime']
+def readPomOnly = { repositories ->
+    repositories.exclusiveContent {
+        forRepository {
+            repositories.maven {
+                name = 'publicMirrorPomOnly'
+                url = mirror
+                metadataSources {
+                    mavenPom()
+                    ignoreGradleMetadataRedirection()
+                }
+                mavenContent { releasesOnly() }
+            }
+        }
+        filter { pomOnlyGroups.each { includeGroup(it) } }
+    }
+}
+
 gradle.beforeSettings { settings ->
     def plugins = settings.pluginManagement.repositories
     routePublic(plugins)
@@ -25,4 +49,5 @@ gradle.beforeSettings { settings ->
 gradle.beforeProject { project ->
     routePublic(project.buildscript.repositories)
     routePublic(project.repositories)
+    readPomOnly(project.repositories)
 }

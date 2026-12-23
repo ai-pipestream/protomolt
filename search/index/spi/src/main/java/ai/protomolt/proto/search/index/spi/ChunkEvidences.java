@@ -43,12 +43,18 @@ public final class ChunkEvidences {
     /** Reserved index field carrying chunk identity on chunk entries: {@value}. */
     public static final String CHUNK_ID_FIELD = "_protomolt_chunk_id";
 
+    /**
+     * Reserved index field carrying the address-scoped parent document key
+     * ({@link #sourceKey}) on chunk entries: {@value}.
+     */
+    public static final String SOURCE_KEY_FIELD = "_protomolt_source_key";
+
     /** Default stored field name carrying chunk text on chunk entries: {@value}. */
     public static final String CHUNK_TEXT_FIELD = "chunk_text";
 
     private static final int POLICY_DIGEST_PREFIX_LENGTH = 12;
     private static final Set<String> RESERVED_FIELDS =
-            Set.of(EVIDENCE_FIELD, DOC_ID_FIELD, CHUNK_ID_FIELD);
+            Set.of(EVIDENCE_FIELD, DOC_ID_FIELD, CHUNK_ID_FIELD, SOURCE_KEY_FIELD);
     private static final ProtoValidator VALIDATOR = ProtoValidator.create();
 
     private ChunkEvidences() {}
@@ -65,6 +71,75 @@ public final class ChunkEvidences {
             key.append(id.length()).append(':').append(id);
         }
         return MessageFingerprints.sha256Hex(key.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Deterministic address-scoped source key for one parent document: {@link #storageKey}
+     * over {@code address} (or {@link NodeAddress#getDefaultInstance()} when unaddressed)
+     * and {@code docId}. Two repository sources that share a {@code doc_id} under distinct
+     * coordinates receive distinct source keys, and unaddressed documents stay isolated from
+     * addressed sources.
+     *
+     * @param address optional repository address; when its {@code doc_id} is non-empty, it
+     *        must equal {@code docId}
+     * @param docId parent document identifier (non-blank)
+     * @return 64-character lowercase SHA-256 hex source key
+     */
+    public static String sourceKey(NodeAddress address, String docId) {
+        if (docId == null || docId.isBlank()) {
+            throw new IllegalArgumentException("docId must not be blank");
+        }
+        NodeAddress effective = address == null ? NodeAddress.getDefaultInstance() : address;
+        if (!effective.getDocId().isEmpty() && !effective.getDocId().equals(docId)) {
+            throw new IllegalArgumentException("address doc_id '" + effective.getDocId()
+                    + "' does not match document doc_id '" + docId + "'");
+        }
+        return storageKey(effective, docId);
+    }
+
+    /**
+     * Deterministic address-scoped source key for {@code docId} under {@code provenance}
+     * (treating {@code null} or unaddressed provenance as
+     * {@link NodeAddress#getDefaultInstance()}).
+     *
+     * @param provenance optional chunk provenance
+     * @param docId parent document identifier (non-blank)
+     * @return 64-character lowercase SHA-256 hex source key
+     */
+    public static String sourceKey(ChunkProvenance provenance, String docId) {
+        return sourceKey(provenance == null ? null : provenance.address(), docId);
+    }
+
+    /**
+     * Refuses a chunk entry whose stored identity disagrees with the source it is being
+     * written for. Every sink calls this on each entry before touching the engine, so a
+     * mapper defect can neither write a chunk under another document's key nor delete
+     * another source's chunks.
+     *
+     * @param chunkRef engine identifier of the entry, for the error message
+     * @param expectedDocId the {@link #DOC_ID_FIELD} value the entry must carry
+     * @param actualDocId the entry's stored {@link #DOC_ID_FIELD} value, or {@code null}
+     * @param expectedSourceKey the {@link #SOURCE_KEY_FIELD} value the entry must carry
+     * @param actualSourceKey the entry's stored {@link #SOURCE_KEY_FIELD} value, or {@code null}
+     * @throws IllegalArgumentException when either stored value differs from the expected one
+     */
+    public static void requireChunkIdentity(
+            String chunkRef,
+            String expectedDocId,
+            Object actualDocId,
+            String expectedSourceKey,
+            Object actualSourceKey) {
+        Objects.requireNonNull(expectedDocId, "expectedDocId");
+        Objects.requireNonNull(expectedSourceKey, "expectedSourceKey");
+        if (!expectedDocId.equals(actualDocId)) {
+            throw new IllegalArgumentException("Chunk '" + chunkRef + "' carries " + DOC_ID_FIELD
+                    + " '" + actualDocId + "' instead of '" + expectedDocId + "'");
+        }
+        if (!expectedSourceKey.equals(actualSourceKey)) {
+            throw new IllegalArgumentException("Chunk '" + chunkRef + "' carries "
+                    + SOURCE_KEY_FIELD + " '" + actualSourceKey + "' instead of '"
+                    + expectedSourceKey + "'");
+        }
     }
 
     /**
