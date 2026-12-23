@@ -343,19 +343,18 @@ JSON-RPC example in the skills is executed verbatim against a live
 drift from the tool catalog without the build failing.
 
 The repository root is also a plugin marketplace
-(`.claude-plugin/marketplace.json`, name `protomolt-plugins`). Register it from
-the GitHub mirror or the Forgejo origin, then install the plugin:
+(`.claude-plugin/marketplace.json`, name `protomolt-plugins`). Register it and
+install the plugin:
 
 ```shell
 claude plugin marketplace add ai-pipestream/protomolt
-# or: claude plugin marketplace add https://git.rokkon.com/ai-pipestream/protomolt.git
 claude plugin install protomolt@protomolt-plugins
 ```
 
 Inside a Claude Code session the same install is one step:
 
 ```text
-/plugin install protomolt --marketplace https://git.rokkon.com/ai-pipestream/protomolt.git
+/plugin install protomolt --marketplace ai-pipestream/protomolt
 ```
 
 From a checkout, load the plugin for one session without installing it:
@@ -364,10 +363,9 @@ From a checkout, load the plugin for one session without installing it:
 claude --plugin-dir plugins/protomolt
 ```
 
-The skills link to the published guides under
-`https://github.com/ai-pipestream/protomolt/blob/main/docs/`, so they read the
-same from an installed copy as from a checkout. [`docs/llms.txt`](../llms.txt)
-indexes the same guides for agents that read documentation directly.
+The skills name their guides by repository-relative `docs/` paths.
+[`docs/llms.txt`](../llms.txt) indexes the same guides for agents that read
+documentation directly.
 
 ## Framework hosts
 
