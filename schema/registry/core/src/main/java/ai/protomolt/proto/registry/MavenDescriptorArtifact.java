@@ -382,7 +382,7 @@ public final class MavenDescriptorArtifact {
         if (ordered.contains(name) || !byName.containsKey(name) || !visiting.add(name)) {
             return;
         }
-        for (String dep : byName.get(name).getDependencyList()) {
+        for (String dep : BinaryDescriptorValidator.importsOf(byName.get(name))) {
             visitFile(dep, byName, ordered, visiting);
         }
         visiting.remove(name);

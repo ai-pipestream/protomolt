@@ -127,10 +127,10 @@ class LosslessRenderingTest {
                 "test.M.choice", "has no fields");
         assertRefused(proto3("e/reserved.proto").addMessageType(message("M", string("s", 1))
                 .addReservedRange(DescriptorProto.ReservedRange.newBuilder().setStart(5).setEnd(5))).build(),
-                "'M'", "starts at 5", "empty");
+                "'test.M'", "starts at 5", "empty");
         assertRefused(editions("e/extensions.proto", Edition.EDITION_2023).addMessageType(message("M")
                 .addExtensionRange(DescriptorProto.ExtensionRange.newBuilder().setStart(5).setEnd(5))).build(),
-                "'M'", "starts at 5", "empty");
+                "'test.M'", "starts at 5", "empty");
     }
 
     private static DescriptorProto.Builder entry() {
@@ -291,7 +291,10 @@ class LosslessRenderingTest {
                 .addEnumType(level().setVisibility(SymbolVisibility.VISIBILITY_LOCAL))
                 .build();
 
-        assertThat(render(file))
+        FileDescriptorProto options = editions("ed/options.proto", Edition.EDITION_2024).build();
+
+        assertRefused(file, "ed/options.proto", "missing");
+        assertThat(validate(options, file))
                 .contains("import option \"ed/options.proto\";")
                 .contains("export message Shared {")
                 .contains("local message Internal {")

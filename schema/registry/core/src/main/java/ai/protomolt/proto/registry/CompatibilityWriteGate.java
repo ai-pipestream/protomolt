@@ -189,7 +189,8 @@ public final class CompatibilityWriteGate implements SchemaRegistryStore.WriteGa
         reached.add(entryFile);
         pending.push(entryFile);
         while (!pending.isEmpty()) {
-            for (String dependency : byName.get(pending.pop()).getDependencyList()) {
+            for (String dependency : BinaryDescriptorValidator.importsOf(
+                    byName.get(pending.pop()))) {
                 if (byName.containsKey(dependency) && reached.add(dependency)) {
                     pending.push(dependency);
                 }

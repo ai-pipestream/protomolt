@@ -25,7 +25,6 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Empty;
-import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.FieldMask;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.SourceContext;
@@ -53,9 +52,10 @@ import java.util.Set;
  * <p>Rejects empty or oversized payloads, malformed wire bytes, structural unknown fields outside
  * {@code *Options} extension containers, missing or unsafe file names (absolute, dotted or with
  * control characters), duplicate file names, illegal protobuf identifiers, proto2 {@code group}
- * and editions delimited fields, extension range options, duplicate or cyclic imports,
- * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
- * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files. Files are
+ * and editions delimited fields, extension range options, unknown syntaxes and editions,
+ * duplicate or cyclic imports, missing transitive imports, linkage failures under
+ * {@code FileDescriptor.buildFrom(..., false)}, cross-file FQN redefinition conflicts, ambiguous
+ * multi-root entry files, and files whose text protoc would not compile. Files are
  * linked iteratively in topological order, so neither a long import chain nor a cycle can exhaust
  * the stack; a set over {@link #MAX_FILES} files or with an import chain deeper than
  * {@link #MAX_IMPORT_DEPTH} files is refused.</p>
@@ -63,8 +63,8 @@ import java.util.Set;
  * <p>Every file in the set is validated and linked, and the exact bytes are kept. The schema
  * itself is the entry file's transitive import closure:
  * {@link ValidatedDescriptorSet#linkedFiles()} and {@link ValidatedDescriptorSet#parsedSet()} hold
- * only the files the entry file reaches, so a file the entry never imports is not rendered,
- * compared for compatibility or federated.</p>
+ * only the files the entry file reaches, {@code import option} included, so a file the entry never
+ * imports is not rendered, compared for compatibility or federated.</p>
  *
  * <p>Proto2 {@code group} fields, and editions fields whose resolved {@code message_encoding} is
  * {@code DELIMITED}, are refused rather than rendered: the deterministic {@code .proto} renderer
@@ -189,15 +189,22 @@ public final class BinaryDescriptorValidator {
 
     /**
      * Renders every closure file except bundled well-known files (the entry file always), so an
-     * option or construct the renderer cannot write fails the registration instead of a later
-     * federation or compile.
+     * option or construct the renderer cannot write, or protoc would not compile, fails the
+     * registration instead of a later federation or compile. protobuf-java links more than protoc
+     * accepts; {@link ProtocSchemaRules} and {@link ProtocSymbolTable} have the difference.
      */
     private static Map<String, String> renderClosure(
             String subject,
             String entryFile,
             Map<String, FileDescriptor> closure) throws InvalidSchemaException {
         Map<String, String> rendered = new LinkedHashMap<>();
-        ExtensionRegistry extensions = DescriptorProtoPrinter.extensionsOf(closure.values());
+        DescriptorUniverse universe = new DescriptorUniverse(closure.values());
+        try {
+            ProtocSymbolTable.check(universe.files());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidSchemaException(subject,
+                    "'" + entryFile + "' and its imports do not compile together: " + e.getMessage(), e);
+        }
         for (Map.Entry<String, FileDescriptor> entry : closure.entrySet()) {
             String name = entry.getKey();
             if (!name.equals(entryFile)
@@ -205,7 +212,8 @@ public final class BinaryDescriptorValidator {
                 continue;
             }
             try {
-                rendered.put(name, DescriptorProtoPrinter.print(entry.getValue(), extensions));
+                rendered.put(name, DescriptorProtoPrinter.print(
+                        entry.getValue(), universe, name.equals(entryFile)));
             } catch (IllegalArgumentException e) {
                 throw new InvalidSchemaException(
                         subject,
@@ -229,8 +237,9 @@ public final class BinaryDescriptorValidator {
         reached.add(entryFile);
         while (!pending.isEmpty()) {
             FileDescriptor file = pending.pop();
-            for (FileDescriptor dep : file.getDependencies()) {
-                if (linked.get(dep.getName()) == dep && reached.add(dep.getName())) {
+            for (String name : importsOf(file.toProto())) {
+                FileDescriptor dep = linked.get(name);
+                if (dep != null && reached.add(name)) {
                     pending.push(dep);
                 }
             }
@@ -276,6 +285,7 @@ public final class BinaryDescriptorValidator {
                         subject, "duplicate file name in FileDescriptorSet: " + name);
             }
             rejectStructuralUnknownFields(subject, name, file);
+            requireKnownEdition(subject, file); // the identifier check links the file already
             validateIdentifiers(subject, name, file);
             validateDependencyDeclarations(subject, file);
         }
@@ -440,6 +450,15 @@ public final class BinaryDescriptorValidator {
         }
     }
 
+    private static void requireKnownEdition(String subject, FileDescriptorProto file)
+            throws InvalidSchemaException {
+        try {
+            ProtocSchemaRules.editionOf(file);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidSchemaException(subject, e.getMessage(), e);
+        }
+    }
+
     private static void validateIdentifiers(
             String subject,
             String fileName,
@@ -497,8 +516,8 @@ public final class BinaryDescriptorValidator {
     private static void validateDependencyDeclarations(String subject, FileDescriptorProto file)
             throws InvalidSchemaException {
         Set<String> seenDeps = new HashSet<>();
-        for (String dep : file.getDependencyList()) {
-            if (dep == null || dep.isBlank()) {
+        for (String dep : importsOf(file)) {
+            if (dep.isBlank()) {
                 throw new InvalidSchemaException(
                         subject, "blank import in '" + file.getName() + "'");
             }
@@ -536,7 +555,7 @@ public final class BinaryDescriptorValidator {
         ArrayDeque<String> ready = new ArrayDeque<>();
         for (FileDescriptorProto file : filesByName.values()) {
             int inSet = 0;
-            for (String dep : file.getDependencyList()) {
+            for (String dep : importsOf(file)) {
                 if (filesByName.containsKey(dep)) {
                     inSet++;
                     dependents.computeIfAbsent(dep, key -> new ArrayList<>()).add(file.getName());
@@ -544,7 +563,12 @@ public final class BinaryDescriptorValidator {
                     throw new InvalidSchemaException(
                             subject,
                             "missing transitive import '" + dep
-                                    + "' required by '" + file.getName() + "'");
+                                    + "' required by '" + file.getName() + "'"
+                                    + (file.getOptionDependencyList().contains(dep)
+                                            ? " for its options; protoc writes such a file only for"
+                                                    + " the files it compiles, so name '"
+                                                    + file.getName() + "' on its command line too"
+                                            : ""));
                 }
             }
             unlinkedDeps.put(file.getName(), inSet);
@@ -563,12 +587,12 @@ public final class BinaryDescriptorValidator {
             for (int i = 0; i < file.getDependencyCount(); i++) {
                 String depName = file.getDependency(i);
                 FileDescriptor resolved = linked.get(depName);
-                if (resolved == null) {
-                    resolved = wellKnownDescriptor(depName);
-                } else {
+                deps[i] = resolved == null ? wellKnownDescriptor(depName) : resolved;
+            }
+            for (String depName : importsOf(file)) {
+                if (linked.containsKey(depName)) {
                     fileDepth = Math.max(fileDepth, depth.get(depName) + 1);
                 }
-                deps[i] = resolved;
             }
             if (fileDepth > MAX_IMPORT_DEPTH) {
                 throw new InvalidSchemaException(
@@ -578,7 +602,8 @@ public final class BinaryDescriptorValidator {
             }
             try {
                 linked.put(name, FileDescriptor.buildFrom(file, deps, false));
-            } catch (DescriptorValidationException e) {
+            } catch (DescriptorValidationException | IllegalArgumentException e) {
+                // The library reports a feature or edition it cannot resolve as an argument error.
                 throw new InvalidSchemaException(
                         subject, "failed to link '" + name + "': " + e.getMessage(), e);
             }
@@ -656,7 +681,7 @@ public final class BinaryDescriptorValidator {
         }
         Set<String> imported = new HashSet<>();
         for (FileDescriptorProto file : filesByName.values()) {
-            imported.addAll(file.getDependencyList());
+            imported.addAll(importsOf(file));
         }
         List<String> roots = new ArrayList<>();
         for (String name : filesByName.keySet()) {
@@ -672,6 +697,20 @@ public final class BinaryDescriptorValidator {
                 subject,
                 "FileDescriptorSet contains multiple unreferenced root files " + roots
                         + "; specify the entry 'file' parameter");
+    }
+
+    /**
+     * Returns every file {@code file} imports, the ones it imports for their options only last.
+     * protobuf-java does not link the latter to the descriptor, but the text names them and its
+     * custom options are declared there.
+     */
+    static List<String> importsOf(FileDescriptorProto file) {
+        if (file.getOptionDependencyCount() == 0) {
+            return file.getDependencyList();
+        }
+        List<String> imports = new ArrayList<>(file.getDependencyList());
+        imports.addAll(file.getOptionDependencyList());
+        return imports;
     }
 
     static FileDescriptor wellKnownDescriptor(String fileName) {
