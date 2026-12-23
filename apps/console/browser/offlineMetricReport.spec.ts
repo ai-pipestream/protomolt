@@ -7,7 +7,7 @@ import { METRIC_SERVICE } from '../src/services/metrics'
 
 const subject = '../売上/équipe "2026"'
 const attack = '</pre><img src="https://example.invalid/escape" onerror="alert(1)"><script>alert(2)</script>'
-const plan = `\nSELECT "région"\n-- ${attack}`
+const plan = `\r\nSELECT "région"\r\n-- ${attack}`
 const profile = 'Entrepôt 北'
 const exportLabel = 'Export offline report (ZIP)'
 const secret = 'not-for-the-archive'
@@ -53,7 +53,7 @@ async function openMetrics(page: Page, query: () => Promise<unknown>) {
   await page.getByLabel('Mapping subject').fill(subject)
   await page.getByRole('button', { name: 'Describe' }).click()
   await page.getByLabel('Row limit').fill('25')
-  await page.getByRole('combobox').filter({ has: page.getByLabel('Group by') }).click()
+  await page.locator('.v-select', { has: page.getByRole('combobox', { name: 'Group by' }) }).click()
   await page.getByRole('option', { name: 'région' }).click()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Query' }).click()
@@ -80,7 +80,7 @@ for (const empty of [false, true]) {
     const exportButton = page.getByRole('button', { name: exportLabel })
     await expect(exportButton).toHaveCount(0)
     await page.getByLabel('Mapping subject').fill('unsubmitted-subject')
-    await page.getByRole('combobox').filter({ has: page.getByLabel('Measures') }).click()
+    await page.locator('.v-select', { has: page.getByRole('combobox', { name: 'Measures' }) }).click()
     await page.getByRole('option', { name: 'salary' }).click()
     await page.keyboard.press('Escape')
     release()
@@ -190,3 +190,32 @@ test('explains a download failure and preserves the result for retry', async ({ 
   expect((await retry).suggestedFilename()).toBe('protomolt-metrics.zip')
   await expect(page.getByText('Download unavailable', { exact: false })).toHaveCount(0)
 })
+
+test('keeps the plan open when exported before the toggle event is delivered', async ({ page }) => {
+  await openMetrics(page, async () => ({ ok: true, responses: [data] }))
+  const button = page.getByRole('button', { name: exportLabel })
+  await expect(button).toBeVisible()
+  const download = page.waitForEvent('download')
+  await button.evaluate(element => {
+    const summary = document.querySelector('summary')!
+    summary.dataset.privateNote = 'live-only-marker'
+    summary.click()
+    if (!(element instanceof HTMLButtonElement)) throw new Error('Expected an export button')
+    element.click()
+  })
+  const file = await (await download).path()
+  const html = execFileSync('unzip', ['-p', file, 'index.html'], { encoding: 'utf8' })
+  expect(html).toContain('<details open')
+  expect(html).not.toContain('live-only-marker')
+})
+
+for (const [name, physicalPlan] of [['NUL', 'first\0second'], ['unpaired surrogate', 'first\ud800second']]) {
+  test('refuses a lossy report containing ' + name, async ({ page }) => {
+    await openMetrics(page, async () => ({ ok: true, responses: [{ ...data, physicalPlan }] }))
+    const downloads: string[] = []
+    page.on('download', item => downloads.push(item.suggestedFilename()))
+    await page.getByRole('button', { name: exportLabel }).click()
+    await expect(page.getByText('cannot be saved exactly in HTML', { exact: false })).toBeVisible()
+    expect(downloads).toEqual([])
+  })
+}

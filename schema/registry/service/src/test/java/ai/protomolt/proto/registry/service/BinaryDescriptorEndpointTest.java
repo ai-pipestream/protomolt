@@ -377,6 +377,47 @@ class BinaryDescriptorEndpointTest {
         }
     }
 
+    @Test
+    void namesOutsideAsciiTravelInTheQueryAndComeBackEncodedInTheHeaders() throws Exception {
+        String subject = "\u0437\u0430\u043a\u0430\u0437";
+        String entryFile = "\u0437\u0430\u043a\u0430\u0437/a+b 100%.proto";
+        String operationId = "fed:" + subject + ":v1";
+        byte[] set = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName(entryFile).setPackage("orders").setSyntax("proto3"))
+                .build()
+                .toByteArray();
+        HttpClient client = HttpClient.newHttpClient();
+        try (InMemorySchemaRegistryStore store = new InMemorySchemaRegistryStore();
+             SchemaRegistryServer server = new SchemaRegistryServer(
+                     SchemaRegistryServerConfig.defaults().withHost("127.0.0.1").withPort(0),
+                     store)) {
+            URI base = URI.create("http://127.0.0.1:" + server.start());
+
+            HttpResponse<String> registered = client.send(
+                    HttpRequest.newBuilder(base.resolve(registerPath(subject)
+                                    + "?file=" + encode(entryFile)
+                                    + "&operation_id=" + encode(operationId)))
+                            .header("Content-Type", "application/x-protobuf")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(set))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(registered.statusCode()).as(registered.body()).isEqualTo(200);
+            assertThat(registered.headers().firstValue("X-Operation-Id"))
+                    .contains("fed:%D0%B7%D0%B0%D0%BA%D0%B0%D0%B7:v1");
+            assertThat(JSON.readTree(registered.body()).path("operationId").asText())
+                    .isEqualTo(operationId);
+
+            HttpResponse<byte[]> read = client.send(
+                    HttpRequest.newBuilder(base.resolve(readPath(subject))).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(read.statusCode()).isEqualTo(200);
+            assertThat(read.headers().firstValue("X-Entry-File"))
+                    .contains("%D0%B7%D0%B0%D0%BA%D0%B0%D0%B7/a%2Bb%20100%25.proto");
+            assertThat(read.body()).isEqualTo(set);
+        }
+    }
+
     private static String registerPath(String subject) {
         return "/protomolt/subjects/" + encode(subject) + "/versions/descriptor-set";
     }

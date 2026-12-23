@@ -4,10 +4,12 @@ import ai.protomolt.proto.grpc.policy.OutboundAllowedCidrs;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.registry.CompatibilityWriteGate;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
+import ai.protomolt.proto.registry.InMemorySchemaRegistryStore;
 import ai.protomolt.proto.registry.SelectiveRegistryFederation;
 import ai.protomolt.proto.registry.StoreFederationPeer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
@@ -17,6 +19,7 @@ import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
@@ -45,6 +48,8 @@ class ConfluentFederationPeerTest {
     private static final ProtoSourceCompiler COMPILER = new ProtoSourceCompiler();
     private static final OutboundChannelPolicy LOOPBACK_POLICY =
             OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test");
+
+    private static final String CYRILLIC_ORDER = "\u0437\u0430\u043a\u0430\u0437";
 
     private static final String SHARED_PROTO = """
             syntax = "proto3";
@@ -193,6 +198,116 @@ class ConfluentFederationPeerTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void namesOutsideAsciiSurviveAPushAndAPull() throws Exception {
+        assertRoundTrip("orders", "orders.proto");
+        assertRoundTrip("orders", CYRILLIC_ORDER + "/a+b 100%.proto");
+        assertRoundTrip(CYRILLIC_ORDER, "orders.proto");
+    }
+
+    @Test
+    void subjectsThatDifferOnlyOutsideAsciiGetTheirOwnOperationIds() throws Exception {
+        String other = "\u0442\u043e\u0432\u0430\u0440";
+        try (InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore();
+             InMemorySchemaRegistryStore remote = new InMemorySchemaRegistryStore();
+             SchemaRegistryServer server = new SchemaRegistryServer(
+                     SchemaRegistryServerConfig.defaults().withHost("127.0.0.1").withPort(0),
+                     remote)) {
+            local.registerDescriptorSet(
+                    DescriptorRegistrationRequest.of(CYRILLIC_ORDER, eventSet("a.proto")));
+            local.registerDescriptorSet(
+                    DescriptorRegistrationRequest.of(other, eventSet("b.proto")));
+
+            SelectiveRegistryFederation.SyncReport push = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(local), peerOf(server.start()),
+                    SelectiveRegistryFederation.Options
+                            .forSubjects(Set.of(CYRILLIC_ORDER, other))
+                            .withOperationIdPrefix("fed"));
+
+            assertThat(push.subjects()).hasSize(2)
+                    .allSatisfy(outcome -> assertThat(outcome.conflicts()).isEmpty());
+            assertThat(remote.subjects()).containsExactlyInAnyOrder(CYRILLIC_ORDER, other);
+        }
+    }
+
+    @Test
+    void aLostWriteRaceIsNotReportedAsAnIncompatibleSchema() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            // The text path asks first whether the schema is registered already.
+            boolean lookup = exchange.getRequestURI().getPath().equals("/subjects/e");
+            byte[] body = (lookup
+                    ? "{\"error_code\":40403,\"message\":\"Schema not found\"}"
+                    : "{\"error_code\":40902,\"message\":\"head moved\"}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(lookup ? 404 : 409, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        try (InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
+            DescriptorRegistrationResult registered = local.registerDescriptorSet(
+                    DescriptorRegistrationRequest.of("e", eventSet("e.proto")));
+            ConfluentFederationPeer peer = peerOf(server.getAddress().getPort());
+
+            assertThatThrownBy(() -> peer.registerBinaryVersion("e", registered.artifact(), "op"))
+                    .isInstanceOf(ConcurrentRegistrationConflictException.class)
+                    .hasMessageContaining("head moved");
+            assertThatThrownBy(() -> peer.registerTextVersion(
+                    "e", "syntax = \"proto3\"; message E {}", List.of()))
+                    .isInstanceOf(ConcurrentRegistrationConflictException.class)
+                    .hasMessageContaining("head moved");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void assertRoundTrip(String subject, String entryFile) throws Exception {
+        ByteString set = eventSet(entryFile);
+        try (InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore();
+             InMemorySchemaRegistryStore remote = new InMemorySchemaRegistryStore();
+             InMemorySchemaRegistryStore copy = new InMemorySchemaRegistryStore();
+             SchemaRegistryServer server = new SchemaRegistryServer(
+                     SchemaRegistryServerConfig.defaults().withHost("127.0.0.1").withPort(0),
+                     remote)) {
+            local.registerDescriptorSet(DescriptorRegistrationRequest.of(subject, set));
+            ConfluentFederationPeer peer = peerOf(server.start());
+
+            SelectiveRegistryFederation.SyncReport push = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(local), peer,
+                    SelectiveRegistryFederation.Options.forSubjects(Set.of(subject))
+                            .withOperationIdPrefix("fed"));
+            assertThat(push.hasConflicts()).as("push %s", push).isFalse();
+            assertThat(remote.versionDescriptorArtifact(subject, 1).orElseThrow().entryFile())
+                    .isEqualTo(entryFile);
+
+            SelectiveRegistryFederation.SyncReport pull = SelectiveRegistryFederation
+                    .mirrorSelected(peer, StoreFederationPeer.of(copy), Set.of(subject));
+            assertThat(pull.hasConflicts()).as("pull %s", pull).isFalse();
+            assertThat(copy.versionDescriptorArtifact(subject, 1))
+                    .isEqualTo(local.versionDescriptorArtifact(subject, 1));
+        }
+    }
+
+    private static ConfluentFederationPeer peerOf(int port) {
+        return ConfluentFederationPeer.builder(URI.create("http://127.0.0.1:" + port))
+                .nativePathPrefix("/protomolt")
+                .outboundPolicy(LOOPBACK_POLICY)
+                .build();
+    }
+
+    private static ByteString eventSet(String fileName) {
+        return FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName(fileName).setPackage("event").setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Event")))
+                .build()
+                .toByteString();
     }
 
     @Test

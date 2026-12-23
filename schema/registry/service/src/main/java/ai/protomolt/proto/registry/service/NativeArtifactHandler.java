@@ -107,7 +107,8 @@ final class NativeArtifactHandler {
         if (preserved.isPresent()) {
             DescriptorRegistrationResult.Artifact artifact = preserved.get();
             exchange.getResponseHeaders().set(HEADER_DESCRIPTOR_SHA256, artifact.descriptorSha256());
-            exchange.getResponseHeaders().set(HEADER_ENTRY_FILE, artifact.entryFile());
+            exchange.getResponseHeaders().set(
+                    HEADER_ENTRY_FILE, RegistryHttpSupport.encodeHeaderValue(artifact.entryFile()));
             exchange.getResponseHeaders().set(
                     HEADER_SCHEMA_VERSION, Integer.toString(schema.version()));
             http.writeBytes(
@@ -131,7 +132,9 @@ final class NativeArtifactHandler {
     /**
      * Serves {@code POST {nativePrefix}/subjects/{subject}/versions/descriptor-set}, accepting
      * binary {@link FileDescriptorSet} bytes with optional entry file selection and operation-id
-     * idempotency. Accepted request media types are {@code application/x-protobuf},
+     * idempotency. Both may come as a query parameter or a header; a request header carries ASCII
+     * only, so any other name belongs in the URL-encoded query parameter. Accepted request media
+     * types are {@code application/x-protobuf},
      * {@code application/protobuf}, {@code application/vnd.google.protobuf}, and
      * {@code application/octet-stream} (a missing {@code Content-Type} is also accepted).
      *
@@ -263,7 +266,9 @@ final class NativeArtifactHandler {
                     HEADER_SCHEMA_VERSION, Integer.toString(result.schema().version()));
             exchange.getResponseHeaders().set(HEADER_REPLAYED, Boolean.toString(result.replayed()));
             if (!result.operationId().isEmpty()) {
-                exchange.getResponseHeaders().set(HEADER_OPERATION_ID, result.operationId());
+                exchange.getResponseHeaders().set(
+                        HEADER_OPERATION_ID,
+                        RegistryHttpSupport.encodeHeaderValue(result.operationId()));
             }
             ObjectNode body = http.json().createObjectNode()
                     .put("subject", result.schema().subject())

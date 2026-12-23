@@ -331,6 +331,103 @@ class BinaryDescriptorRegistrationTest {
                 .hasMessageContaining("group");
     }
 
+    @Test
+    void anOperationIdIsComparedOnTheEntryFileAnOmittedNameResolvesTo() {
+        ByteString set = FileDescriptorSet.newBuilder()
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("b.proto").setPackage("b").setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("B")))
+                .addFile(FileDescriptorProto.newBuilder()
+                        .setName("a.proto").setPackage("a").setSyntax("proto3")
+                        .addDependency("b.proto")
+                        .addMessageType(DescriptorProto.newBuilder().setName("A")))
+                .build()
+                .toByteString();
+        try (SchemaRegistryStore store = new InMemorySchemaRegistryStore()) {
+            store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "b.proto", "op-b"));
+            // Without a name the set's only root is a.proto, not the recorded b.proto.
+            assertThatThrownBy(() -> store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-b")))
+                    .isInstanceOf(OperationConflictException.class)
+                    .hasMessageContaining("a.proto")
+                    .hasMessageContaining("b.proto");
+
+            DescriptorRegistrationResult first = store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-a"));
+            assertThat(first.entryFile()).isEqualTo("a.proto");
+            assertThat(store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "", "op-a")))
+                    .satisfies(replay -> assertThat(replay.replayed()).isTrue())
+                    .satisfies(replay -> assertThat(replay.schema()).isEqualTo(first.schema()));
+            assertThat(store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest("s", set, "a.proto", "op-a")).replayed())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void aFileNameWithAControlCharacterIsRefused() {
+        for (String name : List.of("a\nb.proto", "a\rb.proto", "a\u007Fb.proto", "a\u0085b.proto",
+                "a\u0000b.proto")) {
+            ByteString set = FileDescriptorSet.newBuilder()
+                    .addFile(FileDescriptorProto.newBuilder()
+                            .setName(name).setSyntax("proto3")
+                            .addMessageType(DescriptorProto.newBuilder().setName("M")))
+                    .build()
+                    .toByteString();
+
+            assertThatThrownBy(() -> BinaryDescriptorValidator.validate("control", set, ""))
+                    .isInstanceOf(InvalidSchemaException.class)
+                    .hasMessageContaining("control character U+")
+                    .hasMessageContaining("at index 1");
+        }
+    }
+
+    @Test
+    void changesOutsideTheEntryClosureDoNotAffectCompatibility() throws Exception {
+        try (SchemaRegistryStore store =
+                     new InMemorySchemaRegistryStore(new CompatibilityWriteGate())) {
+            store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry-subject", entryWithStrayType(FieldDescriptorProto.Type.TYPE_STRING),
+                    "entry.proto", "op-entry-1"));
+
+            DescriptorRegistrationResult changed = store.registerDescriptorSet(
+                    new DescriptorRegistrationRequest(
+                            "entry-subject", entryWithStrayType(FieldDescriptorProto.Type.TYPE_INT32),
+                            "entry.proto", "op-entry-2"));
+
+            assertThat(changed.schema().version()).isEqualTo(2);
+            assertThat(store.versions("entry-subject")).containsExactly(1, 2);
+        }
+    }
+
+    private static ByteString entryWithStrayType(FieldDescriptorProto.Type strayType) {
+        FileDescriptorProto stray = FileDescriptorProto.newBuilder()
+                .setName("stray.proto")
+                .setPackage("stray")
+                .setSyntax("proto3")
+                .addMessageType(DescriptorProto.newBuilder()
+                        .setName("Stray")
+                        .addField(FieldDescriptorProto.newBuilder()
+                                .setName("value")
+                                .setNumber(1)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                                .setType(strayType)))
+                .build();
+        FileDescriptorProto entry = FileDescriptorProto.newBuilder()
+                .setName("entry.proto")
+                .setPackage("entry")
+                .setSyntax("proto3")
+                .addMessageType(DescriptorProto.newBuilder().setName("Entry"))
+                .build();
+        return FileDescriptorSet.newBuilder()
+                .addFile(stray)
+                .addFile(entry)
+                .build()
+                .toByteString();
+    }
+
     private static ByteString compileWithReverseOrderAndSourceInfo(
             String commonProto,
             String accountProto) throws Exception {

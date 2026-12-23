@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -186,7 +187,9 @@ public final class MavenDescriptorArtifact {
 
     /**
      * Builds a reproducible Maven artifact from explicit {@code subject -> version} mappings,
-     * including all transitive schema references in deterministic order.
+     * including all transitive schema references in deterministic order. A target version that
+     * another target references is packaged once, under the import path the reference names;
+     * under its own synthesized file name as well, its types would be defined twice.
      */
     public static MavenDescriptorArtifact fromSubjectVersions(
             SchemaRegistryStore store,
@@ -202,6 +205,8 @@ public final class MavenDescriptorArtifact {
         TreeMap<String, Integer> sortedTargets = new TreeMap<>(subjectVersions);
         List<SubjectProvenance> provenance = new ArrayList<>(sortedTargets.size());
         TreeMap<String, String> mergedProtos = new TreeMap<>();
+        Set<SubjectVersion> referenced = sortedTargets.size() == 1
+                ? Set.of() : referencedVersions(store, sortedTargets);
         DescriptorRegistrationResult.Artifact singleBinary = null;
 
         for (Map.Entry<String, Integer> target : sortedTargets.entrySet()) {
@@ -221,8 +226,13 @@ public final class MavenDescriptorArtifact {
                 }
             }
 
-            ProtoSourceSet resolved = StoredSchemaSources.resolve(store, stored).sources();
+            StoredSchemaSources.Resolved root = StoredSchemaSources.resolve(store, stored);
+            ProtoSourceSet resolved = root.sources();
+            boolean packagedByReference = referenced.contains(new SubjectVersion(subject, version));
             for (String path : resolved.paths()) {
+                if (packagedByReference && path.equals(root.rootPath())) {
+                    continue;
+                }
                 validateSafeProtoEntryPath(subject, path);
                 ProtoSource source = resolved.get(path).orElseThrow();
                 String prior = mergedProtos.putIfAbsent(path, source.content());
@@ -266,6 +276,27 @@ public final class MavenDescriptorArtifact {
                 DescriptorFingerprints.fingerprint(canonicalSet),
                 provenance,
                 mergedProtos);
+    }
+
+    private record SubjectVersion(String subject, int version) {
+    }
+
+    /** Every subject version the targets reference, directly or through other references. */
+    private static Set<SubjectVersion> referencedVersions(
+            SchemaRegistryStore store, Map<String, Integer> targets) {
+        ArrayDeque<SchemaReference> pending = new ArrayDeque<>();
+        targets.forEach((subject, version) -> store.version(subject, version)
+                .ifPresent(stored -> pending.addAll(stored.references())));
+        Set<SubjectVersion> referenced = new HashSet<>();
+        while (!pending.isEmpty()) {
+            SchemaReference reference = pending.pop();
+            if (referenced.add(new SubjectVersion(reference.subject(), reference.version()))) {
+                pending.addAll(store.version(reference.subject(), reference.version())
+                        .orElseThrow(() -> new ReferenceNotFoundException(reference))
+                        .references());
+            }
+        }
+        return referenced;
     }
 
     /**

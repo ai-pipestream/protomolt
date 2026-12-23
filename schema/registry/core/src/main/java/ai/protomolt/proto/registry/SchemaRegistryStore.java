@@ -96,9 +96,15 @@ public interface SchemaRegistryStore extends AutoCloseable {
      * Returns the exact preserved binary {@code FileDescriptorSet} artifact for the given subject
      * version when that version was registered or federated with binary descriptor bytes.
      *
+     * <p>Empty means the version was registered as text. A version recorded as binary whose bytes
+     * the store cannot find is an error, never empty: a caller such as federation would otherwise
+     * register the derived text in place of the binary.</p>
+     *
      * @param subject subject name
      * @param version 1-based subject version
      * @return preserved binary descriptor artifact, or empty for text-only registrations
+     * @throws RegistryStoreException when the version is recorded as binary but its bytes are
+     *                                missing or do not match the recorded fingerprint
      */
     default Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
             String subject,

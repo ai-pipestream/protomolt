@@ -239,7 +239,8 @@ final class ServiceActionSupport {
         return legacy;
     }
 
-    private static boolean supportsDescriptorSets(SchemaRegistryStore registry) {
+    /** Whether reflected descriptors go to the registry rather than to the profile storage. */
+    static boolean supportsDescriptorSets(SchemaRegistryStore registry) {
         return registry != null && registry.supportsDescriptorSets();
     }
 

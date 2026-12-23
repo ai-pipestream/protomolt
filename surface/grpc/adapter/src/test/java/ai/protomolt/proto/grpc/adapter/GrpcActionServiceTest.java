@@ -17,6 +17,7 @@ import io.grpc.stub.ClientCalls;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,22 @@ class GrpcActionServiceTest {
                     .isInstanceOfSatisfying(StatusRuntimeException.class,
                             e -> assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED));
             assertThat(calls).hasValue(0);
+        }
+    }
+
+    @Test void aGateOnTheCatalogRefusesACallerThatHoldsTheScope() throws Exception {
+        ActionCatalog catalog = catalog(false)
+                .addGate((caller, action) -> caller.name().equals("alice")
+                        ? Optional.of("alice may not " + action.name()) : Optional.empty());
+        try (var alice = new Rpc(catalog, Caller.scoped("alice", Set.of(Scopes.SCHEMA_READ)));
+             var bob = new Rpc(catalog, Caller.scoped("bob", Set.of(Scopes.SCHEMA_READ)))) {
+            assertThatThrownBy(() -> alice.call(message("Ada")))
+                    .isInstanceOfSatisfying(StatusRuntimeException.class, e -> {
+                        assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+                        assertThat(e.getStatus().getDescription()).contains("alice may not echo");
+                    });
+            assertThat(calls).hasValue(0);
+            assertThat(bob.call(message("Ada"))).isEqualTo(message("Ada"));
         }
     }
 
