@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,17 +86,22 @@ public final class ProtoSourceCompiler {
     }
 
     /**
-     * Returns the imports declared by the copy of {@code importPath} that the compiler supplies.
-     * They become part of the compiled output too, so an import map has to be asked for them.
+     * Returns the plain, public and weak imports declared by the copy of {@code importPath} that
+     * the compiler supplies. They become part of the compiled output too, so an import map has to be asked for them.
      *
      * @param importPath path the compiler looks up
      * @return declared imports, empty when the compiler supplies no such file
      */
     public static List<String> importsOfCompilerSupplied(String importPath) {
         Objects.requireNonNull(importPath, "importPath");
-        return CoreLoaderKt.isWireRuntimeProto(importPath)
-                ? List.copyOf(CoreLoader.INSTANCE.load(importPath).getImports())
-                : List.of();
+        if (!CoreLoaderKt.isWireRuntimeProto(importPath)) {
+            return List.of();
+        }
+        ProtoFile bundled = CoreLoader.INSTANCE.load(importPath);
+        List<String> imports = new ArrayList<>(bundled.getImports());
+        imports.addAll(bundled.getPublicImports());
+        imports.addAll(bundled.getWeakImports());
+        return List.copyOf(imports);
     }
 
     /**
