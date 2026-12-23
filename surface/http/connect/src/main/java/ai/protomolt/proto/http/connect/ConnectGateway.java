@@ -74,7 +74,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *       {@code unavailable}, and a resolved caller runs under the same
  *       {@link CallerContexts} keys the gRPC credential interceptor sets, so service-side scope
  *       and account checks apply unchanged.</li>
- *   <li>{@code connect-timeout-ms} becomes the call's deadline; a client that goes away
+ *   <li>A body that is not a valid message of the procedure's request type is refused with
+ *       {@code invalid_argument} and does not reach the service.</li>
+ *   <li>{@code connect-timeout-ms} becomes the call's deadline, and zero has already passed; a client that goes away
  *       mid-stream cancels the call; gRPC status codes map to Connect codes and HTTP statuses
  *       by the protocol's table.</li>
  * </ul>
@@ -195,7 +197,7 @@ public final class ConnectGateway implements HttpHandler, AutoCloseable {
                     throw new IllegalArgumentException("two services register " + fullName);
                 }
             }
-            builder.addService(ServerInterceptors.intercept(service, handoff));
+            builder.addService(ServerInterceptors.intercept(MalformedRequests.refusing(service), handoff));
         }
         Map<String, MethodDescriptor<byte[], byte[]>> reachable = new HashMap<>();
         for (String procedure : exposed) {

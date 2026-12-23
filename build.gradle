@@ -167,7 +167,8 @@ subprojects {
             }
             // One source of truth for the integration-suite container images:
             // the version catalog. The test classes read these properties. The
-            // Apicurio fixtures require theirs; others keep a fallback for IDE runs.
+            // Apicurio, Solr and Qdrant fixtures require theirs; others keep a fallback
+            // for IDE runs.
             systemProperty 'protomolt.test.apicurio.image',
                     "apicurio/apicurio-registry:${libs.versions.apicurio.image.get()}"
             systemProperty 'protomolt.test.localstack.catalogImage',
@@ -177,6 +178,9 @@ subprojects {
                             "localstack/localstack:${libs.versions.localstack.image.get()}")
             systemProperty 'protomolt.test.opensearch.image',
                     "opensearchproject/opensearch:${libs.versions.opensearch.image.get()}"
+            systemProperty 'protomolt.test.qdrant.image',
+                    "qdrant/qdrant:${libs.versions.qdrant.image.get()}"
+            systemProperty 'protomolt.test.solr.image', "solr:${libs.versions.solr.image.get()}"
             systemProperty 'protomolt.test.redpanda.image',
                     System.getProperty('protomolt.test.redpanda.image',
                             libs.versions.redpanda.image.get())

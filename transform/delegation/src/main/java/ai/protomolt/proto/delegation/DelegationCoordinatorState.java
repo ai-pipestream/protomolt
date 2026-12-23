@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The coordinator's mutable in-memory projection: worker sessions, task runtimes, the
@@ -52,7 +53,8 @@ final class DelegationCoordinatorState {
     UnknownFieldSet transcriptUnknownFields = UnknownFieldSet.getDefaultInstance();
     long cursor;
     boolean closed;
-    boolean publicationFailed;
+    /** Why transcript publication is fenced, or {@code null} while it is available. */
+    Throwable publicationFailure;
 
     /**
      * Monotonic version of {@link #entries}, bumped by every {@link #record} call. Readers
@@ -116,6 +118,14 @@ final class DelegationCoordinatorState {
         }
         sessions.clear();
         sessions.putAll(rebuilt.sessions);
+        // The transcript does not hold what was already logged.
+        rebuilt.tasks.forEach((taskId, restored) -> {
+            TaskRuntime live = tasks.get(taskId);
+            if (live != null) {
+                restored.warnedReofferAttempt = live.warnedReofferAttempt;
+                restored.warnedReofferReasons = live.warnedReofferReasons;
+            }
+        });
         tasks.clear();
         tasks.putAll(rebuilt.tasks);
         workerFrames.clear();
@@ -129,7 +139,7 @@ final class DelegationCoordinatorState {
         transcriptUnknownFields = rebuilt.transcriptUnknownFields;
         cursor = rebuilt.cursor;
         transcriptVersion++;
-        publicationFailed = false;
+        publicationFailure = null;
         return carried;
     }
 
@@ -138,9 +148,15 @@ final class DelegationCoordinatorState {
         if (closed) {
             throw new IllegalStateException("coordinator is closed");
         }
-        if (publicationFailed) {
-            throw new IllegalStateException("transcript publication is unavailable");
+        if (publicationFenced()) {
+            throw new IllegalStateException(
+                    "transcript publication is unavailable", publicationFailure);
         }
+    }
+
+    /** Whether a failed save or reload has fenced transcript publication. */
+    boolean publicationFenced() {
+        return publicationFailure != null;
     }
 
     /**
@@ -234,6 +250,10 @@ final class DelegationCoordinatorState {
         long leaseGeneration;
         CompletionCandidate candidate;
         CheckpointReference latestCheckpoint;
+        /** The attempt whose refused automatic re-offer was already warned about. */
+        int warnedReofferAttempt;
+        /** The reasons already logged for {@link #warnedReofferAttempt}. */
+        Set<String> warnedReofferReasons = Set.of();
         String acceptedProfileId = "";
         String latestModelUsed = "";
 

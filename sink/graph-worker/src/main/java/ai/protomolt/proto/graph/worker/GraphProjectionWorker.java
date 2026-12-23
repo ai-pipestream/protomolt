@@ -124,7 +124,7 @@ public final class GraphProjectionWorker {
         PurgeFenceIntent fence = new PurgeFenceIntent(
                 RetainedRevisionReader.toCoordinate(address),
                 guardIri,
-                purgeId,
+                accountScopedId("purge:", address, purgeId),
                 RetainedRevisionReader.allViewGraphIris(address),
                 checkpoint);
         provider.fencePurge(fence, cancellation);
@@ -141,15 +141,10 @@ public final class GraphProjectionWorker {
             return StepOutcome.SKIPPED_FENCED;
         }
 
-        // Repository operation IDs are unique within an account. The graph ledger spans all accounts.
-        var operation = GetOperationOutcomeRequest.newBuilder()
-                .setAccountId(event.getAddress().getAccountId())
-                .setOperationId(event.getOperationId())
-                .build();
         RevisionSnapshot snapshot = reader.readRevision(
                 event.getAddress(),
                 event.getRevision(),
-                "event:" + MessageFingerprints.fingerprint(operation),
+                accountScopedId("event:", event.getAddress(), event.getOperationId()),
                 checkpoint,
                 cancellation);
 
@@ -169,6 +164,17 @@ public final class GraphProjectionWorker {
             }
             throw gpe;
         }
+    }
+
+    /**
+     * A bounded, stable ledger ID. Repository operation and purge IDs are unique within an
+     * account, but the graph ledger spans all accounts; {@code kind} keeps the two apart.
+     */
+    private static String accountScopedId(String kind, NodeAddress address, String repositoryId) {
+        return kind + MessageFingerprints.fingerprint(GetOperationOutcomeRequest.newBuilder()
+                .setAccountId(address.getAccountId())
+                .setOperationId(repositoryId)
+                .build());
     }
 
     private static StepOutcome mapOutcome(GraphPublicationOutcome outcome) {
