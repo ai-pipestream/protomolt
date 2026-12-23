@@ -118,6 +118,13 @@ final class MalformedRequests {
         }
 
         @Override
+        public void onEvent(Object event) {
+            if (!refused) {
+                service.onEvent(event);
+            }
+        }
+
+        @Override
         public void onCancel() {
             service.onCancel();
         }

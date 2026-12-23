@@ -13,6 +13,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpPrincipal;
 import com.sun.net.httpserver.HttpServer;
 import io.grpc.ForwardingServerCall;
+import io.grpc.ForwardingServerCallListener;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.ServerCall;
@@ -381,6 +382,40 @@ class ConnectGatewayTest {
         assertThat(frames(stream.body())).singleElement()
                 .satisfies(frame -> assertThat(frame.text()).contains("\"code\":\"deadline_exceeded\""));
         assertThat(invocations).hasValue(0);
+    }
+
+    /** An interceptor that ends a call from an event it raised, as a caller-budget limit does. */
+    @Test
+    void anInterceptorsCallEventsReachItThroughTheGateway() throws Exception {
+        ServerInterceptor revoking = new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                    ServerCallHandler<Q, R> next) {
+                ServerCall.Listener<Q> listener = next.startCall(call, headers);
+                call.triggerEvent("revoked");
+                return new ForwardingServerCallListener.SimpleForwardingServerCallListener<>(listener) {
+                    @Override
+                    public void onEvent(Object event) {
+                        call.close(Status.PERMISSION_DENIED.withDescription("budget " + event), new Metadata());
+                    }
+                };
+            }
+        };
+        try (ConnectGateway revoked = new ConnectGateway(
+                List.of(ServerInterceptors.intercept(echo(), revoking)), Set.of(SERVICE + "/Say"),
+                headers -> Optional.of(AuthenticatedCaller.unbound(Caller.operator())),
+                new ConnectLimits(1024, 1024), "/revoked")) {
+            http.createContext("/revoked", revoked);
+            HttpResponse<byte[]> response = client.send(
+                    HttpRequest.newBuilder(URI.create(base + "/revoked/" + SERVICE + "/Say"))
+                            .header("Content-Type", ConnectGateway.UNARY_CONTENT_TYPE)
+                            .header("Connect-Timeout-Ms", "5000")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(StringValue.of("slow").toByteArray()))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(text(response)).contains("permission_denied", "budget revoked");
+            assertThat(response.statusCode()).isEqualTo(403);
+        }
     }
 
     @Test

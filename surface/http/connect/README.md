@@ -42,7 +42,7 @@ calls.
   `deadline_exceeded` and the service sees the cancellation. Zero has already expired, so
   that call never reaches the service. gRPC carries a timeout in at most eight digits, so
   one above 99999999 ms (about 27 hours) is rounded down to whole seconds.
-- A body that is not a valid message of the request type answers `invalid_argument` and
+- A body that is not a valid protobuf message of the request type answers `invalid_argument` and
   never reaches the service.
 - A client that disconnects mid-stream cancels the call.
 - Custom request headers become call metadata (`-bin` headers as bytes from base64). The
