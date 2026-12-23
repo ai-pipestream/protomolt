@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Forwards the current Forgejo main head to GitHub main as a fast-forward.
 #
+# A run whose commit main has already moved past ends at once. It would hold a
+# runner and a full GitHub CI run for a commit that the newest run forwards too.
+#
 # Steps, each failing loudly:
 #   1. GitHub main must already be an ancestor of the head (no clobbering).
 #   2. The head is pushed to a GitHub branch and a pull request is opened so the
@@ -37,6 +40,12 @@ head=$(git rev-parse HEAD)
 short=${head:0:12}
 wait_minutes=${FORWARD_WAIT_MINUTES:-90}
 poll_seconds=${FORWARD_POLL_SECONDS:-60}
+
+newer=$(newer_forgejo_main "$head")
+if [ -n "$newer" ]; then
+  echo "Forgejo main is already at ${newer:0:12}; its own run forwards ${short} with it"
+  exit 0
+fi
 
 require_github_main_ancestor "$head"
 github_main=$(git rev-parse refs/remotes/github-main/main)
