@@ -279,14 +279,14 @@ public final class ConfluentFederationPeer implements FederationPeer {
         OutboundHttpClient.Response resp = send(
                 "GET", path, acceptHeaders(CONTENT_TYPE_PROTOBUF), new byte[0],
                 "fetching binary descriptor for " + subject + " v" + versionId);
-        if (resp.statusCode() == 404) {
-            return null;
-        }
         if (resp.statusCode() / 100 != 2) {
-            // Anything but "no binary for this version" must stop the mirror: reading a binary
-            // version as text-only would register the printed text, permanently, in its place.
+            // The version was just listed, and the native route answers 200 without an entry file
+            // for a text version. So every other answer, a 404 from a wrong prefix included, must
+            // stop the mirror: reading a binary version as text-only would register the printed
+            // text, permanently, in its place.
             throw httpFailure(resp.statusCode(), resp.bodyUtf8(),
-                    "fetching binary descriptor for " + subject + " v" + versionId);
+                    "fetching binary descriptor for " + subject + " v" + versionId
+                            + " under the native path prefix '" + nativePathPrefix + "'");
         }
         String entryFile = resp.firstHeader("X-Entry-File");
         if (entryFile == null || entryFile.isBlank()) {

@@ -398,4 +398,40 @@ class ConfluentFederationPeerTest {
                 .build()
                 .toByteString();
     }
+
+    @Test
+    void aNativePrefixTheServerDoesNotServeStopsTheReadInsteadOfHidingTheBinaries()
+            throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String body = switch (path) {
+                case "/subjects/orders/versions" -> "[1]";
+                case "/subjects/orders/versions/1" -> "{\"schema\":\"syntax = \\\"proto3\\\";\","
+                        + "\"schemaType\":\"PROTOBUF\",\"references\":[]}";
+                default -> "{\"error_code\":404,\"message\":\"HTTP 404 Not Found\"}";
+            };
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(path.startsWith("/subjects/") ? 200 : 404, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            ConfluentFederationPeer peer = ConfluentFederationPeer.builder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
+                    .outboundPolicy(LOOPBACK_POLICY)
+                    .nativePathPrefix("/native")
+                    .build();
+
+            assertThatThrownBy(() -> peer.history("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("404")
+                    .hasMessageContaining("orders v1")
+                    .hasMessageContaining("'/native'");
+        } finally {
+            server.stop(0);
+        }
+    }
 }
