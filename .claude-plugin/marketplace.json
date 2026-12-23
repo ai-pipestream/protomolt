@@ -1,8 +1,7 @@
 {
   "name": "protomolt-plugins",
   "owner": {
-    "name": "ProtoMolt",
-    "url": "https://github.com/ai-pipestream/protomolt"
+    "name": "ProtoMolt"
   },
   "metadata": {
     "description": "Agent plugins published from the ProtoMolt repository."

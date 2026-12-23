@@ -24,14 +24,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 final class MarkdownLinkChecker {
 
-    /**
-     * Where the skills point for repository documentation. An installed plugin runs from
-     * its own cached copy, so a relative {@code ../../../../docs/} link would resolve to
-     * nothing there; the skills link to the published tree instead.
-     */
-    static final String PUBLISHED_DOCS_BASE_URL =
-            "https://github.com/ai-pipestream/protomolt/blob/main/docs/";
-
     private static final String INLINE_DOCS_PREFIX = "docs/";
     private static final int MAX_HEADING_LEVEL = 6;
 
@@ -90,35 +82,6 @@ final class MarkdownLinkChecker {
             }
         }
         return paths;
-    }
-
-    /**
-     * Resolves a skill link to the documentation file it publishes. The link must use the
-     * published base URL and name a file under {@code docs/} that exists in this checkout,
-     * and an anchor must name one of that file's headings; the returned path is relative to
-     * {@code docs/} with any anchor removed.
-     */
-    static String requirePublishedDocsLink(Path docsRoot, String label, MarkdownLink link) {
-        String target = stripAnchor(link.target());
-        String where = label + " line " + link.lineNumber();
-        assertThat(target)
-                .as(where + " must link to the published docs tree, not a relative path: "
-                        + link.target())
-                .startsWith(PUBLISHED_DOCS_BASE_URL);
-        String rel = target.substring(PUBLISHED_DOCS_BASE_URL.length());
-        assertThat(rel)
-                .as(where + " must name a file under docs/: " + link.target())
-                .isNotEmpty()
-                .doesNotContain("..");
-        Path resolved = docsRoot.resolve(rel).normalize();
-        assertThat(resolved.startsWith(docsRoot))
-                .as(where + " link escapes docs/: " + link.target())
-                .isTrue();
-        assertThat(resolved)
-                .as(where + " links to a docs page that does not exist: " + link.target())
-                .isRegularFile();
-        requireAnchorNamesHeading(resolved, where, link.target());
-        return rel;
     }
 
     /** Fails when {@code target} carries an anchor that no heading of {@code file} publishes. */

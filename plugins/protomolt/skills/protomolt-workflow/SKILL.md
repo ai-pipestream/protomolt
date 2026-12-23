@@ -150,9 +150,9 @@ Produces the normalized `workflow` message and its deterministic `workflowFinger
 
 ## Documentation
 
-- [Workflows and run evidence (`docs/transform/workflows.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/workflows.md): compilation, recording, offline replay, promotion, and structured steps.
-- [Workflow manager (`docs/transform/workflow-manager.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/workflow-manager.md): checked serial compositions of unary gRPC calls.
-- [Pipelines (`docs/transform/pipeline.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/pipeline.md): in-process execution across unary and streaming gRPC shapes.
-- [Signed work records (`docs/design/receipts.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/design/receipts.md): portable Ed25519 receipts projected from recorded evidence.
-- [Record verifier (`docs/apps/record-verifier.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/apps/record-verifier.md): zero-dependency offline verification of signed work records.
-- [First workflow tutorial (`docs/tutorials/first-workflow.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/tutorials/first-workflow.md): end-to-end walkthrough of authoring and running a workflow.
+- `docs/transform/workflows.md`: compilation, recording, offline replay, promotion, and structured steps.
+- `docs/transform/workflow-manager.md`: checked serial compositions of unary gRPC calls.
+- `docs/transform/pipeline.md`: in-process execution across unary and streaming gRPC shapes.
+- `docs/design/receipts.md`: portable Ed25519 receipts projected from recorded evidence.
+- `docs/apps/record-verifier.md`: zero-dependency offline verification of signed work records.
+- `docs/tutorials/first-workflow.md`: end-to-end walkthrough of authoring and running a workflow.

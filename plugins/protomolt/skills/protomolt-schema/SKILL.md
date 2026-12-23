@@ -170,10 +170,10 @@ Synthesizes registrable `.proto` source and a linked `descriptorSetBase64` from 
 
 ## Documentation
 
-- [Descriptor sources (`docs/core/descriptor-sources.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/core/descriptor-sources.md): descriptor loading, linking, and hygiene checks.
-- [Gathering proto sources (`docs/acquire/gathering.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/acquire/gathering.md): filesystem, JAR, Git (`gather-git`), and Maven acquisition.
-- [Validation (`docs/transform/validation.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/transform/validation.md): rule dialects, protovalidate conformance, and runtime enforcement.
-- [Compatibility checking (`docs/schema/compatibility.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/compatibility.md): wire, JSON, and source compatibility plus release baselines.
-- [JSON Schema generation (`docs/schema/json-schema.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/json-schema.md): draft 2020-12 rendering rules.
-- [Schema metadata (`docs/schema/metadata.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/metadata.md): ownership, sensitivity annotations, and `extract-metadata`.
-- [Registry (`docs/schema/registry.md`)](https://github.com/ai-pipestream/protomolt/blob/main/docs/schema/registry.md): Git-backed schema registry, compatibility gates, and federation.
+- `docs/core/descriptor-sources.md`: descriptor loading, linking, and hygiene checks.
+- `docs/acquire/gathering.md`: filesystem, JAR, Git (`gather-git`), and Maven acquisition.
+- `docs/transform/validation.md`: rule dialects, protovalidate conformance, and runtime enforcement.
+- `docs/schema/compatibility.md`: wire, JSON, and source compatibility plus release baselines.
+- `docs/schema/json-schema.md`: draft 2020-12 rendering rules.
+- `docs/schema/metadata.md`: ownership, sensitivity annotations, and `extract-metadata`.
+- `docs/schema/registry.md`: Git-backed schema registry, compatibility gates, and federation.

@@ -100,6 +100,23 @@ class AgentSkillsAndLlmsTxtSystemTest {
     }
 
     @Test
+    void skillDocumentationAndMarketplaceAvoidForgeSpecificUrls() throws Exception {
+        Path root = repositoryRoot();
+        List<Path> documents = new ArrayList<>(listSkillFiles(root.resolve(SKILLS_DIR_REL)));
+        documents.add(root.resolve("README.md"));
+        documents.add(root.resolve("docs/surface/mcp.md"));
+        documents.add(root.resolve(MARKETPLACE_MANIFEST_REL));
+
+        for (Path document : documents) {
+            String content = Files.readString(document, StandardCharsets.UTF_8);
+            assertThat(content)
+                    .as(root.relativize(document) + " must use repository-relative documentation"
+                            + " references and marketplace shorthand")
+                    .doesNotContain("github.com", "git.rokkon.com");
+        }
+    }
+
+    @Test
     void llmsTxtIndexesPublicDocsWithZeroBrokenOrDuplicateLinks() throws Exception {
         Path root = repositoryRoot();
         Path docsRoot = root.resolve(DOCS_DIR_REL);
@@ -192,30 +209,29 @@ class AgentSkillsAndLlmsTxtSystemTest {
         Files.createDirectories(docsRoot.resolve("surface"));
         Files.writeString(docsRoot.resolve("README.md"), "# Docs\n", StandardCharsets.UTF_8);
 
-        MarkdownLink relativeLink = new MarkdownLink(
-                "Docs", "../../../../docs/README.md", 7);
-        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
-                docsRoot, "test/SKILL.md", relativeLink))
-                .isInstanceOf(AssertionError.class)
-                .hasMessageContaining("published docs tree");
+        Path brokenSkill = tempDir.resolve("broken/SKILL.md");
+        Files.createDirectories(brokenSkill.getParent());
+        Files.writeString(brokenSkill, """
+                ---
+                name: broken
+                description: Valid description text that exceeds forty characters easily.
+                ---
 
-        MarkdownLink missingPageLink = new MarkdownLink(
-                "Missing", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "surface/missing.md", 8);
-        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
-                docsRoot, "test/SKILL.md", missingPageLink))
+                `docs/surface/missing.md`
+                """, StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> validateSkillDocument(tempDir, docsRoot, brokenSkill))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("surface/missing.md");
 
-        MarkdownLink anchoredLink = new MarkdownLink(
-                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#docs", 9);
-        assertThat(MarkdownLinkChecker.requirePublishedDocsLink(
-                docsRoot, "test/SKILL.md", anchoredLink))
-                .isEqualTo("README.md");
+        Files.writeString(brokenSkill, Files.readString(brokenSkill, StandardCharsets.UTF_8)
+                .replace("`docs/surface/missing.md`", "[Docs](../../docs/README.md)"), StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> validateSkillDocument(tempDir, docsRoot, brokenSkill))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("../../docs/README.md");
 
-        MarkdownLink deadAnchorLink = new MarkdownLink(
-                "Docs", MarkdownLinkChecker.PUBLISHED_DOCS_BASE_URL + "README.md#top", 10);
-        assertThatThrownBy(() -> MarkdownLinkChecker.requirePublishedDocsLink(
-                docsRoot, "test/SKILL.md", deadAnchorLink))
+        Files.writeString(brokenSkill, Files.readString(brokenSkill, StandardCharsets.UTF_8)
+                .replace("[Docs](../../docs/README.md)", "`docs/README.md#top`"), StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> validateSkillDocument(tempDir, docsRoot, brokenSkill))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("README.md#top");
 
@@ -412,15 +428,17 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 .isNotNull()
                 .hasSizeGreaterThanOrEqualTo(MIN_DESCRIPTION_LENGTH);
 
-        Set<String> linkedDocs = new LinkedHashSet<>();
-        for (MarkdownLink link : MarkdownLinkChecker.extractMarkdownLinks(content)) {
-            linkedDocs.add(MarkdownLinkChecker.requirePublishedDocsLink(docsRoot, label, link));
-        }
-        assertThat(linkedDocs)
-                .as(label + " must reference distinct docs/ guides")
-                .hasSizeGreaterThanOrEqualTo(MIN_DOCS_LINKS_PER_SKILL);
+        assertThat(content)
+                .as(label + " must not use forge-specific documentation URLs")
+                .doesNotContain("github.com", "git.rokkon.com");
 
+        assertThat(MarkdownLinkChecker.extractMarkdownLinks(content))
+                .as(label + " names its guides as `docs/...` paths; an installed skill has no page to link to")
+                .isEmpty();
+
+        Set<String> linkedDocs = new LinkedHashSet<>();
         for (String inlineDocPath : MarkdownLinkChecker.extractInlineDocsPaths(content)) {
+            linkedDocs.add(inlineDocPath);
             Path resolved = root.resolve(
                     MarkdownLinkChecker.stripAnchor(inlineDocPath)).normalize();
             assertThat(resolved.startsWith(docsRoot))
@@ -431,6 +449,9 @@ class AgentSkillsAndLlmsTxtSystemTest {
                     .isRegularFile();
             MarkdownLinkChecker.requireAnchorNamesHeading(resolved, label, inlineDocPath);
         }
+        assertThat(linkedDocs)
+                .as(label + " must reference distinct docs/ guides")
+                .hasSizeGreaterThanOrEqualTo(MIN_DOCS_LINKS_PER_SKILL);
     }
 
     private static void validateMarketplace(JsonNode marketplace, String pluginVersion) {
@@ -440,6 +461,9 @@ class AgentSkillsAndLlmsTxtSystemTest {
         assertThat(marketplace.path("owner").path("name").asText().trim())
                 .as("marketplace.json owner.name")
                 .isNotEmpty();
+        assertThat(marketplace.path("owner").has("url"))
+                .as("marketplace.json owner must not name a forge-specific URL")
+                .isFalse();
         JsonNode plugins = marketplace.path("plugins");
         assertThat(plugins.isArray() && plugins.size() == 1)
                 .as("marketplace.json must list exactly the protomolt plugin")
