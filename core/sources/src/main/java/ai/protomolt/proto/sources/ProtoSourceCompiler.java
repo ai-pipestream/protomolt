@@ -41,6 +41,9 @@ import java.util.Map;
  *   <li><b>Options</b> are re-encoded from the linked model of the original sources
  *   ({@link LinkedOptionsRepair} + {@link LinkedOptionsEncoder}), whose {@code Options} maps are
  *   keyed by {@code ProtoMember} and fully intact.</li>
+ *   <li><b>Reserved numbers and names</b>, the {@code json_name} of a field and the default of a
+ *   string or bytes field are written by {@link EncodedFileCompletion}: the encoder leaves them
+ *   out or gets them wrong.</li>
  * </ul>
  *
  * <p>The encoded files are built into linked {@link FileDescriptor}s; well-known-type imports
@@ -88,7 +91,7 @@ public final class ProtoSourceCompiler {
             for (String path : sources.paths()) {
                 encodeWithDependencies(path, structural, encoder, protos);
             }
-            FileDescriptorSet set = repairOptions(linked, protos);
+            FileDescriptorSet set = complete(sources, linked, protos);
             return linkDescriptors(sources, set);
         } catch (IOException e) {
             throw new ProtoCompilationException("Failed to stage sources in memory", e);
@@ -124,6 +127,7 @@ public final class ProtoSourceCompiler {
         }
     }
 
+    /** Writes every source as {@link ByteChars}, the form the options are read back from. */
     private static void writeSources(ProtoSourceSet sources, Path dir) throws ProtoCompilationException {
         boolean needsFieldMask = !sources.contains(FIELD_MASK_PATH);
         try {
@@ -134,7 +138,7 @@ public final class ProtoSourceCompiler {
                             + " (origin: " + source.origin() + ")");
                 }
                 Files.createDirectories(target.getParent());
-                Files.writeString(target, source.content());
+                Files.writeString(target, ByteChars.of(source.content()));
             }
             if (needsFieldMask) {
                 Path fieldMask = dir.resolve(FIELD_MASK_PATH);
@@ -188,8 +192,8 @@ public final class ProtoSourceCompiler {
     }
 
     /**
-     * Writes every element's options from Wire's linked model into the option-free structural
-     * set and returns the completed set.
+     * Writes every element's options, and what else the encoder leaves out, from Wire's linked
+     * model into the option-free structural set and returns the completed set.
      *
      * <p>The structural encode carries no options at all (see
      * {@link OptionStrippingRewriter}), so this pass is the single source of every option
@@ -200,7 +204,8 @@ public final class ProtoSourceCompiler {
      * re-encoded by {@link LinkedOptionsEncoder}. Extension descriptors resolve against
      * {@link FileDescriptor}s built from the encoded structure, which is already correct.</p>
      */
-    private static FileDescriptorSet repairOptions(Schema schema, Map<String, FileDescriptorProto> protos)
+    private static FileDescriptorSet complete(
+            ProtoSourceSet sources, Schema schema, Map<String, FileDescriptorProto> protos)
             throws ProtoCompilationException {
         Map<String, FileDescriptorProto> universe = new LinkedHashMap<>(protos);
         if (!universe.containsKey(DESCRIPTOR_PROTO_PATH)) {
@@ -223,10 +228,18 @@ public final class ProtoSourceCompiler {
         }
         Map<String, FileDescriptorProto> repaired = new LinkedHashMap<>();
         for (Map.Entry<String, FileDescriptorProto> entry : protos.entrySet()) {
-            ProtoFile protoFile = schema.protoFile(entry.getKey());
-            repaired.put(entry.getKey(), protoFile == null
-                    ? entry.getValue()
-                    : LinkedOptionsRepair.repair(protoFile, entry.getValue(), optionsEncoder));
+            String path = entry.getKey();
+            FileDescriptorProto file = entry.getValue();
+            ProtoFile protoFile = schema.protoFile(path);
+            if (protoFile != null) {
+                // An import that Wire supplies stays as Wire encodes it.
+                ProtoSource source = sources.get(path).orElse(null);
+                if (source != null) {
+                    file = EncodedFileCompletion.complete(protoFile.toElement(), source.content(), file);
+                }
+                file = LinkedOptionsRepair.repair(protoFile, file, optionsEncoder);
+            }
+            repaired.put(path, file);
         }
         return FileDescriptorSet.newBuilder().addAllFile(repaired.values()).build();
     }

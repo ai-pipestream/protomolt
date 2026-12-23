@@ -91,9 +91,8 @@ class SchemaInferrerTest {
         var compiled = new ProtoSourceCompiler().compile(ProtoSourceSet.builder()
                 .add("ai/protomolt/proto/meta/v1/metadata.proto", metadataProto, "meta")
                 .add(shape.file().getName(), shape.protoSource(), "inferred").build());
-        // ...and although Wire drops the descriptor's own json_name from source, the
-        // meta.v1 annotation survives and materializes it back — the full text
-        // round-trip keeps the original key.
+        // ...and the full text round-trip keeps the original key, in the descriptor's own
+        // json_name and in the meta.v1 annotation, which materializes it where a tool drops it.
         var restored = ai.protomolt.proto.meta.DescriptorMetadata.materializeJsonNames(
                 com.google.protobuf.DescriptorProtos.FileDescriptorSet.parseFrom(
                         compiled.descriptorSet().toByteArray(), metaExtensions()));

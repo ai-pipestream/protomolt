@@ -174,9 +174,17 @@ final class OptionStrippingRewriter {
         List<FieldElement> stripped = new ArrayList<>();
         for (FieldElement field : fields) {
             stripped.add(new FieldElement(field.getLocation(), field.getLabel(), field.getType(),
-                    field.getName(), field.getDefaultValue(), field.getJsonName(), field.getTag(),
+                    field.getName(), printable(field), field.getJsonName(), field.getTag(),
                     field.getDocumentation(), List.of()));
         }
         return stripped;
+    }
+
+    /**
+     * The default of a field, except of a bytes field, which Wire prints without quotes. Those
+     * are read from the original text by {@link EncodedFileCompletion}.
+     */
+    private static String printable(FieldElement field) {
+        return field.getType().equals("bytes") ? null : field.getDefaultValue();
     }
 }

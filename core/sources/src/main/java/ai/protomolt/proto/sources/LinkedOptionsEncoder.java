@@ -1,6 +1,5 @@
 package ai.protomolt.proto.sources;
 
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
@@ -244,8 +243,8 @@ final class LinkedOptionsEncoder {
                 case FLOAT -> parseFloat(text);
                 case DOUBLE -> parseDouble(text);
                 case BOOL -> parseBoolean(text, context);
-                case STRING -> text;
-                case BYTES -> ByteString.copyFromUtf8(text);
+                case STRING -> ByteChars.text(text, context);
+                case BYTES -> ByteChars.bytes(text);
                 default -> throw new OptionEncodingException(context + ": cannot coerce '" + text
                         + "' to " + field.getType() + " of " + field.getFullName());
             };

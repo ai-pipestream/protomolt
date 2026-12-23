@@ -35,7 +35,9 @@ Descriptor desc = registry.findDescriptorByFullName("com.example.Person");
 Text-based sources (the registry loaders, every gatherer) share one
 compilation pipeline: `ProtoSourceCompiler` in `protomolt-sources`,
 which links `.proto` text with Square Wire and builds runtime descriptors,
-no `protoc` binary involved. The write-side counterpart of this SPI is
+no `protoc` binary involved. The descriptors keep what the source says,
+including `reserved` statements, `json_name`, defaults and options. The
+write-side counterpart of this SPI is
 [schema publishing](../schema/publishing.md).
 
 ## Classpath classes
