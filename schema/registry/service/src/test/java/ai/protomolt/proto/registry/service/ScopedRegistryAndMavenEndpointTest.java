@@ -381,4 +381,32 @@ class ScopedRegistryAndMavenEndpointTest {
             assertThat(answer.body()).contains("positive integer");
         }
     }
+
+    @Test
+    void anAuthorizerThatRefusesEveryoneDoesNotStopTheOperator() throws Exception {
+        store.createScope("team-a");
+        store.forScope("team-a").register("http/scoped/v1/account.proto", COMMON_PROTO, List.of());
+        String request = "{\"groupId\":\"ai.protomolt.contracts\",\"artifactId\":\"account\","
+                + "\"version\":\"1.0.0\",\"scope\":\"team-a\","
+                + "\"subject\":\"http/scoped/v1/account.proto\"}";
+        try (SchemaRegistryServer closed = SchemaRegistryServer.builder(
+                        SchemaRegistryServerConfig.defaults()
+                                .withHost("127.0.0.1").withPort(0).withApiToken(OPERATOR_TOKEN),
+                        store)
+                .callerResolver(credential -> TEAM_A_TOKEN.equals(credential)
+                        ? Optional.of(Caller.scoped("alice-team-a",
+                                Set.of(Scopes.SCHEMA_READ, Scopes.SCHEMA_WRITE)))
+                        : Optional.empty())
+                .scopeAuthorizer((caller, kind, scope) -> Optional.of("nobody may " + kind))
+                .build()) {
+            baseUrl = "http://127.0.0.1:" + closed.start();
+
+            assertThat(sendJson("POST", "/protomolt/maven/publish", request, OPERATOR_TOKEN)
+                    .statusCode()).isEqualTo(200);
+            HttpResponse<String> refused =
+                    sendJson("POST", "/protomolt/maven/publish", request, TEAM_A_TOKEN);
+            assertThat(refused.statusCode()).isEqualTo(403);
+            assertThat(refused.body()).contains("nobody may PUBLISH_MAVEN");
+        }
+    }
 }

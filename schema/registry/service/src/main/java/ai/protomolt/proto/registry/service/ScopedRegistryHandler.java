@@ -233,7 +233,7 @@ final class ScopedRegistryHandler {
         String requestedScope = (body != null && body.isObject())
                 ? body.path("scope").asText("").trim()
                 : "";
-        Optional<String> publishRefusal = authorizer.refuse(
+        Optional<String> publishRefusal = refusal(
                 caller, RegistryScopeAuthorizer.AccessKind.PUBLISH_MAVEN, requestedScope);
         if (publishRefusal.isPresent()) {
             http.writeError(exchange, 403, 403, publishRefusal.get());
@@ -275,6 +275,12 @@ final class ScopedRegistryHandler {
         executeRemoteMavenPublish(exchange, body, repoUrl, artifact, includeArtifacts);
     }
 
+    /** The authorizer's refusal. An unrestricted operator always passes, so it is not asked. */
+    private Optional<String> refusal(
+            Caller caller, RegistryScopeAuthorizer.AccessKind kind, String scope) {
+        return caller.unrestricted() ? Optional.empty() : authorizer.refuse(caller, kind, scope);
+    }
+
     private SchemaRegistryStore resolveMavenSourceStore(
             HttpExchange exchange,
             Caller caller,
@@ -282,7 +288,7 @@ final class ScopedRegistryHandler {
         if (requestedScope.isEmpty()) {
             return store;
         }
-        Optional<String> readRefusal = authorizer.refuse(
+        Optional<String> readRefusal = refusal(
                 caller, RegistryScopeAuthorizer.AccessKind.READ_SCOPE, requestedScope);
         if (readRefusal.isPresent()) {
             http.writeError(exchange, 403, 403, readRefusal.get());
