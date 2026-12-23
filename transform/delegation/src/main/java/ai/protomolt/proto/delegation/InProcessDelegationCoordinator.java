@@ -6,6 +6,7 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.contract.ProfileScorecards;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AgentDelegationServiceGrpc;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -27,6 +28,8 @@ import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.util.JsonFormat;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Clock;
@@ -194,8 +197,7 @@ public final class InProcessDelegationCoordinator
         CoordinatorCheckpointReoffer checkpointReoffer = new CoordinatorCheckpointReoffer(
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
-        this.leaseSchedule.onConflict(
-                () -> publication.recoverFromTranscript(carried -> afterCatchUp()));
+        this.leaseSchedule.onConflict(this::catchUp);
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -597,6 +599,27 @@ public final class InProcessDelegationCoordinator
         restoreProfiles();
         reviewRuntime.recordInterruptedReviews();
         leaseSchedule.resumeReloadedLeases(carried);
+    }
+
+    /**
+     * Takes over what another coordinator wrote when that made the save of a lease timer fail.
+     * A refusal that taking over cannot cure is thrown again, and publication stays fenced with
+     * it: the repository reports a stale revision as {@code ABORTED}, and uses
+     * {@code FAILED_PRECONDITION} for a missing writer grant and the like. Without new entries
+     * there was no other writer either. Callers hold the coordinator monitor.
+     */
+    private void catchUp(TranscriptConflictException conflict) {
+        if (conflict.getCause() instanceof StatusRuntimeException refused
+                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION) {
+            throw conflict;
+        }
+        int known = projection.events.size();
+        publication.recoverFromTranscript(carried -> {
+            if (projection.events.size() == known) {
+                throw conflict;
+            }
+            afterCatchUp();
+        });
     }
 
     /**
