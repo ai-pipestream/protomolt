@@ -27,7 +27,7 @@
     <div v-else>
       <div class="d-flex align-center flex-wrap ga-3 my-3">
         <v-btn-toggle v-model="scope" mandatory divided variant="outlined" color="primary"
-                      density="comfortable" aria-label="Report scope" @update:model-value="expanded.clear()">
+                      density="comfortable" aria-label="Report scope">
           <v-btn size="small" v-for="name in scopes" :key="name" :value="name" :aria-pressed="scope === name">{{ name }}</v-btn>
         </v-btn-toggle>
         <v-spacer />
@@ -40,8 +40,7 @@
     </div>
     <v-alert v-if="error" role="alert" type="error" variant="tonal" class="mt-3">{{ error }}</v-alert>
   </v-card>
-  <ValidationReport v-if="samples.length" :key="scope" :report="report" :expanded="expanded"
-                    @disclose="(id, open) => open ? expanded.add(id) : expanded.delete(id)" />
+  <ValidationReport v-if="samples.length" :key="scope" :report="report" ref="displayed" />
 </template>
 
 <script setup lang="ts">
@@ -60,7 +59,7 @@ const samples = shallowRef<Sample[]>([])
 const imported = ref('')
 const scopes = ['All', 'Kafka', 'gRPC'] as const
 const scope = ref<typeof scopes[number]>('All')
-const expanded = new Set<string>()
+const displayed = ref<InstanceType<typeof ValidationReport> | null>(null)
 const report = computed(() => summarize(samples.value, scope.value, imported.value))
 
 async function load() {
@@ -72,7 +71,6 @@ async function load() {
   error.value = ''
   samples.value = []
   scope.value = 'All'
-  expanded.clear()
   try {
     if (file.size > maxBytes) throw new Error('Choose a scrape of 4 MiB or less.')
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -89,7 +87,7 @@ function download() {
   error.value = ''
   try {
     const data = report.value
-    downloadOfflineReport('validation', h(ValidationReport, { report: data, expanded }), styles,
+    downloadOfflineReport('validation', h(ValidationReport, { report: data }), styles, displayed.value?.$el,
       container => container.querySelectorAll('details').length === data.sources.length + data.rules.length)
   } catch (e) {
     error.value = `Could not export the validation report. ${errorMessage(e)}`
