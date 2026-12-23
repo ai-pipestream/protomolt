@@ -11,9 +11,13 @@ import java.util.Optional;
  * same policy reuses one vector wherever it appears.
  *
  * <p>Vectors are copied in and out; a caller mutating a returned vector
- * cannot change what a later lookup returns. Whether a lookup hit is never
- * reported to callers, so reuse does not reveal that another document or
- * account held the same text.
+ * cannot change what a later lookup returns. Lookups never report a hit or a
+ * miss to callers. A hit still skips the provider call, so write latency can
+ * differ for text the store has already derived.
+ *
+ * <p>The policy names its model by provider id. Providers such as {@code tei}
+ * leave the served model to the server, so replacing that model behind a
+ * running store changes no key: restart the store before re-indexing.
  */
 public interface EmbeddingCache {
 
