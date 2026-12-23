@@ -24,6 +24,9 @@ jobs:
   # the job (the build itself always runs on the toolchain JDK).
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +53,15 @@ jobs:
 
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
+
+      - name: Restore the copies of the test images
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
+            || echo "::warning::No access to the image copies; Docker Hub is used"
+          scripts/ci-images.sh restore build
+          docker logout ghcr.io
 
       - name: Pre-pull pinned Redpanda fixture image
         run: bash scripts/prepull-redpanda-image.sh
@@ -186,6 +198,27 @@ jobs:
           path: ${{ runner.temp }}/public-maven/server.log
           if-no-files-found: warn
           retention-days: 3
+
+  # Copies the Docker Hub images that the tests start to GHCR, each of them once.
+  # The jobs above and below pull the copies, so that Docker Hub's limit on
+  # anonymous pulls cannot fail them. Without a copy they use Docker Hub, so a
+  # failure here is only a warning.
+  ci-images:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Copy the images that have no copy yet
+        run: scripts/ci-images.sh save
 
   # The console is a standalone vite app; its tests and production build run
   # here so a broken bundle fails CI even though the JVM build does not need it.
@@ -364,6 +397,9 @@ jobs:
   # a plain build skips when no registry is reachable.
   integration:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v7
 
@@ -396,6 +432,15 @@ jobs:
         run: |
           mkdir -p /tmp/protomolt-iceberg-warehouse/client /tmp/protomolt-gravitino-warehouse/client
           chmod -R 777 /tmp/protomolt-iceberg-warehouse /tmp/protomolt-gravitino-warehouse
+
+      - name: Restore the copies of the test images
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
+            || echo "::warning::No access to the image copies; Docker Hub is used"
+          scripts/ci-images.sh restore integration
+          docker logout ghcr.io
 
       - name: Pre-pull pinned Redpanda fixture image
         run: bash scripts/prepull-redpanda-image.sh
