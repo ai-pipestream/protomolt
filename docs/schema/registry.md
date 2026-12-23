@@ -117,17 +117,21 @@ configured native path prefix (`/protomolt` by default):
     the only file, or the one non-well-known file nothing imports.
   - A set may carry at most 4096 files and an import chain at most 256 files
     deep; cyclic imports are refused and named.
-  - Proto2 `group` fields are refused for every binary registration: the
-    `.proto` text the registry derives cannot express them, so accepting them
-    would lose fields when the version is served as text or federated to a
-    text-only registry.
+  - Proto2 `group` fields, and editions fields with
+    `features.message_encoding = DELIMITED`, are refused for every binary
+    registration: the `.proto` text the registry derives cannot express them,
+    so accepting them would lose fields when the version is served as text or
+    federated to a text-only registry. A default value in a proto3 file is
+    refused for the same reason.
+  - A file name must be a relative path without control characters.
   - Unknown fields are refused everywhere except inside `*Options` messages,
     where custom options live.
   - The derived `.proto` text writes every type and custom option name fully
     qualified with a leading dot, keeps custom options (including
     message-typed ones such as `buf.validate.field`) whether or not the set
     carries its own `google/protobuf/descriptor.proto`, and refuses the
-    registration if an option does not decode.
+    registration if an option does not decode, if no extension in the set
+    defines it, or if it holds an enum value the enum does not name.
   - A text schema can reference a binary subject version only when that
     version's closure is the entry file alone: the reference contributes the
     entry's derived text, not the binary's own imports, so a multi-file binary

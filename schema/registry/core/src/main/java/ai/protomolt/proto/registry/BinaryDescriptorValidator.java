@@ -19,7 +19,9 @@ import com.google.protobuf.DescriptorProtos.MethodDescriptorProto;
 import com.google.protobuf.DescriptorProtos.OneofDescriptorProto;
 import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
 import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
+import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Empty;
@@ -34,9 +36,11 @@ import com.google.protobuf.Type;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +51,9 @@ import java.util.Set;
  * Strict validator and linker for binary {@link FileDescriptorSet} registrations.
  *
  * <p>Rejects empty or oversized payloads, malformed wire bytes, structural unknown fields outside
- * {@code *Options} extension containers, missing or unsafe file names, duplicate file names,
- * illegal protobuf identifiers, proto2 {@code group} fields, duplicate or cyclic imports,
+ * {@code *Options} extension containers, missing or unsafe file names (absolute, dotted or with
+ * control characters), duplicate file names, illegal protobuf identifiers, proto2 {@code group}
+ * and editions delimited fields, duplicate or cyclic imports,
  * missing transitive imports, linkage failures under {@code FileDescriptor.buildFrom(...,
  * false)}, cross-file FQN redefinition conflicts, and ambiguous multi-root entry files. Files are
  * linked iteratively in topological order, so neither a long import chain nor a cycle can exhaust
@@ -61,10 +66,12 @@ import java.util.Set;
  * only the files the entry file reaches, so a file the entry never imports is not rendered,
  * compared for compatibility or federated.</p>
  *
- * <p>Proto2 {@code group} fields are refused rather than rendered: the deterministic
- * {@code .proto} renderer cannot emit them without silent field loss (the text toolchain's
- * linker rejects {@code group} syntax), so accepting them would corrupt the binary-to-text
- * decomposition path used when federating to text-only peers.</p>
+ * <p>Proto2 {@code group} fields, and editions fields whose resolved {@code message_encoding} is
+ * {@code DELIMITED}, are refused rather than rendered: the deterministic {@code .proto} renderer
+ * cannot emit them without silent field loss (the text toolchain's linker rejects {@code group}
+ * syntax), so accepting them would corrupt the binary-to-text decomposition path used when
+ * federating to text-only peers. The check reads the linked field type, which has the edition's
+ * features applied; the raw type of a delimited field is still {@code TYPE_MESSAGE}.</p>
  */
 public final class BinaryDescriptorValidator {
 
@@ -159,6 +166,7 @@ public final class BinaryDescriptorValidator {
 
         Map<String, FileDescriptorProto> filesByName = indexAndValidateFiles(subject, parsed);
         Map<String, FileDescriptor> linked = linkAllFiles(subject, filesByName);
+        rejectGroups(subject, linked.values());
         verifyNoFqnConflicts(subject, filesByName);
 
         String entryFile = resolveEntryFile(subject, entryHint, filesByName);
@@ -269,7 +277,6 @@ public final class BinaryDescriptorValidator {
             }
             rejectStructuralUnknownFields(subject, name, file);
             validateIdentifiers(subject, name, file);
-            rejectGroups(subject, name, file);
             validateDependencyDeclarations(subject, file);
         }
         return files;
@@ -277,8 +284,17 @@ public final class BinaryDescriptorValidator {
 
     private static void validateSafeProtoPath(String subject, String path)
             throws InvalidSchemaException {
-        if (path.startsWith("/") || path.endsWith("/") || path.indexOf('\\') >= 0
-                || path.indexOf('\0') >= 0) {
+        for (int i = 0; i < path.length(); i++) {
+            if (Character.isISOControl(path.charAt(i))) {
+                // Name the code point, not the raw path: a line break would split the message.
+                throw new InvalidSchemaException(
+                        subject,
+                        "descriptor file path carries control character U+"
+                                + HexFormat.of().withUpperCase().toHexDigits(path.charAt(i))
+                                + " at index " + i);
+            }
+        }
+        if (path.startsWith("/") || path.endsWith("/") || path.indexOf('\\') >= 0) {
             throw new InvalidSchemaException(
                     subject, "unsafe descriptor file path: '" + path + "'");
         }
@@ -426,44 +442,47 @@ public final class BinaryDescriptorValidator {
         }
     }
 
-    private static void rejectGroups(
-            String subject,
-            String fileName,
-            FileDescriptorProto file) throws InvalidSchemaException {
-        for (DescriptorProto message : file.getMessageTypeList()) {
-            rejectMessageGroups(subject, fileName, message);
-        }
-        for (FieldDescriptorProto ext : file.getExtensionList()) {
-            rejectGroupField(subject, fileName, ext);
-        }
-    }
-
-    private static void rejectMessageGroups(
-            String subject,
-            String fileName,
-            DescriptorProto message) throws InvalidSchemaException {
-        for (FieldDescriptorProto field : message.getFieldList()) {
-            rejectGroupField(subject, fileName, field);
-        }
-        for (FieldDescriptorProto ext : message.getExtensionList()) {
-            rejectGroupField(subject, fileName, ext);
-        }
-        for (DescriptorProto nested : message.getNestedTypeList()) {
-            rejectMessageGroups(subject, fileName, nested);
+    private static void rejectGroups(String subject, Collection<FileDescriptor> files)
+            throws InvalidSchemaException {
+        for (FileDescriptor file : files) {
+            for (Descriptor message : file.getMessageTypes()) {
+                rejectMessageGroups(subject, message);
+            }
+            for (FieldDescriptor ext : file.getExtensions()) {
+                rejectGroupField(subject, ext);
+            }
         }
     }
 
-    private static void rejectGroupField(
-            String subject,
-            String fileName,
-            FieldDescriptorProto field) throws InvalidSchemaException {
-        if (field.getType() == FieldDescriptorProto.Type.TYPE_GROUP) {
+    private static void rejectMessageGroups(String subject, Descriptor message)
+            throws InvalidSchemaException {
+        for (FieldDescriptor field : message.getFields()) {
+            rejectGroupField(subject, field);
+        }
+        for (FieldDescriptor ext : message.getExtensions()) {
+            rejectGroupField(subject, ext);
+        }
+        for (Descriptor nested : message.getNestedTypes()) {
+            rejectMessageGroups(subject, nested);
+        }
+    }
+
+    private static void rejectGroupField(String subject, FieldDescriptor field)
+            throws InvalidSchemaException {
+        if (field.getType() != FieldDescriptor.Type.GROUP) {
+            return;
+        }
+        String where = "(field '" + field.getName() + "' in '" + field.getFile().getName() + "')";
+        if (field.toProto().getType() == FieldDescriptorProto.Type.TYPE_GROUP) {
             throw new InvalidSchemaException(
                     subject,
-                    "proto2 'group' fields are not supported (field '" + field.getName()
-                            + "' in '" + fileName
-                            + "'); remove the group or register a group-free equivalent");
+                    "proto2 'group' fields are not supported " + where
+                            + "; remove the group or register a group-free equivalent");
         }
+        throw new InvalidSchemaException(
+                subject,
+                "delimited message encoding is not supported " + where
+                        + "; use message_encoding = LENGTH_PREFIXED");
     }
 
     private static void validateDependencyDeclarations(String subject, FileDescriptorProto file)

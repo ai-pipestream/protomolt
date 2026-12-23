@@ -366,6 +366,24 @@ class BinaryDescriptorRegistrationTest {
         }
     }
 
+    @Test
+    void aFileNameWithAControlCharacterIsRefused() {
+        for (String name : List.of("a\nb.proto", "a\rb.proto", "a\u007Fb.proto", "a\u0085b.proto",
+                "a\u0000b.proto")) {
+            ByteString set = FileDescriptorSet.newBuilder()
+                    .addFile(FileDescriptorProto.newBuilder()
+                            .setName(name).setSyntax("proto3")
+                            .addMessageType(DescriptorProto.newBuilder().setName("M")))
+                    .build()
+                    .toByteString();
+
+            assertThatThrownBy(() -> BinaryDescriptorValidator.validate("control", set, ""))
+                    .isInstanceOf(InvalidSchemaException.class)
+                    .hasMessageContaining("control character U+")
+                    .hasMessageContaining("at index 1");
+        }
+    }
+
     private static ByteString compileWithReverseOrderAndSourceInfo(
             String commonProto,
             String accountProto) throws Exception {
