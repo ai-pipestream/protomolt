@@ -28,6 +28,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -363,5 +364,21 @@ class ScopedRegistryAndMavenEndpointTest {
                 sendJson("POST", "/protomolt/maven/publish", publishV1Req, RELEASE_TOKEN);
         assertThat(overwriteConflict.statusCode()).isEqualTo(409);
         assertThat(overwriteConflict.body()).contains("Immutable Maven coordinate");
+    }
+
+    @Test
+    void aMavenRequestNamesNoOtherVersionWhenTheNumberDoesNotFitAnInt() throws Exception {
+        store.register("http/scoped/v1/account.proto", COMMON_PROTO, List.of());
+        for (String version : List.of(
+                "\"subject\":\"http/scoped/v1/account.proto\",\"subjectVersion\":4294967297",
+                "\"subjectVersions\":{\"http/scoped/v1/account.proto\":4294967297}")) {
+            HttpResponse<String> answer = sendJson("POST", "/protomolt/maven/publish",
+                    "{\"groupId\":\"ai.protomolt.contracts\",\"artifactId\":\"account\","
+                            + "\"version\":\"1.0.0\"," + version + "}",
+                    OPERATOR_TOKEN);
+
+            assertThat(answer.statusCode()).as(version).isEqualTo(400);
+            assertThat(answer.body()).contains("positive integer");
+        }
     }
 }

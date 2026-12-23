@@ -319,10 +319,14 @@ final class ConfluentRegistryHandler {
     private static List<SchemaReference> parseReferences(JsonNode body) {
         List<SchemaReference> references = new ArrayList<>();
         for (JsonNode reference : body.path("references")) {
+            JsonNode version = reference.path("version");
+            if (version.isNumber() && !version.canConvertToInt()) {
+                throw new IllegalArgumentException("version " + version + " is out of range");
+            }
             references.add(new SchemaReference(
                     reference.path("name").asText(),
                     reference.path("subject").asText(),
-                    reference.path("version").asInt()));
+                    version.asInt()));
         }
         return references;
     }

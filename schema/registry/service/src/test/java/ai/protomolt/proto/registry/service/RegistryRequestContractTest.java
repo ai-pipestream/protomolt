@@ -103,6 +103,30 @@ class RegistryRequestContractTest {
     }
 
     @Test
+    void registerRejectsAReferenceVersionThatDoesNotFitAnInt() throws Exception {
+        registerOk("doc.proto", DOC_PROTO);
+        String body = JSON.createObjectNode()
+                .put("schema", """
+                        syntax = "proto3";
+                        import "doc.proto";
+                        message Holder { t.Doc doc = 1; }
+                        """)
+                .set("references", JSON.createArrayNode().add(JSON.createObjectNode()
+                        .put("name", "doc.proto").put("subject", "doc.proto")
+                        .put("version", 4294967297L)))
+                .toString();
+
+        HttpResponse<String> response = send(HttpRequest.newBuilder(
+                        URI.create(base + "/subjects/holder.proto/versions"))
+                .header("Content-Type", CONTENT_TYPE)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build());
+
+        assertThat(response.statusCode()).isEqualTo(422);
+        assertThat(response.body()).contains("4294967297");
+        assertThat(store.versions("holder.proto")).isEmpty();
+    }
+
+    @Test
     void lookupByContentRejectsANonJsonBody() throws Exception {
         registerOk("t.proto", DOC_PROTO);
         HttpResponse<String> response = post("/subjects/t.proto", "not json {");

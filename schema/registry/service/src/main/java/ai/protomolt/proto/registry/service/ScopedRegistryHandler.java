@@ -300,6 +300,11 @@ final class ScopedRegistryHandler {
         return scoped.forExistingScope(requestedScope);
     }
 
+    /** Whether {@code node} is a whole number that fits an int, so reading it cannot wrap. */
+    private static boolean isVersionNumber(JsonNode node) {
+        return node.isIntegralNumber() && node.canConvertToInt();
+    }
+
     private MavenDescriptorArtifact buildArtifactFromRequest(
             HttpExchange exchange,
             SchemaRegistryStore sourceStore,
@@ -312,7 +317,7 @@ final class ScopedRegistryHandler {
                 Iterator<Map.Entry<String, JsonNode>> fields = subjectVersionsNode.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
-                    if (!entry.getValue().isIntegralNumber()) {
+                    if (!isVersionNumber(entry.getValue())) {
                         http.writeError(exchange, 400, 400,
                                 "subjectVersions values must be positive integers");
                         return null;
@@ -337,7 +342,7 @@ final class ScopedRegistryHandler {
             }
             JsonNode versionNode = body.get("subjectVersion");
             if (versionNode != null && !versionNode.isNull()) {
-                if (!versionNode.isIntegralNumber()) {
+                if (!isVersionNumber(versionNode)) {
                     http.writeError(exchange, 400, 400, "subjectVersion must be a positive integer");
                     return null;
                 }
