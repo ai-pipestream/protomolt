@@ -34,6 +34,16 @@ public final class StoredSchemaSources {
     /** Resolves an already-stored schema. */
     public static Resolved resolve(SchemaRegistryStore store, StoredSchema schema)
             throws ReferenceNotFoundException {
+        var binaryArtifact = store.versionDescriptorArtifact(schema.subject(), schema.version());
+        if (binaryArtifact.isPresent() && schema.references().isEmpty()) {
+            DescriptorRegistrationResult.Artifact artifact = binaryArtifact.get();
+            BinaryDescriptorValidator.ValidatedDescriptorSet validated =
+                    BinaryDescriptorValidator.validate(
+                            schema.subject(), artifact.descriptorSet(), artifact.entryFile());
+            return new Resolved(
+                    artifact.entryFile(),
+                    validated.toProtoSourceSet("registry:" + schema.subject()));
+        }
         return resolve(store, schema.subject(), schema.schemaText(), schema.references());
     }
 

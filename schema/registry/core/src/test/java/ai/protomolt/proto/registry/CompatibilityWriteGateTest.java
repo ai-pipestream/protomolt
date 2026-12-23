@@ -1,6 +1,11 @@
 package ai.protomolt.proto.registry;
 
 import ai.protomolt.proto.compat.ChangeRules;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -203,5 +208,107 @@ class CompatibilityWriteGateTest {
                     .isInstanceOf(IncompatibleRegistrationException.class)
                     .hasMessageContaining(ChangeRules.FIELD_TYPE_CHANGED);
         }
+    }
+
+    @Test
+    void aFileTheEntryNeverImportsIsNotComparedBetweenBinaryVersions() {
+        try (var store = storeWithGate()) {
+            store.setGlobalCompatibilityMode("FULL");
+            store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(strayFile(), entryFile("a")), "entry.proto", ""));
+
+            // The same unimported file again, and one new field on the entry file.
+            StoredSchema second = store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(strayFile(), entryFile("a", "b")), "entry.proto", ""))
+                    .schema();
+
+            assertThat(second.version()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void aFileABinaryEntryNeverImportsIsNotComparedWithATextVersion() {
+        try (var store = storeWithGate()) {
+            store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(strayFile(), entryFile("a")), "entry.proto", ""));
+
+            StoredSchema second = store.register("entry", """
+                    syntax = "proto3";
+                    package entry;
+                    message Entry { string a = 1; string b = 2; }
+                    """, List.of());
+
+            assertThat(second.version()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void aReferenceATextVersionNeverImportsIsNotComparedWithABinaryVersion() {
+        try (var store = storeWithGate()) {
+            store.register("stray", """
+                    syntax = "proto3";
+                    package stray;
+                    message Stray { string x = 1; }
+                    """, List.of());
+            store.register("entry", """
+                    syntax = "proto3";
+                    package entry;
+                    message Entry { string a = 1; }
+                    """, List.of(new SchemaReference("stray.proto", "stray", 1)));
+
+            StoredSchema second = store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(entryFile("a", "b")), "entry.proto", "")).schema();
+
+            assertThat(second.version()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void anImportedFileOfABinaryVersionIsStillCompared() {
+        FileDescriptorProto.Builder importing = entryFile("a").addDependency("stray.proto");
+        FileDescriptorProto.Builder changed = strayFile();
+        changed.getMessageTypeBuilder(0).getFieldBuilder(0)
+                .setType(FieldDescriptorProto.Type.TYPE_INT32);
+        try (var store = storeWithGate()) {
+            store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(strayFile(), importing), "entry.proto", ""));
+
+            assertThatThrownBy(() -> store.registerDescriptorSet(new DescriptorRegistrationRequest(
+                    "entry", descriptorSet(changed, importing), "entry.proto", "")))
+                    .isInstanceOf(IncompatibleRegistrationException.class)
+                    .hasMessageContaining(ChangeRules.FIELD_TYPE_CHANGED)
+                    .hasMessageContaining("stray.Stray");
+        }
+    }
+
+    private static ByteString descriptorSet(FileDescriptorProto.Builder... files) {
+        FileDescriptorSet.Builder set = FileDescriptorSet.newBuilder();
+        for (FileDescriptorProto.Builder file : files) {
+            set.addFile(file);
+        }
+        return set.build().toByteString();
+    }
+
+    private static FileDescriptorProto.Builder entryFile(String... fields) {
+        return protoFile("entry", "Entry", fields);
+    }
+
+    private static FileDescriptorProto.Builder strayFile() {
+        return protoFile("stray", "Stray", "x");
+    }
+
+    private static FileDescriptorProto.Builder protoFile(
+            String name, String messageName, String... fields) {
+        DescriptorProto.Builder message = DescriptorProto.newBuilder().setName(messageName);
+        for (String field : fields) {
+            message.addField(FieldDescriptorProto.newBuilder()
+                    .setName(field)
+                    .setNumber(message.getFieldCount() + 1)
+                    .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                    .setType(FieldDescriptorProto.Type.TYPE_STRING));
+        }
+        return FileDescriptorProto.newBuilder()
+                .setName(name + ".proto").setPackage(name).setSyntax("proto3")
+                .addMessageType(message);
     }
 }

@@ -1,6 +1,8 @@
 package ai.protomolt.proto.sources;
 
 import com.google.protobuf.DescriptorProtos;
+import com.squareup.wire.schema.CoreLoader;
+import com.squareup.wire.schema.ProtoFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -162,6 +164,22 @@ class ImportMapLookupTest {
                 .contains("google/protobuf/descriptor.proto");
         assertThatThrownBy(() -> sources.resolveImports(map))
                 .isInstanceOf(ImportMapException.class).hasMessageContaining("SHA-256");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "google/protobuf/any.proto", "google/protobuf/descriptor.proto",
+            "google/protobuf/duration.proto", "google/protobuf/empty.proto",
+            "google/protobuf/field_mask.proto", "google/protobuf/struct.proto",
+            "google/protobuf/timestamp.proto", "google/protobuf/wrappers.proto",
+            "wire/extensions.proto"})
+    void everyKindOfImportOfABundledFileIsFollowed(String path) {
+        ProtoFile bundled = CoreLoader.INSTANCE.load(path);
+
+        assertThat(ProtoSourceCompiler.importsOfCompilerSupplied(path))
+                .containsAll(bundled.getImports())
+                .containsAll(bundled.getPublicImports())
+                .containsAll(bundled.getWeakImports());
     }
 
     private ImportMap locked(String key) throws IOException {

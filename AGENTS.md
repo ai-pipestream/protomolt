@@ -151,8 +151,9 @@ production code. Reuse these mature modules and keep expanding their test suites
 
 - **GitHub Actions is the build of record** (`.github/workflows/ci.yml`:
   build 25, conformance, console, integration; branch protection
-  requires all of them; the forward workflow attaches them to each Forgejo
-  main commit before GitHub main moves). A forward that cannot read branch
+  requires all of them; the forward workflow attaches them to the Forgejo
+  main commit before GitHub main moves to it. When several merges wait, only
+  the newest is forwarded and the others go with it). A forward that cannot read branch
   protection or branch rules stops. A 200 body with a check list of the wrong
   JSON type stops the same way. Absent protection, an empty check list,
   and an API or auth failure do not waive `build (25)`, `console`,

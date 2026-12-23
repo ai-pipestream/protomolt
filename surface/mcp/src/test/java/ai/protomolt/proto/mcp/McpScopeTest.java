@@ -32,8 +32,11 @@ class McpScopeTest {
     }
 
     private static McpServer.Session ready(Caller caller) {
-        McpServer server = new McpServer(
-                ActionCatalog.defaults(ActionContext.create()), null, "test", "0");
+        return ready(ActionCatalog.defaults(ActionContext.create()), caller);
+    }
+
+    private static McpServer.Session ready(ActionCatalog catalog, Caller caller) {
+        McpServer server = new McpServer(catalog, null, "test", "0");
         McpServer.Session session = server.openSession(caller);
         ObjectNode initialize = MAPPER.createObjectNode();
         initialize.put("protocolVersion", "2025-06-18");
@@ -67,6 +70,28 @@ class McpScopeTest {
         assertThat(result.path("isError").asBoolean()).isTrue();
         assertThat(result.path("content").toString())
                 .contains("permission-denied").contains(Scopes.SCHEMA_READ).contains("runner");
+    }
+
+    @Test
+    void aGateOnTheCatalogHidesAndRefusesTheActionInAnOpenSession() {
+        ActionCatalog catalog = ActionCatalog.defaults(ActionContext.create());
+        McpServer.Session session =
+                ready(catalog, Caller.scoped("ci-reader", Set.of(Scopes.SCHEMA_READ)));
+        catalog.addGate((caller, action) -> action.name().equals("list-types")
+                ? Optional.of(caller.name() + " is not on the list") : Optional.empty());
+
+        ObjectNode listed = session.handle(request(2, "tools/list", null)).orElseThrow();
+        assertThat(listed.path("result").path("tools")).hasSize(16);
+        assertThat(listed.path("result").path("tools").findValuesAsText("name"))
+                .doesNotContain("list-types");
+
+        ObjectNode params = MAPPER.createObjectNode().put("name", "list-types");
+        params.putObject("arguments");
+        ObjectNode result = session.handle(request(3, "tools/call", params))
+                .orElseThrow().path("result").deepCopy();
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.path("content").toString())
+                .contains("permission-denied").contains("ci-reader is not on the list");
     }
 
     @Test

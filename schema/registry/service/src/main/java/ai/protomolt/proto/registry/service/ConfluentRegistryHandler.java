@@ -1,6 +1,7 @@
 package ai.protomolt.proto.registry.service;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.IncompatibleRegistrationException;
 import ai.protomolt.proto.registry.InvalidSchemaException;
 import ai.protomolt.proto.registry.ReferenceConflictException;
@@ -146,6 +147,8 @@ final class ConfluentRegistryHandler {
             http.writeError(exchange, 409, 409,
                     "Schema being registered is incompatible with an earlier schema: "
                             + String.join("; ", e.violations()));
+        } catch (ConcurrentRegistrationConflictException e) {
+            http.writeError(exchange, 409, 40902, e.getMessage());
         } catch (ReferenceNotFoundException | ReferenceConflictException | InvalidSchemaException e) {
             http.writeError(exchange, 422, 42201, e.getMessage());
         }
@@ -231,8 +234,7 @@ final class ConfluentRegistryHandler {
         if (mode == null) {
             return;
         }
-        store.setGlobalCompatibilityMode(mode);
-        http.writeJson(exchange, 200, http.json().createObjectNode().put(FIELD_COMPATIBILITY, mode));
+        writeConfig(exchange, mode, () -> store.setGlobalCompatibilityMode(mode));
     }
 
     /**
@@ -265,7 +267,17 @@ final class ConfluentRegistryHandler {
         if (mode == null) {
             return;
         }
-        store.setCompatibilityMode(subject, mode);
+        writeConfig(exchange, mode, () -> store.setCompatibilityMode(subject, mode));
+    }
+
+    /** Runs one compatibility write; losing a race to another writer is a conflict to retry. */
+    private void writeConfig(HttpExchange exchange, String mode, Runnable write) throws IOException {
+        try {
+            write.run();
+        } catch (ConcurrentRegistrationConflictException e) {
+            http.writeError(exchange, 409, 40902, e.getMessage());
+            return;
+        }
         http.writeJson(exchange, 200, http.json().createObjectNode().put(FIELD_COMPATIBILITY, mode));
     }
 
@@ -307,10 +319,14 @@ final class ConfluentRegistryHandler {
     private static List<SchemaReference> parseReferences(JsonNode body) {
         List<SchemaReference> references = new ArrayList<>();
         for (JsonNode reference : body.path("references")) {
+            JsonNode version = reference.path("version");
+            if (version.isNumber() && !version.canConvertToInt()) {
+                throw new IllegalArgumentException("version " + version + " is out of range");
+            }
             references.add(new SchemaReference(
                     reference.path("name").asText(),
                     reference.path("subject").asText(),
-                    reference.path("version").asInt()));
+                    version.asInt()));
         }
         return references;
     }
