@@ -16,7 +16,7 @@ import io.grpc.StatusRuntimeException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Answers {@code invalid_argument} for a request body that is not a valid message of its type.
@@ -53,7 +53,7 @@ final class MalformedRequests {
                 descriptor.toBuilder(new ParsedMarshaller<>(descriptor.getRequestMarshaller()),
                         descriptor.getResponseMarshaller()).build(),
                 (call, headers) -> {
-                    Ending ending = new Ending();
+                    AtomicReference<Ending> ending = new AtomicReference<>(Ending.OPEN);
                     return new Listener<>(call,
                             handler.startCall(new TypedCall<>(call, descriptor, ending), headers), ending);
                 });
@@ -63,9 +63,8 @@ final class MalformedRequests {
      * Who ended a call: the service side, which may close it before a malformed message arrives,
      * or the refusal of that message. gRPC throws when a call is closed twice.
      */
-    private static final class Ending {
-        private final AtomicBoolean closed = new AtomicBoolean();
-        private volatile boolean refused;
+    private enum Ending {
+        OPEN, SERVICE_CLOSED, REFUSED
     }
 
     /** A request message, or why its bytes are not one. */
@@ -98,9 +97,11 @@ final class MalformedRequests {
     private static final class Listener<Q, R> extends ServerCall.Listener<Parsed<Q>> {
         private final ServerCall<Parsed<Q>, R> call;
         private final ServerCall.Listener<Q> service;
-        private final Ending ending;
+        private final AtomicReference<Ending> ending;
+        private boolean stopped;
 
-        private Listener(ServerCall<Parsed<Q>, R> call, ServerCall.Listener<Q> service, Ending ending) {
+        private Listener(ServerCall<Parsed<Q>, R> call, ServerCall.Listener<Q> service,
+                AtomicReference<Ending> ending) {
             this.call = call;
             this.service = service;
             this.ending = ending;
@@ -108,16 +109,15 @@ final class MalformedRequests {
 
         @Override
         public void onMessage(Parsed<Q> parsed) {
-            if (ending.refused) {
+            if (stopped) {
                 return;
             }
             if (parsed.malformed() == null) {
                 service.onMessage(parsed.message());
                 return;
             }
-            boolean first = ending.closed.compareAndSet(false, true);
-            ending.refused = true;
-            if (!first) {
+            stopped = true;
+            if (!ending.compareAndSet(Ending.OPEN, Ending.REFUSED)) {
                 return; // The service side ended the call; its status stands.
             }
             call.close(Status.INVALID_ARGUMENT
@@ -128,21 +128,21 @@ final class MalformedRequests {
 
         @Override
         public void onHalfClose() {
-            if (!ending.refused) {
+            if (!stopped) {
                 service.onHalfClose();
             }
         }
 
         @Override
         public void onReady() {
-            if (!ending.refused) {
+            if (!stopped) {
                 service.onReady();
             }
         }
 
         @Override
         public void onEvent(Object event) {
-            if (!ending.refused) {
+            if (!stopped) {
                 service.onEvent(event);
             }
         }
@@ -163,9 +163,10 @@ final class MalformedRequests {
         private final ServerCall<Parsed<Q>, R> call;
         private final MethodDescriptor<Q, R> descriptor;
 
-        private final Ending ending;
+        private final AtomicReference<Ending> ending;
 
-        private TypedCall(ServerCall<Parsed<Q>, R> call, MethodDescriptor<Q, R> descriptor, Ending ending) {
+        private TypedCall(ServerCall<Parsed<Q>, R> call, MethodDescriptor<Q, R> descriptor,
+                AtomicReference<Ending> ending) {
             this.call = call;
             this.descriptor = descriptor;
             this.ending = ending;
@@ -195,7 +196,7 @@ final class MalformedRequests {
         public void close(Status status, Metadata trailers) {
             // After a refusal the service side has nothing left to end. Its own second close
             // still reaches gRPC, which reports it.
-            if (ending.closed.compareAndSet(false, true) || !ending.refused) {
+            if (ending.compareAndExchange(Ending.OPEN, Ending.SERVICE_CLOSED) != Ending.REFUSED) {
                 call.close(status, trailers);
             }
         }

@@ -16,6 +16,11 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -72,7 +77,7 @@ class MalformedRequestsTest {
     @Test
     void aServiceThatClosesTwiceIsStillReported() {
         List<ServerCall<StringValue, StringValue>> calls = new ArrayList<>();
-        start(protobuf(), (call, headers) -> {
+        Probe<?> probe = start(protobuf(), (call, headers) -> {
             calls.add(call);
             return recording();
         });
@@ -80,6 +85,42 @@ class MalformedRequestsTest {
 
         assertThatThrownBy(() -> calls.getFirst().close(Status.OK, new Metadata()))
                 .isInstanceOf(IllegalStateException.class).hasMessage("call already closed");
+        probe.receive(TRUNCATED);
+        assertThatThrownBy(() -> calls.getFirst().close(Status.OK, new Metadata()))
+                .isInstanceOf(IllegalStateException.class).hasMessage("call already closed");
+    }
+
+    @Test
+    void aRefusalAndAServiceSideCloseAtTheSameMomentCloseTheCallOnce() throws Exception {
+        try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 20_000; round++) {
+                List<ServerCall<StringValue, StringValue>> calls = new ArrayList<>();
+                Probe<?> probe = start(protobuf(), (call, headers) -> {
+                    calls.add(call);
+                    return recording();
+                });
+                AtomicInteger waiting = new AtomicInteger(2);
+                Future<?> refusal = threads.submit(() -> {
+                    meet(waiting);
+                    probe.receive(TRUNCATED);
+                });
+                Future<?> close = threads.submit(() -> {
+                    meet(waiting);
+                    calls.getFirst().close(Status.PERMISSION_DENIED, new Metadata());
+                });
+                refusal.get();
+                close.get();
+                assertThat(probe.closes()).as("round %s", round).hasSize(1);
+            }
+        }
+    }
+
+    /** Lets both threads go on together. */
+    private static void meet(AtomicInteger waiting) {
+        waiting.decrementAndGet();
+        while (waiting.get() > 0) {
+            Thread.onSpinWait();
+        }
     }
 
     @Test
@@ -134,7 +175,7 @@ class MalformedRequestsTest {
     private static final class Probe<Q> {
         private final MethodDescriptor<Q, ?> method;
         private final ServerCall.Listener<Q> listener;
-        private final List<Status.Code> closes = new ArrayList<>();
+        private final List<Status.Code> closes = new CopyOnWriteArrayList<>();
 
         private <R> Probe(ServerMethodDefinition<Q, R> definition) {
             this.method = definition.getMethodDescriptor();
@@ -153,7 +194,7 @@ class MalformedRequestsTest {
 
                 /** Refuses a second close, as gRPC's own call does. */
                 @Override
-                public void close(Status status, Metadata trailers) {
+                public synchronized void close(Status status, Metadata trailers) {
                     if (!closes.isEmpty()) {
                         throw new IllegalStateException("call already closed");
                     }
