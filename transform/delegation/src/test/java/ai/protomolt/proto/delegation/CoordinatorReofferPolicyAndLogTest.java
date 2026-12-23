@@ -46,6 +46,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class CoordinatorReofferPolicyAndLogTest {
     private static final Instant START = Instant.parse("2026-12-10T06:00:00Z");
     private static final Duration LEASE = Duration.ofSeconds(30);
+    /**
+     * A lease whose real timer fires. The timer looks at the clock once, so the test has to move
+     * the clock before then: long enough for a busy machine to accept and checkpoint the task.
+     */
+    private static final Duration TIMED_LEASE = Duration.ofSeconds(3);
     private static final String OTHER_TASK = uuid("task-2");
     private static final String OTHER_WORKER = "worker-enforced";
 
@@ -353,10 +358,10 @@ class CoordinatorReofferPolicyAndLogTest {
                      CandidateReviewer.manual(), clock, new ReofferRefusingRepository(storageDown));
              var bridge = new DelegationBridge(coordinator)) {
             bridge.registerWorker(bothProfiles());
-            bridge.offer(WORKER, TASK, reoffering(), Duration.ofMillis(300), null);
+            bridge.offer(WORKER, TASK, reoffering(), TIMED_LEASE, null);
             bridge.accept(WORKER, TASK, 1, "enforced");
             bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
-            clock.advance(Duration.ofSeconds(1));
+            clock.advance(TIMED_LEASE.multipliedBy(2));
 
             LogRecord failure = log.awaitFirst(Duration.ofSeconds(20));
 
@@ -380,16 +385,16 @@ class CoordinatorReofferPolicyAndLogTest {
                      CandidateReviewer.manual(), clock, repository);
              var bridge = new DelegationBridge(coordinator)) {
             bridge.registerWorker(bothProfiles());
-            bridge.offer(WORKER, OTHER_TASK, reoffering(), Duration.ofMillis(900), null);
+            bridge.offer(WORKER, OTHER_TASK, reoffering(), TIMED_LEASE.plusSeconds(2), null);
             bridge.accept(WORKER, OTHER_TASK, 1, "enforced");
             bridge.checkpoint(WORKER, OTHER_TASK, 1, "other-token", "saved", null);
-            bridge.offer(WORKER, TASK, reoffering(), Duration.ofMillis(300), null);
+            bridge.offer(WORKER, TASK, reoffering(), TIMED_LEASE, null);
             bridge.accept(WORKER, TASK, 1, "enforced");
             bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
-            clock.advance(Duration.ofSeconds(1));
+            clock.advance(TIMED_LEASE.multipliedBy(2));
             log.awaitFirst(Duration.ofSeconds(20));
 
-            Thread.sleep(1_000); // The other task's timer fires in here.
+            Thread.sleep(TIMED_LEASE.toMillis()); // The other task's timer fires in here.
 
             assertThat(coordinator.isPublicationFenced()).isTrue();
             assertThat(log.records()).singleElement()
