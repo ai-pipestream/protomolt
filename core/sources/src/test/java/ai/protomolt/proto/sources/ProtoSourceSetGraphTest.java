@@ -45,6 +45,20 @@ class ProtoSourceSetGraphTest {
         assertThat(ProtoSourceSet.empty().topologicalOrder()).isEmpty();
     }
 
+    @Test
+    void importsAreFollowedAsTheCompilerReadsThem() {
+        for (String spelling : List.of("x//b.proto", "./x/b.proto", "x/./b.proto")) {
+            ProtoSourceSet set = ProtoSourceSet.builder()
+                    .add(proto("a.proto", spelling))
+                    .add(proto("x/b.proto"))
+                    .build();
+            assertThat(set.importGraph().get("a.proto")).as(spelling).containsExactly("x/b.proto");
+            assertThat(set.topologicalOrder()).as(spelling).containsExactly("x/b.proto", "a.proto");
+            assertThat(set.reachableFrom("a.proto").paths()).as(spelling)
+                    .containsExactly("a.proto", "x/b.proto");
+        }
+    }
+
     // ---------------------------------------------------------------- topological order
 
     @Test

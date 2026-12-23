@@ -6,6 +6,8 @@ import com.google.common.jimfs.Jimfs;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import com.squareup.wire.schema.CoreLoader;
+import com.squareup.wire.schema.CoreLoaderKt;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.ProtoFile;
 import com.squareup.wire.schema.Schema;
@@ -20,15 +22,19 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * Compiles a {@link ProtoSourceSet} to runtime descriptors using Square Wire's schema library —
- * no {@code protoc} binary involved.
+ * Compiles a {@link ProtoSourceSet} to runtime descriptors using Square Wire's schema library,
+ * with no {@code protoc} binary required.
  *
- * <p>Sources are staged on an in-memory filesystem — compilation never touches disk — and
- * linked with Wire (which supplies the bundled {@code google/protobuf} imports;
- * {@code field_mask.proto}, which Wire does not bundle, is supplied here). The pipeline then
- * splits structure from options:</p>
+ * <p>Standard relative {@code .proto} sets are staged on an in-memory filesystem so compilation
+ * never touches disk, and linked with Wire's {@link SchemaLoader} (which supplies the bundled
+ * {@code google/protobuf} imports; {@code field_mask.proto}, which Wire does not bundle, is
+ * supplied here). Source sets that declare schema or ontology IRI paths or imports (containing
+ * {@code "://"}) link in memory through {@link IriProtoSourceLinker} so IRI keys are preserved
+ * verbatim rather than collapsed by path normalization. Both paths then split structure from
+ * options:</p>
  *
  * <ul>
  *   <li><b>Structure</b> is encoded by Wire's {@code SchemaEncoder} from an option-free twin of
@@ -36,8 +42,8 @@ import java.util.Map;
  *   it keys an intermediate map by the option field's simple name (same-named extension families
  *   collide and only the last survives), and its option-value coercion has no map branch, so a
  *   single map-valued option (e.g. {@code labels} on the meta annotation family) aborts the
- *   whole encode with {@code "not implemented: map<...>"}. With options stripped it does the one
- *   job it is good at — message structure — and neither defect can fire.</li>
+ *   whole encode with {@code "not implemented: map<...>"}. With options stripped it handles
+ *   message structure cleanly and neither defect can fire.</li>
  *   <li><b>Options</b> are re-encoded from the linked model of the original sources
  *   ({@link LinkedOptionsRepair} + {@link LinkedOptionsEncoder}), whose {@code Options} maps are
  *   keyed by {@code ProtoMember} and fully intact.</li>
@@ -53,12 +59,9 @@ import java.util.Map;
 public final class ProtoSourceCompiler {
 
     /** {@code field_mask.proto} is a well-known import that Wire does not bundle. */
-    private static final String FIELD_MASK_PATH = "google/protobuf/field_mask.proto";
+    static final String FIELD_MASK_PATH = "google/protobuf/field_mask.proto";
 
-    /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
-    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
-
-    private static final String FIELD_MASK_PROTO = """
+    static final String FIELD_MASK_PROTO = """
             syntax = "proto3";
             package google.protobuf;
             message FieldMask {
@@ -66,15 +69,79 @@ public final class ProtoSourceCompiler {
             }
             """;
 
+    /** Wire bundles {@code descriptor.proto}; the option-encoder universe needs it on demand. */
+    private static final String DESCRIPTOR_PROTO_PATH = "google/protobuf/descriptor.proto";
+
+    /**
+     * Returns {@code true} when {@code importPath} names a well-known runtime {@code .proto}
+     * supplied directly by this compiler without needing an external gatherer or import map.
+     *
+     * @param importPath declared {@code .proto} import key
+     * @return {@code true} if supplied by the compiler runtime
+     */
+    public static boolean isCompilerSuppliedImport(String importPath) {
+        Objects.requireNonNull(importPath, "importPath");
+        return FIELD_MASK_PATH.equals(importPath) || CoreLoaderKt.isWireRuntimeProto(importPath);
+    }
+
+    /**
+     * Returns the imports declared by the copy of {@code importPath} that the compiler supplies.
+     * They become part of the compiled output too, so an import map has to be asked for them.
+     *
+     * @param importPath path the compiler looks up
+     * @return declared imports, empty when the compiler supplies no such file
+     */
+    public static List<String> importsOfCompilerSupplied(String importPath) {
+        Objects.requireNonNull(importPath, "importPath");
+        return CoreLoaderKt.isWireRuntimeProto(importPath)
+                ? List.copyOf(CoreLoader.INSTANCE.load(importPath).getImports())
+                : List.of();
+    }
+
+    /**
+     * Resolves transitive imports declared by {@code sources} through {@code importMap} (with
+     * fail-closed file and SHA-256 verification) and compiles the resulting source set.
+     *
+     * @param sources   initial {@code .proto} sources
+     * @param importMap offline import map supplying mapped transitive dependencies
+     * @return compiled descriptor set and linked runtime file descriptors
+     * @throws ImportMapException        if any referenced mapped file is missing, invalid, or tampered
+     * @throws ProtoCompilationException on parse or link failure, unresolvable imports, or conflicts
+     */
+    public CompiledProtos compile(ProtoSourceSet sources, ImportMap importMap)
+            throws ProtoCompilationException {
+        Objects.requireNonNull(sources, "sources");
+        Objects.requireNonNull(importMap, "importMap");
+        if (sources.isEmpty()) {
+            return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
+        }
+        ProtoSourceSet resolved;
+        try {
+            resolved = sources.resolveImports(importMap);
+        } catch (ProtoSourceConflictException e) {
+            throw new ProtoCompilationException(
+                    "Conflicting proto sources while resolving import map: " + e.getMessage(), e);
+        }
+        return compile(resolved);
+    }
+
     /**
      * Compiles every file in the set plus the imports Wire can supply.
      *
+     * @param sources {@code .proto} source set to compile
+     * @return compiled descriptor set and linked runtime file descriptors
      * @throws ProtoCompilationException on parse or link failure, unresolvable imports,
      *         or unsafe source paths
      */
     public CompiledProtos compile(ProtoSourceSet sources) throws ProtoCompilationException {
+        Objects.requireNonNull(sources, "sources");
         if (sources.isEmpty()) {
             return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
+        }
+        if (IriProtoSourceLinker.requiresIriResolution(sources)) {
+            Schema linked = IriProtoSourceLinker.link(sources, false);
+            Schema structural = IriProtoSourceLinker.link(sources, true);
+            return encodeAndLinkDescriptors(sources, linked, structural);
         }
         try (FileSystem memory = Jimfs.newFileSystem(Configuration.unix())) {
             Path dir = memory.getPath("/protos");
@@ -83,22 +150,29 @@ public final class ProtoSourceCompiler {
             Path structuralDir = memory.getPath("/structural");
             writeStructuralSources(sources, structuralDir);
             Schema structural = link(memory, structuralDir);
-            Map<String, FileDescriptorProto> protos = new LinkedHashMap<>();
-            SchemaEncoder encoder = new SchemaEncoder(structural);
-            for (String path : sources.paths()) {
-                encodeWithDependencies(path, structural, encoder, protos);
-            }
-            FileDescriptorSet set = repairOptions(linked, protos);
-            return linkDescriptors(sources, set);
+            return encodeAndLinkDescriptors(sources, linked, structural);
         } catch (IOException e) {
             throw new ProtoCompilationException("Failed to stage sources in memory", e);
         }
     }
 
+    private static CompiledProtos encodeAndLinkDescriptors(
+            ProtoSourceSet sources,
+            Schema linked,
+            Schema structural) throws ProtoCompilationException {
+        Map<String, FileDescriptorProto> protos = new LinkedHashMap<>();
+        SchemaEncoder encoder = new SchemaEncoder(structural);
+        for (String path : sources.paths()) {
+            encodeWithDependencies(path, structural, encoder, protos);
+        }
+        FileDescriptorSet set = repairOptions(linked, protos);
+        return linkDescriptors(sources, set);
+    }
+
     /**
      * Writes the option-free twin of every source: same structure, no option statements, so
      * {@code SchemaEncoder} never sees an option payload. Standard options
-     * ({@code java_package}, {@code deprecated}, ...) are stripped too — they are restored from
+     * ({@code java_package}, {@code deprecated}, ...) are stripped too; they are restored from
      * the linked model by the repair pass like every other option.
      */
     private static void writeStructuralSources(ProtoSourceSet sources, Path dir)
@@ -193,7 +267,7 @@ public final class ProtoSourceCompiler {
      *
      * <p>The structural encode carries no options at all (see
      * {@link OptionStrippingRewriter}), so this pass is the single source of every option
-     * payload in the compiled set — standard options ({@code java_package},
+     * payload in the compiled set: standard options ({@code java_package},
      * {@code deprecated}, ...) and custom extensions alike. The linked {@code Options} maps are
      * keyed by {@code ProtoMember} and fully intact; {@link LinkedOptionsRepair} walks the
      * model and the encoded tree in parallel and sets each non-empty options payload with bytes
@@ -263,5 +337,4 @@ public final class ProtoSourceCompiler {
         }
         return new CompiledProtos(set, descriptors, byPath);
     }
-
 }
