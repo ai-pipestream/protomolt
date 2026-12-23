@@ -33,6 +33,7 @@ import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.expr.ExprAggregator;
 import org.apache.jena.sparql.expr.ExprVisitor;
 import org.apache.jena.sparql.expr.ExprVisitorBase;
+import org.apache.jena.sparql.modify.request.UpdateLoad;
 import org.apache.jena.sparql.modify.request.UpdateModify;
 import org.apache.jena.sparql.syntax.ElementNamedGraph;
 import org.apache.jena.sparql.syntax.ElementService;
@@ -48,7 +49,8 @@ import org.apache.jena.update.UpdateRequest;
  * Any {@code FROM}, {@code FROM NAMED}, or constant {@code GRAPH <iri>} naming an unauthorized
  * or internal system graph fails with {@code PERMISSION_DENIED} before evaluation. Federated
  * {@code SERVICE} clauses fail with {@code PERMISSION_DENIED} unless both the provider capability
- * and per-request restriction explicitly authorize federation.
+ * and per-request restriction explicitly authorize federation. An update may use {@code SERVICE}
+ * and {@code LOAD} only when the provider declares the capability for it.
  */
 public final class SparqlDatasetAuthorizer {
 
@@ -233,16 +235,23 @@ public final class SparqlDatasetAuthorizer {
     }
 
     /**
-     * Refuses {@code SERVICE} in the {@code WHERE} clause of any operation of {@code update},
-     * unless {@code capabilities} declares federation. An update has no per-request graph
-     * restriction: it is reserved for the trusted control plane.
+     * Refuses the operations of {@code update} that read data from outside the dataset, unless
+     * {@code capabilities} declares them: {@code LOAD}, which fetches a URL or reads a file of
+     * this process, and {@code SERVICE} in a {@code WHERE} clause. {@code SILENT} does not change
+     * that. An update has no per-request graph restriction: it is reserved for the trusted
+     * control plane.
      */
-    static void requireUpdateFederationAllowed(GraphProviderCapabilities capabilities, UpdateRequest update) {
-        if (capabilities.getCapabilitiesList().contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION)) {
-            return;
-        }
+    static void requireExternalReadsAllowed(GraphProviderCapabilities capabilities, UpdateRequest update) {
+        List<GraphCapability> declared = capabilities.getCapabilitiesList();
+        boolean loadAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD);
+        boolean federationAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION);
         for (Update operation : update.getOperations()) {
-            if (operation instanceof UpdateModify modify) {
+            if (operation instanceof UpdateLoad && !loadAllowed) {
+                throw GraphProviderException.permissionDenied("SPARQL LOAD is refused: provider '"
+                        + capabilities.getProviderName() + "' does not declare "
+                        + GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD.name());
+            }
+            if (operation instanceof UpdateModify modify && !federationAllowed) {
                 walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor() {
                     @Override
                     public void visit(OpService opService) {

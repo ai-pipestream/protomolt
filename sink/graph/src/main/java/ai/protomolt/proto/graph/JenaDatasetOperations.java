@@ -263,7 +263,7 @@ final class JenaDatasetOperations {
         try {
             String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
             UpdateRequest parsed = UpdateFactory.create(call.update(), base, Syntax.syntaxARQ);
-            SparqlDatasetAuthorizer.requireUpdateFederationAllowed(capabilities, parsed);
+            SparqlDatasetAuthorizer.requireExternalReadsAllowed(capabilities, parsed);
             if (call.usingGraphIris().isEmpty() && call.usingNamedGraphIris().isEmpty()) {
                 return parsed;
             }
