@@ -5,6 +5,7 @@ import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicyException;
 import ai.protomolt.proto.grpc.policy.OutboundHttpClient;
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
 import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.FederationPeer;
@@ -22,6 +23,7 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -50,6 +52,10 @@ public final class ConfluentFederationPeer implements FederationPeer {
             "application/vnd.schemaregistry.v1+json";
     private static final String CONTENT_TYPE_PROTOBUF = "application/x-protobuf";
     private static final String PROTOBUF_TYPE = "PROTOBUF";
+    /** ProtoMolt's code for an operation id already used for another registration. */
+    private static final int ERROR_OPERATION_CONFLICT = 40901;
+    /** ProtoMolt's code for a write that lost a race; the schema itself was not refused. */
+    private static final int ERROR_CONCURRENT_WRITE = 40902;
 
     private final ConfluentHttpTransport transport;
     private final String apiToken;
@@ -160,8 +166,11 @@ public final class ConfluentFederationPeer implements FederationPeer {
             return new RegisteredVersion(Integer.toString(version), true);
         }
         if (status == 409) {
-            throw new IncompatibleRegistrationException(
-                    subject, List.of(extractErrorDetail(response.bodyUtf8(), status)));
+            String detail = extractErrorDetail(response.bodyUtf8(), status);
+            if (errorCode(response.bodyUtf8(), status) == ERROR_CONCURRENT_WRITE) {
+                throw new ConcurrentRegistrationConflictException(detail, null);
+            }
+            throw new IncompatibleRegistrationException(subject, List.of(detail));
         }
         if (status == 422 || status == 400) {
             throw new InvalidSchemaException(
@@ -182,12 +191,14 @@ public final class ConfluentFederationPeer implements FederationPeer {
         Objects.requireNonNull(artifact, "artifact");
         Map<String, String> headers = acceptHeaders(ACCEPT_JSON);
         headers.put("Content-Type", CONTENT_TYPE_PROTOBUF);
-        headers.put("X-Entry-File", artifact.entryFile());
         headers.put("X-Content-Sha256", artifact.descriptorSha256());
+        // Query parameters, not headers: a header is ASCII, and two ids that differ only outside
+        // it would arrive as one.
+        String path = nativePathPrefix + "/subjects/" + encode(subject)
+                + "/versions/descriptor-set?file=" + encode(artifact.entryFile());
         if (operationId != null && !operationId.isBlank()) {
-            headers.put("X-Operation-Id", operationId.trim());
+            path += "&operation_id=" + encode(operationId.trim());
         }
-        String path = nativePathPrefix + "/subjects/" + encode(subject) + "/versions/descriptor-set";
         OutboundHttpClient.Response response = send(
                 "POST", path, headers, artifact.descriptorSet().toByteArray(),
                 "registering binary descriptor set for " + subject);
@@ -206,12 +217,15 @@ public final class ConfluentFederationPeer implements FederationPeer {
             return new RegisteredVersion(Integer.toString(version), !replayed);
         }
         if (status == 409) {
-            JsonNode err = tryParseJson(response.bodyUtf8());
-            int errCode = err == null ? 409 : err.path("error_code").asInt(409);
+            int errCode = errorCode(response.bodyUtf8(), status);
             String detail = extractErrorDetail(response.bodyUtf8(), status);
-            if (errCode == 40901 && operationId != null && !operationId.isBlank()) {
+            if (errCode == ERROR_OPERATION_CONFLICT
+                    && operationId != null && !operationId.isBlank()) {
                 throw new OperationConflictException(
                         operationId.trim(), subject, artifact.descriptorSha256(), detail);
+            }
+            if (errCode == ERROR_CONCURRENT_WRITE) {
+                throw new ConcurrentRegistrationConflictException(detail, null);
             }
             throw new IncompatibleRegistrationException(subject, List.of(detail));
         }
@@ -283,10 +297,21 @@ public final class ConfluentFederationPeer implements FederationPeer {
         try {
             FileDescriptorSet parsed = FileDescriptorSet.parseFrom(bytes);
             String canonical = DescriptorFingerprints.fingerprint(parsed);
-            return new DescriptorRegistrationResult.Artifact(entryFile.trim(), sha, canonical, bytes);
+            return new DescriptorRegistrationResult.Artifact(
+                    decodeHeaderValue(entryFile.trim()), sha, canonical, bytes);
         } catch (IOException e) {
             throw new RegistryStoreException(
                     "Invalid binary descriptor set returned by " + target(), e);
+        }
+    }
+
+    /** Reverses the server's percent encoding of a response header value. */
+    private String decodeHeaderValue(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new RegistryStoreException(
+                    target() + " sent the malformed header value '" + value + "'", e);
         }
     }
 
@@ -432,6 +457,12 @@ public final class ConfluentFederationPeer implements FederationPeer {
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /** The body's {@code error_code}, or {@code status} when it names none. */
+    private int errorCode(String body, int status) {
+        JsonNode parsed = tryParseJson(body);
+        return parsed == null ? status : parsed.path("error_code").asInt(status);
     }
 
     private String extractErrorDetail(String body, int status) {

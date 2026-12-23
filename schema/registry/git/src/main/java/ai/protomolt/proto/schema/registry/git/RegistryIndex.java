@@ -188,7 +188,11 @@ final class RegistryIndex {
                 : Optional.ofNullable(entry.binaryArtifacts().get(version));
     }
 
-    /** Resolves the preserved binary descriptor artifact for {@code subject} at {@code version}. */
+    /**
+     * Resolves the preserved binary descriptor artifact for {@code subject} at {@code version}:
+     * empty for a text version, and an error when the recorded blob is absent, so a damaged
+     * registry is never read as one that holds text.
+     */
     Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
             String subject,
             int version,
@@ -198,12 +202,8 @@ final class RegistryIndex {
             return Optional.empty();
         }
         RegistryMetadata.BinaryArtifactRef meta = ref.get();
-        return descriptorSource.descriptorSet(meta.descriptorSha256())
-                .map(bytes -> new DescriptorRegistrationResult.Artifact(
-                        meta.entryFile(),
-                        meta.descriptorSha256(),
-                        meta.canonicalFingerprint(),
-                        bytes));
+        return Optional.of(meta.artifact(
+                subject, version, descriptorSource.descriptorSet(meta.descriptorSha256())));
     }
 
     /** Per-subject compatibility mode, or empty when the global mode applies. */

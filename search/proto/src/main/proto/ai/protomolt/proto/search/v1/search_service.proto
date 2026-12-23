@@ -380,6 +380,16 @@ message ChunkEvidence {
       expression: "this.trim() != ''"
     }
   ];
+  // SHA-256 hex digest of the chunk's exact UTF-8 text. The same text
+  // under any repository address carries the same digest.
+  optional string content_digest = 15 [
+    (ai.protomolt.proto.validate.v1.field).string = {sha256_hex: true},
+    (buf.validate.field).cel = {
+      id: "chunk_evidence.content_digest.sha256_hex"
+      message: "content_digest must be 64 lowercase hexadecimal characters"
+      expression: "size(this) == 64 && this.split('').all(c, size(c) == 1 && '0123456789abcdef'.contains(c))"
+    }
+  ];
 }
 
 // One search hit.

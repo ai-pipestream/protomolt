@@ -6,6 +6,7 @@ import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.SymbolVisibility;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
@@ -32,11 +33,13 @@ import java.util.Set;
  * Deterministic {@code .proto} source renderer over linked {@link FileDescriptor}s.
  *
  * <p>Preserves syntax ({@code proto2}, {@code proto3}, {@code edition}), package declarations,
- * imports (including {@code import public}), standard and custom options resolved from the
- * descriptor universe, messages, nested types, map fields, {@code oneof}s, proto3 {@code optional}
- * fields, reserved ranges and names, extensions, enums, and gRPC services. Proto2 {@code group}
- * fields are rejected upstream by {@code BinaryDescriptorValidator} (the text toolchain cannot
- * parse {@code group} syntax back), so the renderer never receives them via supported flows.</p>
+ * imports (including {@code import public} and {@code import option}), symbol visibility,
+ * standard and custom options resolved from the descriptor universe, messages, nested types, map
+ * fields, {@code oneof}s, proto3 {@code optional} fields, explicit defaults, reserved ranges and
+ * names, extensions, enums, and gRPC services. Proto2 {@code group} fields and editions fields
+ * with delimited encoding are refused with {@link IllegalArgumentException}, because the text
+ * toolchain cannot parse {@code group} syntax back; so is an explicit default in a proto3 file,
+ * which proto3 has no syntax for.</p>
  *
  * <p>Every message, enum, {@code extend} and rpc type, and every custom option name, is written
  * fully qualified with a leading dot. Protobuf resolves a partly qualified name from the
@@ -45,8 +48,9 @@ import java.util.Set;
  * <p>Options are decoded against the options message the set's extensions actually extend, found
  * by full name. When the set carries its own {@code google/protobuf/descriptor.proto}, its custom
  * options extend that copy rather than the bundled one, and decoding against the bundled one would
- * drop them. Options that do not decode are refused with {@link IllegalArgumentException} rather
- * than left out of the text.</p>
+ * drop them. Options that do not decode, options no extension of the set defines, and enum option
+ * values the enum does not name are refused with {@link IllegalArgumentException} rather than left
+ * out of the text.</p>
  */
 public final class DescriptorProtoPrinter {
 
@@ -62,7 +66,9 @@ public final class DescriptorProtoPrinter {
      * @param file     linked file descriptor to render
      * @param universe linked file descriptors supplying custom option extensions
      * @return compilable {@code .proto} source text
-     * @throws IllegalArgumentException if an options message of {@code file} does not decode
+     * @throws IllegalArgumentException if {@code file} carries content the text cannot hold: an
+     *                                  option that does not decode or is not defined, a group or
+     *                                  delimited field, or a default in a proto3 file
      */
     public static String print(FileDescriptor file, Collection<FileDescriptor> universe) {
         Objects.requireNonNull(universe, "universe");
@@ -130,7 +136,7 @@ public final class DescriptorProtoPrinter {
     }
 
     private static void appendImports(StringBuilder out, FileDescriptorProto proto) {
-        if (proto.getDependencyCount() == 0) {
+        if (proto.getDependencyCount() == 0 && proto.getOptionDependencyCount() == 0) {
             return;
         }
         Set<Integer> publicIndices = new HashSet<>(proto.getPublicDependencyList());
@@ -145,6 +151,18 @@ public final class DescriptorProtoPrinter {
             }
             out.append('"').append(escapeText(proto.getDependency(i))).append("\";\n");
         }
+        for (String optionImport : proto.getOptionDependencyList()) {
+            out.append("import option \"").append(escapeText(optionImport)).append("\";\n");
+        }
+    }
+
+    /** The keyword of an edition 2024 symbol visibility, or nothing when none is declared. */
+    private static String visibilityPrefix(SymbolVisibility visibility) {
+        return switch (visibility) {
+            case VISIBILITY_UNSET -> "";
+            case VISIBILITY_LOCAL -> "local ";
+            case VISIBILITY_EXPORT -> "export ";
+        };
     }
 
     private static void appendMessage(
@@ -156,9 +174,10 @@ public final class DescriptorProtoPrinter {
         if (message.getOptions().getMapEntry()) {
             return;
         }
-        out.append(indent).append("message ").append(message.getName()).append(" {\n");
-        String inner = indent + "  ";
         DescriptorProto proto = message.toProto();
+        out.append(indent).append(visibilityPrefix(proto.getVisibility()))
+                .append("message ").append(message.getName()).append(" {\n");
+        String inner = indent + "  ";
 
         appendOptionStatements(out, inner, proto.getOptions(), registry, Set.of("map_entry"));
         appendMessageReserved(out, inner, proto);
@@ -209,13 +228,12 @@ public final class DescriptorProtoPrinter {
             FieldDescriptor field,
             String syntax,
             ExtensionRegistry registry) {
-        if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
-                && field.getType() == FieldDescriptor.Type.GROUP) {
-            // Unreachable via supported flows: BinaryDescriptorValidator rejects proto2 groups
-            // because the text toolchain cannot parse 'group' syntax back. Dropping here would
-            // silently lose fields, so any future caller that bypasses validation must handle
-            // groups explicitly instead of extending this branch.
-            return;
+        if (field.getType() == FieldDescriptor.Type.GROUP) {
+            // BinaryDescriptorValidator refuses these first; a caller that skips it must hear
+            // about the field rather than read text that lacks it.
+            throw new IllegalArgumentException(
+                    "field '" + field.getFullName()
+                            + "' is a group or has delimited encoding, which the text cannot hold");
         }
         out.append(indent);
         if (field.isMapField()) {
@@ -263,7 +281,12 @@ public final class DescriptorProtoPrinter {
             ExtensionRegistry registry) {
         List<String> items = new ArrayList<>();
         FieldDescriptorProto proto = field.toProto();
-        if ("proto2".equals(syntax) && proto.hasDefaultValue() && !field.isRepeated()) {
+        if (proto.hasDefaultValue()) {
+            if ("proto3".equals(syntax)) {
+                throw new IllegalArgumentException(
+                        "field '" + field.getFullName()
+                                + "' declares a default value, which proto3 does not allow");
+            }
             items.add("default = " + formatDefaultValue(field, proto.getDefaultValue()));
         }
         if (proto.hasJsonName() && !proto.getJsonName().equals(defaultJsonName(field.getName()))) {
@@ -294,9 +317,10 @@ public final class DescriptorProtoPrinter {
             String indent,
             EnumDescriptor enumType,
             ExtensionRegistry registry) {
-        out.append(indent).append("enum ").append(enumType.getName()).append(" {\n");
-        String inner = indent + "  ";
         EnumDescriptorProto proto = enumType.toProto();
+        out.append(indent).append(visibilityPrefix(proto.getVisibility()))
+                .append("enum ").append(enumType.getName()).append(" {\n");
+        String inner = indent + "  ";
         appendOptionStatements(out, inner, proto.getOptions(), registry, Set.of());
         appendEnumReserved(out, inner, proto);
         for (EnumValueDescriptor value : enumType.getValues()) {
@@ -518,7 +542,7 @@ public final class DescriptorProtoPrinter {
         return switch (field.getType()) {
             case STRING -> "\"" + escapeText((String) value) + "\"";
             case BYTES -> "\"" + escapeBytes((ByteString) value) + "\"";
-            case ENUM -> ((EnumValueDescriptor) value).getName();
+            case ENUM -> formatEnumValue(field, (EnumValueDescriptor) value);
             case UINT32, FIXED32 -> Integer.toUnsignedString((Integer) value);
             case UINT64, FIXED64 -> Long.toUnsignedString((Long) value);
             case MESSAGE -> formatMessageLiteral((Message) value);
@@ -526,6 +550,17 @@ public final class DescriptorProtoPrinter {
             case FLOAT -> formatFloating(((Float) value).doubleValue());
             default -> String.valueOf(value);
         };
+    }
+
+    /** The value's name; an open enum yields a made-up name for a number it does not define. */
+    private static String formatEnumValue(FieldDescriptor field, EnumValueDescriptor value) {
+        if (field.getEnumType().findValueByNumber(value.getNumber()) == null) {
+            throw new IllegalArgumentException(
+                    "option '" + field.getFullName() + "' holds " + value.getNumber()
+                            + ", which enum " + field.getEnumType().getFullName()
+                            + " does not define");
+        }
+        return value.getName();
     }
 
     /** Writes {@code inf}, {@code -inf} and {@code nan} as {@code .proto} spells them. */

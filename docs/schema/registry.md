@@ -68,10 +68,11 @@ into the write path. The subject's effective mode decides the check:
 non-transitive modes compare against the latest version, `*_TRANSITIVE`
 modes against the whole history: which catches what latest-only checking
 cannot, such as re-using a removed field number with a different type two
-versions later. Violations reject the registration with the rule, path, and
-reason, surfaced to HTTP clients as the standard 409. Wire rules are the
-default; construct the gate with a configured `CompatibilityChecker` to
-enforce JSON or source rules as well.
+versions later. When either side is a binary version, both sides are reduced
+to their entry file's import closure first. Violations reject the registration
+with the rule, path, and reason, surfaced to HTTP clients as the standard 409.
+Wire rules are the default; construct the gate with a configured
+`CompatibilityChecker` to enforce JSON or source rules as well.
 
 ## The server
 
@@ -104,7 +105,14 @@ configured native path prefix (`/protomolt` by default):
   `operation_id`) in the Git tree: replaying the same `operationId` with
   identical subject, entry file, and bytes returns the recorded registration
   (`replayed: true`), whereas reusing an `operationId` for a different subject
-  or altered payload fails with HTTP 409.
+  or altered payload fails with HTTP 409. An entry file left out is resolved
+  before it is compared, so it only replays a registration of the file it
+  resolves to.
+
+  The entry file and the operation id may come as a header (`X-Entry-File`,
+  `X-Operation-Id`) or as a query parameter. A request header carries ASCII
+  only; send any other name in the URL-encoded query parameter. In a response,
+  both headers are percent-encoded UTF-8.
 
   What the binary path accepts and how it reads the set:
   - The schema is the entry file's transitive import closure. Every file in
@@ -114,17 +122,21 @@ configured native path prefix (`/protomolt` by default):
     the only file, or the one non-well-known file nothing imports.
   - A set may carry at most 4096 files and an import chain at most 256 files
     deep; cyclic imports are refused and named.
-  - Proto2 `group` fields are refused for every binary registration: the
-    `.proto` text the registry derives cannot express them, so accepting them
-    would lose fields when the version is served as text or federated to a
-    text-only registry.
+  - Proto2 `group` fields, and editions fields with
+    `features.message_encoding = DELIMITED`, are refused for every binary
+    registration: the `.proto` text the registry derives cannot express them,
+    so accepting them would lose fields when the version is served as text or
+    federated to a text-only registry. A default value in a proto3 file is
+    refused for the same reason.
+  - A file name must be a relative path without control characters.
   - Unknown fields are refused everywhere except inside `*Options` messages,
     where custom options live.
   - The derived `.proto` text writes every type and custom option name fully
     qualified with a leading dot, keeps custom options (including
     message-typed ones such as `buf.validate.field`) whether or not the set
     carries its own `google/protobuf/descriptor.proto`, and refuses the
-    registration if an option does not decode.
+    registration if an option does not decode, if no extension in the set
+    defines it, or if it holds an enum value the enum does not name.
   - A text schema can reference a binary subject version only when that
     version's closure is the entry file alone: the reference contributes the
     entry's derived text, not the binary's own imports, so a multi-file binary
@@ -194,12 +206,15 @@ Subjects carry their origin in the name: remote subject `s` imports as
 `<remote>:<s>`, so a subject federated through two meshes reads as a
 provenance chain (`b:a:s`). References between remote subjects are
 rewritten to the namespaced names; the schema text (whose import paths are
-reference *names*) is untouched. Descriptor artifacts are content-addressed
-and import verbatim when missing. Sync is idempotent, and a remote whose
-history diverged from what was already imported is refused at the
-divergence point: local registry history is append-only, federation
-included. The remote's global IDs, compatibility modes, and workflows never
-sync: those are local concerns on both sides.
+reference *names*) is untouched. Reference versions are rewritten as well: two
+remote binary versions that differ only in comments derive one text and land
+on one local version. Descriptor artifacts are content-addressed and import
+verbatim when missing. A version the remote records as binary but whose
+descriptor it does not carry is an error in the report, and its subject is
+skipped. Sync is idempotent, and a remote whose history diverged from what was
+already imported is refused at the divergence point: local registry history is
+append-only, federation included. The remote's global IDs, compatibility
+modes, and workflows never sync: those are local concerns on both sides.
 
 When a deployment mirrors only an explicit subset of subjects, two selective
 paths avoid touching unselected subjects:
@@ -209,7 +224,8 @@ paths avoid touching unselected subjects:
   or push only the selected subjects and their transitive reference closure
   between Git-backed registries, preserving exact binary `FileDescriptorSet`
   bytes and SHA-256 descriptor artifacts while leaving unselected subjects in
-  the destination Git tree untouched.
+  the destination Git tree untouched. A push records its operation ids in the
+  remote, which then replays or refuses them like its own.
 - **Cross-registry selective federation.** `SelectiveRegistryFederation.mirror(
   source, target, options)` (in `protomolt-registry`) synchronizes an explicit
   subject set or predicate, together with transitive schema references of
@@ -230,7 +246,10 @@ paths avoid touching unselected subjects:
   registration rather than dropped. A binary version that no longer passes
   validation, a reference into another Apicurio group, or an unreadable
   descriptor-set or compatibility answer from a peer fails that subject or the
-  run instead of being read as absent. A `subjectMapper` that maps two source
+  run instead of being read as absent. So does a version recorded as binary
+  whose bytes are missing: its derived text never stands in for it. A write that
+  loses a race on the peer (HTTP 409 with `error_code` 40902) is reported as a
+  race, not as an incompatible schema. A `subjectMapper` that maps two source
   subjects to one destination subject is refused before any write, and binary
   operation ids longer than 256 characters are written as
   `<prefix>:sha256:<hex>`.
@@ -273,9 +292,15 @@ configured alongside `CallerResolver`, each principal can be bound to explicit
 `READ_SCOPE`, `WRITE_SCOPE`, `WRITE_MAIN`, `PROMOTE_TO_MAIN`, and `PUBLISH_MAVEN`
 grants in addition to platform `schema-read`/`schema-write` scopes and budgets,
 preventing a scope-restricted caller from mutating another scope or bypassing
-review onto `main`. The builder defaults to `RegistryScopeAuthorizer.unrestricted()`,
-so any `schema-write` principal can promote to `main` and publish to any configured
-`repositoryUrl` until the operator sets an explicit authorizer.
+review onto `main`. `WRITE_MAIN` also covers every action that commits to
+`main` (`publish-config`, `registry-sync`, `registry-remotes`,
+`promote-workflow`, `launch-accepted-workflow`, `service-register`,
+`service-refresh`): the server adds the check to the [action
+catalog](../surface/actions.md#gates) it mounts, so it holds for the same
+catalog over HTTP, gRPC and MCP alike. The builder defaults to
+`RegistryScopeAuthorizer.unrestricted()`, so any `schema-write` principal can
+promote to `main` and publish to any configured `repositoryUrl` until the
+operator sets an explicit authorizer.
 
 ## Reproducible Maven descriptor publication
 
@@ -291,12 +316,13 @@ deterministic, bit-for-bit reproducible artifacts:
 - a normalized JAR with fixed ZIP timestamps, sorted entries, canonical
   `META-INF/MANIFEST.MF` attributes, `META-INF/protomolt/descriptor-set.pb`
   (topologically ordered `FileDescriptorSet`), `META-INF/protomolt/descriptor-metadata.json`,
-  and every `.proto` source at its root-relative import path so both
-  `MavenProtoGatherer` and binary-descriptor consumers resolve cleanly. Every
-  entry is `STORED` (uncompressed, with its size and CRC-32 up front), so the JAR
-  bytes depend only on this code and not on the zlib the JVM links: two replicas
-  on different JDK builds produce the same `jarSha256`, and a retry on either is a
-  replay rather than a conflict;
+  and every `.proto` source at its root-relative import path (a bundled
+  subject that another one references appears once, under the path the import
+  names) so both `MavenProtoGatherer` and binary-descriptor consumers resolve
+  cleanly. Every entry is `STORED` (uncompressed, with its size and CRC-32 up
+  front), so the JAR bytes depend only on this code and not on the zlib the
+  JVM links: two replicas on different JDK builds produce the same
+  `jarSha256`, and a retry on either is a replay rather than a conflict;
 - a deterministic `<artifactId>-<version>.pom` that depends only on the
   coordinate, because one POM serves every classifier of a version. The
   descriptor SHA-256, the canonical `DescriptorFingerprints` digest and the

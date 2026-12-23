@@ -1,6 +1,7 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaReference;
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -34,6 +36,24 @@ final class RegistryMetadata {
             String entryFile,
             String descriptorSha256,
             String canonicalFingerprint) {
+
+        /**
+         * The artifact this linkage names, given what storage holds under its fingerprint.
+         *
+         * @throws RegistryStoreException when {@code bytes} is empty: the version is recorded as
+         *                                binary, so absent bytes are damage, not a text version
+         */
+        DescriptorRegistrationResult.Artifact artifact(
+                String subject, int version, Optional<ByteString> bytes) {
+            return new DescriptorRegistrationResult.Artifact(
+                    entryFile,
+                    descriptorSha256,
+                    canonicalFingerprint,
+                    bytes.orElseThrow(() -> new RegistryStoreException(
+                            "Subject '" + subject + "' version " + version
+                                    + " records binary descriptor " + descriptorSha256
+                                    + ", but its bytes are missing")));
+        }
     }
 
     /** Committed operation ledger document under {@code operations/<encoded>.json}. */

@@ -120,10 +120,10 @@ silently passed.
 
 `string.decimal` (field 34) is a ProtoMolt-only extension with no
 `buf.validate` counterpart: at the reviewed upstream commit
-`804b6087217194c7827e0d63bf2f6ae70d01f41b` (main HEAD, checked 2026-11-30;
-latest upstream tag remains v1.2.2) the only "decimal" mentions in
+`e2ee03ed5d6c691984e0518eb4cbe711341e7a2d` (main HEAD, checked 2026-12-20;
+latest upstream schema tag v1.3.0) the only "decimal" mentions in
 `buf/validate/validate.proto` are prose about dotted-decimal IPv4 text and
-decimal port numbers — there is no decimal rule, so `FieldRuleTranslation`
+decimal port numbers: there is no decimal rule, so `FieldRuleTranslation`
 (which maps all 20 upstream well-known string cases) has nothing to map
 and the vendored `v1.2.2` schemas stay verbatim. The rule is declared in
 `ai.protomolt.proto.validate.v1`, read by `ProtomoltRuleSource` into the
@@ -134,13 +134,14 @@ schema.org price shape). Violations carry the stable `string.decimal`
 schemas are unaffected, and the upstream conformance corpus contains no
 decimal cases.
 
-Compatibility is measured against a pinned upstream suite. On 2026-11-05,
-ProtoMolt `44d61b9bac8effa0fe025cc6166e8c49af42687b` passed all **2880** cases
-at upstream `04cd1e0187b7e570f3bb0f86a31daf1f2ad7237e`, with **0 failed and
-0 skipped**, using the default comparison mode described below. This runner
-is newer than the vendored v1.2.2 schemas; the old 2872-case result is not the
-current CI baseline. Passing this pin does not establish compatibility with
-later upstream changes.
+Compatibility is measured against a pinned upstream suite. On 2026-12-20,
+ProtoMolt `8126d5d3bd02f72ced8445ff1645f433580d67e6` passed all **2888** cases
+at upstream `e2ee03ed5d6c691984e0518eb4cbe711341e7a2d`, with **0 failed and
+0 skipped**, in default, `--strict_message`, and `--strict_error` comparison
+modes described below. This runner is newer than the vendored `v1.2.2`
+schemas; earlier 2872-case and 2880-case results are historical evidence, not
+the current CI baseline. Passing this pin does not establish compatibility
+with later upstream changes.
 
 ## Conformance harness
 
@@ -183,23 +184,25 @@ violations, count, field path, rule path, rule ID and map-key flag. CI runs
 the complete corpus in all three modes as separate steps:
 the default comparison, `--strict_message` (identical violation prose),
 and `--strict_error` (compilation errors distinguished from runtime
-errors). Each step must end `PASS (failed: 0, skipped: 0, passed: 2880,
-total: 2880)`; no case filters, expected-failure lists, or skips are used
-in any mode. See the pinned upstream [comparison implementation](https://github.com/bufbuild/protovalidate/blob/804b6087217194c7827e0d63bf2f6ae70d01f41b/tools/protovalidate-conformance/internal/results/result.go).
+errors). Each step must end `PASS (failed: 0, skipped: 0, passed: 2888,
+total: 2888)`; no case filters, expected-failure lists, or skips are used
+in any mode. See the pinned upstream [comparison implementation](https://github.com/bufbuild/protovalidate/blob/e2ee03ed5d6c691984e0518eb4cbe711341e7a2d/tools/protovalidate-conformance/internal/results/result.go).
 
-On 2026-11-30 the rollup executor passed all 2880 cases with zero failures
-and skips at both `04cd1e0187b7` and `804b60872171`. Each runner used
-`--timeout 30s` in default, `--strict_message` and `--strict_error` modes.
-The upstream changes affect runner reporting and dependencies. The schemas,
-field-path implementation and test cases have the same contents.
+On 2026-12-20 (ticket #1334), ProtoMolt `8126d5d3b` passed all 2888 cases with
+zero failures and skips at `e2ee03ed5d6c` (tools module
+`v1.3.1-0.20261210153625-e2ee03ed5d6c`, Go 1.27.1, Temurin JDK 25.0.5.1,
+`--timeout 30s`) in default, `--strict_message`, and `--strict_error` modes,
+and simultaneously re-verified 2880/2880 at the prior pin `804b60872171`. The
+eight-case corpus growth comes from six unanchored `string.pattern` and
+`bytes.pattern` cases (#554) plus two `well_known_regex` BEL cases added when
+upstream corrected DEL, `uri_ref` URN, and empty `ip` inputs (#556), alongside
+stricter `UnexpectedError` harness accounting (#555).
 
-Recorded evidence at upstream pin `04cd1e0187b7`: `--strict_message` PASS
-2880/2880 (ticket #796) and `--strict_error` PASS 2880/2880 (ticket #797).
-All three modes at ProtoMolt `5a6137ba1`, runner module
-`v1.2.3-0.20261023160130-04cd1e0187b7`, Go 1.27.1, Temurin JDK 25.0.5,
-with `--timeout 60s` on a heavily loaded local host (ticket #824): default,
-`--strict_message`, and `--strict_error` each
-`PASS (failed: 0, skipped: 0, passed: 2880, total: 2880)`, exit 0.
+Earlier recorded runs: on 2026-11-30 the rollup executor passed 2880/2880 in
+all three modes at `04cd1e0187b7` and `804b60872171` (`--timeout 30s`); at
+`04cd1e0187b7` (`v1.2.3-0.20261023160130-04cd1e0187b7`), tickets #796, #797,
+and #824 (`5a6137ba1`, Go 1.27.1, Temurin JDK 25.0.5, `--timeout 60s`) each
+passed 2880/2880 with zero failures and skips.
 Violation prose follows the upstream
 wording for every rule the suite pins a message for. Deliberately unchanged
 (no upstream message expectation in the corpus, so strict mode does not
@@ -220,15 +223,19 @@ postal rules also need their own tests; the Buf corpus does not cover them.
 
 | Component | Pin | Maintained in |
 |---|---|---|
-| Full upstream conformance runner and corpus | `804b6087217194c7827e0d63bf2f6ae70d01f41b` | [CI conformance job](../../.github/workflows/ci.yml) |
+| Full upstream conformance runner and corpus | `e2ee03ed5d6c691984e0518eb4cbe711341e7a2d` | [CI conformance job](../../.github/workflows/ci.yml) |
 | Vendored `buf/validate/validate.proto` | v1.2.2, `4baed765070e580226a0a30bf2a357cc027dc1f7` | [Dialect NOTICE](../../protobuf/validation-protovalidate/NOTICE) |
 | Vendored `buf/validate/conformance/harness/harness.proto` and field-path port provenance | v1.2.2, same commit | [Harness NOTICE](../../protobuf/validation-conformance/NOTICE) |
-| Upstream decimal-rule review (no `string.decimal` upstream; protomolt-only field 34) | upstream main `804b6087217194c7827e0d63bf2f6ae70d01f41b`, checked 2026-11-30; latest tag v1.2.2 | [Decimal relationship](#validatev1-stringdecimal-relationship) |
+| Upstream decimal-rule review (no `string.decimal` upstream; protomolt-only field 34) | upstream main `e2ee03ed5d6c691984e0518eb4cbe711341e7a2d`, checked 2026-12-20; latest schema tag v1.3.0 | [Decimal relationship](#validatev1-stringdecimal-relationship) |
 | Buf CLI for lint and breaking checks | `1.76.0` | [CI](../../.github/workflows/ci.yml) and [build prerequisites](../operations/building.md#prerequisites) |
 
 These are independent pins. Installing a newer Buf CLI does not update the
 validation suite or the vendored annotations. The runner resolves to Go
-module version `v1.2.3-0.20261110153028-804b60872171`. The latest schema release is v1.2.2.
+tools module pseudo-version `v1.3.1-0.20261210153625-e2ee03ed5d6c` (three
+commits past `tools/v1.3.0`; there is no `v1.3.1` tag). The latest upstream
+schema release tag is `v1.3.0` (`48b1d1ffb6b30431d68a67ce165016dc715c6ac7`),
+while the vendored `buf/validate/validate.proto` and `harness.proto` files
+remain pinned at `v1.2.2` (`4baed765070e580226a0a30bf2a357cc027dc1f7`).
 
 ### Reproduce the CI baseline locally
 
@@ -242,7 +249,7 @@ cannot silently supply a different suite:
 set -euo pipefail
 conformance_tools="$(mktemp -d)"
 GOBIN="$conformance_tools" go install \
-  github.com/bufbuild/protovalidate/tools/protovalidate-conformance@804b6087217194c7827e0d63bf2f6ae70d01f41b
+  github.com/bufbuild/protovalidate/tools/protovalidate-conformance@e2ee03ed5d6c691984e0518eb4cbe711341e7a2d
 go version -m "$conformance_tools/protovalidate-conformance"
 
 ./gradlew :protomolt-protobuf-validation:test \
@@ -265,7 +272,7 @@ go version -m "$conformance_tools/protovalidate-conformance"
 ```
 
 At the current pin, the final summary of **each of the three modes** must be
-`PASS (failed: 0, skipped: 0, passed: 2880, total: 2880)` and the command
+`PASS (failed: 0, skipped: 0, passed: 2888, total: 2888)` and the command
 must exit successfully. Keep `pipefail` when using `tee`. Check both the
 summary and exit status; an empty or filtered run is not evidence. Preserve
 the log outside committed source, with the ProtoMolt commit, upstream full
@@ -297,7 +304,7 @@ commit, not a previous green run.
    case name or move enforcement into the harness to make the score green.
 2. Before a release or a validation dependency/pin update, compare the
    pinned commit with upstream [releases](https://github.com/bufbuild/protovalidate/releases)
-   and [changes since the pin](https://github.com/bufbuild/protovalidate/compare/804b6087217194c7827e0d63bf2f6ae70d01f41b...main).
+   and [changes since the pin](https://github.com/bufbuild/protovalidate/compare/e2ee03ed5d6c691984e0518eb4cbe711341e7a2d...main).
    Record the check date and exact candidate SHA. A passing pinned suite
    does not detect new upstream cases; CI has no automatic pin-update job.
 3. Build a candidate runner into a separate `GOBIN` using that exact SHA
