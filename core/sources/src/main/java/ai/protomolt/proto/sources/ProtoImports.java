@@ -177,8 +177,8 @@ public final class ProtoImports {
         int limit = Math.min(text.length(), digits + (radix == 16 ? 2 : 3));
         int end = digits;
         int value = 0;
-        while (end < limit && Character.digit(text.charAt(end), radix) >= 0) {
-            value = value * radix + Character.digit(text.charAt(end), radix);
+        while (end < limit && digit(text.charAt(end), radix) >= 0) {
+            value = value * radix + digit(text.charAt(end), radix);
             end++;
         }
         if (end > digits) {
@@ -196,6 +196,11 @@ public final class ProtoImports {
             default -> c;
         });
         return i + 1;
+    }
+
+    /** The value of an ASCII digit, or -1; {@link Character#digit(char, int)} knows other scripts too. */
+    private static int digit(char c, int radix) {
+        return c < 0x80 ? Character.digit(c, radix) : -1;
     }
 
     private static void append(StringBuilder out, char c) {
@@ -228,11 +233,13 @@ public final class ProtoImports {
         return pos > start;
     }
 
-    /** Skips a line comment, stopping at (and not consuming) the closing line break. */
+    /**
+     * Skips a line comment, stopping at (and not consuming) the closing line feed. A carriage
+     * return alone does not end it for the compiler, so what follows one is still comment.
+     */
     private void skipLineComment() {
-        while (pos < text.length() && !isLineBreak(text.charAt(pos))) {
-            pos++;
-        }
+        int close = text.indexOf('\n', pos);
+        pos = close < 0 ? text.length() : close;
     }
 
     private boolean crossesLineBreak(int start, int end) {

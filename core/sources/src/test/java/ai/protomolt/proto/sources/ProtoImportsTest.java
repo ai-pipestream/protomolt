@@ -194,6 +194,22 @@ class ProtoImportsTest {
         assertThat(ProtoImports.of(proto).stream().map(ProtoImports::lookupPath).toList()).isEqualTo(compiler);
     }
 
+    /** The compiler ends a line comment at a line feed only, so a quote after a bare CR hides nothing. */
+    @Test
+    void aCarriageReturnAloneDoesNotEndALineComment() {
+        for (String comment : List.of("// it\r's", "//\r/*", "// \rimport \"gone.proto\";")) {
+            assertThat(ProtoImports.of("syntax = \"proto3\"; " + comment + "\nimport \"a.proto\";\n/* */ 'x'"))
+                    .as(comment.replace('\r', '~')).containsExactly("a.proto");
+        }
+        assertThat(ProtoImports.of("// a comment to the end\r'")).isEmpty();
+    }
+
+    @Test
+    void onlyAsciiDigitsMakeANumericEscape() {
+        assertThat(ProtoImports.of("import \"\\x\uFF16\uFF11.proto\"; import \"\\\u0661.proto\";"))
+                .containsExactly("x\uFF16\uFF11.proto", "\u0661.proto");
+    }
+
     @Test
     void anImportInsideAnotherStringLiteralIsIgnored() {
         assertThat(ProtoImports.of("option java_package = '; import \"no.proto\";';\nimport \"yes.proto\";"))
