@@ -199,7 +199,7 @@ newer_main_cases() (
     out=$(GITHUB_REPOSITORY_SLUG=local/test GITHUB_FORWARD_TOKEN=fixture GIT_ALLOW_PROTOCOL=file \
       bash "$here/forward-main-to-github.sh" 2>&1) || status=$?
     case "$out" in
-      *"transport 'https' not allowed"*) echo "$1|asked GitHub" ;;
+      *"transport 'https' not allowed"*) echo "$1|asked GitHub, exit $status" ;;
       *"Forgejo main could not be read"*) echo "$1|stopped, exit $status" ;;
       *) echo "$1|ended, exit $status" ;;
     esac
@@ -216,7 +216,7 @@ newer_main_results=$(newer_main_cases 2>&1)
 assert_eq "only a newer main ends a forward" \
   "$(printf '%s\n' 'head|' 'passed|second' 'unrelated|' 'ahead|')" "$(head -4 <<< "$newer_main_results")"
 assert_eq "only the newest commit is forwarded, and only when main can be read" \
-  "$(printf '%s\n' 'replaced|ended, exit 0' 'newest|asked GitHub' 'unreadable|stopped, exit 1')" \
+  "$(printf '%s\n' 'replaced|ended, exit 0' 'newest|asked GitHub, exit 128' 'unreadable|stopped, exit 1')" \
   "$(tail -n +5 <<< "$newer_main_results")"
 no_forgejo=$(mktemp -d)
 git init -q "$no_forgejo"
