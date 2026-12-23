@@ -132,3 +132,32 @@ test('an invalid replacement clears stale data and permits recovery', async ({ p
   await exportButton(page).click()
   expect((await retry).suggestedFilename()).toBe('protomolt-validation.zip')
 })
+
+test('captures the latest disclosure state even before toggle events arrive', async ({ page }) => {
+  await page.goto('/console/validation-report')
+  await choose(page, kafka)
+  await expect(exportButton(page)).toBeVisible()
+  const download = page.waitForEvent('download')
+  await exportButton(page).evaluate(element => {
+    const summary = document.querySelector('summary')!
+    summary.dataset.privateNote = 'live-only-marker'
+    summary.click()
+    if (!(element instanceof HTMLButtonElement)) throw new Error('Expected an export button')
+    element.click()
+  })
+  const file = await (await download).path()
+  const html = execFileSync('unzip', ['-p', file, 'index.html'], { encoding: 'utf8' })
+  expect(html).toContain('<details open')
+  expect(html).not.toContain('live-only-marker')
+})
+
+test('refuses an incomplete report when the displayed breakdowns differ', async ({ page }) => {
+  await page.goto('/console/validation-report')
+  await choose(page, kafka)
+  await page.locator('article.validation-report details').first().evaluate(section => section.remove())
+  const downloads: string[] = []
+  page.on('download', item => downloads.push(item.suggestedFilename()))
+  await exportButton(page).click()
+  await expect(page.getByRole('alert')).toContainText('could not be rendered completely')
+  expect(downloads).toEqual([])
+})
