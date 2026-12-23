@@ -26,6 +26,8 @@ final class MarkdownLinkChecker {
 
     private static final String INLINE_DOCS_PREFIX = "docs/";
     private static final int MAX_HEADING_LEVEL = 6;
+    /** What GitHub turns into a link without any markup. */
+    private static final List<String> AUTOLINKED_PREFIXES = List.of("http://", "https://", "ftp://", "www.");
 
     private static final List<String> NON_NORMATIVE_DOC_PREFIXES = List.of(
             "plans/",
@@ -103,7 +105,8 @@ final class MarkdownLinkChecker {
     /**
      * The anchors GitHub gives a page's ATX headings: the rendered heading text in lower case,
      * with spaces as hyphens, other punctuation dropped, and a counter that skips anchors already
-     * taken. A heading underlined with {@code =} or {@code -} fails here instead of going missing.
+     * taken. A heading underlined with {@code =} or {@code -}, or one that holds HTML or an
+     * entity, fails here instead of getting a wrong anchor.
      */
     static Set<String> headingAnchors(String markdown) {
         Set<String> anchors = new LinkedHashSet<>();
@@ -288,6 +291,9 @@ final class MarkdownLinkChecker {
         while (i < heading.length()) {
             int ch = heading.codePointAt(i);
             int next = i + Character.charCount(ch);
+            assertThat(!code && (startsHtml(heading, i) || startsEntity(heading, i)))
+                    .as("heading '" + heading + "' holds HTML or an entity; write it as plain text")
+                    .isFalse();
             if (ch == '`') {
                 code = !code;
             } else if (!code && ch == ']' && next < heading.length() && heading.charAt(next) == '(') {
@@ -310,6 +316,30 @@ final class MarkdownLinkChecker {
             i = next;
         }
         return slug.toString();
+    }
+
+    private static boolean startsHtml(String text, int index) {
+        if (text.charAt(index) != '<' || index + 1 == text.length()) {
+            return false;
+        }
+        char next = text.charAt(index + 1);
+        return Character.isLetter(next) || next == '/' || next == '!';
+    }
+
+    /** A named or numeric character entity such as {@code &amp;} or {@code &#233;}. */
+    private static boolean startsEntity(String text, int index) {
+        if (text.charAt(index) != '&') {
+            return false;
+        }
+        int end = index + 1;
+        if (end < text.length() && text.charAt(end) == '#') {
+            end++;
+        }
+        int name = end;
+        while (end < text.length() && Character.isLetterOrDigit(text.charAt(end))) {
+            end++;
+        }
+        return end > name && end < text.length() && text.charAt(end) == ';';
     }
 
     private static boolean isWordAt(String text, int index) {
@@ -354,11 +384,12 @@ final class MarkdownLinkChecker {
                 cursor = closeParen + 1;
             } else {
                 boolean stray = ch == ']' && line.startsWith("(", cursor + 1);
-                boolean html = ch == '<' && cursor + 1 < line.length()
-                        && (Character.isLetter(line.charAt(cursor + 1)) || line.charAt(cursor + 1) == '/'
-                        || line.charAt(cursor + 1) == '!');
-                boolean bareUrl = line.startsWith("http://", cursor) || line.startsWith("https://", cursor);
-                assertThat(stray || html || bareUrl)
+                boolean bareUrl = false;
+                for (String autolinked : AUTOLINKED_PREFIXES) {
+                    bareUrl |= !isWordAt(line, cursor - 1)
+                            && line.regionMatches(true, cursor, autolinked, 0, autolinked.length());
+                }
+                assertThat(stray || startsHtml(line, cursor) || bareUrl)
                         .as("line " + lineNumber + " has a link or HTML that is not checked; write [label](target): "
                                 + line)
                         .isFalse();

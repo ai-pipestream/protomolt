@@ -374,6 +374,14 @@ class AgentSkillsAndLlmsTxtSystemTest {
                     .isInstanceOf(AssertionError.class)
                     .hasMessageContaining("'Title' is underlined");
         }
+        assertThat(MarkdownLinkChecker.headingAnchors("# Fish & Chips; 1 < 2\n# `<code>` &c.\n"))
+                .containsExactly("fish--chips-1--2", "code-c");
+        for (String markup : List.of("Run <code>serve</code>", "Fish &amp; Chips", "Caf&#233; menu", "Caf&#xe9;")) {
+            assertThatThrownBy(() -> MarkdownLinkChecker.headingAnchors("## " + markup))
+                    .as(markup)
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("holds HTML or an entity");
+        }
     }
 
     @Test
@@ -412,6 +420,8 @@ class AgentSkillsAndLlmsTxtSystemTest {
                 "[guide](<gone.md>)",
                 "<https://example.com/gone>",
                 "https://example.com/gone",
+                "See ftp://example.com/gone.",
+                "See www.example.com/gone.",
                 "<a href=\"gone.md\">guide</a>",
                 "An unclosed ` tick [guide](gone.md)")) {
             assertThatThrownBy(() -> MarkdownLinkChecker.extractMarkdownLinks("Text.\n" + line))
