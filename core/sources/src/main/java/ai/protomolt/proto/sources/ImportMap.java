@@ -577,7 +577,8 @@ public final class ImportMap {
         public ImportMap build() {
             if (confinedRoot != null) {
                 for (ImportMapEntry entry : entries.values()) {
-                    if (!entry.path().startsWith(confinedRoot)) {
+                    if (!entry.path().startsWith(confinedRoot)
+                            && !realPrefix(entry.path()).startsWith(realPrefix(confinedRoot))) {
                         throw new ImportMapException(
                                 "Mapped path for import '" + entry.key()
                                         + "' escapes confined root " + confinedRoot
@@ -590,6 +591,23 @@ public final class ImportMap {
                     confinedRoot,
                     maxFileBytes,
                     Collections.unmodifiableMap(new LinkedHashMap<>(entries)));
+        }
+
+        /**
+         * {@code path} with the links of its existing part followed, so that two spellings of one
+         * directory compare equal. Reading a file checks its complete real path again.
+         */
+        private static Path realPrefix(Path path) {
+            for (Path existing = path; existing != null; existing = existing.getParent()) {
+                try {
+                    return existing.toRealPath().resolve(existing.relativize(path)).normalize();
+                } catch (NoSuchFileException missing) {
+                    // Go on with the parent: the file may be written after the map is built.
+                } catch (IOException e) {
+                    throw new ImportMapException("Failed to resolve real path of " + existing, e);
+                }
+            }
+            return path;
         }
     }
 }

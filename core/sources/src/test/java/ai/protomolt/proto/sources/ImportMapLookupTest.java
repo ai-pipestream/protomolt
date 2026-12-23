@@ -126,6 +126,31 @@ class ImportMapLookupTest {
         assertThat(map.resolve("")).isEmpty();
     }
 
+    @Test
+    void aConfinedRootReachedThroughALinkHoldsTheSameFiles() throws Exception {
+        Path real = Files.createDirectories(dir.resolve("real"));
+        Path outside = Files.writeString(dir.resolve("outside.proto"), PROTO3 + "message O {}");
+        Files.writeString(real.resolve("a.proto"), PROTO3 + "message A {}");
+        Path mapFile = Files.writeString(real.resolve("map.json"), "{\"imports\":{\"a.proto\":\"a.proto\"}}");
+        Path link = Files.createSymbolicLink(dir.resolve("link"), real);
+
+        assertThat(ImportMap.load(mapFile, link).resolve("a.proto")).isPresent();
+        assertThat(ImportMap.builder(link).put("a.proto", real.resolve("a.proto").toString()).build()
+                .resolve("a.proto")).isPresent();
+        assertThat(ImportMap.builder(real).put("a.proto", link.resolve("a.proto").toString()).build()
+                .resolve("a.proto")).isPresent();
+        ImportMap later = ImportMap.builder(link).put("b.proto", real.resolve("new/b.proto").toString()).build();
+        Files.writeString(Files.createDirectories(real.resolve("new")).resolve("b.proto"), PROTO3 + "message B {}");
+        assertThat(later.resolve("b.proto")).isPresent();
+
+        for (Path escape : new Path[] {outside, link.resolve("../outside.proto"), dir.resolve("real-sibling/a.proto")}) {
+            assertThatThrownBy(() -> ImportMap.builder(link).put("a.proto", escape.toString()).build())
+                    .as(escape.toString())
+                    .isInstanceOf(ImportMapException.class)
+                    .hasMessageContaining("escapes confined root");
+        }
+    }
+
     private ImportMap locked(String key) throws IOException {
         Files.writeString(dir.resolve("tampered.proto"), PROTO3 + "message Tampered {}");
         return ImportMap.builder(dir).put(key, "tampered.proto", WRONG_DIGEST).build();
