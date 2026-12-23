@@ -43,7 +43,7 @@ poll_seconds=${FORWARD_POLL_SECONDS:-60}
 
 newer=$(newer_forgejo_main "$head")
 if [ -n "$newer" ]; then
-  echo "Forgejo main is already at ${newer:0:12}; its own run forwards ${short} with it"
+  echo "Forgejo main is already at ${newer:0:12}; the next forward takes ${short} with it"
   exit 0
 fi
 

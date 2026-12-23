@@ -192,16 +192,32 @@ newer_main_cases() (
   echo "unrelated|$(newer_forgejo_main "$unrelated")"
   ahead=$(git -c user.name=t -c user.email=t@example.invalid commit-tree "$(git mktree </dev/null)" -p "$second" -m "Ahead")
   echo "ahead|$(newer_forgejo_main "$ahead")"
-  # The whole script: a run for the first merge ends before it asks GitHub anything.
+  # The whole script. Git may only use local files, so a run that goes on to
+  # GitHub fails there and says so.
+  forward() { # label
+    local out status=0
+    out=$(GITHUB_REPOSITORY_SLUG=local/test GITHUB_FORWARD_TOKEN=fixture GIT_ALLOW_PROTOCOL=file \
+      bash "$here/forward-main-to-github.sh" 2>&1) || status=$?
+    case "$out" in
+      *"transport 'https' not allowed"*) echo "$1|asked GitHub" ;;
+      *"Forgejo main could not be read"*) echo "$1|stopped, exit $status" ;;
+      *) echo "$1|ended, exit $status" ;;
+    esac
+  }
   git checkout -q "$first"
-  GITHUB_REPOSITORY_SLUG=local/test GITHUB_FORWARD_TOKEN=fixture GIT_ALLOW_PROTOCOL=file \
-    bash "$here/forward-main-to-github.sh" && echo "script|0"
+  forward replaced
+  git checkout -q "$second"
+  forward newest
+  git remote set-url origin "$scratch/missing"
+  forward unreadable
+  return 0
 )
 newer_main_results=$(newer_main_cases 2>&1)
 assert_eq "only a newer main ends a forward" \
   "$(printf '%s\n' 'head|' 'passed|second' 'unrelated|' 'ahead|')" "$(head -4 <<< "$newer_main_results")"
-assert_eq "a forward of a replaced commit ends without asking GitHub" \
-  "script|0" "$(tail -1 <<< "$newer_main_results")"
+assert_eq "only the newest commit is forwarded, and only when main can be read" \
+  "$(printf '%s\n' 'replaced|ended, exit 0' 'newest|asked GitHub' 'unreadable|stopped, exit 1')" \
+  "$(tail -n +5 <<< "$newer_main_results")"
 no_forgejo=$(mktemp -d)
 git init -q "$no_forgejo"
 unreadable_forgejo_main() { (cd "$no_forgejo" && newer_forgejo_main HEAD); }

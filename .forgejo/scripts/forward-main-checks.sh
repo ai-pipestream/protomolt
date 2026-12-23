@@ -9,8 +9,10 @@ set -euo pipefail
 
 # Prints the current Forgejo main when it has moved past the given commit, and
 # nothing when the commit is still its head or is not part of it. The push that
-# moved main started its own forward run. A failed fetch is not an answer.
-newer_forgejo_main() { # commit
+# moved main normally started its own forward run. A merge whose message skips CI
+# starts none; it and the commits before it go with the next merge. A failed
+# fetch is not an answer.
+newer_forgejo_main() { # full commit hash
   local commit=$1 current status=0
   if ! git fetch --quiet origin refs/heads/main; then
     echo "Forgejo main could not be read. GitHub main was not moved." >&2
