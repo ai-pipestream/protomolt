@@ -181,7 +181,7 @@ public final class DescriptorProtoPrinter {
 
         appendOptionStatements(out, inner, proto.getOptions(), registry, Set.of("map_entry"));
         appendMessageReserved(out, inner, proto);
-        appendExtensionRanges(out, inner, proto);
+        appendExtensionRanges(out, inner, proto, registry);
 
         for (EnumDescriptor nestedEnum : message.getEnumTypes()) {
             appendEnum(out, inner, nestedEnum, registry);
@@ -400,7 +400,8 @@ public final class DescriptorProtoPrinter {
     private static void appendExtensionRanges(
             StringBuilder out,
             String indent,
-            DescriptorProto proto) {
+            DescriptorProto proto,
+            ExtensionRegistry registry) {
         for (DescriptorProto.ExtensionRange range : proto.getExtensionRangeList()) {
             int inclusiveEnd = range.getEnd() - 1;
             out.append(indent).append("extensions ").append(range.getStart());
@@ -409,6 +410,10 @@ public final class DescriptorProtoPrinter {
                         .append(inclusiveEnd >= PROTO_MAX_FIELD_NUMBER
                                 ? "max"
                                 : Integer.toString(inclusiveEnd));
+            }
+            List<String> options = formatOptionAssignments(range.getOptions(), registry, Set.of());
+            if (!options.isEmpty()) {
+                out.append(" [").append(String.join(", ", options)).append(']');
             }
             out.append(";\n");
         }
@@ -593,7 +598,8 @@ public final class DescriptorProtoPrinter {
     private static String formatDefaultValue(FieldDescriptor field, String rawDefault) {
         return switch (field.getType()) {
             case STRING -> "\"" + escapeText(rawDefault) + "\"";
-            case BYTES -> "\"" + rawDefault + "\"";
+            // Stored escaped, but nothing makes the escaping complete, so write it again.
+            case BYTES -> "\"" + escapeBytes((ByteString) field.getDefaultValue()) + "\"";
             default -> rawDefault;
         };
     }
