@@ -8,10 +8,15 @@ import ai.protomolt.proto.sources.ProtoSourceSet;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.Edition;
+import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldOptions;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.DescriptorProtos.FileOptions;
+import com.google.protobuf.JavaFeaturesProto;
+import com.google.protobuf.JavaFeaturesProto.JavaFeatures;
 import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.Test;
 
@@ -308,6 +313,49 @@ class BinaryDescriptorRenderingTest {
         assertThatThrownBy(() -> DescriptorProtoPrinter.print(linked, List.of(linked)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("do not define");
+    }
+
+    @Test
+    void aLanguageFeatureTheSetDefinesIsRendered() {
+        FileDescriptorProto javaFeatures = JavaFeaturesProto.getDescriptor().toProto();
+        FileDescriptorProto file = javaFeatureFile()
+                .addDependency(javaFeatures.getName()).build();
+
+        // protoc --include_imports puts descriptor.proto in the set, and pb.java extends that copy.
+        for (ByteString set : List.of(
+                setOf(javaFeatures, file),
+                setOf(DescriptorProtos.getDescriptor().toProto(), javaFeatures, file))) {
+            assertThat(BinaryDescriptorValidator.validate("java", set, file.getName())
+                    .entrySchemaText())
+                    .contains("option features = { [pb.java]: { utf8_validation: VERIFY } };");
+        }
+    }
+
+    @Test
+    void anUndefinedFieldInsideAMessageOptionIsRefused() {
+        FileDescriptorProto file = javaFeatureFile().build();
+
+        assertThatThrownBy(() -> BinaryDescriptorValidator.validate(
+                "java", setOf(file), file.getName()))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasMessageContaining(file.getName())
+                .hasMessageContaining("google.protobuf.FeatureSet")
+                .hasMessageContaining("does not define");
+    }
+
+    /** An editions file with a Java feature, without the import that defines the feature. */
+    private static FileDescriptorProto.Builder javaFeatureFile() {
+        return FileDescriptorProto.newBuilder()
+                .setName("java.proto").setPackage("java")
+                .setSyntax("editions").setEdition(Edition.EDITION_2023)
+                .setOptions(FileOptions.newBuilder().setFeatures(FeatureSet.newBuilder()
+                        .setExtension(JavaFeaturesProto.java_, JavaFeatures.newBuilder()
+                                .setUtf8Validation(JavaFeatures.Utf8Validation.VERIFY).build())))
+                .addMessageType(DescriptorProto.newBuilder().setName("M"));
+    }
+
+    private static ByteString setOf(FileDescriptorProto... files) {
+        return FileDescriptorSet.newBuilder().addAllFile(List.of(files)).build().toByteString();
     }
 
     @Test

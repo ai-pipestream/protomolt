@@ -3,6 +3,7 @@ package ai.protomolt.proto.registry;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FeatureSet;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
@@ -492,15 +493,23 @@ public final class DescriptorProtoPrinter {
      * Returns the options message the registered extensions extend, matched by full name. The
      * options parsed into a {@code FileDescriptorProto} are always the bundled generated type, but
      * a set that carries its own {@code descriptor.proto} has its extensions extend that copy, and
-     * the extension registry matches by descriptor identity. With no extension of the type in the
-     * set, the bundled type is exact.
+     * the extension registry matches by descriptor identity. An extension of {@code FeatureSet},
+     * which every options message holds, names the copy too: a set may define language features
+     * such as {@code (pb.java)} and no option of its own. With neither in the set, the bundled
+     * type is exact.
      */
     private static Descriptor resolveOptionsDescriptor(
             Descriptor bundled,
             ExtensionRegistry registry) {
-        for (ExtensionRegistry.ExtensionInfo info
-                : registry.getAllImmutableExtensionsByExtendedType(bundled.getFullName())) {
-            return info.descriptor.getContainingType();
+        for (Descriptor extended : List.of(bundled, FeatureSet.getDescriptor())) {
+            for (ExtensionRegistry.ExtensionInfo info
+                    : registry.getAllImmutableExtensionsByExtendedType(extended.getFullName())) {
+                Descriptor own = info.descriptor.getContainingType().getFile()
+                        .findMessageTypeByName(bundled.getName());
+                if (own != null) {
+                    return own;
+                }
+            }
         }
         return bundled;
     }
@@ -531,6 +540,12 @@ public final class DescriptorProtoPrinter {
     }
 
     private static String formatMessageLiteral(Message message) {
+        if (!message.getUnknownFields().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "an option value of type " + message.getDescriptorForType().getFullName()
+                            + " carries fields the set does not define; "
+                            + "rendering would drop them");
+        }
         List<String> parts = new ArrayList<>();
         for (Map.Entry<FieldDescriptor, Object> entry : message.getAllFields().entrySet()) {
             FieldDescriptor field = entry.getKey();
