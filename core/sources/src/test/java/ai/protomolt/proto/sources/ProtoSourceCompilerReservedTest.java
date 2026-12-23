@@ -69,6 +69,34 @@ class ProtoSourceCompilerReservedTest {
                 .containsExactly(enumRange(-1, -1), enumRange(50, Integer.MAX_VALUE));
     }
 
+    /** Wire reports a wrong position behind a decoded line feed and behind a comment of several lines. */
+    @Test
+    void theEndOfARangeIsReadWhateverStandsBeforeIt() throws Exception {
+        FileDescriptorProto file = compile("""
+                syntax = "proto3";
+                option java_package = "a\\n\\n\\012\\x0a\\nb";
+                enum E { A = 0; reserved "r\\n"; /* one
+                  two */
+                  reserved 50 to max; }
+                enum F { B = 0; reserved 50 to 536870911; } enum G { C = 0; reserved 60 to max; }
+                """);
+
+        assertThat(file.getEnumTypeList()).extracting(type -> type.getReservedRange(0).getEnd())
+                .containsExactly(Integer.MAX_VALUE, 536870911, Integer.MAX_VALUE);
+    }
+
+    @Test
+    void aReservedNameIsReadWithItsEscapes() throws Exception {
+        FileDescriptorProto file = compile("""
+                syntax = "proto2";
+                message M { reserved "\\u0066oo", 'gr\\303\\266' "\\u00dfe"; }
+                enum E { A = 0; reserved "\\U00000042LUE"; }
+                """);
+
+        assertThat(file.getMessageType(0).getReservedNameList()).containsExactly("foo", "größe");
+        assertThat(file.getEnumType(0).getReservedNameList()).containsExactly("BLUE");
+    }
+
     @Test
     void aFieldKeepsItsJsonNameInProto3() throws Exception {
         FileDescriptor file = descriptor("""

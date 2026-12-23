@@ -1,5 +1,6 @@
 package ai.protomolt.proto.sources;
 
+import com.google.protobuf.ByteString;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.EnumConstantElement;
 import com.squareup.wire.schema.internal.parser.EnumElement;
@@ -15,9 +16,6 @@ import com.squareup.wire.schema.internal.parser.RpcElement;
 import com.squareup.wire.schema.internal.parser.ServiceElement;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -40,11 +38,11 @@ import java.util.List;
 final class OptionStrippingRewriter {
 
     private final String path;
-    private final FieldDefaultReader defaults;
+    private final DeclarationReader declarations;
 
     private OptionStrippingRewriter(String path, String content, ProtoFileElement parsed) {
         this.path = path;
-        this.defaults = new FieldDefaultReader(path, content, parsed);
+        this.declarations = new DeclarationReader(path, content, parsed);
     }
 
     /**
@@ -52,7 +50,7 @@ final class OptionStrippingRewriter {
      *
      * @param path source path, used for error messages and the parse location
      * @throws ProtoCompilationException if the source does not parse, the element tree holds a
-     *     shape this rewriter does not know, or a default is not a value {@code protoc} accepts
+     *     shape this rewriter does not know, or a default or JSON name is not a value {@code protoc} accepts
      */
     static String strip(String path, String content) throws ProtoCompilationException {
         ProtoFileElement parsed;
@@ -182,7 +180,7 @@ final class OptionStrippingRewriter {
         List<FieldElement> stripped = new ArrayList<>();
         for (FieldElement field : fields) {
             stripped.add(new FieldElement(field.getLocation(), field.getLabel(), field.getType(),
-                    field.getName(), structuralDefault(field), field.getJsonName(), field.getTag(),
+                    field.getName(), structuralDefault(field), structuralJsonName(field), field.getTag(),
                     field.getDocumentation(), List.of()));
         }
         return stripped;
@@ -190,7 +188,7 @@ final class OptionStrippingRewriter {
 
     /**
      * The default as Wire has to render it. The value comes from the source, see
-     * {@link FieldDefaultReader}. Wire quotes and escapes the default of a {@code string} field,
+     * {@link DeclarationReader}. Wire quotes and escapes the default of a {@code string} field,
      * but renders one of a {@code bytes} field as it is; a descriptor holds the latter escaped
      * the way {@code protoc} does.
      */
@@ -199,26 +197,43 @@ final class OptionStrippingRewriter {
         if (field.getDefaultValue() == null || (!isBytes && !field.getType().equals("string"))) {
             return field.getDefaultValue();
         }
-        if (!defaults.seek(field)) {
+        if (!declarations.seek(field, "default", field.getDefaultValue())) {
             return null; // Wire took the custom option (default) for it
         }
         if (isBytes) {
-            if (!defaults.atLiteral()) {
+            if (!declarations.atLiteral()) {
                 throw new ProtoCompilationException("The default of bytes field " + field.getName()
                         + " in " + path + " is not a string literal");
             }
-            return quote(escapeBytes(defaults.readLiteral()));
+            return quote(LiteralScanner.escape(declarations.readLiterals()));
         }
-        return defaults.atLiteral() ? text(field, defaults.readLiteral()) : field.getDefaultValue();
+        return declarations.atLiteral()
+                ? text("default of string field " + field.getName()) : field.getDefaultValue();
     }
 
-    private String text(FieldElement field, byte[] bytes) throws ProtoCompilationException {
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (CharacterCodingException e) {
-            throw new ProtoCompilationException("The default of string field " + field.getName()
-                    + " in " + path + " is not valid UTF-8", e);
+    /** The JSON name as {@code protoc} reads it. */
+    private String structuralJsonName(FieldElement field) throws ProtoCompilationException {
+        if (field.getJsonName() == null) {
+            return null;
         }
+        boolean declared = declarations.seek(field, "json_name", field.getJsonName());
+        if (declarations.passedCustomOption()) {
+            throw new ProtoCompilationException("The custom option (json_name) of field " + field.getName()
+                    + " in " + path + " is not supported, it cannot be told from the JSON name");
+        }
+        if (!declared || !declarations.atLiteral()) {
+            throw new ProtoCompilationException("The JSON name of field " + field.getName()
+                    + " in " + path + " is not a string literal");
+        }
+        return text("JSON name of field " + field.getName());
+    }
+
+    private String text(String what) throws ProtoCompilationException {
+        ByteString bytes = ByteString.copyFrom(declarations.readLiterals());
+        if (!bytes.isValidUtf8()) {
+            throw new ProtoCompilationException("The " + what + " in " + path + " is not valid UTF-8");
+        }
+        return bytes.toStringUtf8();
     }
 
     private static String quote(String text) {
@@ -231,28 +246,5 @@ final class OptionStrippingRewriter {
             literal.append(c);
         }
         return literal.append('"').toString();
-    }
-
-    /** Escapes bytes as {@code protoc} writes them into {@code default_value}. */
-    private static String escapeBytes(byte[] bytes) {
-        StringBuilder out = new StringBuilder(bytes.length);
-        for (byte b : bytes) {
-            int c = b & 0xFF;
-            switch (c) {
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                case '"', '\'', '\\' -> out.append('\\').append((char) c);
-                default -> {
-                    if (c >= 0x20 && c < 0x7F) {
-                        out.append((char) c);
-                    } else {
-                        out.append('\\').append((char) ('0' + (c >> 6)))
-                                .append((char) ('0' + (c >> 3 & 7))).append((char) ('0' + (c & 7)));
-                    }
-                }
-            }
-        }
-        return out.toString();
     }
 }

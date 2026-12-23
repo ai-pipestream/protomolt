@@ -6,13 +6,13 @@ import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto.EnumReservedRange;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
-import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.EnumElement;
 import com.squareup.wire.schema.internal.parser.ExtendElement;
 import com.squareup.wire.schema.internal.parser.FieldElement;
 import com.squareup.wire.schema.internal.parser.MessageElement;
 import com.squareup.wire.schema.internal.parser.OneOfElement;
 import com.squareup.wire.schema.internal.parser.ProtoFileElement;
+import com.squareup.wire.schema.internal.parser.ProtoParser;
 import com.squareup.wire.schema.internal.parser.ReservedElement;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 import kotlin.ranges.IntRange;
@@ -23,41 +23,46 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Writes the declarations Wire's {@code SchemaEncoder} leaves out of a file: every
- * {@code reserved} number and name, and the {@code json_name} of a field, which the encoder writes
- * in proto2 only and only when it is not the name of the field.
+ * Writes the declarations Wire's {@code SchemaEncoder} leaves out of a file: every {@code reserved}
+ * number and name, and the {@code json_name} of a field, which the encoder writes in proto2 only
+ * and only when it is not the name of the field.
  */
 final class EncodedFileCompletion {
 
     /** What Wire reads the {@code max} of a range as, in an enum too. */
     private static final int WIRE_MAX = 536870911;
-    private static final String WIRE_MAX_DIGITS = Integer.toString(WIRE_MAX);
 
+    private final ProtoFileElement source;
     private final String content;
+    /** Built when first needed, which is rare. */
+    private DeclarationReader declarations;
 
-    private EncodedFileCompletion(String content) {
+    private EncodedFileCompletion(ProtoFileElement source, String content) {
+        this.source = source;
         this.content = content;
     }
 
     /**
      * Completes one file.
      *
-     * @param source the file as it was written, in {@link ByteChars}; Wire prints a high number
-     *               of a range as {@code max}, so the option-free twin will not do
-     * @param content the text of the file
+     * @param source the file as {@link LiteralStaging} wrote it. The reserved numbers come from it,
+     *               because Wire prints a high end of a range as {@code max} in the twin
+     * @param twin the option-free twin of the file, which has the JSON names {@code protoc} reads
+     * @param content the text of {@code source}
      */
     static FileDescriptorProto complete(
-            ProtoFileElement source, String content, FileDescriptorProto encoded)
+            ProtoFileElement source, ProtoFileElement twin, String content, FileDescriptorProto encoded)
             throws ProtoCompilationException {
         FileDescriptorProto.Builder file = encoded.toBuilder();
-        new EncodedFileCompletion(content).completeTypes(
-                source.getTypes(), file.getMessageTypeBuilderList(), file.getEnumTypeBuilderList());
-        completeFields(extensions(source.getExtendDeclarations()), file.getExtensionBuilderList());
+        new EncodedFileCompletion(source, content).completeTypes(source.getTypes(), twin.getTypes(),
+                file.getMessageTypeBuilderList(), file.getEnumTypeBuilderList());
+        completeJsonNames(extensions(twin.getExtendDeclarations()), file.getExtensionBuilderList());
         return file.build();
     }
 
     private void completeTypes(
             List<TypeElement> types,
+            List<TypeElement> twins,
             List<DescriptorProto.Builder> messages,
             List<EnumDescriptorProto.Builder> enums) throws ProtoCompilationException {
         Map<String, DescriptorProto.Builder> messagesByName = HashMap.newHashMap(messages.size());
@@ -68,30 +73,35 @@ final class EncodedFileCompletion {
         for (EnumDescriptorProto.Builder type : enums) {
             enumsByName.put(type.getName(), type);
         }
+        Map<String, TypeElement> twinsByName = HashMap.newHashMap(twins.size());
+        for (TypeElement twin : twins) {
+            twinsByName.put(twin.getName(), twin);
+        }
         for (TypeElement type : types) {
             if (type instanceof MessageElement message) {
-                completeMessage(message, encoded(messagesByName, type));
+                completeMessage(message, (MessageElement) named(twinsByName, type), named(messagesByName, type));
             } else if (type instanceof EnumElement enumType) {
-                completeEnum(enumType, encoded(enumsByName, type));
+                completeEnum(enumType, named(enumsByName, type));
             }
         }
     }
 
-    private static <B> B encoded(Map<String, B> byName, TypeElement type) throws ProtoCompilationException {
-        B builder = byName.get(type.getName());
-        if (builder == null) {
+    private static <T> T named(Map<String, T> byName, TypeElement type) throws ProtoCompilationException {
+        T found = byName.get(type.getName());
+        if (found == null) {
             throw new ProtoCompilationException("encoded descriptor for " + type.getLocation().getPath()
                     + " has no type named " + type.getName());
         }
-        return builder;
+        return found;
     }
 
-    private void completeMessage(MessageElement message, DescriptorProto.Builder encoded)
+    private void completeMessage(
+            MessageElement message, MessageElement twin, DescriptorProto.Builder encoded)
             throws ProtoCompilationException {
         for (ReservedElement reserved : message.getReserveds()) {
             for (Object value : reserved.getValues()) {
                 switch (value) {
-                    case String name -> encoded.addReservedNameBytes(ByteChars.bytes(name));
+                    case String name -> encoded.addReservedNameBytes(LiteralStaging.bytes(name));
                     case Integer number -> encoded.addReservedRange(messageRange(reserved, number, number));
                     case IntRange range -> encoded.addReservedRange(
                             messageRange(reserved, range.getFirst(), range.getLast()));
@@ -99,13 +109,13 @@ final class EncodedFileCompletion {
                 }
             }
         }
-        List<FieldElement> fields = new ArrayList<>(message.getFields());
-        for (OneOfElement oneOf : message.getOneOfs()) {
+        List<FieldElement> fields = new ArrayList<>(twin.getFields());
+        for (OneOfElement oneOf : twin.getOneOfs()) {
             fields.addAll(oneOf.getFields());
         }
-        completeFields(fields, encoded.getFieldBuilderList());
-        completeFields(extensions(message.getExtendDeclarations()), encoded.getExtensionBuilderList());
-        completeTypes(message.getNestedTypes(),
+        completeJsonNames(fields, encoded.getFieldBuilderList());
+        completeJsonNames(extensions(twin.getExtendDeclarations()), encoded.getExtensionBuilderList());
+        completeTypes(message.getNestedTypes(), twin.getNestedTypes(),
                 encoded.getNestedTypeBuilderList(), encoded.getEnumTypeBuilderList());
     }
 
@@ -114,7 +124,7 @@ final class EncodedFileCompletion {
         for (ReservedElement reserved : type.getReserveds()) {
             for (Object value : reserved.getValues()) {
                 switch (value) {
-                    case String name -> encoded.addReservedNameBytes(ByteChars.bytes(name));
+                    case String name -> encoded.addReservedNameBytes(LiteralStaging.bytes(name));
                     case Integer number -> encoded.addReservedRange(enumRange(reserved, number, number));
                     case IntRange range -> encoded.addReservedRange(
                             enumRange(reserved, range.getFirst(), range.getLast()));
@@ -135,23 +145,22 @@ final class EncodedFileCompletion {
     }
 
     /** The end of an enum's range is the last number, and its {@code max} the last of all. */
-    private EnumReservedRange enumRange(ReservedElement reserved, int first, int last) {
-        boolean max = last == WIRE_MAX && !statement(reserved.getLocation()).contains(WIRE_MAX_DIGITS);
+    private EnumReservedRange enumRange(ReservedElement reserved, int first, int last)
+            throws ProtoCompilationException {
+        boolean max = last == WIRE_MAX && declarations().endsAtMax(reserved);
         return EnumReservedRange.newBuilder()
                 .setStart(first)
                 .setEnd(max ? Integer.MAX_VALUE : last)
                 .build();
     }
 
-    /** The source text from {@code location} to the end of the statement. */
-    private String statement(Location location) {
-        String read = ByteChars.of(content);
-        int start = 0;
-        for (int line = 1; line < location.getLine(); line++) {
-            start = read.indexOf('\n', start) + 1;
+    private DeclarationReader declarations() throws ProtoCompilationException {
+        if (declarations == null) {
+            // Not the linked model: the reader needs the declarations in the order of the text.
+            declarations = new DeclarationReader(source.getLocation().getPath(), content,
+                    ProtoParser.Companion.parse(source.getLocation(), content));
         }
-        start += location.getColumn() - 1;
-        return read.substring(start, read.indexOf(';', start));
+        return declarations;
     }
 
     private static ProtoCompilationException unknownValue(ReservedElement reserved, Object value) {
@@ -167,26 +176,25 @@ final class EncodedFileCompletion {
         return fields;
     }
 
-    /** Writes the JSON name of each field that declares one. */
-    private static void completeFields(
+    private static void completeJsonNames(
             List<FieldElement> fields, List<FieldDescriptorProto.Builder> encoded)
             throws ProtoCompilationException {
-        Map<String, FieldElement> declaring = new HashMap<>();
+        Map<String, FieldElement> named = new HashMap<>();
         for (FieldElement field : fields) {
             if (field.getJsonName() != null) {
-                declaring.put(field.getName(), field);
+                named.put(field.getName(), field);
             }
         }
-        if (declaring.isEmpty()) {
+        if (named.isEmpty()) {
             return;
         }
         for (FieldDescriptorProto.Builder target : encoded) {
-            FieldElement field = declaring.remove(target.getName());
+            FieldElement field = named.remove(target.getName());
             if (field != null) {
-                target.setJsonNameBytes(ByteChars.bytes(field.getJsonName()));
+                target.setJsonName(field.getJsonName());
             }
         }
-        for (FieldElement missing : declaring.values()) {
+        for (FieldElement missing : named.values()) {
             throw new ProtoCompilationException("encoded descriptor has no field named "
                     + missing.getName() + " (" + missing.getLocation() + ")");
         }

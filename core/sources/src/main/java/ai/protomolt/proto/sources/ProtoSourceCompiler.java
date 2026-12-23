@@ -52,6 +52,9 @@ import java.util.Objects;
  *   {@link EncodedFileCompletion}, because the encoder leaves them out.</li>
  * </ul>
  *
+ * <p>Before all of this {@link LiteralStaging} rewrites the string literals of the sources, because
+ * Wire decodes some escapes differently from {@code protoc}.</p>
+ *
  * <p>The encoded files are built into linked {@link FileDescriptor}s; well-known-type imports
  * the encoder cannot supply are linked from protobuf-java's runtime by
  * {@link GoogleDescriptorLoader}'s fallback.</p>
@@ -146,19 +149,20 @@ public final class ProtoSourceCompiler {
         if (sources.isEmpty()) {
             return new CompiledProtos(FileDescriptorSet.getDefaultInstance(), List.of(), Map.of());
         }
-        if (IriProtoSourceLinker.requiresIriResolution(sources)) {
-            Schema linked = IriProtoSourceLinker.link(sources, false);
-            Schema structural = IriProtoSourceLinker.link(sources, true);
-            return encodeAndLinkDescriptors(sources, linked, structural);
+        ProtoSourceSet staged = LiteralStaging.stage(sources);
+        if (IriProtoSourceLinker.requiresIriResolution(staged)) {
+            Schema linked = IriProtoSourceLinker.link(staged, false);
+            Schema structural = IriProtoSourceLinker.link(staged, true);
+            return encodeAndLinkDescriptors(staged, linked, structural);
         }
         try (FileSystem memory = Jimfs.newFileSystem(Configuration.unix())) {
             Path dir = memory.getPath("/protos");
-            writeSources(sources, dir);
+            writeSources(staged, dir);
             Schema linked = link(memory, dir);
             Path structuralDir = memory.getPath("/structural");
-            writeStructuralSources(sources, structuralDir);
+            writeStructuralSources(staged, structuralDir);
             Schema structural = link(memory, structuralDir);
-            return encodeAndLinkDescriptors(sources, linked, structural);
+            return encodeAndLinkDescriptors(staged, linked, structural);
         } catch (IOException e) {
             throw new ProtoCompilationException("Failed to stage sources in memory", e);
         }
@@ -173,7 +177,7 @@ public final class ProtoSourceCompiler {
         for (String path : sources.paths()) {
             encodeWithDependencies(path, structural, encoder, protos);
         }
-        FileDescriptorSet set = complete(sources, linked, protos);
+        FileDescriptorSet set = complete(sources, linked, structural, protos);
         return linkDescriptors(sources, set);
     }
 
@@ -206,7 +210,6 @@ public final class ProtoSourceCompiler {
         }
     }
 
-    /** Writes every source as {@link ByteChars}, the form the options are read back from. */
     private static void writeSources(ProtoSourceSet sources, Path dir) throws ProtoCompilationException {
         boolean needsFieldMask = !sources.contains(FIELD_MASK_PATH);
         try {
@@ -217,7 +220,7 @@ public final class ProtoSourceCompiler {
                             + " (origin: " + source.origin() + ")");
                 }
                 Files.createDirectories(target.getParent());
-                Files.writeString(target, ByteChars.of(source.content()));
+                Files.writeString(target, source.content());
             }
             if (needsFieldMask) {
                 Path fieldMask = dir.resolve(FIELD_MASK_PATH);
@@ -284,7 +287,7 @@ public final class ProtoSourceCompiler {
      * {@link FileDescriptor}s built from the encoded structure, which is already correct.</p>
      */
     private static FileDescriptorSet complete(
-            ProtoSourceSet sources, Schema schema, Map<String, FileDescriptorProto> protos)
+            ProtoSourceSet sources, Schema schema, Schema structure, Map<String, FileDescriptorProto> protos)
             throws ProtoCompilationException {
         Map<String, FileDescriptorProto> universe = new LinkedHashMap<>(protos);
         if (!universe.containsKey(DESCRIPTOR_PROTO_PATH)) {
@@ -314,7 +317,8 @@ public final class ProtoSourceCompiler {
                 // An import that Wire supplies stays as Wire encodes it.
                 ProtoSource source = sources.get(path).orElse(null);
                 if (source != null) {
-                    file = EncodedFileCompletion.complete(protoFile.toElement(), source.content(), file);
+                    file = EncodedFileCompletion.complete(
+                            protoFile.toElement(), structure.protoFile(path).toElement(), source.content(), file);
                 }
                 file = LinkedOptionsRepair.repair(protoFile, file, optionsEncoder);
             }

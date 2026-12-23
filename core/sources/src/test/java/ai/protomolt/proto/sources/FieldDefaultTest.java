@@ -153,6 +153,22 @@ class FieldDefaultTest {
         assertThat(message.findFieldByName("b").getJsonName()).isEqualTo("]default = '");
     }
 
+    @Test
+    void theDefaultIsReadWhenTheCustomOptionOfThatNameFollows() throws Exception {
+        String source = PROTO2 + """
+                import "google/protobuf/descriptor.proto";
+                extend google.protobuf.FieldOptions { optional string default = 50001; }
+                message M {
+                  optional string a = 1 [default = "a", ( default ) = "no"];
+                  optional bytes b = 2 [default = "b", (default) = "no"];
+                }
+                """;
+        ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
+
+        assertThat(compiler.compile(sources).descriptorSet().getFile(0).getMessageType(0).getFieldList())
+                .extracting(FieldDescriptorProto::getDefaultValue).containsExactly("a", "b");
+    }
+
     /** Wire's line numbers count decoded line feeds, and skip those in a comment behind a field. */
     @ParameterizedTest
     @ValueSource(strings = {

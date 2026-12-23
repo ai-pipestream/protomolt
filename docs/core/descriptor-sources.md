@@ -36,7 +36,12 @@ Text-based sources (the registry loaders, every gatherer) share one
 compilation pipeline: `ProtoSourceCompiler` in `protomolt-sources`,
 which links `.proto` text with Square Wire and builds runtime descriptors,
 no `protoc` binary involved. The descriptors keep what the source says,
-including `reserved` statements, `json_name`, defaults and options. The
+including `reserved` statements, `json_name`, defaults and options. String
+literals are read as `protoc` reads them, so `"\303\251"`, `"\u00e9"` and
+`"é"` are the same text. A literal with an escape that does not exist is
+refused, and so is a default, a `json_name` or a string option that is not
+valid UTF-8. A custom option of a field that is itself named `json_name` is
+refused too. The
 write-side counterpart of this SPI is
 [schema publishing](../schema/publishing.md).
 

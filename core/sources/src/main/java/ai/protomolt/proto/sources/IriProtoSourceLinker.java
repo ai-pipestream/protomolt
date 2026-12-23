@@ -78,7 +78,7 @@ final class IriProtoSourceLinker {
             }
             String text = stripOptions
                     ? OptionStrippingRewriter.strip(source.path(), source.content())
-                    : ByteChars.of(source.content());
+                    : source.content();
             files.add(parseProtoFile(base, source.path(), text, source.content()));
         }
         if (needsFieldMask) {
