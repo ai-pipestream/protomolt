@@ -396,8 +396,11 @@ host's pending-command position.
 `DelegationWorker` opens a replacement stream by calling `start()` again
 after the stream terminates. Its per-scope sequence counters live on the
 worker instance, so the re-hello and every later frame continue the recorded
-scopes while the coordinator still holds the transcript. Two boundaries stay
-loud rather than silently repaired:
+scopes while the coordinator still holds the transcript. Only a frame that
+passes the contract checks takes its numbers. A message, progress event,
+checkpoint, or heartbeat that the client refuses throws to its caller, and the
+next one is sent as if it had never been asked for. Two boundaries stay loud
+rather than silently repaired:
 
 - a frame consumed by a stream that died before the coordinator recorded it
   leaves a gap the reducer reports on the replacement stream; and

@@ -31,8 +31,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /** Connects a provider-neutral {@link WorkerRunner} to the delegation bidi stream. */
 public final class DelegationWorker implements AutoCloseable {
@@ -317,6 +317,19 @@ public final class DelegationWorker implements AutoCloseable {
     }
 
     private void send(String taskId, int attempt, DelegateRequest.Builder payload) {
+        send(taskId, attempt, () -> payload, () -> { });
+    }
+
+    /**
+     * Sends one frame. The payload is built and the frame is checked under the lock, and only a
+     * frame that passed takes its number: the coordinator ends the stream at a gap, so a frame
+     * that is not sent must not leave one.
+     *
+     * @param payload builds the payload, with the event number that it carries, if any
+     * @param numbered runs under the lock once the frame has passed, to take that event number
+     */
+    private void send(String taskId, int attempt, Supplier<DelegateRequest.Builder> payload,
+                      Runnable numbered) {
         DelegateRequest frame;
         StreamObserver<DelegateRequest> target;
         lock.lock();
@@ -325,32 +338,25 @@ public final class DelegationWorker implements AutoCloseable {
                 return;
             }
             if (streamTerminated) {
-                // Fail fast without consuming the scope's next sequence: a frame
-                // that cannot be sent must not leave a gap the reducer later
-                // reports against the replacement stream.
                 throw new IllegalStateException(
                         "worker stream is terminated; start() again to reconnect");
             }
-            long seq = nextSequence(taskId, attempt);
-            frame = payload
+            String scope = taskId + "\n" + attempt;
+            long seq = sequences.getOrDefault(scope, 1L);
+            frame = payload.get()
                     .setFrameId(UUID.randomUUID().toString())
                     .setTaskId(taskId)
                     .setSeq(seq)
                     .setSentAt(nowTimestamp())
                     .build();
+            DelegationValidation.validate(frame);
+            sequences.put(scope, seq + 1);
+            numbered.run();
             target = requests;
         } finally {
             lock.unlock();
         }
-        DelegationValidation.validate(frame);
         target.onNext(frame);
-    }
-
-    private long nextSequence(String taskId, int attempt) {
-        String key = taskId + "\n" + attempt;
-        long next = sequences.getOrDefault(key, 1L);
-        sequences.put(key, next + 1);
-        return next;
     }
 
     private static Timestamp nowTimestamp() {
@@ -402,24 +408,20 @@ public final class DelegationWorker implements AutoCloseable {
 
         @Override
         public void progress(String message) {
-            int progressSeq = task.progress.incrementAndGet();
-            send(task.taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
+            send(task.taskId, task.offer.getAttempt(), () -> DelegateRequest.newBuilder()
                     .setProgress(ProgressEvent.newBuilder()
                             .setAttempt(task.offer.getAttempt())
-                            .setProgressSeq(progressSeq)
-                            .setMessage(message)));
+                            .setProgressSeq(task.progress + 1)
+                            .setMessage(message)), () -> task.progress++);
         }
 
         @Override
         public void checkpoint(Checkpoint checkpoint) {
             Objects.requireNonNull(checkpoint, "checkpoint");
-            int checkpointSeq = task.checkpoints.incrementAndGet();
-            Checkpoint normalized = checkpoint.toBuilder()
-                    .setAttempt(task.offer.getAttempt())
-                    .setCheckpointSeq(checkpointSeq)
-                    .build();
-            send(task.taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
-                    .setCheckpoint(normalized));
+            send(task.taskId, task.offer.getAttempt(), () -> DelegateRequest.newBuilder()
+                    .setCheckpoint(checkpoint.toBuilder()
+                            .setAttempt(task.offer.getAttempt())
+                            .setCheckpointSeq(task.checkpoints + 1)), () -> task.checkpoints++);
         }
 
         @Override
@@ -440,8 +442,10 @@ public final class DelegationWorker implements AutoCloseable {
         private final String taskId;
         private final TaskOffer offer;
         private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final AtomicInteger progress = new AtomicInteger();
-        private final AtomicInteger checkpoints = new AtomicInteger();
+        /** Number of the last progress event sent. Guarded by the worker's lock. */
+        private int progress;
+        /** Number of the last checkpoint sent. Guarded by the worker's lock. */
+        private int checkpoints;
 
         private ActiveTask(String taskId, TaskOffer offer) {
             this.taskId = taskId;
