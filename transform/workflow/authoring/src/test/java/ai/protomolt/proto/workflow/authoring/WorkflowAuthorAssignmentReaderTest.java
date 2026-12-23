@@ -11,6 +11,7 @@ import ai.protomolt.proto.delegation.InProcessDelegationCoordinator;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AcceptanceCheck;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
+import ai.protomolt.proto.delegation.v1.RoutingPolicy;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
@@ -19,7 +20,9 @@ import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.ArtifactRepository;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import ai.protomolt.proto.samples.starter.v1.WorkflowAuthoringDeliverable;
+import ai.protomolt.proto.workflow.authoring.v1.GetWorkflowAuthorContextRequest;
 import ai.protomolt.proto.workflow.authoring.v1.ReadWorkflowAuthorAssignmentsRequest;
+import ai.protomolt.proto.workflow.authoring.v1.ReadWorkflowAuthorEventsRequest;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import java.io.IOException;
@@ -55,6 +58,40 @@ class WorkflowAuthorAssignmentReaderTest {
         });
         assertThat(result.getCursor()).isEqualTo(snapshot.getEntriesCount());
         assertThat(result.getTruncated()).isFalse();
+    }
+
+    @Test
+    void privateRulesCannotEscapeThroughExactAuthorContextOrEventReads() throws Exception {
+        Transcript original = offeredTranscript();
+        var snapshot = original.toBuilder();
+        snapshot.getEntriesBuilder(indexOfOffer(original, AUTHOR_TASK))
+                .getCoordinatorFrameBuilder().getOfferBuilder()
+                .setRoutingPolicy(RoutingPolicy.newBuilder().setPolicyId("poster-only"));
+        assertPrivateOfferHidden(original, snapshot.build());
+    }
+
+    @Test
+    void keyedOfferAloneIsPrivateEvenWithoutRoutingRules() throws Exception {
+        Transcript original = offeredTranscript();
+        var snapshot = original.toBuilder();
+        snapshot.getEntriesBuilder(indexOfOffer(original, AUTHOR_TASK)).getRequestBindingBuilder()
+                .setPrincipal("poster").setOperation("delegation-offer").setScope("global")
+                .setIdempotencyKey("publish:1").setRequestSha256("a".repeat(64));
+        assertPrivateOfferHidden(original, snapshot.build());
+    }
+
+    private static void assertPrivateOfferHidden(Transcript original, Transcript snapshot) throws Exception {
+        var reader = reader(readOnly(snapshot));
+        assertThat(reader.assignments(request(0), CALLER).getAssignmentsList()).isEmpty();
+        var context = GetWorkflowAuthorContextRequest.newBuilder()
+                .setTaskId(AUTHOR_TASK).setAttempt(1).build();
+        assertThatThrownBy(() -> reader.context(context, CALLER))
+                .isInstanceOfSatisfying(WorkflowPreparationException.class, failure ->
+                        assertThat(failure.kind()).isEqualTo(WorkflowPreparationException.Kind.INACTIVE));
+        var events = reader.events(ReadWorkflowAuthorEventsRequest.newBuilder()
+                .setTaskId(AUTHOR_TASK).setAttempt(1).setMaxEvents(5).build(), CALLER);
+        assertThat(events.getEventsList()).singleElement().satisfies(event ->
+                assertThat(event.getEntry()).isEqualTo(offer(original, AUTHOR_TASK)));
     }
 
     @Test

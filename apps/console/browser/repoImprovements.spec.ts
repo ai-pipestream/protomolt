@@ -109,6 +109,17 @@ test('Slice 4: offers session/observed scope quick-picks and inline SKOS concept
   await expect(page.getByTestId('quick-scope-intake')).toBeVisible()
   await expect(page.getByTestId('quick-writer-scope-ds-legal')).toBeVisible()
 
+  // A height transition on either panel can move a focused control during a click.
+  const movingPanels = await page.evaluateHandle(() => {
+    const panels: string[] = []
+    document.addEventListener('transitionrun', event => {
+      const id = event.target instanceof HTMLElement ? event.target.dataset.testid : undefined
+      if (event.propertyName === 'height' && (id === 'inline-concept-browser' || id === 'scheme-loader-panel')) {
+        panels.push(id)
+      }
+    })
+    return panels
+  })
   await page.getByTestId('toggle-inline-concept-browser').click()
   await expect(page.getByTestId('inline-concept-browser')).toBeVisible()
 
@@ -116,12 +127,17 @@ test('Slice 4: offers session/observed scope quick-picks and inline SKOS concept
   await page.getByTestId('loader-scheme-id').locator('input').fill('legal')
   await page.getByTestId('loader-scheme-version').locator('input').fill('2026.10')
   await page.getByTestId('loader-base64-input').locator('textarea').fill(legalTaxonomyBase64)
+  await expect(page.getByTestId('loader-scheme-id').locator('input')).toHaveValue('legal')
+  await expect(page.getByTestId('loader-scheme-version').locator('input')).toHaveValue('2026.10')
+  await expect(page.getByTestId('loader-base64-input').locator('textarea')).toHaveValue(legalTaxonomyBase64)
   await page.getByTestId('loader-decode-base64').click()
+  await expect(page.getByTestId('loader-error')).toHaveCount(0)
 
   await expect(page.getByTestId('scheme-chip-legal')).toContainText('Legal Matter Taxonomy')
   await page.getByTestId('tree-select-contracts').click()
   await expect(page.getByTestId('concept-detail-panel')).toContainText('legal/contracts')
   await expect(page.getByTestId('concept-apply-btn-contracts')).toBeVisible()
+  expect(await movingPanels.jsonValue()).toEqual([])
 
   await page.screenshot({ path: 'test-results/slice4-account-scope-picks-and-skos-picker.png', fullPage: true })
 })
