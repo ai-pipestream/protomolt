@@ -653,33 +653,34 @@ def scalars(node, field=""):
         yield field, node
 
 def references(value):
-    """The words of a value, and those of every ${NAME-text}, whatever the operator."""
-    first, *variables = value.replace("}", " ").split("${")
-    yield from first.split()
+    """The words of a value that could name an image, in KEY=val, quoted and ${NAME-text} forms."""
+    first, *variables = value.split("${")
+    texts = [first]
     for variable in variables:
         name = 0
         while name < len(variable) and (variable[name].isalnum() or variable[name] == "_"):
             name += 1
-        yield from variable[name:].lstrip(":-=+?").split()
+        texts.append(variable[name:].lstrip(":-=+?"))
+    for text in texts:
+        text = text.replace("docker-image://", " ")
+        yield from "".join(c if c.isalnum() or c in "._-/:@" else " " for c in text).split()
 
-def names_image(field, value, repository):
-    for word in references(value):
-        if "://" in word:
-            continue
-        name = repository_of(word)
-        # Outside an image field, a bare word such as a host name is not a reference.
-        if name == word and field != "image":
-            continue
-        # A registry prefix is the same image under another name, so it counts too.
-        if f"/{name}".endswith(f"/{repository}"):
-            return True
-    return False
+def names_image(field, word, repository):
+    if "://" in word:
+        return False
+    name = repository_of(word)
+    # Outside an image field, a bare word such as a host name is not a reference.
+    if name == word and field != "image":
+        return False
+    # A registry prefix is the same image under another name, so it counts too.
+    return f"/{name}".endswith(f"/{repository}")
 
 def image_gap(versions, key, compose):
     repository = PINS[key]
     image = f"{repository}:{versions[key]}"
-    pins = [pin for pin in scalars(yaml.safe_load(compose)) if names_image(*pin, repository)]
-    if not pins or any(pin != ("image", image) for pin in pins):
+    pins = [(field, word) for field, value in scalars(yaml.safe_load(compose))
+            for word in references(value) if names_image(field, word, repository)]
+    if not any(field == "image" for field, _ in pins) or any(word != image for _, word in pins):
         return f"every {repository} image in Compose must be {image}"
     return None
 
@@ -703,6 +704,8 @@ for key, repository in PINS.items():
             environment: ["ENGINE_URL=http://{repository}:8983"]
         """) is not None:
         raise SystemExit(f"self-test refused a correct {repository} pin")
+    if image_gap(catalogued, key, f"x-image: &image {repository}:1.0.0\nservices:\n  s1:\n    image: *image\n") is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin with an anchor")
     for label, compose in (
         ("a stale pin", pin.replace("1.0.0", "0.0.0")),
         ("a second pin", pin + f"  s2:\n    image: {repository}:0.0.0\n"),
@@ -714,6 +717,11 @@ for key, repository in PINS.items():
         ("a second pin with an anchor", pin + f"  s2:\n    image: &image {repository}:0.0.0\n"),
         ("a second pin by digest", pin + f"  s2:\n    image: {repository}@sha256:00\n"),
         ("a second pin outside an image field", pin + f"  s2:\n    command: run {repository}:0.0.0\n"),
+        ("a second pin in a variable", pin + f"  s2:\n    environment: [IMAGE={repository}:0.0.0]\n"),
+        ("a second pin in a flag", pin + f"  s2:\n    command: run --from={repository}:0.0.0\n"),
+        ("a second pin in quotes", pin + f"  s2:\n    command: sh -c 'run \"{repository}:0.0.0\";'\n"),
+        ("a second pin in a build context", pin + f"  s2:\n    context: docker-image://{repository}:0.0.0\n"),
+        ("a pin outside every image field", f"  s1:\n    command: run {repository}:1.0.0\n"),
         ("an untagged pin", f"  s1:\n    image: {repository}\n"),
         ("no pin", f"  {repository}:\n    # image: {repository}:1.0.0\n"),
     ):
