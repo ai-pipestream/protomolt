@@ -235,7 +235,13 @@ paths avoid touching unselected subjects:
   `ApicurioFederationPeer` (`protomolt-schema-apicurio`). All network peers
   route through `OutboundChannelPolicy` and sanitize credentials in target
   identifiers and diagnostics. Re-running synchronization for already-mirrored
-  versions is an idempotent no-op; binary `FileDescriptorSet` payloads transfer
+  versions is an idempotent no-op. Versions are matched by content, not by
+  number, because a destination stores equal text once: two binary versions that
+  differ only in comments land on one text version. A file split out of a binary
+  set takes the version that already holds its text, or is appended after the
+  subject's own history. A destination version that nothing in the selection
+  accounts for counts as a diverged history, so mirror all subjects that share an
+  imported file in one selection. Binary `FileDescriptorSet` payloads transfer
   byte-for-byte between binary-capable peers and, when targeting text-only
   registries, decompose into topologically ordered `.proto` files of the entry
   file's import closure with explicit references; and incompatible or diverged
