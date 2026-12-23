@@ -15,10 +15,10 @@ import com.squareup.wire.schema.internal.parser.RpcElement;
 import com.squareup.wire.schema.internal.parser.ServiceElement;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 
-import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.BitSet;
 import java.util.List;
 
 /**
@@ -40,12 +40,11 @@ import java.util.List;
 final class OptionStrippingRewriter {
 
     private final String path;
-    /** The characters in the source that an escape could also produce: 0x80 to octal 777. */
-    private final BitSet spelledOut = new BitSet();
+    private final FieldDefaultReader defaults;
 
     private OptionStrippingRewriter(String path, String content) {
         this.path = path;
-        content.chars().filter(c -> c >= 0x80 && c <= 0x1FF).forEach(spelledOut::set);
+        this.defaults = new FieldDefaultReader(path, content);
     }
 
     /**
@@ -53,7 +52,7 @@ final class OptionStrippingRewriter {
      *
      * @param path source path, used for error messages and the parse location
      * @throws ProtoCompilationException if the source does not parse, the element tree holds a
-     *     shape this rewriter does not know, or the bytes of a default cannot be told
+     *     shape this rewriter does not know, or a default is not a value {@code protoc} accepts
      */
     static String strip(String path, String content) throws ProtoCompilationException {
         ProtoFileElement parsed;
@@ -179,48 +178,48 @@ final class OptionStrippingRewriter {
     }
 
     /**
-     * Wire renders the default of a {@code bytes} field without quotes, and a descriptor holds it
-     * escaped the way {@code protoc} does. Every other default renders as it was parsed.
+     * The default as Wire has to render it. The value comes from the source, see
+     * {@link FieldDefaultReader}. Wire quotes and escapes the default of a {@code string} field,
+     * but renders one of a {@code bytes} field as it is; a descriptor holds the latter escaped
+     * the way {@code protoc} does.
      */
     private String structuralDefault(FieldElement field) throws ProtoCompilationException {
-        String value = field.getDefaultValue();
-        if (value == null || !field.getType().equals("bytes")) {
-            return value;
+        boolean isBytes = field.getType().equals("bytes");
+        if (field.getDefaultValue() == null || (!isBytes && !field.getType().equals("string"))) {
+            return field.getDefaultValue();
         }
-        String escaped = escapeBytes(defaultBytes(field.getName(), value));
-        StringBuilder literal = new StringBuilder(escaped.length() + 2).append('"');
-        for (int i = 0; i < escaped.length(); i++) {
-            char c = escaped.charAt(i);
+        if (!defaults.seek(field)) {
+            return null; // Wire took the custom option (default) for it
+        }
+        if (isBytes) {
+            if (!defaults.atLiteral()) {
+                throw new ProtoCompilationException("The default of bytes field " + field.getName()
+                        + " in " + path + " is not a string literal");
+            }
+            return quote(escapeBytes(defaults.readLiteral()));
+        }
+        return defaults.atLiteral() ? text(field, defaults.readLiteral()) : field.getDefaultValue();
+    }
+
+    private String text(FieldElement field, byte[] bytes) throws ProtoCompilationException {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new ProtoCompilationException("The default of string field " + field.getName()
+                    + " in " + path + " is not valid UTF-8", e);
+        }
+    }
+
+    private static String quote(String text) {
+        StringBuilder literal = new StringBuilder(text.length() + 2).append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
             if (c == '"' || c == '\\') {
                 literal.append('\\');
             }
             literal.append(c);
         }
         return literal.append('"').toString();
-    }
-
-    /**
-     * The bytes a parsed default stands for. Wire decodes the escape {@code \xe9} (one byte) and
-     * the letter with that code point (two bytes in UTF-8) to the same character, so the value is
-     * read as an escape when the source never spells the letter, and refused when it does.
-     */
-    private byte[] defaultBytes(String fieldName, String value) throws ProtoCompilationException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream(value.length());
-        int codePoint;
-        for (int i = 0; i < value.length(); i += Character.charCount(codePoint)) {
-            codePoint = value.codePointAt(i);
-            boolean authored = codePoint > 0x1FF || spelledOut.get(codePoint);
-            if (codePoint < 0x80 || (codePoint <= 0xFF && !authored)) {
-                bytes.write(codePoint);
-            } else if (codePoint > 0xFF && authored) {
-                bytes.writeBytes(Character.toString(codePoint).getBytes(StandardCharsets.UTF_8));
-            } else {
-                throw new ProtoCompilationException("Cannot tell the bytes of the default of field "
-                        + fieldName + " in " + path + ": write each byte above 0x7F as an escape,"
-                        + " and keep the character with the same code out of the file");
-            }
-        }
-        return bytes.toByteArray();
     }
 
     /** Escapes bytes as {@code protoc} writes them into {@code default_value}. */

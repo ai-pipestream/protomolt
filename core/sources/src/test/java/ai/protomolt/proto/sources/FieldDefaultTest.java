@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * Defaults of {@code bytes} and {@code string} fields reach the descriptor as {@code protoc}
  * writes them: bytes escaped, strings as plain text.
  */
-class BytesDefaultTest {
+class FieldDefaultTest {
 
     private static final String PROTO2 = "syntax = \"proto2\";\n";
 
@@ -80,19 +80,77 @@ class BytesDefaultTest {
         assertThat(file.findExtensionByName("added").getDefaultValue()).isEqualTo(expected);
     }
 
-    @Test
-    void aCharacterWrittenOutInABytesDefaultIsItsUtf8() throws Exception {
-        assertThat(field("bytes", "\"\u20ac \ud83d\ude00\"").getDefaultValue())
-                .isEqualTo("\\342\\202\\254 \\360\\237\\230\\200");
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"caf\\u00e9 au lait\"  | caf\\303\\251 au lait     | caf\u00e9 au lait",
+            "\"\\u0022\\\"\"         | \\\"\\\"                  | \"\"",
+            "\"\\U0001F600!\"        | \\360\\237\\230\\200!     | \ud83d\ude00!",
+            "\"\\ud83d\\ude00\"      | \\360\\237\\230\\200      | \ud83d\ude00",
+            "\"\\303\\251\"          | \\303\\251                | \u00e9",
+            "'\\303' /* \\251 */ \"\\251\" | \\303\\251          | \u00e9",
+            "\"\\501\\101\"          | AA                        | AA",
+            "\"\u00e9\u20ac\ud83d\ude00\" | \\303\\251\\342\\202\\254\\360\\237\\230\\200 | \u00e9\u20ac\ud83d\ude00"})
+    void everyEscapeGivesTheBytesOfProtoc(String literal, String bytes, String text) throws Exception {
+        // A comment with the letters that the escapes could be mistaken for.
+        String comment = "/* caf\u00e9 \u0141\u00f3d\u017a \u0141 */ ";
+
+        assertThat(field("bytes", comment + literal).getDefaultValue()).isEqualTo(bytes);
+        assertThat(field("string", comment + literal).getDefaultValue()).isEqualTo(text);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\\d\"", "\"\\8\"", "\"\\u12\"", "\"\\u12g4\"", "\"\\U0001F60\"", "\"\\U00110000\""})
+    void anEscapeThatIsNotOneIsRefusedWithItsPosition(String literal) {
+        for (String type : new String[] {"bytes", "string"}) {
+            assertThatThrownBy(() -> field(type, "\n  " + literal)).as(type)
+                    .isInstanceOf(ProtoCompilationException.class)
+                    .hasMessageContaining("Invalid escape sequence").hasMessageContaining("m.proto:3:4");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{ a: 1 }", "5", "abc", "[\"a\"]"})
+    void aBytesDefaultThatIsNotAStringLiteralIsRefused(String value) {
+        assertThatThrownBy(() -> field("bytes", value))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasMessageContaining("bytes field f in m.proto is not a string literal");
     }
 
     @Test
-    void aBytesDefaultThatCouldBeAnEscapeOrALetterIsRefused() {
-        // Wire hands over the same character for the letter and for the escape \xe9.
-        assertThatThrownBy(() -> field("bytes", "\"\u00e9\""))
+    void aStringDefaultThatIsNotUtf8IsRefusedAndTheSameBytesAreNot() throws Exception {
+        assertThatThrownBy(() -> field("string", "\"\\xff\""))
                 .isInstanceOf(ProtoCompilationException.class)
-                .hasMessageContaining("field f in m.proto")
-                .hasMessageContaining("escape");
+                .hasMessageContaining("string field f in m.proto is not valid UTF-8");
+        assertThat(field("bytes", "\"\\xff\"").getDefaultValue()).isEqualTo("\\377");
+    }
+
+    @Test
+    void theDefaultIsFoundAmongOtherOptionsCommentsAndFields() throws Exception {
+        String source = PROTO2 + """
+                import "google/protobuf/descriptor.proto";
+                message Extra { optional string default = 1; repeated int32 list = 2; }
+                extend google.protobuf.FieldOptions {
+                  optional string default = 50001;
+                  optional Extra extra = 50002;
+                }
+                message M { optional bytes a = 1 [default = "\\u0041"]; /* [default = "x"] */
+                \toptional // [default = "x"]\r
+                  bytes b = 2 [json_name = "]default = '", (default) = "no",
+                    (extra) = {default: "no" list: [1, 2]}, default/* = "x" */= // "x"
+                    "\\u0042" , deprecated = true]; optional bytes c = 3 [(default) = "no"];
+                  optional string d = 4 [(default) = "no"];
+                  optional bytes e = 5; optional bytes f = 6 [default = "\\u0043"];
+                }
+                """;
+        ProtoSourceSet sources = ProtoSourceSet.builder().add("m.proto", source, "test").build();
+
+        var message = compiler.compile(sources).descriptorFor("m.proto").orElseThrow().findMessageTypeByName("M");
+
+        assertThat(message.getFields()).filteredOn(field -> field.hasDefaultValue())
+                .extracting(field -> field.getName() + "=" + field.toProto().getDefaultValue())
+                .containsExactly("a=A", "b=B", "f=C");
+        assertThat(message.findFieldByName("b").getOptions().getDeprecated()).isTrue();
+        assertThat(message.findFieldByName("b").getJsonName()).isEqualTo("]default = '");
     }
 
     private FieldDescriptorProto field(String type, String literal) throws ProtoCompilationException {

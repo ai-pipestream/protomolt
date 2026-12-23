@@ -20,19 +20,15 @@ import java.util.List;
  * <p>The scan is linear in the length of the text: the search for a missing comment terminator
  * or closing quote runs once, not once per opener.</p>
  */
-public final class ProtoImports {
+public final class ProtoImports extends ProtoScanner {
 
-    private final String text;
     private final boolean includeWeak;
     private final List<String> imports = new ArrayList<>();
-    private int pos;
-    /** Set once a comment has no terminator; every later opener is then plain text as well. */
-    private boolean commentsExhausted;
     /** Set once a literal has no closing quote; later quotes are then plain text. */
     private boolean literalsExhausted;
 
     private ProtoImports(String text, boolean includeWeak) {
-        this.text = text;
+        super(text);
         this.includeWeak = includeWeak;
     }
 
@@ -198,48 +194,10 @@ public final class ProtoImports {
         return i + 1;
     }
 
-    /** The value of an ASCII digit, or -1; {@link Character#digit(char, int)} knows other scripts too. */
-    private static int digit(char c, int radix) {
-        return c < 0x80 ? Character.digit(c, radix) : -1;
-    }
-
     private static void append(StringBuilder out, char c) {
         if (out != null) {
             out.append(c);
         }
-    }
-
-    /** Skips whitespace and comments; returns whether there was any. */
-    private boolean skipGap() {
-        int start = pos;
-        int length = text.length();
-        while (pos < length) {
-            char c = text.charAt(pos);
-            if (isWhitespace(c)) {
-                pos++;
-            } else if (c == '/' && text.startsWith("//", pos)) {
-                skipLineComment();
-            } else if (c != '/' || commentsExhausted || !text.startsWith("/*", pos)) {
-                break;
-            } else {
-                int close = text.indexOf("*/", pos + 2);
-                if (close < 0) {
-                    commentsExhausted = true;
-                    break;
-                }
-                pos = close + 2;
-            }
-        }
-        return pos > start;
-    }
-
-    /**
-     * Skips a line comment, stopping at (and not consuming) the closing line feed. A carriage
-     * return alone does not end it for the compiler, so what follows one is still comment.
-     */
-    private void skipLineComment() {
-        int close = text.indexOf('\n', pos);
-        pos = close < 0 ? text.length() : close;
     }
 
     private boolean crossesLineBreak(int start, int end) {
@@ -253,14 +211,5 @@ public final class ProtoImports {
 
     private static boolean isLineBreak(char c) {
         return c == '\n' || c == '\r';
-    }
-
-    private static boolean isQuote(char c) {
-        return c == '"' || c == '\'';
-    }
-
-    /** Space, tab, line feed, vertical tab, form feed, carriage return. */
-    private static boolean isWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }
 }
