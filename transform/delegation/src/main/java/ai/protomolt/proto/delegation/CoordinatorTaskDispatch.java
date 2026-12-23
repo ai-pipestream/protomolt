@@ -271,14 +271,14 @@ final class CoordinatorTaskDispatch {
         }
     }
 
-    /** Sends a non-transitioning task message from the coordinator to an admitted worker. */
+    /** Sends a non-transitioning task message from the coordinator to the task's worker. */
     TaskMessage sendMessage(String workerId, OutboundMessage content) {
         publication.lock().lock();
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
             Session session = state.requireAdmittedWorker(workerId);
-            state.requireTask(content.taskId());
+            state.requireTask(content.taskId()).requireAssignedTo(workerId);
             TaskMessage message = TaskMessage.newBuilder()
                     .setMessageId(UUID.randomUUID().toString())
                     .setSender(DelegationValidation.COORDINATOR)

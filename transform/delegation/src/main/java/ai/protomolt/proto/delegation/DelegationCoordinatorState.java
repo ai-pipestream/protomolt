@@ -205,11 +205,13 @@ final class DelegationCoordinatorState {
     }
 
     /** During replay, the named task must already exist and belong to this worker. */
-    TaskRuntime requireRestoredTask(String taskId, String workerId) {
+    TaskRuntime requireRestoredTask(String taskId, String workerId, String frameId) {
         TaskRuntime task = tasks.get(taskId);
         if (task == null || !workerId.equals(task.workerId)) {
-            throw new IllegalArgumentException(
-                    "stored transcript references a task before its offer: " + taskId);
+            throw new IllegalArgumentException("stored transcript frame " + frameId
+                    + " of worker '" + workerId + "' names task " + taskId + ", which "
+                    + (task == null ? "was not offered yet"
+                            : "is assigned to worker '" + task.workerId + "'"));
         }
         return task;
     }
@@ -270,6 +272,18 @@ final class DelegationCoordinatorState {
 
         TaskRuntime(String taskId) {
             this.taskId = taskId;
+        }
+
+        /**
+         * Refuses a frame that worker {@code sender} sends, or is sent, about this task when the
+         * task belongs to another worker. Call it before the frame is stored, because
+         * {@link DelegationReplay} does not apply such a frame.
+         */
+        void requireAssignedTo(String sender) {
+            if (!workerId.equals(sender)) {
+                throw new TaskNotAssignedException("task is assigned to another worker: task "
+                        + taskId + " belongs to '" + workerId + "', not to '" + sender + "'");
+            }
         }
 
         boolean attemptTerminal() {

@@ -405,8 +405,8 @@ public final class InProcessDelegationCoordinator
     /**
      * Sends a non-transitioning task message from the coordinator to one worker.
      * The message is recorded and sequenced like any other frame but never moves
-     * the lifecycle; the task must exist and the worker must be admitted. A
-     * disconnected worker reads it from the event feed when it reconnects.
+     * the lifecycle; the task must be assigned to the worker, and the worker must be
+     * admitted. A disconnected worker reads it from the event feed when it reconnects.
      *
      * @return the emitted message, with its generated id and timestamp
      */
