@@ -432,6 +432,34 @@ class ChunkEvidenceTest {
     }
 
     @Test
+    void aSharedCacheEmbedsTheSameBodyOnceAcrossDocuments() {
+        var delegate = new SearchTestProvider();
+        var embedded = new ArrayList<String>();
+        var counting = new ai.protomolt.proto.search.embedding.EmbeddingProvider() {
+            public String providerId() { return delegate.providerId(); }
+            public int dimension() { return delegate.dimension(); }
+            public float[] embed(String text) {
+                embedded.add(text);
+                return delegate.embed(text);
+            }
+        };
+        var mapper = new ProtoFieldMapperImpl(new DescriptorRegistry());
+        var cache = ai.protomolt.proto.search.chunk.EmbeddingCache.inMemory(64);
+        var write = new ChunkEvidenceProjection.ChunkWrite(
+                mapping(), counting, mapper, null, cache);
+
+        var first = new ArrayList<org.apache.lucene.document.Document>();
+        ChunkEvidenceProjection.appendChunkChildren(write, "doc-a", document(BODY), first);
+        int embeddedOnce = embedded.size();
+        assertThat(embeddedOnce).isPositive();
+
+        var second = new ArrayList<org.apache.lucene.document.Document>();
+        ChunkEvidenceProjection.appendChunkChildren(write, "doc-b", document(BODY), second);
+        assertThat(embedded).hasSize(embeddedOnce);
+        assertThat(second).hasSameSizeAs(first);
+    }
+
+    @Test
     void blankSourceTextDerivesNoChunksAndSingleChunkCoversWholeText() {
         try (var store = open(mapping())) {
             for (String blank : List.of("", "   \n\t ")) {
