@@ -625,6 +625,7 @@ say "Apicurio and Solr images in Compose agree with the catalog"
 # compare the image they boot with the catalog. This covers Compose, which no test reads.
 python3 - <<'PYEOF'
 from pathlib import Path
+import string
 import sys
 import tomllib
 
@@ -669,18 +670,26 @@ def names_image(field, word, repository):
     if "://" in word:
         return False
     name = repository_of(word)
-    # Outside an image field, a bare word such as a host name is not a reference.
-    if name == word and field != "image":
+    # Outside an image field, a bare word without a slash may be a host name.
+    if name == word and field != "image" and "/" not in repository:
         return False
     # A registry prefix is the same image under another name, so it counts too.
     return f"/{name}".endswith(f"/{repository}")
 
+def is_whole(value, image):
+    """The value is the image, or a variable whose default is. Text beside it makes another image."""
+    while value.startswith("${") and value.endswith("}"):
+        value = value[2:-1].lstrip(string.ascii_letters + string.digits + "_").lstrip(":-=+?")
+    return value == image
+
 def image_gap(versions, key, compose):
     repository = PINS[key]
     image = f"{repository}:{versions[key]}"
-    pins = [(field, word) for field, value in scalars(yaml.safe_load(compose))
+    pins = [(field, value, word) for field, value in scalars(yaml.safe_load(compose))
             for word in references(value) if names_image(field, word, repository)]
-    if not any(field == "image" for field, _ in pins) or any(word != image for _, word in pins):
+    if not any(field == "image" for field, _, _ in pins) or any(
+            word != image or field == "image" and not is_whole(value, image)
+            for field, value, word in pins):
         return f"every {repository} image in Compose must be {image}"
     return None
 
@@ -700,13 +709,18 @@ for key, repository in PINS.items():
         services:
           {repository.rpartition("/")[2]}:
             image:  "{repository}:1.0.0" # pinned
-            hostname: {repository}
+            hostname: {repository.rpartition("/")[2]}
             environment: ["ENGINE_URL=http://{repository}:8983"]
         """) is not None:
         raise SystemExit(f"self-test refused a correct {repository} pin")
     if image_gap(catalogued, key, f"x-image: &image {repository}:1.0.0\nservices:\n  s1:\n    image: *image\n") is not None:
         raise SystemExit(f"self-test refused a correct {repository} pin with an anchor")
+    if image_gap(catalogued, key, pin.replace(f"{repository}:1.0.0", f"${{IMAGE:-{repository}:1.0.0}}")) is not None:
+        raise SystemExit(f"self-test refused a correct {repository} pin in a variable default")
     for label, compose in (
+        ("a digest in a variable beside the pin", pin.replace(":1.0.0", ":1.0.0${DIGEST:-@sha256:00}")),
+        ("a suffix in a variable beside the pin", pin.replace(":1.0.0", ":1.0.0${VARIANT:--slim}")),
+        ("a registry in a variable beside the pin", pin.replace(repository, f"${{MIRROR:-ghcr.io/x/}}{repository}")),
         ("a stale pin", pin.replace("1.0.0", "0.0.0")),
         ("a second pin", pin + f"  s2:\n    image: {repository}:0.0.0\n"),
         ("a second pin behind a registry", pin + f"  s2:\n    image: docker.io/{repository}:0.0.0\n"),
