@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * {@link FederationPeer} over Apicurio Registry 3.x (native v3 API), routing all HTTP traffic
@@ -147,34 +148,19 @@ public final class ApicurioFederationPeer implements FederationPeer {
     @Override
     public Optional<String> compatibilityMode(String subject) {
         RegistrationSupport.requireSubject(subject);
-        Rule artifactRule = null;
-        try {
-            artifactRule = client.groups().byGroupId(groupId)
-                    .artifacts().byArtifactId(subject)
-                    .rules().byRuleType(RuleType.COMPATIBILITY.getValue())
-                    .get();
-        } catch (Exception e) {
-            if (!isNotFound(e)) {
-                throw compatibilityReadFailure("reading the artifact compatibility rule", e);
-            }
-        }
-        if (artifactRule != null) {
-            return Optional.of(parseRuleMode(artifactRule, "artifact '" + subject + "'"));
-        }
-        Rule globalRule;
-        try {
-            globalRule = client.admin().rules()
-                    .byRuleType(RuleType.COMPATIBILITY.getValue())
-                    .get();
-        } catch (Exception e) {
-            if (isNotFound(e)) {
-                return Optional.empty();
-            }
-            throw compatibilityReadFailure("reading the global compatibility rule", e);
-        }
-        return globalRule == null
-                ? Optional.empty()
-                : Optional.of(parseRuleMode(globalRule, "global"));
+        Optional<String> artifactMode = readRuleMode(
+                "artifact '" + subject + "'",
+                () -> client.groups().byGroupId(groupId)
+                        .artifacts().byArtifactId(subject)
+                        .rules().byRuleType(RuleType.COMPATIBILITY.getValue())
+                        .get());
+        return artifactMode.isPresent()
+                ? artifactMode
+                : readRuleMode(
+                        "global",
+                        () -> client.admin().rules()
+                                .byRuleType(RuleType.COMPATIBILITY.getValue())
+                                .get());
     }
 
     @Override
@@ -362,11 +348,31 @@ public final class ApicurioFederationPeer implements FederationPeer {
         return !Objects.equals(before.version(), result.getVersion());
     }
 
+    /** The mode of one compatibility rule, or empty when Apicurio answers 404: there is no rule. */
+    private Optional<String> readRuleMode(String scope, Supplier<Rule> read) {
+        Rule rule;
+        try {
+            rule = read.get();
+        } catch (Exception e) {
+            if (isNotFound(e)) {
+                return Optional.empty();
+            }
+            throw classifyFailure("reading the " + scope + " compatibility rule", e);
+        }
+        return Optional.of(parseRuleMode(rule, scope));
+    }
+
     /**
-     * The mode a present compatibility rule names. A rule whose config names no mode fails the
-     * read instead of reading as "no rule", which would let the default mode apply.
+     * The mode a present compatibility rule names. A rule whose config names no mode, or that is
+     * answered with an empty body, fails the read instead of reading as "no rule", which would let
+     * the default mode apply.
      */
     private String parseRuleMode(Rule rule, String scope) {
+        if (rule == null) {
+            throw new RegistryStoreException(
+                    "Apicurio registry " + target() + " answered the read of its " + scope
+                            + " compatibility rule with an empty body");
+        }
         String config = rule.getConfig();
         String candidate = config == null ? "" : config.trim().toUpperCase(Locale.ROOT);
         if (!CompatibilityModes.isValid(candidate)) {
@@ -401,14 +407,6 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private static boolean isNotFound(Throwable error) {
         ApiException api = findApiException(error);
         return api != null && statusOf(api) == 404;
-    }
-
-    private RuntimeException compatibilityReadFailure(String operation, Exception error) {
-        OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(error);
-        if (policyEx != null) {
-            return policyEx;
-        }
-        return classifyFailure(operation, error);
     }
 
     private RuntimeException classifyFailure(String operation, Exception error) {
