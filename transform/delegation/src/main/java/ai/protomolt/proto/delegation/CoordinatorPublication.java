@@ -401,6 +401,16 @@ final class CoordinatorPublication {
         onFence.run();
     }
 
+    /**
+     * Whether a save was refused for another reason than a stale revision: the repository reports
+     * that one as {@code ABORTED}, and uses {@code FAILED_PRECONDITION} for a missing writer grant
+     * and the like. Taking over the stored transcript does not help then.
+     */
+    static boolean isRefusedForGood(TranscriptConflictException conflict) {
+        return conflict.getCause() instanceof StatusRuntimeException refused
+                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION;
+    }
+
     private static boolean isCasConflict(Throwable failure) {
         if (failure instanceof StatusRuntimeException sre) {
             Status.Code code = sre.getStatus().getCode();

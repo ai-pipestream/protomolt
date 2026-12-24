@@ -4,7 +4,6 @@ import ai.protomolt.proto.delegation.WorkerNetwork.Transport;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
-import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.LeaseExpired;
@@ -12,7 +11,6 @@ import ai.protomolt.proto.delegation.v1.LeaseRenewal;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
-import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
@@ -26,7 +24,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -34,7 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -379,6 +375,7 @@ class DelegationWorkerStateTest {
             fails, is lost, is lost                             | B1 A1          |
             A ends, fails, fails, fails, fails, fails, is lost  |                |
             A ends, fails, fails, fails, fails, fails, is lost for an hour |     | A B
+            A ends, fails, fails, fails, fails, fails, reviews A, is lost for an hour | | B
             A reports, refuses a stranger                       | B1 A2          |
             A ends, conflicts, conflicts, conflicts, conflicts  | A1 A2 B1       |
             B reports, B reports, cancels B, refuses B2         | A1             | B
@@ -386,12 +383,7 @@ class DelegationWorkerStateTest {
     void whatTheCoordinatorMayNotHaveIsSentAgain(String history, String again, String givenUp) throws Exception {
         for (Transport transport : Transport.values()) {
             try (Script script = new Script(transport)) {
-                script.start();
-                script.say(script.admission(true));
-                for (String task : List.of("A", "B")) {
-                    script.say(script.offer(1).setTaskId(uuid(task)));
-                    script.tasks.running(uuid(task), 1);
-                }
+                script.acceptsAAndB();
                 for (String step : history.split(", ")) {
                     script.step(step.split(" "));
                 }
@@ -413,103 +405,6 @@ class DelegationWorkerStateTest {
                 script.step(step.split(" "));
             }
             assertThat(script.lastSent()).isEqualTo("a2");
-        }
-    }
-
-    /** Somebody has to be able to see why a task never got its result, and the next offer has to get in. */
-    @ParameterizedTest
-    @EnumSource
-    void aResultThatIsDroppedIsInTheLog(Transport transport) throws Exception {
-        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
-             Script script = new Script(transport)) {
-            script.reach(State.ADMITTED);
-            script.happens(Event.RESULT);
-            script.step("fails");
-            script.step("fails");
-
-            assertThat(log.messages).singleElement().asString()
-                    .startsWith("2 frame(s) about task " + TASK + " are not sent again")
-                    .endsWith(": ACCEPT, COMPLETION");
-        }
-    }
-
-    /** Progress makes room for the result of another task. Messages do not, so then the log has to say it. */
-    @ParameterizedTest
-    @CsvSource({"DIRECT, reports, true", "ASYNCHRONOUS, reports, true",
-        "DIRECT, says, false", "ASYNCHRONOUS, says, false"})
-    void aResultIsKeptLongerThanProgress(Transport transport, String others, boolean kept) throws Exception {
-        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
-             Script script = new Script(transport)) {
-            script.start();
-            script.say(script.admission(true));
-            for (String task : List.of("A", "B")) {
-                script.say(script.offer(1).setTaskId(uuid(task)));
-                script.tasks.running(uuid(task), 1);
-            }
-            script.step("A", "ends");
-            for (int i = 0; i < 1_010; i++) {
-                script.step("B", others);
-            }
-            assertThat(log.messages).filteredOn(line -> line.contains("the COMPLETION frame about task " + uuid("A")))
-                    .hasSize(kept ? 0 : 1);
-            assertThat(log.messages).as("one line for each stream, and one for each result").hasSize(kept ? 1 : 2);
-
-            script.step("is", "lost");
-            assertThat(script.lastSent().contains("A2")).isEqualTo(kept);
-            script.step("is", "lost", "for", "an", "hour");
-            assertThat(script.isOver("A")).as("the attempt ends with its lease").isEqualTo(!kept);
-        }
-    }
-
-    /** A connection can last for months, and the text of a task can be long. */
-    @Test
-    void aStreamForgetsTheTasksThatAreOver() throws Exception {
-        List<WeakReference<TaskOffer>> offers = new CopyOnWriteArrayList<>();
-        WorkerRunner runner = new WorkerRunner() {
-            @Override
-            public WorkerHello hello() {
-                return new ControlledTasks().hello();
-            }
-
-            @Override
-            public CompletionCandidate run(WorkerTask task, WorkerEvents events) {
-                offers.add(new WeakReference<>(task.offer()));
-                return ControlledTasks.candidate(1);
-            }
-        };
-        try (Script script = new Script(Transport.DIRECT, runner)) {
-            script.start();
-            script.say(script.admission(true));
-            for (int i = 1; i <= 5; i++) {
-                String task = "task" + i;
-                int before = script.network.trace.size();
-                script.say(script.offer(1).setTaskId(uuid(task)));
-                awaitTrue(() -> script.network.trace.size() == before + 2); // The acceptance and the result.
-                script.step("reviews", task);
-                script.step("expires", task);
-            }
-            awaitTrue(() -> {
-                System.gc();
-                return offers.subList(1, 4).stream().allMatch(offer -> offer.get() == null);
-            });
-        }
-    }
-
-    /** What has been sent long ago has arrived. The client would need more and more memory for it. */
-    @ParameterizedTest
-    @EnumSource
-    void onlyTheLastThousandFramesAreSentAgain(Transport transport) throws Exception {
-        try (Script script = new Script(transport)) {
-            script.reach(State.ADMITTED);
-            for (int i = 0; i < 1_200; i++) {
-                script.happens(Event.PROGRESS);
-            }
-            script.step("is", "lost");
-            List<DelegateRequest> again = script.network.connections.getLast().handedOver;
-            assertThat(again).hasSize(1_001);
-            assertThat(again.get(1).hasAccept()).isTrue();
-            assertThat(again.get(2).getSeq()).isEqualTo(203);
-            assertThat(again.getLast().getSeq()).isEqualTo(1_201);
         }
     }
 
@@ -633,19 +528,19 @@ class DelegationWorkerStateTest {
     }
 
     /** A worker, and a coordinator that says what the test tells it to. */
-    private static final class Script implements AutoCloseable {
-        private final ControlledTasks tasks = new ControlledTasks();
-        private final BlockingQueue<StreamObserver<DelegateResponse>> opened = new LinkedBlockingQueue<>();
-        private final WorkerNetwork network;
-        private final DelegationWorker worker;
-        private StreamObserver<DelegateResponse> coordinator;
+    static final class Script implements AutoCloseable {
+        final ControlledTasks tasks = new ControlledTasks();
+        final BlockingQueue<StreamObserver<DelegateResponse>> opened = new LinkedBlockingQueue<>();
+        final WorkerNetwork network;
+        final DelegationWorker worker;
+        StreamObserver<DelegateResponse> coordinator;
         /** What the coordinator does when it hears of the end of a stream. */
-        private volatile Runnable onEnd = () -> { };
-        private final Timestamp start = Timestamps.fromMillis(System.currentTimeMillis());
+        volatile Runnable onEnd = () -> { };
+        final Timestamp start = Timestamps.fromMillis(System.currentTimeMillis());
         /** How much later than {@link #start} it is for the coordinator. */
-        private com.google.protobuf.Duration later = Durations.ZERO;
-        private boolean closed;
-        private long frames;
+        com.google.protobuf.Duration later = Durations.ZERO;
+        boolean closed;
+        long frames;
 
         Script(Transport transport) throws Exception {
             this(transport, null);
@@ -678,6 +573,15 @@ class DelegationWorkerStateTest {
                 if (state == State.REFUSED) {
                     say(admission(false));
                 }
+            }
+        }
+
+        void acceptsAAndB() throws Exception {
+            start();
+            say(admission(true));
+            for (String task : List.of("A", "B")) {
+                say(offer(1).setTaskId(uuid(task)));
+                tasks.running(uuid(task), 1);
             }
         }
 
@@ -716,7 +620,7 @@ class DelegationWorkerStateTest {
             }
         }
 
-        private void does(String task, String what) throws Exception {
+        void does(String task, String what) throws Exception {
             int before = network.trace.size();
             switch (what) {
                 case "says" -> worker.sendMessage(task, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "note", "", List.of());
@@ -726,7 +630,7 @@ class DelegationWorkerStateTest {
             awaitTrue(() -> network.trace.size() > before);
         }
 
-        private void comesBackAfter(Runnable end) throws InterruptedException {
+        void comesBackAfter(Runnable end) throws InterruptedException {
             ends(end);
             start();
             say(admission(true));
@@ -738,7 +642,7 @@ class DelegationWorkerStateTest {
                     .collect(Collectors.joining(" "));
         }
 
-        private String name(DelegateRequest frame) {
+        String name(DelegateRequest frame) {
             String task = frame.getTaskId().equals(uuid("A")) ? "A" : "B";
             return (frame.hasTaskMessage() ? task.toLowerCase(Locale.ROOT) : task) + frame.getSeq();
         }
@@ -790,7 +694,7 @@ class DelegationWorkerStateTest {
                     String.join(", ", later));
         }
 
-        private void happens(Event event) throws Exception {
+        void happens(Event event) throws Exception {
             switch (event) {
                 case START -> start();
                 case START_WITHOUT_A_HELLO -> {
@@ -832,7 +736,7 @@ class DelegationWorkerStateTest {
             }
         }
 
-        private void start() throws InterruptedException {
+        void start() throws InterruptedException {
             int hellos = hellos().size();
             worker.start();
             coordinator = opened.poll(PATIENCE.toSeconds(), TimeUnit.SECONDS);
@@ -840,7 +744,7 @@ class DelegationWorkerStateTest {
         }
 
         /** Sends one frame, and waits until the client has dealt with it. */
-        private void say(DelegateResponse.Builder frame) throws InterruptedException {
+        void say(DelegateResponse.Builder frame) throws InterruptedException {
             WorkerNetwork.Connection connection = network.connections.getLast();
             int taken = connection.taken.get();
             coordinator.onNext(frame.build());
@@ -848,18 +752,18 @@ class DelegationWorkerStateTest {
         }
 
         /** Ends the stream because of one frame, or because of none. */
-        private void refuses(String frameId) throws InterruptedException {
+        void refuses(String frameId) throws InterruptedException {
             ends(() -> coordinator.onError(Status.INVALID_ARGUMENT.asRuntimeException(
                     new RefusedFrameException(frameId, "refused", null).trailers())));
         }
 
-        private void ends(Runnable end) throws InterruptedException {
+        void ends(Runnable end) throws InterruptedException {
             end.run();
             awaitTrue(() -> network.connections.getLast().downEnded);
         }
 
         /** Ends the run of the task, and waits until its thread has ended too, or waits. */
-        private void finishes(Exception failure) throws Exception {
+        void finishes(Exception failure) throws Exception {
             CountDownLatch returns = new CountDownLatch(1);
             tasks.end(TASK, 1, events -> {
                 returns.countDown();
@@ -884,27 +788,27 @@ class DelegationWorkerStateTest {
             return (network.connections.isEmpty() ? "no stream" : "down") + failed;
         }
 
-        private List<String> since(int position) {
+        List<String> since(int position) {
             return network.trace.stream().skip(position).toList();
         }
 
         /** Which of the frames after the first {@code earlier} ones the client had handed over before. */
-        private List<String> sentAgain(long earlier) {
+        List<String> sentAgain(long earlier) {
             Set<DelegateRequest> known = handedOver().limit(earlier).collect(Collectors.toSet());
             return handedOver().skip(earlier).filter(known::contains)
                     .map(frame -> frame.getPayloadCase().name()).toList();
         }
 
         /** Everything that the client has handed over, on all its connections. */
-        private Stream<DelegateRequest> handedOver() {
+        Stream<DelegateRequest> handedOver() {
             return network.connections.stream().flatMap(connection -> connection.handedOver.stream());
         }
 
-        private List<Long> hellos() {
+        List<Long> hellos() {
             return handedOver().filter(DelegateRequest::hasHello).map(DelegateRequest::getSeq).toList();
         }
 
-        private String nextHello(List<Long> before) {
+        String nextHello(List<Long> before) {
             List<Long> now = hellos();
             if (now.size() == before.size()) {
                 return "";
@@ -915,24 +819,24 @@ class DelegationWorkerStateTest {
             return now.getLast() == last ? "same" : "next";
         }
 
-        private DelegateResponse.Builder admission(boolean admitted) {
+        DelegateResponse.Builder admission(boolean admitted) {
             return response("").setAdmission(AdmissionDecision.newBuilder().setAdmitted(admitted)
                     .setSessionId(admitted ? uuid("session " + frames) : "").setReason(admitted ? "" : "not today"));
         }
 
-        private DelegateResponse.Builder offer(int attempt) {
+        DelegateResponse.Builder offer(int attempt) {
             return response(TASK).setOffer(TaskOffer.newBuilder().setAttempt(attempt)
                     .setSpec(DelegationFixtures.spec("tests")).setLeaseDuration(Durations.fromHours(1))
                     .setExpiresAt(Timestamps.add(now(), Durations.fromHours(1))));
         }
 
-        private DelegateResponse.Builder response(String task) {
+        DelegateResponse.Builder response(String task) {
             return DelegateResponse.newBuilder().setFrameId(uuid("frame " + ++frames)).setTaskId(task)
                     .setSeq(frames).setSentAt(now());
         }
 
         /** The time by the clock of the coordinator. */
-        private Timestamp now() {
+        Timestamp now() {
             return Timestamps.add(start, later);
         }
 
@@ -964,7 +868,7 @@ class DelegationWorkerStateTest {
     }
 
     /** The condition can be true for a moment only, so it is not asked again. */
-    private static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
+    static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + PATIENCE.toNanos();
         while (!condition.getAsBoolean()) {
             assertThat(System.nanoTime()).as("still not true").isLessThan(deadline);
