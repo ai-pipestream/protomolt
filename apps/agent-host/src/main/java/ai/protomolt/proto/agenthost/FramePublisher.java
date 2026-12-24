@@ -35,7 +35,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * pause in between, so that they leave some of the new budget to the checkpoints to come.
  *
  * <p>The lease can end during a pause. A new checkpoint therefore cuts the pause of the checkpoint
- * it waits for down to the first pause.
+ * it waits for down to the first pause. Only the pauses after closed worker streams keep growing,
+ * because the turn opens a limited number of new ones and a coordinator that cannot save may need
+ * some seconds.
  *
  * <p>Any frame that was not recorded fails the turn on {@link #close()}.
  */
@@ -89,6 +91,8 @@ final class FramePublisher implements AutoCloseable {
         /** How often the first waiting frame did not get through, and when it did not last. */
         private int losses;
         private long lostAt;
+        /** How many of these losses closed the worker's stream. */
+        private int closedStreams;
         /** Whether its last try began after the turn had ended, and how many of those failed. */
         private boolean triedAfterTurn;
         private int lossesAfterTurn;
@@ -109,6 +113,7 @@ final class FramePublisher implements AutoCloseable {
         void removeFirst() {
             waitingChars -= waiting.removeFirst().chars();
             losses = 0;
+            closedStreams = 0;
             lossesAfterTurn = 0;
             paused = false;
         }
@@ -118,14 +123,14 @@ final class FramePublisher implements AutoCloseable {
             dueAt = System.nanoTime() + pause.toNanos();
         }
 
-        /** How long the first waiting frame is still held; {@code first} is the shortest pause. */
-        long nanosUntilDue(Duration first) {
+        /** How long the first waiting frame is still held. */
+        long nanosUntilDue(Pauses pauses) {
             if (!paused) {
                 return 0;
             }
             long now = System.nanoTime();
             long left = dueAt - now;
-            return joined ? Math.min(left, lostAt + first.toNanos() - now) : left;
+            return joined ? Math.min(left, lostAt + pauses.after(closedStreams).toNanos() - now) : left;
         }
 
         void dropWaiting() {
@@ -277,7 +282,7 @@ final class FramePublisher implements AutoCloseable {
                     changed.await();
                     continue;
                 }
-                long wait = turnEnded || attemptClosed ? 0 : next.nanosUntilDue(pauses.first());
+                long wait = turnEnded || attemptClosed ? 0 : next.nanosUntilDue(pauses);
                 if (wait <= 0) {
                     return next;
                 }
@@ -302,7 +307,7 @@ final class FramePublisher implements AutoCloseable {
                     ? notes : checkpoints;
         }
         return checkpoints.losses == 0
-                || checkpoints.nanosUntilDue(pauses.first()) < notes.nanosUntilDue(pauses.first())
+                || checkpoints.nanosUntilDue(pauses) < notes.nanosUntilDue(pauses)
                 ? checkpoints : notes;
     }
 
@@ -353,6 +358,10 @@ final class FramePublisher implements AutoCloseable {
         try {
             lane.losses++;
             lane.lostAt = System.nanoTime();
+            if (lost instanceof ToolRefusedException refused
+                    && ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())) {
+                lane.closedStreams++;
+            }
             if (lane.triedAfterTurn) {
                 lane.lossesAfterTurn++;
             }

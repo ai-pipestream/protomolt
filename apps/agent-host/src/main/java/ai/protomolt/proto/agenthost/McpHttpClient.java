@@ -36,8 +36,12 @@ final class McpHttpClient implements AutoCloseable {
 
     private String sessionId;
     private String negotiatedVersion;
-    /** When a session was last given up that the server may still have; null before the first time. */
+    /**
+     * When a session was last given up that the server may still have, and for which tool. Null before
+     * the first time, and again once that tool has worked on a new session.
+     */
     private Long replacedAt;
+    private String replacedFor;
 
     McpHttpClient(URI endpoint, Supplier<String> bearerToken) {
         this(endpoint, bearerToken, BETWEEN_REPLACEMENTS);
@@ -101,7 +105,8 @@ final class McpHttpClient implements AutoCloseable {
     /**
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
      * session gone forgets it, so the next call opens a new one. An answer that can also have
-     * another cause, such as HTTP 400, does that at most once in {@link #BETWEEN_REPLACEMENTS}.
+     * another cause, such as HTTP 400, does that at most once in {@link #BETWEEN_REPLACEMENTS},
+     * unless the tool has worked on the new session.
      *
      * @throws ToolRefusedException when the tool fails, or the body is too large for the server
      * @throws ThrottledException when the caller has used up a limit
@@ -124,13 +129,17 @@ final class McpHttpClient implements AutoCloseable {
             // 400 is the answer to a protocol version that is not the one of the session, and 403
             // also the one to a session that belongs to an earlier credential.
             if (status == 400 || status == 403) {
-                replaceSession();
+                replaceSession(name);
             }
             if (status == 413) {
                 throw new ToolRefusedException(
                         ToolRefusedException.BODY_TOO_LARGE, "MCP tool call returned HTTP 413");
             }
             throw httpFailure("MCP tool call", status);
+        }
+        if (name.equals(replacedFor)) {
+            replacedAt = null;
+            replacedFor = null;
         }
         JsonNode envelope = read(response.body());
         if (envelope.has("error")) {
@@ -253,10 +262,11 @@ final class McpHttpClient implements AutoCloseable {
      * it is about something else. The server has room for a limited number of sessions, and with a
      * new one for each call it would close those of other clients.
      */
-    private void replaceSession() {
+    private void replaceSession(String tool) {
         long now = System.nanoTime();
         if (replacedAt == null || now - replacedAt >= betweenReplacements.toNanos()) {
             replacedAt = now;
+            replacedFor = tool;
             forgetSession();
         }
     }

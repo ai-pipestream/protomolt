@@ -16,8 +16,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -33,7 +33,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ActiveTaskTurnPublicationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final Duration FAR_AWAY = Duration.ofHours(1);
 
     /** Between a turn and the coordinator, while {@link #withTurn} runs. */
     private LossyLink link;
@@ -62,26 +61,32 @@ class ActiveTaskTurnPublicationTest {
 
     /**
      * The coordinator closes the stream of a worker that sends for an attempt it does not have. It
-     * writes every stream it opens into its transcript, so the turn does not go on opening them.
+     * writes every stream it opens into its transcript, so the turn does not go on opening them. With
+     * notes there are nine: the fifth one of the notes comes before the fifth one of the checkpoints.
      */
-    @Test
-    void anAttemptThatClosesFiveStreamsInARowOpensNoSixth() {
+    @ParameterizedTest
+    @CsvSource({"0, 5", "7, 9"})
+    void anAttemptThatClosesFiveStreamsOfOneKindInARowOpensNoMore(int notes, int streams) {
         withTurnForAMissingTask((turn, rejoins, register) -> {
             AgentProvider.TurnContext context = turn.context(1L, false);
             // Said while the turn runs: the checkpoints do not go on waiting for its end.
             HostReports.during(reported -> {
                 for (int seq = 1; seq <= 6; seq++) {
+                    if (seq < notes) {
+                        context.progressListener().accept(progress(seq));
+                    }
                     context.checkpointListener().accept(checkpoint(seq));
-                    context.progressListener().accept(progress(seq));
                 }
                 await(() -> reported.get().contains("no later checkpoint of the turn is sent"));
             });
-            context.progressListener().accept(progress(7));
+            if (notes > 0) {
+                context.progressListener().accept(progress(notes));
+            }
             context.checkpointListener().accept(checkpoint(7));
             assertThatThrownBy(turn::close).isInstanceOf(AgentHostException.class)
-                    .hasMessageContaining("7 checkpoint(s) and 7 progress note(s)")
+                    .hasMessageContaining("7 checkpoint(s) and " + notes + " progress note(s)")
                     .hasCauseInstanceOf(ToolRefusedException.class);
-            assertThat(rejoins).hasValue(5);
+            assertThat(rejoins).hasValue(streams);
         });
     }
 
@@ -89,7 +94,7 @@ class ActiveTaskTurnPublicationTest {
     @Test
     void fourClosedStreamsInARowCostNoCheckpointHoweverOftenItHappens() {
         AtomicInteger failures = new AtomicInteger();
-        withTurn(Duration.ZERO, (coordinator, taskId) -> {
+        withTurn((coordinator, taskId) -> {
             register(coordinator);
             if (failures.getAndDecrement() > 0) {
                 closeStream(coordinator, taskId);
@@ -101,59 +106,95 @@ class ActiveTaskTurnPublicationTest {
                 closeStream(coordinator, taskId);
                 turn.context(seq, false).checkpointListener().accept(checkpoint(seq));
                 String token = "token-" + seq;
-                await(() -> coordinator.callTool("delegation-transcript", MAPPER.createObjectNode()
-                        .put("taskId", taskId)).toString().contains(token));
+                await(() -> transcript(coordinator, taskId).contains(token));
             }
             turn.close();
             assertThat(rejoins).hasValue(10);
+            // Each try goes out twice, on the closed stream and on its new one, and none without one.
+            assertThat(link.calls("delegation-checkpoint")).isEqualTo(20);
         });
     }
 
-    /** A coordinator that cannot save for some seconds must not cost the checkpoints of that time. */
+    /** Notes and checkpoints that come quickly must not use up the new streams while it cannot save. */
     @Test
-    void framesThatComeQuicklyDoNotUseUpTheNewStreams() {
-        AtomicBoolean failing = new AtomicBoolean(true);
-        withTurn(FAR_AWAY, (coordinator, taskId) -> {
+    void aCoordinatorThatCannotSaveForTwoSecondsCostsNoFrame() {
+        AtomicLong healthyAt = new AtomicLong();
+        withTurn((coordinator, taskId) -> {
             register(coordinator);
-            if (failing.get()) {
+            if (System.nanoTime() - healthyAt.get() < 0) {
                 closeStream(coordinator, taskId);
             }
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
             closeStream(coordinator, taskId);
+            healthyAt.set(System.nanoTime() + Duration.ofSeconds(2).toNanos());
             AgentProvider.TurnContext context = turn.context(1L, false);
-            // Without a pause between the streams, five are used up after about one second.
             for (int seq = 1; seq <= 60; seq++) {
-                context.checkpointListener().accept(checkpoint(seq));
                 context.progressListener().accept(progress(seq));
+                context.checkpointListener().accept(checkpoint(seq));
                 pause(50);
             }
-            assertThat(rejoins).hasValue(1);
-            failing.set(false);
-            // At the end of the turn there is no pause.
             turn.close();
-            assertThat(rejoins).hasValue(2);
-            assertThat(coordinator.callTool("delegation-transcript", MAPPER.createObjectNode()
-                    .put("taskId", taskId).put("maxEntries", 500)).toString())
-                    .contains("\"token-1\"", "\"token-60\"", "\"note-60\"");
+            assertThat(transcript(coordinator, taskId))
+                    .containsSubsequence("\"token-1\"", "\"token-2\"", "\"token-60\"")
+                    .containsSubsequence("\"note-1\"", "\"note-2\"", "\"note-60\"");
         });
     }
 
-    /** Every recorded checkpoint starts the count of lost streams again, but not the note's pause. */
+    /** Only a closed stream says something about the attempt. */
     @Test
-    void aNoteThatIsNeverSavedDoesNotKeepOpeningStreamsWhileCheckpointsAreRecorded() {
-        withTurn(FAR_AWAY, (coordinator, taskId) -> true, (turn, coordinator, taskId, rejoins) -> {
-            link.failTool("\"message\":\"note-1\"", "worker-stream-failed", Integer.MAX_VALUE);
+    void otherFailuresOnANewStreamDoNotCountAsClosedStreams() {
+        AtomicInteger failures = new AtomicInteger(6);
+        withTurn((coordinator, taskId) -> {
+            if (failures.getAndDecrement() > 0) {
+                // This answer comes from the link, so the worker still has no stream afterwards.
+                link.failTool("\"token-1\"", "internal-error", 1);
+            } else {
+                register(coordinator);
+            }
+            return true;
+        }, (turn, coordinator, taskId, rejoins) -> {
+            closeStream(coordinator, taskId);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            int seq = 0;
+            while (rejoins.get() < 7) {
+                // Each new checkpoint shortens the pause.
+                context.checkpointListener().accept(checkpoint(++seq));
+                pause(20);
+            }
+            turn.close();
+            assertThat(transcript(coordinator, taskId))
+                    .containsSubsequence("\"token-1\"", "\"token-" + seq + "\"");
+            assertThat(rejoins).hasValue(7);
+        });
+    }
+
+    /**
+     * It costs up to two streams for each of its tries, one for itself and one for the next
+     * checkpoint, and the count starts again with every recorded checkpoint. So the streams have no
+     * upper limit then, only the growing pauses of the note.
+     */
+    @Test
+    void aNoteThatIsNeverSavedCostsStreamsButNoCheckpoint() {
+        String note = "\"message\":\"note-1\"";
+        withTurn((coordinator, taskId) -> {
+            register(coordinator);
+            return true;
+        }, (turn, coordinator, taskId, rejoins) -> {
+            link.before(note, () -> closeStream(coordinator, taskId));
+            link.failTool(note, "worker-stream-failed", Integer.MAX_VALUE);
             AgentProvider.TurnContext context = turn.context(1L, false);
             context.progressListener().accept(progress(1));
-            await(() -> rejoins.get() == 1);
-            for (int seq = 1; seq <= 40; seq++) {
+            // Longer than the three seconds in which five tries would use up the streams of the notes.
+            for (int seq = 1; seq <= 80; seq++) {
                 context.checkpointListener().accept(checkpoint(seq));
                 pause(50);
             }
-            assertThat(link.sent("\"message\":\"note-1\"")).isGreaterThan(4);
-            assertThat(rejoins).hasValue(1);
             assertThatThrownBy(turn::close).hasMessageContaining("0 checkpoint(s) and 1 progress note(s)");
+            assertThat(transcript(coordinator, taskId))
+                    .containsSubsequence("\"token-1\"", "\"token-2\"", "\"token-80\"");
+            // Each try sends the note twice, on the old stream and on a new one.
+            assertThat((long) rejoins.get()).isBetween(8L, link.sent(note));
         });
     }
 
@@ -274,6 +315,11 @@ class ActiveTaskTurnPublicationTest {
         assertRefused(coordinator, checkpointOf(taskId, 7), "worker-stream-failed", false);
     }
 
+    private static String transcript(McpHttpClient coordinator, String taskId) {
+        return coordinator.callTool("delegation-transcript", MAPPER.createObjectNode()
+                .put("taskId", taskId).put("maxEntries", 500)).toString();
+    }
+
     /** Ends with the test's time limit, which interrupts it. */
     private static void await(BooleanSupplier reached) {
         while (!reached.getAsBoolean()) {
@@ -299,10 +345,10 @@ class ActiveTaskTurnPublicationTest {
 
     /** A turn of a connected worker for a task it has accepted. */
     private void withTurn(LeasedScenario scenario) {
-        withTurn(Duration.ZERO, (coordinator, taskId) -> false, scenario);
+        withTurn((coordinator, taskId) -> false, scenario);
     }
 
-    private void withTurn(Duration betweenStreams, LeasedRejoin rejoin, LeasedScenario scenario) {
+    private void withTurn(LeasedRejoin rejoin, LeasedScenario scenario) {
         try (ProtoMoltServe serve = ProtoMoltServe.start(
                 new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
              McpHttpClient mcp = new McpHttpClient(
@@ -325,7 +371,7 @@ class ActiveTaskTurnPublicationTest {
                     new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
                         rejoins.incrementAndGet();
                         return rejoin.open(mcp, taskId);
-                    }, betweenStreams), mcp, taskId, rejoins);
+                    }), mcp, taskId, rejoins);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -350,7 +396,7 @@ class ActiveTaskTurnPublicationTest {
                         rejoins.incrementAndGet();
                         register.get().run();
                         return true;
-                    }, Duration.ZERO), rejoins, register);
+                    }), rejoins, register);
         }
     }
 

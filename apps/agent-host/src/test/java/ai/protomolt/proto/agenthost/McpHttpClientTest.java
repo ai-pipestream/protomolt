@@ -194,6 +194,35 @@ class McpHttpClientTest {
         }
     }
 
+    /** The server no longer has the session, so keeping it would never help, however soon that comes. */
+    @ParameterizedTest
+    @ValueSource(ints = {404, 410})
+    void everySessionThatIsGoneIsReplacedAtOnce(int status) throws Exception {
+        try (CannedServer server = new CannedServer(status, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (int session = 1; session <= 3; session++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP " + status);
+                assertThat(server.sessions).hasValue(session);
+            }
+        }
+    }
+
+    /** So it was about the session, and it can be about the next one again. */
+    @Test
+    void aNewSessionThatHasWorkedCanBeReplacedAgain() throws Exception {
+        try (CannedServer server = new CannedServer("no-such-tool", 200, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (int session = 1; session <= 3; session++) {
+                client.callTool("some-tool", MAPPER.createObjectNode());
+                assertThat(server.sessions).hasValue(session);
+                server.foreign = session;
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP 403");
+            }
+        }
+    }
+
     /** The server can also close a session that was opened for this very call. */
     @ParameterizedTest
     @CsvSource({"-32600, 3", "-32602, 3", "-32603, 1", "-32000, 1"})
@@ -211,6 +240,8 @@ class McpHttpClientTest {
     /** Answers every request of one method, or call of one tool, the same way, and grants the others. */
     private static final class CannedServer implements AutoCloseable {
         final AtomicInteger sessions = new AtomicInteger();
+        /** The number of a session that belongs to another credential. */
+        volatile int foreign;
         private final HttpServer server;
 
         /** Answers the tool calls. */
@@ -236,7 +267,12 @@ class McpHttpClientTest {
                             answer(exchange, 200, "{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
                         }
                         case "notifications/initialized" -> answer(exchange, 202, "");
-                        case "tools/call" -> answer(exchange, 200, "{\"result\":{\"structuredContent\":{}}}");
+                        case "tools/call" -> {
+                            boolean stale = ("session-" + foreign).equals(
+                                    exchange.getRequestHeaders().getFirst("Mcp-Session-Id"));
+                            answer(exchange, stale ? 403 : 200,
+                                    stale ? "" : "{\"result\":{\"structuredContent\":{}}}");
+                        }
                         default -> throw new IOException("no answer for " + method);
                     }
                 }

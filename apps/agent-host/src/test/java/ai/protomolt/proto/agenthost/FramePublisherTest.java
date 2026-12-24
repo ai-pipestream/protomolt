@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -246,6 +248,57 @@ class FramePublisherTest {
             if (tries == losses) {
                 return;
             }
+        }
+    }
+
+    /** The turn opens only five new streams in a row, so a coordinator must have time to recover. */
+    @Test
+    void newCheckpointsDoNotShortenThePausesBetweenClosedStreams() {
+        sender.refuse("c0", "worker-stream-failed", 4);
+        long start = System.nanoTime();
+        try (FramePublisher publisher = publisher(FramePublisher.Pauses.DEFAULT, ROOM)) {
+            for (int i = 0; !sender.recorded.contains("c0"); i++) {
+                offer(publisher, "c" + i);
+                sleep(10);
+            }
+            // 200, 400, 800 and 1,600 milliseconds between the five tries.
+            assertThat(Duration.ofNanos(System.nanoTime() - start))
+                    .isGreaterThanOrEqualTo(Duration.ofSeconds(3));
+        }
+        assertThat(sender.tries("c0")).isEqualTo(5);
+    }
+
+    /** The outage has made the pauses long, but it has not closed a stream. */
+    @Test
+    void afterAnOutageANewCheckpointStillShortensThePauseOfTheFirstClosedStream() {
+        List<RuntimeException> outage = new ArrayList<>(
+                Collections.nCopies(25, new AgentHostException("no connection")));
+        outage.add(new ToolRefusedException("worker-stream-failed", "stream closed"));
+        sender.scripted.put("c0", new ArrayDeque<>(outage));
+        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM)) {
+            for (int i = 0; !sender.recorded.contains("c0"); i++) {
+                offer(publisher, "c" + i);
+                sleep(1);
+            }
+        }
+        assertThat(sender.tries("c0")).isEqualTo(27);
+    }
+
+    @Test
+    void theClosedStreamsOfARecordedCheckpointDoNotSlowDownTheNextOne() {
+        // The last pause of c0 is half a second.
+        sender.scripted.put("c0", new ArrayDeque<>(Collections.nCopies(
+                10, new ToolRefusedException("worker-stream-failed", "stream closed"))));
+        sender.lose("c1", 45);
+        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM)) {
+            offer(publisher, "c0");
+            sender.awaitRecorded("c0");
+            long start = System.nanoTime();
+            for (int i = 1; !sender.recorded.contains("c1"); i++) {
+                offer(publisher, "c" + i);
+                sleep(1);
+            }
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
         }
     }
 
@@ -546,11 +599,7 @@ class FramePublisherTest {
     /** Ends with the test's time limit, which interrupts it. */
     private static void await(BooleanSupplier reached) {
         while (!reached.getAsBoolean()) {
-            try {
-                TimeUnit.MILLISECONDS.sleep(1);
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
-            }
+            sleep(1);
         }
     }
 
@@ -574,12 +623,22 @@ class FramePublisherTest {
         return frame(name).arguments().toString().length();
     }
 
+    private static void sleep(long millis) {
+        try {
+            TimeUnit.MILLISECONDS.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /** Loses, throttles or refuses frames by name, and remembers what was sent and what was recorded. */
     private static final class ScriptedSender implements FramePublisher.Sender {
         final List<String> started = Collections.synchronizedList(new ArrayList<>());
         final List<String> sent = Collections.synchronizedList(new ArrayList<>());
         final List<String> recorded = Collections.synchronizedList(new ArrayList<>());
         final Map<String, RuntimeException> failures = new ConcurrentHashMap<>();
+        /** What the first tries of a frame meet, one after the other. */
+        final Map<String, Deque<RuntimeException>> scripted = new ConcurrentHashMap<>();
         private final Map<String, Integer> losses = new ConcurrentHashMap<>();
         volatile CountDownLatch blocked = new CountDownLatch(0);
         volatile Error broken;
@@ -621,6 +680,9 @@ class FramePublisherTest {
             }
             String name = frame.arguments().path("name").asText();
             sent.add(name);
+            if (scripted.containsKey(name) && !scripted.get(name).isEmpty()) {
+                throw scripted.get(name).removeFirst();
+            }
             if (losses.getOrDefault(name, 0) > 0) {
                 losses.merge(name, -1, Integer::sum);
                 throw failures.get(name);

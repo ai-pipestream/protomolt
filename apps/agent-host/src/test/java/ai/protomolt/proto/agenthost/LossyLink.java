@@ -14,6 +14,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,6 +35,7 @@ final class LossyLink implements AutoCloseable {
     private final HttpClient client = HttpClient.newHttpClient();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final List<Rule> rules = new CopyOnWriteArrayList<>();
+    private final Map<String, Runnable> before = new ConcurrentHashMap<>();
     private final List<String> calls = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
     private final AtomicInteger lost = new AtomicInteger();
@@ -122,6 +125,11 @@ final class LossyLink implements AutoCloseable {
                 + structuredContent + "}}"), new AtomicInteger(times)));
     }
 
+    /** Runs {@code action} before it answers or passes on a request whose body holds {@code text}. */
+    void before(String text, Runnable action) {
+        before.put(text, action);
+    }
+
     /**
      * From now on admits {@code calls} frames per {@code window}. The coordinator counts every call,
      * but the watch of a test host polls so often that it alone would use up any budget.
@@ -162,6 +170,11 @@ final class LossyLink implements AutoCloseable {
         if ("tools/call".equals(request.path("method").asText())) {
             calls.add(request.path("params").path("name").asText());
         }
+        before.forEach((text, action) -> {
+            if (body.contains(text)) {
+                action.run();
+            }
+        });
         for (Rule rule : rules) {
             if (rule.takes(body)) {
                 return rule.answer();

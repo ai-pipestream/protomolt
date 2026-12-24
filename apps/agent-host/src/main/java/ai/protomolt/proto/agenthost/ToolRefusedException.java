@@ -10,6 +10,9 @@ import java.util.Set;
  */
 final class ToolRefusedException extends AgentHostException {
 
+    /** The coordinator's code for a stream of the worker that it has closed. */
+    static final String WORKER_STREAM_FAILED = "worker-stream-failed";
+
     /** The code for a body that the MCP server did not take because of its size. */
     static final String BODY_TOO_LARGE = "http-413";
 
