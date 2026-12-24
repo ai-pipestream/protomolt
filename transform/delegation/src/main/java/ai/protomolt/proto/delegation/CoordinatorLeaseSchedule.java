@@ -11,12 +11,12 @@ import com.google.protobuf.util.Durations;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -58,8 +58,8 @@ final class CoordinatorLeaseSchedule {
     private Consumer<TaskRuntime> onLeaseExpired = task -> { };
     private Consumer<TranscriptConflictException> onConflict = conflict -> { };
     private Runnable onLook = () -> { };
-    /** The lease timers that are not done yet. */
-    private final Set<LeaseTimer> armed = new HashSet<>();
+    /** The lease timers that are not done yet, each with the condition that wakes it. */
+    private final Map<LeaseTimer, Condition> armed = new HashMap<>();
     /**
      * The times at which to look at the stored transcript, the next one first. A look is done once
      * this coordinator has saved or loaded the transcript at that time or later. One task does
@@ -241,17 +241,14 @@ final class CoordinatorLeaseSchedule {
                 || task.phase == DelegationReducer.Phase.OFFERED;
     }
 
-    /**
-     * The lease a timer was armed for, as the projection held it then. {@code expiredEarly} means
-     * that a coordinator whose clock is ahead has expired it before it is due here. Such a timer
-     * does not wait. It is another one than the timer that may still sleep until {@code due}.
-     */
-    private record LeaseTimer(String taskId, int attempt, Instant due, boolean expiredEarly) {
+    /** The lease a timer was armed for, as the projection held it then. */
+    private record LeaseTimer(String taskId, int attempt, Instant due) {
     }
 
     /**
-     * Arms the timer of a task, unless it already has one for this lease: a runtime task sleeps
-     * until the expiry, expires the lease when the task still has it, and offers an expired task
+     * Arms the timer of a task, or wakes the one it already has for this lease when the task is
+     * expired, because that one may still wait for the expiry. A runtime task waits until the
+     * expiry, expires the lease when the task still has it, and offers an expired task
      * again. A renewal changes the expiry and a new offer changes the attempt, so a timer of an
      * earlier lease does nothing. The timer has no caller to throw to, so a failed expiry or
      * re-offer is logged with its cause. A timer that finds publication fenced does nothing
@@ -273,8 +270,15 @@ final class CoordinatorLeaseSchedule {
                 return;
             }
         }
-        arm(new LeaseTimer(task.taskId, task.attempt, task.expiry,
-                task.phase == DelegationReducer.Phase.EXPIRED && task.expiry.isAfter(now)));
+        LeaseTimer timer = new LeaseTimer(task.taskId, task.attempt, task.expiry);
+        Condition wake = armed.get(timer);
+        if (wake == null) {
+            armed.put(timer, lock.newCondition());
+            submit(() -> run(timer), "lease expiry timer failed for task " + task.taskId
+                    + " attempt " + timer.attempt());
+        } else if (task.phase == DelegationReducer.Phase.EXPIRED) {
+            wake.signal();
+        }
     }
 
     /**
@@ -340,17 +344,23 @@ final class CoordinatorLeaseSchedule {
             Instant next;
             while (!state.closed && !state.publicationFenced() && (next = nextLook()) != null) {
                 Instant now = clock.instant();
-                java.time.Duration wait = java.time.Duration.between(now, next);
-                if (!wait.isPositive()) {
+                long wait = nanosUntil(next, now);
+                if (wait == 0) {
                     return new Failures(now, state.transcriptVersion, 0);
                 }
-                looksChanged.await(TimeUnit.NANOSECONDS.convert(wait), TimeUnit.NANOSECONDS);
+                looksChanged.await(wait, TimeUnit.NANOSECONDS);
             }
             looking = false;
             return null;
         } finally {
             lock.unlock();
         }
+    }
+
+    /** How long to wait at {@code now}: at least 1 ms, because a clock can tick coarsely. 0 when it is time. */
+    private static long nanosUntil(Instant time, Instant now) {
+        return time.isAfter(now) ? Math.max(TimeUnit.MILLISECONDS.toNanos(1),
+                TimeUnit.NANOSECONDS.convert(java.time.Duration.between(now, time))) : 0;
     }
 
     /**
@@ -402,13 +412,7 @@ final class CoordinatorLeaseSchedule {
         }
     }
 
-    private void arm(LeaseTimer timer) {
-        if (!armed.add(timer)) return;
-        submit(() -> run(timer), "lease expiry timer failed for task " + timer.taskId()
-                + " attempt " + timer.attempt());
-    }
-
-    /** A runtime task, which sleeps without the coordinator lock. */
+    /** A runtime task, which waits without the coordinator lock. */
     private interface Waiting {
         void run() throws InterruptedException;
     }
@@ -433,33 +437,35 @@ final class CoordinatorLeaseSchedule {
         private boolean onReoffer;
     }
 
-    /**
-     * Sleeps until the lease ends, and again if the clock was set back or a save was refused in
-     * the meantime. The lock is free while it sleeps, and is held for one attempt at a time.
-     */
+    /** Tries until nothing is left to do. The lock is free while the timer waits. */
     private void run(LeaseTimer timer) throws InterruptedException {
-        Conflicts conflicts = new Conflicts();
-        boolean again = true;
-        while (again) {
-            java.time.Duration delay = timer.expiredEarly() ? java.time.Duration.ZERO
-                    : java.time.Duration.between(clock.instant(), timer.due());
-            java.time.Duration pause = conflictPause(conflicts.count);
-            if (pause.compareTo(delay) > 0) {
-                delay = pause;
+        lock.lock();
+        try {
+            Conflicts conflicts = new Conflicts();
+            do {
+                awaitTurn(timer, conflicts);
+            } while (attempt(timer, conflicts));
+        } finally {
+            armed.remove(timer);
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Waits for the pause after a refused save, and until the lease ends if the task still has
+     * it. An expired task waits only for the pause. The wait is worked out again after every
+     * wake-up, so a wake-up does not shorten the pause, and a clock that was set back counts.
+     */
+    private void awaitTurn(LeaseTimer timer, Conflicts conflicts) throws InterruptedException {
+        long pauseEnd = System.nanoTime() + conflictPause(conflicts.count).toNanos();
+        while (true) {
+            TaskRuntime task = state.tasks.get(timer.taskId());
+            long wait = pauseEnd - System.nanoTime();
+            if (task != null && task.phase != DelegationReducer.Phase.EXPIRED) {
+                wait = Math.max(wait, nanosUntil(timer.due(), clock.instant()));
             }
-            if (delay.isPositive()) {
-                Thread.sleep(delay);
-            }
-            lock.lock();
-            try {
-                again = false;
-                again = attempt(timer, conflicts);
-            } finally {
-                if (!again) {
-                    armed.remove(timer);
-                }
-                lock.unlock();
-            }
+            if (wait <= 0) return;
+            armed.get(timer).await(wait, TimeUnit.NANOSECONDS);
         }
     }
 
@@ -475,11 +481,8 @@ final class CoordinatorLeaseSchedule {
             return false;
         }
         boolean expired = task.phase == DelegationReducer.Phase.EXPIRED;
-        if (!expired && (timer.expiredEarly() || !isLeasedOrOffered(task))) {
+        if (!expired && !isLeasedOrOffered(task)) {
             return false;
-        }
-        if (timer.due().isAfter(clock.instant()) && !expired) {
-            return true;
         }
         if (task.phase == DelegationReducer.Phase.OFFERED) {
             // Nobody accepted here, but another coordinator may have a worker that did.

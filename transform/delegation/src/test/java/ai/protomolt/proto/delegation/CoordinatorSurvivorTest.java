@@ -892,6 +892,158 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
         }
     }
 
+    /**
+     * The other clock is two seconds ahead. The clock here passes the expiry while the re-offer is
+     * refused again and again, and a survivor that {@code knew} the lease has a timer for it.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void oneTimerOffersATaskAgainAlsoWhenItsExpiryPassesInTheMeantime(boolean knew) throws Exception {
+        AtomicInteger refusals = new AtomicInteger();
+        try (var log = new CoordinatorWarnings();
+             var survivor = coordinator("survivor", CandidateReviewer.manual());
+             var other = coordinatorAhead("other", LEASE.multipliedBy(2))) {
+            new Worker(survivor, HEALTHY_WORKER, 1);
+            other.reloadFromTranscript();
+            Worker lost = new Worker(other, WORKER, 1);
+            other.offer(WORKER, TASK, reofferingToOthers(), LEASE);
+            lost.accept(TASK, 1);
+            lost.checkpoint(TASK);
+            lost.disconnect();
+            if (knew) {
+                survivor.reloadFromTranscript();
+                Thread.sleep(200);
+            }
+            clock.advance(LEASE);
+            awaitExpiry(other, 1);
+            refuseReoffers(other, refusals);
+            survivor.reloadFromTranscript();
+            awaitCount(refusals, 2);
+            clock.advance(LEASE.multipliedBy(2));
+            Thread.sleep(5000); // The timer that knew the lease wakes up in this time.
+
+            assertThat(log.messages).filteredOn(message -> message.contains("refused 2 time(s)")).hasSize(1);
+            store.beforeSave = (view, last) -> { };
+            assertThat(awaitSecondOffer(survivor)).isEqualTo(HEALTHY_WORKER);
+        }
+    }
+
+    /** The expiry is stored, so the time until which the lease would have run does not matter. */
+    @Test
+    void aReofferIsTriedAgainAfterItsPauseWhenTheClockIsSetBack() throws Exception {
+        AtomicInteger refusals = new AtomicInteger();
+        try (var log = new CoordinatorWarnings();
+             var coordinator = coordinator("only", CandidateReviewer.manual());
+             var other = coordinatorWithoutTimers("other")) {
+            // The warning comes after the takeover and before the timer works out its wait.
+            log.onMessage = message -> clock.instant = START.minus(LONG_LEASE);
+            Worker lost = new Worker(coordinator, WORKER, 1);
+            new Worker(coordinator, HEALTHY_WORKER, 1);
+            coordinator.offer(WORKER, TASK, reofferingToOthers(), LEASE);
+            lost.accept(TASK, 1);
+            lost.checkpoint(TASK);
+            lost.disconnect();
+            store.beforeSave = (view, last) -> {
+                if (view.equals("only") && last.getCoordinatorFrame().hasOffer()
+                        && refusals.incrementAndGet() <= 2) {
+                    writeInBetween(other, "write " + refusals.get());
+                }
+            };
+            clock.advance(LEASE);
+
+            assertThat(awaitSecondOffer(coordinator)).isEqualTo(HEALTHY_WORKER);
+            assertThat(refusals).hasValue(3);
+        }
+    }
+
+    /** A reload wakes the timer, which must not make it bother the busy coordinator more often. */
+    @Test
+    void aReloadDoesNotShortenThePauseAfterAConflict() throws Exception {
+        AtomicInteger refusals = new AtomicInteger();
+        try (var coordinator = coordinator("survivor", CandidateReviewer.manual());
+             var other = coordinatorWithoutTimers("other")) {
+            Worker lost = new Worker(coordinator, WORKER, 1);
+            new Worker(coordinator, HEALTHY_WORKER, 1);
+            coordinator.offer(WORKER, TASK, reofferingToOthers(), LEASE);
+            lost.accept(TASK, 1);
+            lost.checkpoint(TASK);
+            lost.disconnect();
+            refuseReoffers(other, refusals);
+            clock.advance(LEASE);
+            awaitCount(refusals, 4); // The pause is 800 milliseconds now, and then 1.6 seconds.
+            for (int i = 0; i < 20; i++) {
+                coordinator.reloadFromTranscript();
+                Thread.sleep(50);
+            }
+
+            assertThat(refusals).hasValueLessThanOrEqualTo(5);
+            store.beforeSave = (view, last) -> { };
+            assertThat(awaitSecondOffer(coordinator)).isEqualTo(HEALTHY_WORKER);
+        }
+    }
+
+    /** A clock can tick coarsely, or stand still just before the time that a timer waits for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTimerDoesNotSpinWhileTheClockStandsStill(boolean lease) throws Exception {
+        try (var coordinator = coordinator("only", CandidateReviewer.manual());
+             var other = coordinatorWithoutTimers("other")) {
+            if (lease) {
+                Worker worker = new Worker(coordinator, WORKER, 1);
+                coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+                worker.accept(TASK, 1);
+                clock.instant = DelegationTimes.recordable(START.plus(LEASE)).minusNanos(1);
+            } else {
+                clock.instant = expireWithAResumeWindow(other, coordinator);
+            }
+            Thread.sleep(2500); // Until the timer has slept as long as it had to at first.
+            long before = clock.reads.get();
+            Thread.sleep(500);
+
+            assertThat(clock.reads.get() - before).as("wake-ups in half a second").isBetween(1L, 1000L);
+        }
+    }
+
+    /** One timer waits for a lease, one for its next try, and one to look. */
+    @Test
+    void theCloseEndsEveryWaitingTimerAtOnceAndLogsNothing() throws Exception {
+        AtomicInteger refusals = new AtomicInteger();
+        try (var log = new CoordinatorWarnings();
+             var other = coordinatorWithoutTimers("other")) {
+            store.saveTimeout = LONG_LEASE;
+            try (var coordinator = coordinator("survivor", CandidateReviewer.manual())) {
+                Worker lost = new Worker(coordinator, WORKER, 1);
+                Worker healthy = new Worker(coordinator, HEALTHY_WORKER, 1);
+                coordinator.offer(WORKER, TASK, reofferingToOthers(), LEASE);
+                lost.accept(TASK, 1);
+                lost.checkpoint(TASK);
+                lost.disconnect();
+                coordinator.offer(HEALTHY_WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
+                healthy.accept(REVIEWED_TASK, 1);
+                coordinator.offer(HEALTHY_WORKER, uuid("open"), DelegationFixtures.spec("tests"), LEASE);
+                refuseReoffers(other, refusals);
+                clock.advance(LEASE);
+                awaitCount(refusals, 5); // A pause of 1.6 seconds follows.
+                Thread.sleep(100);
+                log.messages.clear();
+            }
+
+            for (Thread timer : clock.timers) {
+                assertThat(timer.join(Duration.ofMillis(1000))).as("the timer ends").isTrue();
+            }
+            assertThat(log.messages).isEmpty();
+        }
+    }
+
+    private void refuseReoffers(InProcessDelegationCoordinator other, AtomicInteger refusals) {
+        store.beforeSave = (view, last) -> {
+            if (view.equals("survivor") && last.getCoordinatorFrame().hasOffer()) {
+                writeInBetween(other, "write " + refusals.get());
+                refusals.incrementAndGet();
+            }
+        };
+    }
+
     /** The coordinator {@code survivor} saves the expiry. Returns the last instant of the resume window. */
     private Instant expireWithAResumeWindow(InProcessDelegationCoordinator leaving,
             InProcessDelegationCoordinator survivor) throws InterruptedException {
