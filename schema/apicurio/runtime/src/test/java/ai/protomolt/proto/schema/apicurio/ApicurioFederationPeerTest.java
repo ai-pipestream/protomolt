@@ -18,11 +18,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,13 +33,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Unit tests for {@link ApicurioFederationPeer}: shared outbound policy enforcement, URI
- * credential hygiene, and the refusal of rules that name no mode and of references into another
- * group.
+ * credential hygiene, and the refusal of rules that name no mode, of listings without a readable
+ * list, and of references into another group.
  */
 class ApicurioFederationPeerTest {
 
     private static final String ARTIFACT_RULE = "/groups/fed-unit/artifacts/orders/rules/COMPATIBILITY";
     private static final String GLOBAL_RULE = "/admin/rules/COMPATIBILITY";
+    private static final String VERSIONS = "/groups/fed-unit/artifacts/orders/versions";
+    private static final String ARTIFACTS = "/search/artifacts";
     private static final String FULL_RULE = "{\"ruleType\":\"COMPATIBILITY\",\"config\":\"FULL\"}";
 
     private static final String TAG_PROTO = """
@@ -59,6 +64,13 @@ class ApicurioFederationPeerTest {
             message Order {
               string id = 1;
               string note = 2;
+            }
+            """;
+    private static final String INCOMPATIBLE_ORDER = """
+            syntax = "proto3";
+            package fed.v1;
+            message Order {
+              int32 id = 1;
             }
             """;
     private static final String TAGGED_ORDER = """
@@ -228,6 +240,127 @@ class ApicurioFederationPeerTest {
         }
     }
 
+    @ParameterizedTest(name = "[{index}] versions answered with {0}")
+    @CsvSource(delimiter = '|', nullValues = "EMPTY", value = {
+        "EMPTY",
+        "{}",
+        "[]",
+        "not json",
+        "{\"count\":0}",
+        "{\"count\":1}",
+        "{\"count\":0,\"versions\":\"none\"}",
+        "{\"versions\":[]}",
+        "{\"count\":1,\"versions\":[]}"
+    })
+    void aSubjectWhoseVersionsCannotBeReadIsNotANewOne(String body) throws Exception {
+        try (StubApicurio registry = new StubApicurio();
+             InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
+            registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
+            registry.answers(ARTIFACT_RULE, FULL_RULE);
+            registry.answers(VERSIONS, body == null ? "" : body);
+            local.register("orders", INCOMPATIBLE_ORDER, List.of());
+            ApicurioFederationPeer peer = registry.peer("fed-unit");
+
+            SyncReport push = SelectiveRegistryFederation.mirrorSelected(
+                    StoreFederationPeer.of(local), peer, List.of("orders"));
+
+            assertThat(registry.registrations()).isEmpty();
+            assertThat(push.subjects()).singleElement().satisfies(outcome -> assertThat(outcome.conflicts())
+                    .singleElement().asString().contains("listing versions of artifact 'fed-unit/orders'"));
+            assertThatThrownBy(() -> peer.history("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("listing versions of artifact 'fed-unit/orders'");
+        }
+    }
+
+    @ParameterizedTest(name = "[{index}] versions answered with {0}")
+    @CsvSource(delimiter = '|', nullValues = "NOT FOUND", value = {
+        "NOT FOUND",
+        "{\"count\":0,\"versions\":[]}"
+    })
+    void aSubjectWithoutVersionsIsANewOne(String body) throws Exception {
+        try (StubApicurio registry = new StubApicurio();
+             InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
+            if (body != null) {
+                registry.answers(VERSIONS, body);
+            }
+            local.register("orders", ORDER_V1, List.of());
+            ApicurioFederationPeer peer = registry.peer("fed-unit");
+
+            assertThat(peer.history("orders")).isEmpty();
+            SyncReport push = SelectiveRegistryFederation.mirrorSelected(
+                    StoreFederationPeer.of(local), peer, List.of("orders"));
+
+            assertThat(push.hasConflicts()).as("%s", push).isFalse();
+            assertThat(registry.registrations()).containsExactly("POST /groups/fed-unit/artifacts");
+        }
+    }
+
+    @ParameterizedTest(name = "[{index}] artifacts answered with {0}")
+    @CsvSource(delimiter = '|', nullValues = "EMPTY", value = {
+        "EMPTY",
+        "{}",
+        "[]",
+        "not json",
+        "{\"count\":0}",
+        "{\"count\":1}",
+        "{\"count\":0,\"artifacts\":\"none\"}",
+        "{\"artifacts\":[]}",
+        "{\"count\":1,\"artifacts\":[]}"
+    })
+    void aGroupWhoseArtifactsCannotBeListedIsNotAnEmptyOne(String body) throws Exception {
+        try (StubApicurio registry = new StubApicurio();
+             InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
+            registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
+            registry.answers(ARTIFACTS, body == null ? "" : body);
+            ApicurioFederationPeer peer = registry.peer("fed-unit");
+
+            assertThatThrownBy(() -> SelectiveRegistryFederation.mirror(
+                    peer, StoreFederationPeer.of(local), Options.matching(subject -> true)))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("listing artifacts in group 'fed-unit'");
+        }
+    }
+
+    @Test
+    void aGroupWithoutArtifactsHasNoSubjects() throws Exception {
+        try (StubApicurio registry = new StubApicurio()) {
+            registry.answers(ARTIFACTS, "{\"count\":0,\"artifacts\":[]}");
+
+            assertThat(registry.peer("fed-unit").subjects()).isEmpty();
+        }
+    }
+
+    /** The first page holds 100 artifacts. The count can go down before the second one is read. */
+    @ParameterizedTest(name = "[{index}] count {0}, then {1}")
+    @CsvSource(delimiter = '|', nullValues = "EMPTY", value = {
+        "101  | {\"count\":101,\"artifacts\":[{\"artifactId\":\"last\"}]} | 101",
+        "101  | {\"count\":100,\"artifacts\":[]} | 100",
+        "null | {\"artifacts\":[{\"artifactId\":\"last\"}]} | 101",
+        "null | {\"artifacts\":[]} | 100",
+        "100  | {} | 100",
+        "101  | EMPTY | -1",
+        "101  | {} | -1",
+        "101  | {\"count\":101,\"artifacts\":[]} | -1"
+    })
+    void aLaterPageEndsTheListingOnlyWhenNothingIsMissing(String count, String second, int listed)
+            throws Exception {
+        try (StubApicurio registry = new StubApicurio()) {
+            registry.answers(ARTIFACTS, "{\"count\":" + count + ",\"artifacts\":["
+                    + String.join(",", Collections.nCopies(100, "{\"artifactId\":\"orders\"}")) + "]}");
+            registry.answers(ARTIFACTS + "?offset=100", second == null ? "" : second);
+            ApicurioFederationPeer peer = registry.peer("fed-unit");
+
+            if (listed < 0) {
+                assertThatThrownBy(peer::subjects)
+                        .isInstanceOf(RegistryStoreException.class)
+                        .hasMessageContaining("listing artifacts in group 'fed-unit'");
+            } else {
+                assertThat(peer.subjects()).hasSize(listed);
+            }
+        }
+    }
+
     @ParameterizedTest(name = "peer group {0}, reference group {1}")
     @CsvSource({
         "fed-unit, '\"other\"', other",
@@ -324,7 +457,7 @@ class ApicurioFederationPeerTest {
                 requests.add(exchange.getRequestMethod() + " " + path);
                 String answer = "POST".equals(exchange.getRequestMethod())
                         ? "{\"version\":{\"version\":\"2\",\"globalId\":2}}"
-                        : answers.get(path);
+                        : answers.getOrDefault(path + laterPage(exchange.getRequestURI()), answers.get(path));
                 byte[] body = (answer == null ? "{\"status\":404}" : answer)
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -337,6 +470,15 @@ class ApicurioFederationPeerTest {
             server.start();
         }
 
+        /** {@code ?offset=N} for a page after the first one, else empty. */
+        private static String laterPage(URI uri) {
+            String query = uri.getQuery() == null ? "" : uri.getQuery();
+            return Stream.of(query.split("&"))
+                    .filter(part -> part.startsWith("offset=") && !part.equals("offset=0"))
+                    .map("?"::concat).findFirst().orElse("");
+        }
+
+        /** Answers a path, or a later page of it when {@code path} ends with {@code ?offset=N}. */
         void answers(String path, String body) {
             answers.put(path, body);
         }
