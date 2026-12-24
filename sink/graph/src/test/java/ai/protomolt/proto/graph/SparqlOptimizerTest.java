@@ -118,6 +118,32 @@ class SparqlOptimizerTest {
                 Algebra.optimize(compiled(text), ARQ.getContext().copy()));
     }
 
+    // A constant expression in UNFOLD
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | UNFOLD (cdt:List(1, 1 + 1) AS ?v)
+            GRPC  | UNFOLD (cdt:List(1, 1 + 1) AS ?v)
+            LOCAL | VALUES ?one { 1 } UNFOLD (cdt:List(?one, 1 + 1) AS ?v)
+            LOCAL | UNFOLD (STRDT(CONCAT('[1,', '2]'), cdt:List) AS ?v)
+            LOCAL | UNFOLD (cdt:Map('a', 1, 'b', 1 + 1) AS ?k, ?v)
+            LOCAL | UNFOLD (cdt:List(1, IF(EXISTS { FILTER (1 + 1 = 2) }, 2, 0)) AS ?v)
+            LOCAL | VALUES ?v { 1 2 3 } FILTER EXISTS { UNFOLD (cdt:List(1, 1 + 1) AS ?w) FILTER (?v = ?w) }
+            """)
+    void anUnfoldMayHaveAConstantExpression(Route route, String pattern) {
+        assertThat(routes.select(route, query("SELECT ?v { " + pattern + " }")).rows())
+                .containsExactlyInAnyOrder(
+                        Map.of("v", RdfTerm.Literal.ofInteger(1)), Map.of("v", RdfTerm.Literal.ofInteger(2)));
+    }
+
+    @Test
+    void anUpdateMayUnfoldAConstantExpression() {
+        routes.update(Route.LOCAL, update(
+                "INSERT { <urn:s> <urn:p> ?v } WHERE { UNFOLD (cdt:List(1, 1 + 1) AS ?v) }"));
+        assertThat(routes.everyQuad()).extracting(RdfQuad::object)
+                .contains(RdfTerm.Literal.ofInteger(1), RdfTerm.Literal.ofInteger(2));
+    }
+
     private static Op optimized(String text) {
         return Algebra.optimize(compiled(text), SparqlFunctions.contextFor(DatasetGraphFactory.empty()));
     }
