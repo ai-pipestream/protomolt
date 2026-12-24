@@ -413,8 +413,8 @@ final class CoordinatorWorkerSessions {
             } catch (IllegalArgumentException e) {
                 ended = true;
                 disconnectSession();
-                responseObserver.onError(Status.INVALID_ARGUMENT
-                        .withDescription(e.getMessage()).asRuntimeException());
+                responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(e.getMessage())
+                        .asRuntimeException(e instanceof RefusedFrameException refused ? refused.trailers() : null));
             } catch (RuntimeException e) {
                 ended = true;
                 disconnectSession();
@@ -462,9 +462,16 @@ final class CoordinatorWorkerSessions {
             // closing the old stream must not disconnect its replacement.
             if (state.sessions.get(session.workerId) != session
                     || !session.connected || !session.admitted) {
-                throw new IllegalArgumentException(
-                        "worker stream is superseded or not admitted");
+                throw new RefusedFrameException("", "worker stream is superseded or not admitted", null);
             }
+            try {
+                return takeFrame(frame);
+            } catch (IllegalArgumentException refused) {
+                throw new RefusedFrameException(frame.getFrameId(), refused.getMessage(), refused);
+            }
+        }
+
+        private CoordinatorReviewRuntime.ReviewDispatch takeFrame(DelegateRequest frame) {
             if (recordWorkerFrame(session.workerId, frame)) {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
                 switch (frame.getPayloadCase()) {
