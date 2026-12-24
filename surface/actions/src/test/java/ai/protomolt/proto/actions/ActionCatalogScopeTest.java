@@ -162,8 +162,10 @@ class ActionCatalogScopeTest {
         ran.set(false);
         ActionException tooBig = catchThrowableOfType(ActionException.class, () ->
                 catalog.execute("metered", oversize, capped));
-        assertThat(tooBig.code()).isEqualTo("resource-exhausted");
+        // Not the code of a used-up rate: this request never passes, however long its caller waits.
+        assertThat(tooBig.code()).isEqualTo("request-too-large");
         assertThat(tooBig.getMessage()).contains("freshly").contains("64-byte");
+        assertThat(tooBig.details().orElseThrow().path("maxPayloadBytes").asLong()).isEqualTo(64);
         assertThat(ran).isFalse();
     }
 

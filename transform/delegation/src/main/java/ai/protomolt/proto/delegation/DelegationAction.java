@@ -63,7 +63,9 @@ abstract class DelegationAction implements ProtoAction {
      * whose acknowledgement was lost), the coordinator reloads the authoritative transcript.
      * If the write landed, the retry is answered from it; if it did not, the execution runs
      * once more against the reloaded state. If that attempt is fenced too, a final reload
-     * can confirm a matching commit, but the mutation is never attempted a third time.</p>
+     * can confirm a matching commit, but the mutation is never attempted a third time.
+     * While the authoritative transcript cannot be reached the request fails with
+     * {@code delegation-unavailable}, and the same request can be sent again later.</p>
      */
     final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
                                                   Message request,
@@ -152,10 +154,11 @@ abstract class DelegationAction implements ProtoAction {
             if (cause != null) {
                 unavailable.addSuppressed(cause);
             }
-            throw DelegationFailures.rejected(name()
+            throw DelegationFailures.unavailable(name()
                     + " cannot reach the authoritative transcript to settle a keyed retry: "
                     + (unavailable.getMessage() == null
-                            ? unavailable.getClass().getSimpleName() : unavailable.getMessage()));
+                            ? unavailable.getClass().getSimpleName() : unavailable.getMessage()),
+                    unavailable);
         }
     }
 

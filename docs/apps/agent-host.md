@@ -287,8 +287,67 @@ A sidecar turn always runs for exactly one task attempt:
   this worker already accepted they are published while the turn runs. For an
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, the turn fails. A publication the coordinator refuses
-  also fails the turn.
+  turn does not accept, the turn fails.
+- A frame is given up at once only when its own contents were refused. Everything else
+  waits and is tried again until the turn ends. The host goes by the HTTP status and
+  the error code, never by the message:
+
+  | Answer | What the host does |
+  |---|---|
+  | The contents are refused (see the next table) | The frame is tried once and reported at once. The later ones are sent, in order. A retry of the turn gets the same answer, unless an operator raises a size limit in between. |
+  | Any other answer, or none | The frame is sent again. |
+
+  These answers are about the contents, and no others:
+
+  | Answer | Where it comes from |
+  |---|---|
+  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. |
+  | `delegation-rejected` | `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `idempotency-conflict` | `DelegationAction`: the transcript has the key with other contents. |
+  | `request-too-large` | `ActionCatalog`: the request is over the size limit of this worker. |
+  | HTTP 413 | `McpHttpHandler`, or a proxy before it: the body is over the size limit of the server. |
+
+- The pauses between two tries grow from 200 milliseconds to 5 seconds. A new checkpoint
+  cuts the pause of the checkpoint it waits for down to 200 milliseconds, because the
+  lease can end during a pause. Only the pauses after closed worker streams keep growing,
+  for the reason given below. The key of a frame stays the same, so it is recorded
+  once. When the MCP session is gone the host opens a new one, and when the coordinator
+  has closed or forgotten the worker's stream it registers the worker again. HTTP 400 and
+  403 can be about the session or about something else, so for each tool they open a new
+  one at most once in five minutes, unless that tool has answered on the new one since.
+- Every later frame waits behind a checkpoint that waits, so checkpoints are recorded in
+  the order in which they were streamed, and a re-offer resumes from the latest of them.
+  A progress note that waits holds back later notes only.
+- There is one exception. The coordinator closes the worker's stream, with
+  `worker-stream-failed`, when a frame comes for an attempt that is over, while the
+  worker's candidate for the task is under review, and when it cannot save a frame. The
+  answer does not say which. The coordinator writes every stream into its transcript,
+  which has a limited number of entries, so a turn must not go on opening them. A frame
+  that has closed five new streams opened for it is therefore given up, together with the
+  later ones of its kind. The pauses before the second to fifth stream are at least 200,
+  400, 800 and 1,600 milliseconds, also when new checkpoints arrive, so a coordinator
+  that cannot save has three seconds to recover. A registration that fails opens no
+  stream and does not count.
+- When one kind of frame is given up, the other is still sent. A note that can never be
+  saved therefore costs no checkpoint. It costs up to ten streams, because each of its
+  five tries also closes the stream that the next checkpoint needs.
+- `resource-exhausted` and HTTP 429 mean that the request budget of this worker is
+  used up (see [scopes and budgets](../design/authorization-scopes.md)). The next
+  try then comes after 5 seconds, or earlier when a new checkpoint arrives, but
+  never less than 200 milliseconds after the last one. Until nothing waits any
+  more, checkpoints go ahead of notes, and the notes are sent 5 seconds apart, so
+  that they do not use up the new budget as well.
+- When the turn ends, the frames that still wait are sent without pauses, and one is
+  given up when two tries fail that began after the end. Earlier tries do not count,
+  also not one that is under way when the turn ends, so an MCP session that is gone
+  by then costs one try and not the frame. Checkpoints go ahead of a note that has
+  failed. The end of a turn never waits for a new budget; if the budget is short,
+  what is left goes to the checkpoints first. A turn with any frame that was not
+  recorded fails, and its retry sends the missing frames again.
+- The provider never waits for this. About 8 million characters of checkpoints and as
+  many of progress notes can wait. A frame that finds no room is not recorded and
+  fails the turn, and after a checkpoint without room no later one is sent. A
+  checkpoint that is longer than that on its own holds back nothing.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the
