@@ -237,6 +237,11 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   conditions and aggregate arguments), refuses `SERVICE` in an update without the federation
   capability, never exposes the union of all named graphs as the
   default graph to a scoped caller, and applies ACL revocations on the next request.
+- `LOAD` in an update fetches a URL, or reads a file the server can read, into the dataset. It
+  is refused with `PERMISSION_DENIED`, also with `SILENT`, unless the provider declares
+  `GRAPH_CAPABILITY_SPARQL_LOAD`. The default capabilities do not declare it, and
+  `GRAPH_CAPABILITY_SPARQL_FEDERATION` does not include it. Add it only where every caller that
+  may send updates may also read what the server can reach.
 
 `:protomolt-repo-service` remains completely independent of Jena.
 
