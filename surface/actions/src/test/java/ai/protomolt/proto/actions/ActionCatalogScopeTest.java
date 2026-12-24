@@ -192,6 +192,11 @@ class ActionCatalogScopeTest {
         assertThat(tooBig.getMessage()).contains("freshly").contains("64-byte");
         assertThat(tooBig.details().orElseThrow().path("maxPayloadBytes").asLong()).isEqualTo(64);
         assertThat(ran).isFalse();
+        // The cap holds on the way that streams its replies too.
+        assertThat(catchThrowableOfType(ActionException.class, () ->
+                catalog.executeStreaming("metered", oversize, capped, reply -> { })).code())
+                .isEqualTo("request-too-large");
+        assertThat(ran).isFalse();
     }
 
     @Test
