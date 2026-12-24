@@ -153,6 +153,13 @@ class FieldDefaultTest {
         assertThat(message.findFieldByName("b").getJsonName()).isEqualTo("]default = '");
     }
 
+    @Test
+    void aStringDefaultThatIsNotAStringLiteralIsRefused() {
+        assertThatThrownBy(() -> field("string", "abc"))
+                .isInstanceOf(ProtoCompilationException.class)
+                .hasMessageContaining("string field f in m.proto is not a string literal");
+    }
+
     /** Wire's line numbers count decoded line feeds, and skip those in a comment behind a field. */
     @ParameterizedTest
     @ValueSource(strings = {
@@ -161,7 +168,6 @@ class FieldDefaultTest {
             "optional string a = 1 [default = \"\\n\\n\\n\\n\\n\\n\\n\\n\"];\n",
             "optional string a = 1 [default = \"x\\012y\\x0az\"];\n",
             "optional string a = 1 [default = 'x' /* \\n */ '\\ny']; // \\n\n",
-            "optional string a = 1 [default = \"x\ny\"];\n",
             "optional string a = 1 [default = \"x\\\\ny\", json_name = \"\\n\"];\n",
             "option deprecated_legacy_json_field_conflicts = true; reserved \"r\\n\"; optional string a = 1 [default = \"x\"];\n",
             "optional string a = 1 [default = \"x\"]; /* one\n two\n three */\n",

@@ -53,6 +53,19 @@ public interface ProtoAction {
         return "";
     }
 
+    /**
+     * Whether this action can commit caller-chosen content to the main branch of the mounted
+     * schema registry. A registry that restricts who writes main refuses such an action to a
+     * caller without that grant, on every surface.
+     *
+     * <p>The default covers the actions that name registry mutation as their scope. An action
+     * that writes the registry under another scope, such as one that promotes a workflow, must
+     * override this, or the restriction does not reach it.
+     */
+    default boolean writesRegistryMain() {
+        return Scopes.SCHEMA_WRITE.equals(requiredScope());
+    }
+
     /** The request message this verb accepts. */
     Descriptor requestType();
 

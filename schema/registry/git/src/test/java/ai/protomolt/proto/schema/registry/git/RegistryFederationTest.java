@@ -3,11 +3,17 @@ package ai.protomolt.proto.schema.registry.git;
 import ai.protomolt.proto.registry.SchemaRegistryStoreContractTest;
 
 import ai.protomolt.proto.grpc.policy.OutboundChannelPolicy;
+import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.StoredSchema;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
+import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -217,6 +223,49 @@ class RegistryFederationTest {
     }
 
     @Test
+    void binaryVersionsThatDeriveTheSameTextSyncAgainAndStillTakeLaterVersions() {
+        remote.registerDescriptorSet(DescriptorRegistrationRequest.of("e", eventSet("", "a")));
+        remote.registerDescriptorSet(
+                DescriptorRegistrationRequest.of("e", eventSet("Reworded.", "a")));
+        remote.registerDescriptorSet(DescriptorRegistrationRequest.of("e", eventSet("", "a", "b")));
+        federation.addRemote("upstream", remoteUrl());
+        assertThat(federation.sync("upstream").subjects().getFirst().rejections()).isEmpty();
+        assertThat(local.versions("upstream:e")).containsExactly(1, 2);
+
+        RegistryFederation.SubjectSync again = federation.sync("upstream").subjects().getFirst();
+        assertThat(again.rejections()).isEmpty();
+        assertThat(again.imported()).isZero();
+        assertThat(again.alreadyPresent()).isEqualTo(3);
+
+        remote.registerDescriptorSet(
+                DescriptorRegistrationRequest.of("e", eventSet("", "a", "b", "c")));
+        assertThat(federation.sync("upstream").subjects().getFirst().rejections()).isEmpty();
+        assertThat(local.latest("upstream:e").orElseThrow().schemaText()).contains("c = 3");
+    }
+
+    @Test
+    void aReferenceFollowsItsTargetToTheLocalVersionThatHoldsItsText() {
+        remote.registerDescriptorSet(DescriptorRegistrationRequest.of("e", eventSet("", "a")));
+        remote.registerDescriptorSet(
+                DescriptorRegistrationRequest.of("e", eventSet("Reworded.", "a")));
+        remote.registerDescriptorSet(DescriptorRegistrationRequest.of("e", eventSet("", "a", "b")));
+        remote.register("log", """
+                syntax = "proto3";
+                package log;
+                import "event.proto";
+                message Log { event.Event event = 1; }
+                """, List.of(new SchemaReference("event.proto", "e", 2)));
+        federation.addRemote("upstream", remoteUrl());
+
+        assertThat(federation.sync("upstream").subjects())
+                .allSatisfy(subject -> assertThat(subject.rejections()).isEmpty());
+
+        // Remote v2 only rewords a comment, so its text is local version 1; local 2 has field b.
+        assertThat(local.latest("upstream:log").orElseThrow().references())
+                .containsExactly(new SchemaReference("event.proto", "upstream:e", 1));
+    }
+
+    @Test
     void divergedRemoteHistoryIsRefusedAtTheDivergencePoint() {
         remote.register(CORE_SUBJECT, CORE_PROTO, List.of());
         federation.addRemote("upstream", remoteUrl());
@@ -265,5 +314,27 @@ class RegistryFederationTest {
         assertThatThrownBy(() -> federation.sync("empty"))
                 .isInstanceOf(RegistryStoreException.class)
                 .hasMessageContaining("no main or master branch");
+    }
+
+    /** One file with one message; a comment changes the bytes but not the derived text. */
+    private static ByteString eventSet(String comment, String... fields) {
+        DescriptorProto.Builder event = DescriptorProto.newBuilder().setName("Event");
+        for (String field : fields) {
+            event.addField(FieldDescriptorProto.newBuilder()
+                    .setName(field)
+                    .setNumber(event.getFieldCount() + 1)
+                    .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                    .setType(FieldDescriptorProto.Type.TYPE_STRING));
+        }
+        FileDescriptorProto.Builder file = FileDescriptorProto.newBuilder()
+                .setName("event.proto").setPackage("event").setSyntax("proto3")
+                .addMessageType(event);
+        if (!comment.isEmpty()) {
+            file.setSourceCodeInfo(SourceCodeInfo.newBuilder()
+                    .addLocation(SourceCodeInfo.Location.newBuilder()
+                            .addPath(4).addPath(0).addSpan(1).addSpan(0).addSpan(4)
+                            .setLeadingComments(comment)));
+        }
+        return FileDescriptorSet.newBuilder().addFile(file).build().toByteString();
     }
 }

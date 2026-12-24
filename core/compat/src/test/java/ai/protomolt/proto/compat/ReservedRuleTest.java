@@ -13,8 +13,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
- * Reserved number/name rules. Wire's encoder drops {@code reserved} declarations from compiled
- * descriptors, so these tests patch them in via {@link TestSchemas}.
+ * Reserved number/name rules, on declarations read from source text or added to a descriptor via
+ * {@link TestSchemas}.
  */
 class ReservedRuleTest {
 
@@ -116,5 +116,33 @@ class ReservedRuleTest {
                 TestSchemas.reserveRange(compile(BASE), "Person", 12, 20), "Person", 5, 12);
 
         assertThat(all(SchemaDiff.diff(oldSet, newSet), "RESERVED_RANGE_REMOVED")).isEmpty();
+    }
+
+    @Test
+    void aSourceThatReusesWhatTheOldSourceReservedIsIncompatible() throws Exception {
+        String reserving = """
+                syntax = "proto3";
+                package example;
+                message Person { string name = 1; reserved 4 to 6; reserved "legacy"; }
+                """;
+
+        CompatibilityResult result = CompatibilityChecker.builder().includeJsonRules(true).build()
+                .check(TestSchemas.sourceSet(reserving), TestSchemas.sourceSet(WITH_FIELD_FIVE),
+                        CompatibilityMode.BACKWARD);
+
+        assertThat(result.violations()).extracting(SchemaChange::ruleId)
+                .containsExactlyInAnyOrder("RESERVED_NUMBER_REUSED", "RESERVED_NAME_REUSED");
+    }
+
+    @Test
+    void aFieldRemovedFromASourceThatReservesItIsNotReportedAsUnreserved() throws Exception {
+        List<SchemaChange> changes = TestSchemas.diff(WITH_FIELD_FIVE, """
+                syntax = "proto3";
+                package example;
+                message Person { string name = 1; reserved 5; reserved "legacy"; }
+                """);
+
+        assertThat(all(changes, "FIELD_REMOVED")).hasSize(1);
+        assertThat(all(changes, "FIELD_REMOVED_NOT_RESERVED")).isEmpty();
     }
 }

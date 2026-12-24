@@ -1,5 +1,6 @@
 package ai.protomolt.proto.sources;
 
+import com.google.protobuf.ByteString;
 import com.squareup.wire.schema.Location;
 import com.squareup.wire.schema.internal.parser.EnumConstantElement;
 import com.squareup.wire.schema.internal.parser.EnumElement;
@@ -11,13 +12,11 @@ import com.squareup.wire.schema.internal.parser.OneOfElement;
 import com.squareup.wire.schema.internal.parser.OptionElement;
 import com.squareup.wire.schema.internal.parser.ProtoFileElement;
 import com.squareup.wire.schema.internal.parser.ProtoParser;
+import com.squareup.wire.schema.internal.parser.ReservedElement;
 import com.squareup.wire.schema.internal.parser.RpcElement;
 import com.squareup.wire.schema.internal.parser.ServiceElement;
 import com.squareup.wire.schema.internal.parser.TypeElement;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -40,11 +39,11 @@ import java.util.List;
 final class OptionStrippingRewriter {
 
     private final String path;
-    private final FieldDefaultReader defaults;
+    private final DeclarationReader declarations;
 
     private OptionStrippingRewriter(String path, String content, ProtoFileElement parsed) {
         this.path = path;
-        this.defaults = new FieldDefaultReader(path, content, parsed);
+        this.declarations = new DeclarationReader(path, content, parsed);
     }
 
     /**
@@ -52,7 +51,7 @@ final class OptionStrippingRewriter {
      *
      * @param path source path, used for error messages and the parse location
      * @throws ProtoCompilationException if the source does not parse, the element tree holds a
-     *     shape this rewriter does not know, or a default is not a value {@code protoc} accepts
+     *     shape this rewriter does not know, or a default or JSON name is not a value {@code protoc} accepts
      */
     static String strip(String path, String content) throws ProtoCompilationException {
         ProtoFileElement parsed;
@@ -88,12 +87,23 @@ final class OptionStrippingRewriter {
     }
 
     private MessageElement stripMessage(MessageElement message) throws ProtoCompilationException {
+        for (var extensions : message.getExtensions()) {
+            if (!extensions.getOptions().isEmpty()
+                    && !message.getLocation().getPath().equals(ProtoSourceCompiler.DESCRIPTOR_PROTO_PATH)) {
+                // The linked model carries no extension range options, so the repair
+                // pass could not restore these. Refuse instead of dropping them.
+                // descriptor.proto declares its own ranges and must stay vendorable.
+                throw new ProtoCompilationException("extension range options are not supported"
+                        + " on message " + message.getName() + " in "
+                        + message.getLocation().getPath());
+            }
+        }
         List<TypeElement> nested = new ArrayList<>();
         for (TypeElement type : message.getNestedTypes()) {
             nested.add(stripType(type));
         }
         return new MessageElement(message.getLocation(), message.getName(), message.getDocumentation(),
-                nested, List.of(), message.getReserveds(), stripFields(message.getFields()),
+                nested, List.of(), structuralReserved(message.getReserveds()), stripFields(message.getFields()),
                 stripOneOfs(message.getOneOfs()), message.getExtensions(),
                 stripGroups(message.getGroups()), stripExtends(message.getExtendDeclarations()));
     }
@@ -106,7 +116,7 @@ final class OptionStrippingRewriter {
         }
         return new EnumElement(enumElement.getLocation(), enumElement.getName(),
                 enumElement.getDocumentation(), structuralEnumOptions(enumElement),
-                constants, enumElement.getReserveds());
+                constants, structuralReserved(enumElement.getReserveds()));
     }
 
     /**
@@ -171,7 +181,7 @@ final class OptionStrippingRewriter {
         List<FieldElement> stripped = new ArrayList<>();
         for (FieldElement field : fields) {
             stripped.add(new FieldElement(field.getLocation(), field.getLabel(), field.getType(),
-                    field.getName(), structuralDefault(field), field.getJsonName(), field.getTag(),
+                    field.getName(), structuralDefault(field), structuralJsonName(field), field.getTag(),
                     field.getDocumentation(), List.of()));
         }
         return stripped;
@@ -179,7 +189,7 @@ final class OptionStrippingRewriter {
 
     /**
      * The default as Wire has to render it. The value comes from the source, see
-     * {@link FieldDefaultReader}. Wire quotes and escapes the default of a {@code string} field,
+     * {@link DeclarationReader}. Wire quotes and escapes the default of a {@code string} field,
      * but renders one of a {@code bytes} field as it is; a descriptor holds the latter escaped
      * the way {@code protoc} does.
      */
@@ -188,26 +198,54 @@ final class OptionStrippingRewriter {
         if (field.getDefaultValue() == null || (!isBytes && !field.getType().equals("string"))) {
             return field.getDefaultValue();
         }
-        if (!defaults.seek(field)) {
-            return null; // Wire took the custom option (default) for it
+        declarations.seek(field, "default", field.getDefaultValue());
+        if (!declarations.atLiteral()) {
+            throw new ProtoCompilationException("The default of " + field.getType() + " field "
+                    + field.getName() + " in " + path + " is not a string literal");
         }
-        if (isBytes) {
-            if (!defaults.atLiteral()) {
-                throw new ProtoCompilationException("The default of bytes field " + field.getName()
-                        + " in " + path + " is not a string literal");
-            }
-            return quote(escapeBytes(defaults.readLiteral()));
-        }
-        return defaults.atLiteral() ? text(field, defaults.readLiteral()) : field.getDefaultValue();
+        return isBytes
+                ? quote(LiteralScanner.escape(declarations.readLiterals()))
+                : text("default of string field " + field.getName());
     }
 
-    private String text(FieldElement field, byte[] bytes) throws ProtoCompilationException {
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (CharacterCodingException e) {
-            throw new ProtoCompilationException("The default of string field " + field.getName()
-                    + " in " + path + " is not valid UTF-8", e);
+    /** The JSON name as {@code protoc} reads it. */
+    private String structuralJsonName(FieldElement field) throws ProtoCompilationException {
+        if (field.getJsonName() == null) {
+            return null;
         }
+        declarations.seek(field, "json_name", field.getJsonName());
+        if (!declarations.atLiteral()) {
+            throw new ProtoCompilationException("The JSON name of field " + field.getName()
+                    + " in " + path + " is not a string literal");
+        }
+        String name = text("JSON name of field " + field.getName());
+        if (name.indexOf('\0') >= 0) {
+            throw new ProtoCompilationException("The JSON name of field " + field.getName()
+                    + " in " + path + " holds a null character");
+        }
+        return name;
+    }
+
+    /** Wire renders a reserved name as it is, so a quote or a backslash in it has to be escaped here. */
+    private static List<ReservedElement> structuralReserved(List<ReservedElement> reserveds) {
+        List<ReservedElement> escaped = new ArrayList<>();
+        for (ReservedElement reserved : reserveds) {
+            List<Object> values = new ArrayList<>();
+            for (Object value : reserved.getValues()) {
+                values.add(value instanceof String name
+                        ? LiteralScanner.escape(SourceStaging.bytes(name).toByteArray()) : value);
+            }
+            escaped.add(new ReservedElement(reserved.getLocation(), reserved.getDocumentation(), values));
+        }
+        return escaped;
+    }
+
+    private String text(String what) throws ProtoCompilationException {
+        ByteString bytes = ByteString.copyFrom(declarations.readLiterals());
+        if (!bytes.isValidUtf8()) {
+            throw new ProtoCompilationException("The " + what + " in " + path + " is not valid UTF-8");
+        }
+        return bytes.toStringUtf8();
     }
 
     private static String quote(String text) {
@@ -220,28 +258,5 @@ final class OptionStrippingRewriter {
             literal.append(c);
         }
         return literal.append('"').toString();
-    }
-
-    /** Escapes bytes as {@code protoc} writes them into {@code default_value}. */
-    private static String escapeBytes(byte[] bytes) {
-        StringBuilder out = new StringBuilder(bytes.length);
-        for (byte b : bytes) {
-            int c = b & 0xFF;
-            switch (c) {
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                case '"', '\'', '\\' -> out.append('\\').append((char) c);
-                default -> {
-                    if (c >= 0x20 && c < 0x7F) {
-                        out.append((char) c);
-                    } else {
-                        out.append('\\').append((char) ('0' + (c >> 6)))
-                                .append((char) ('0' + (c >> 3 & 7))).append((char) ('0' + (c & 7)));
-                    }
-                }
-            }
-        }
-        return out.toString();
     }
 }

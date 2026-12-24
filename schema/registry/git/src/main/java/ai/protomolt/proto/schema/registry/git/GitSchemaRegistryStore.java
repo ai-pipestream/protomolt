@@ -1,9 +1,13 @@
 package ai.protomolt.proto.schema.registry.git;
 
 import ai.protomolt.proto.registry.ConfigDocumentStore;
+import ai.protomolt.proto.registry.ScopedSchemaRegistryStore;
 import ai.protomolt.proto.registry.WorkflowDocumentStore;
 
 import ai.protomolt.proto.registry.CompatibilityModes;
+import ai.protomolt.proto.registry.ConcurrentRegistrationConflictException;
+import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
+import ai.protomolt.proto.registry.DescriptorRegistrationResult;
 import ai.protomolt.proto.registry.DescriptorSetArtifacts;
 import ai.protomolt.proto.registry.RegistrationSupport;
 import ai.protomolt.proto.registry.RegistryStoreException;
@@ -94,7 +98,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * store drops its cached index and recovery is to {@link #refresh()} (re-read HEAD) before
  * retrying, never to force or reset.</p>
  */
-public final class GitSchemaRegistryStore implements ConfigDocumentStore, WorkflowDocumentStore {
+public final class GitSchemaRegistryStore
+        implements ConfigDocumentStore, WorkflowDocumentStore, ScopedSchemaRegistryStore {
 
     private static final ConcurrentMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
@@ -105,6 +110,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
     private final Git git;
     private final Repository repository;
     private final RegistryDocuments documents;
+    private final RegistryScopes scopes;
     private final WriteGate writeGate;
     private final PersonIdent author;
     private final ObjectMapper json = new ObjectMapper();
@@ -122,6 +128,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         this.git = openOrInit(repoDir, builder.bareInit);
         this.repository = git.getRepository();
         this.documents = new RegistryDocuments(git, layout);
+        this.scopes = new RegistryScopes(this);
     }
 
     public static Builder builder() {
@@ -196,6 +203,27 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
     }
 
     @Override
+    public Optional<DescriptorRegistrationResult.Artifact> versionDescriptorArtifact(
+            String subject,
+            int version) {
+        return index().versionDescriptorArtifact(subject, version, this);
+    }
+
+    @Override
+    public DescriptorRegistrationResult registerDescriptorSet(DescriptorRegistrationRequest request)
+            throws RegistryStoreException {
+        Objects.requireNonNull(request, "request");
+        return locked(() -> {
+            RegistryBinaryRegistrations.Context ctx = new RegistryBinaryRegistrations.Context(
+                    repository, layout, json, writeGate, this::commitChanges);
+            RegistryBinaryRegistrations.Outcome outcome =
+                    RegistryBinaryRegistrations.register(ctx, this, request);
+            index = outcome.index();
+            return outcome.result();
+        });
+    }
+
+    @Override
     public Optional<StoredSchema> findByContent(
             String subject, String schemaText, List<SchemaReference> references) {
         return index().findByContent(subject, schemaText, references);
@@ -217,9 +245,53 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         jvmLock.lock();
         try {
             index = null;
+            scopes.invalidateAllScopeCaches();
         } finally {
             jvmLock.unlock();
         }
+    }
+
+    // ---------------------------------------------------------------- branch-per-scope workflows
+
+    @Override
+    public List<String> scopes() throws RegistryStoreException {
+        return scopes.scopes();
+    }
+
+    @Override
+    public Optional<ScopeInfo> scopeInfo(String scope) throws RegistryStoreException {
+        return scopes.scopeInfo(scope);
+    }
+
+    @Override
+    public ScopeInfo createScope(String scope) throws RegistryStoreException {
+        return scopes.createScope(scope);
+    }
+
+    @Override
+    public boolean deleteScope(String scope) throws RegistryStoreException {
+        return scopes.deleteScope(scope);
+    }
+
+    @Override
+    public SchemaRegistryStore forScope(String scope) {
+        return scopes.forScope(scope);
+    }
+
+    @Override
+    public boolean scopeExists(String scope) throws RegistryStoreException {
+        return scopes.scopeExists(scope);
+    }
+
+    @Override
+    public SchemaRegistryStore forExistingScope(String scope) {
+        return scopes.forExistingScope(scope);
+    }
+
+    @Override
+    public ScopePromotionResult promoteScope(ScopePromotionRequest request)
+            throws RegistryStoreException {
+        return scopes.promoteScope(request);
     }
 
     // ---------------------------------------------------------------- writes (locked commits)
@@ -416,10 +488,43 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
         return git;
     }
 
+    Repository repository() {
+        return repository;
+    }
+
+    RegistryLayout layout() {
+        return layout;
+    }
+
+    ObjectMapper json() {
+        return json;
+    }
+
+    WriteGate writeGate() {
+        return writeGate;
+    }
+
+    PersonIdent author() {
+        return author;
+    }
+
+    RegistryGitObjects.WriteHook writeHook() {
+        return writeHook;
+    }
+
+    String commitMainForPromotion(
+            ObjectId expectedHead,
+            String message,
+            Map<String, Optional<byte[]>> changes) throws IOException {
+        String commitId = commitChanges(expectedHead, message, changes);
+        index = RegistryIndex.load(repository, json, ObjectId.fromString(commitId));
+        return commitId;
+    }
+
     // ---------------------------------------------------------------- locking
 
     @FunctionalInterface
-    private interface WriteAction<T> {
+    interface WriteAction<T> {
         T run() throws Exception;
     }
 
@@ -431,7 +536,7 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
      * rather than opening a second channel (which would fail with
      * {@code OverlappingFileLockException}).
      */
-    private <T> T locked(WriteAction<T> action) {
+    <T> T locked(WriteAction<T> action) {
         if (jvmLock.isHeldByCurrentThread()) {
             return runUnderHeldLock(action);
         }
@@ -477,7 +582,8 @@ public final class GitSchemaRegistryStore implements ConfigDocumentStore, Workfl
             throw new RegistryStoreException("Registry tree is corrupt at " + repoDir, e);
         } catch (RegistryGitObjects.HeadChangedException e) {
             index = null; // HEAD moved externally: the next read must reload it
-            throw new RegistryStoreException("Registry write refused at " + repoDir, e);
+            throw new ConcurrentRegistrationConflictException(
+                    "Registry write refused at " + repoDir, e);
         } catch (IOException e) {
             index = null;
             throw new RegistryStoreException("Registry write failed at " + repoDir, e);
