@@ -196,8 +196,20 @@ if [[ "${1:-}" == "--self-test" ]]; then
   exit 0
 fi
 
+# Production Java sources, each ended with a zero byte. A copy of the tree without git, such as a
+# source archive, has no list of its files, so there they are looked up.
+sources() {
+  if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    git ls-files --cached --others --exclude-standard -z -- ':(glob)**/src/main/**/*.java'
+  else
+    find * -name build -prune -o -path '*/src/main/*' -name '*.java' -type f -print0
+  fi
+}
+
 status=0
+searched=0
 while IFS= read -r -d '' file; do
+  searched=$((searched + 1))
   [[ -f "$file" && "$file" != "$ALLOWED" ]] || continue
   # Most files never name the package; awk reads only the others.
   grep -qF 'java.net.http' "$file" || continue
@@ -208,9 +220,13 @@ while IFS= read -r -d '' file; do
     done <<< "$hits"
     status=1
   fi
-done < <(git ls-files --cached --others --exclude-standard -z -- ':(glob)**/src/main/**/*.java')
+done < <(sources)
 
+if (( searched == 0 )); then
+  echo 'FAIL: found no production Java sources to search' >&2
+  status=1
+fi
 if (( status == 0 )); then
-  printf 'HTTP request check OK\n'
+  printf 'HTTP request check OK (%d files)\n' "$searched"
 fi
 exit "$status"
