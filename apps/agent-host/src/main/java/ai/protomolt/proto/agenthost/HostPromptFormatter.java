@@ -16,6 +16,9 @@ import java.util.Map;
  */
 final class HostPromptFormatter {
 
+    /** The packet's member for the commands that were given up since the last turn. */
+    static final String UNDELIVERED = "undeliveredCommands";
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private HostPromptFormatter() {
@@ -69,6 +72,13 @@ final class HostPromptFormatter {
                         + "claim completion without the required passing evidence and a commit "
                         + "or artifact. Do not add Markdown fences or prose outside the JSON. ")
                 .append(commandContract(config.role())).append(contractLines(contracts));
+        if (packet.has(UNDELIVERED)) {
+            prompt.append(" The packet's ").append(UNDELIVERED).append(" are commands of an earlier"
+                    + " turn that the coordinator can no longer take. They are not tried again. An"
+                    + " earlier try may have gone through. The file of each holds the whole command."
+                    + " If their work still matters, send new commands that fit the task as it is"
+                    + " now.");
+        }
         if (error != null) {
             prompt.append(" Your previous response was rejected: ").append(error)
                     .append(". Correct the response for the same packet.");

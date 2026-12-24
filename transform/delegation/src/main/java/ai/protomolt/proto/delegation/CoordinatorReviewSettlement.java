@@ -54,12 +54,7 @@ final class CoordinatorReviewSettlement {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
             TaskRuntime task = state.requireTask(taskId);
-            if (task.phase != DelegationReducer.Phase.CANDIDATE) {
-                throw new IllegalStateException("task has no candidate under review");
-            }
-            if (task.attempt != attempt || task.candidate.getRevision() != revision) {
-                throw new IllegalStateException("review does not match the open candidate");
-            }
+            requireUnderReview(task, attempt, revision);
             reviewRuntime.settleExpiredReview(task);
             String invocation = reviewRuntime.currentReview(task).status()
                     == DelegationReducer.ReviewStatus.RUNNING
@@ -68,6 +63,20 @@ final class CoordinatorReviewSettlement {
             applyReview(task, Objects.requireNonNull(decision, "decision"), invocation);
         } finally {
             publication.lock().unlock();
+        }
+    }
+
+    /**
+     * A verdict is about the candidate that its author has read. So a review of any other candidate
+     * does not wait until that one is there, also when nobody submitted it yet.
+     */
+    private static void requireUnderReview(TaskRuntime task, int attempt, int revision) {
+        boolean open = task.phase == DelegationReducer.Phase.CANDIDATE;
+        if (!open || task.attempt != attempt || task.lastRevision() != revision) {
+            throw new TaskMovedOnException((open ? "review does not match the open candidate"
+                    : "task has no candidate under review") + ": revision " + revision + " of attempt "
+                    + attempt + ", but the task is " + task.phase + " on attempt " + task.attempt
+                    + " with revision " + task.lastRevision());
         }
     }
 

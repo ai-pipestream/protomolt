@@ -20,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 /**
  * Long-polls one delegation feed and drives one model session. The cursor advances only after
@@ -119,6 +120,8 @@ final class AgentHost implements AutoCloseable {
     private AgentHostState state;
     /** The feed cursor the batch being worked ends at; task turns watch the feed past it. */
     private long batchCursor;
+    /** The undelivered commands that the packets of the current batch hold. */
+    private final Set<UndeliveredCommand> told = new HashSet<>();
 
     AgentHost(Config config, McpHttpClient mcp, AgentProvider provider,
               AgentHostStateStore states, AgentHostState state) {
@@ -267,12 +270,14 @@ final class AgentHost implements AutoCloseable {
         packet.put("kind", "bootstrap");
         packet.put("objective", objective);
         packet.set("workers", workers.path("workers"));
+        told.clear();
+        tellUndelivered(packet, command -> true);
         AgentTurn turn = prompt(packet, List.of(), null);
         if (turn.commands().stream().noneMatch(
                 command -> "delegation-offer".equals(command.tool()))) {
             throw new AgentHostException("coordinator bootstrap must offer at least one task");
         }
-        state = state.withPending(new AgentHostState.PendingTurn(
+        state = state.withoutUndelivered(told).withPending(new AgentHostState.PendingTurn(
                 state.cursor(), List.of(), turn.commands(), 0, true));
         states.save(state);
         executePending();
@@ -317,10 +322,12 @@ final class AgentHost implements AutoCloseable {
         }
         noteContracts(relevant);
         batchCursor = targetCursor;
+        told.clear();
         List<AgentTurn> turnsForReporting = new ArrayList<>();
         List<AgentTurn.Command> finalCommands = runRoutedTurns(relevant, turnsForReporting);
-        state = state.withPending(new AgentHostState.PendingTurn(
-                targetCursor, relevantCursors, finalCommands, 0, false));
+        state = state.withoutUndelivered(told).withPending(new AgentHostState.PendingTurn(
+                targetCursor, relevantCursors, finalCommands, 0, false,
+                frameId(events.get(events.size() - 1))));
         states.save(state);
         executePending();
         for (AgentTurn turn : turnsForReporting) {
@@ -357,7 +364,7 @@ final class AgentHost implements AutoCloseable {
             if (turnPlan.activeProfile() != null) {
                 provider.selectProfile(turnPlan.activeProfile());
             }
-            ObjectNode packet = eventsPacket(turnPlan.promptEvents());
+            ObjectNode packet = eventsPacket(turnPlan.promptEvents(), command -> true);
             AgentProvider.Usage usageBefore = provider.usage().orElse(null);
             AgentTurn turn = prompt(packet, turnPlan.promptCursors(), null);
             AgentProvider.Usage usageAfter = provider.usage().orElse(null);
@@ -404,11 +411,13 @@ final class AgentHost implements AutoCloseable {
             AgentProvider.Usage usageBefore = provider.usage().orElse(null);
             AgentTurn turn;
             try {
-                turn = prompt(eventsPacket(taskPlan.promptEvents()), taskPlan.promptCursors(), active);
+                turn = prompt(eventsPacket(taskPlan.promptEvents(),
+                        command -> command.concerns(attempt.taskId())), taskPlan.promptCursors(), active);
             } catch (TurnCancelledException cancelled) {
                 if (!active.closedByCoordinator()) {
                     throw cancelled;
                 }
+                told.removeIf(command -> command.concerns(attempt.taskId()));
                 reportSkipped(attempt, active.closingReason());
                 return;
             }
@@ -426,13 +435,24 @@ final class AgentHost implements AutoCloseable {
                 + "); its turn does not run and its events are handled without commands");
     }
 
-    private ObjectNode eventsPacket(ArrayNode promptEvents) {
+    private ObjectNode eventsPacket(ArrayNode promptEvents, Predicate<UndeliveredCommand> relevant) {
         ObjectNode packet = MAPPER.createObjectNode();
         packet.put("kind", "delegation-events");
         packet.put("role", config.role().name().toLowerCase(java.util.Locale.ROOT));
         packet.put("identity", config.identity());
         packet.set("events", HostPromptFormatter.presented(promptEvents));
+        tellUndelivered(packet, relevant);
         return packet;
+    }
+
+    /** Tells the model which of its commands were given up, until it has answered such a packet. */
+    private void tellUndelivered(ObjectNode packet, Predicate<UndeliveredCommand> relevant) {
+        List<UndeliveredCommand> commands = state.undelivered().stream()
+                .filter(relevant).filter(command -> !told.contains(command)).toList();
+        if (!commands.isEmpty()) {
+            packet.set(HostPromptFormatter.UNDELIVERED, MAPPER.valueToTree(commands));
+            told.addAll(commands);
+        }
     }
 
     /**
@@ -647,8 +667,6 @@ final class AgentHost implements AutoCloseable {
         provider.outputSchema(AgentTurn.outputSchema(config.role(), contracts));
     }
 
-    /** The coordinator's code for a message to a worker that no longer has the task. */
-    private static final String TASK_NOT_ASSIGNED = "task-not-assigned";
     /** The worker command that takes on a task. */
     private static final String ACCEPT_TOOL = "delegation-accept";
     /** The worker command that submits finished work for review. */
@@ -690,10 +708,10 @@ final class AgentHost implements AutoCloseable {
         AgentHostState.PendingTurn pending = state.pending();
         while (pending != null && pending.nextCommand() < pending.commands().size()) {
             AgentTurn.Command command = pending.commands().get(pending.nextCommand());
-            if (!"host-ack".equals(command.tool())) {
-                execute(command);
-            }
-            state = state.commandAdvanced();
+            UndeliveredCommand givenUp = "host-ack".equals(command.tool())
+                    ? null : execute(command, pending);
+            // One write for both, so a restart neither forgets the command nor reports it twice.
+            state = givenUp == null ? state.commandAdvanced() : state.commandGivenUp(givenUp);
             states.save(state);
             pending = state.pending();
         }
@@ -704,20 +722,58 @@ final class AgentHost implements AutoCloseable {
     }
 
     /**
-     * Runs one command of the saved batch. A command that fails stays in the batch and is tried
-     * again, except a message to a worker that no longer has the task: that one is reported and
-     * left out, because it would fail every time and hold up all later commands and events.
+     * Runs one command of the saved batch, and returns it when it was given up. That happens only
+     * when a coordinator that still holds the events it answers says that it can never take it
+     * ({@link ToolRefusedException#refusesForGood()}). Every other command that fails stays in the
+     * batch and is tried again, and later commands and events wait for it.
+     *
+     * <p>A command that was given up is reported and kept in a file, and the model is told with its
+     * next batch.
      */
-    private void execute(AgentTurn.Command command) {
+    private UndeliveredCommand execute(AgentTurn.Command command, AgentHostState.PendingTurn batch) {
         try {
             mcp.callTool(command.tool(), command.arguments());
+            return null;
         } catch (ToolRefusedException refused) {
-            if (!TASK_NOT_ASSIGNED.equals(refused.code())) {
+            if (!refused.refusesForGood()) {
                 throw refused;
             }
-            System.err.println("agent-host: a command was left out and is not tried again: "
-                    + refused.getMessage());
+            requireSameTranscript(batch, refused);
+            Path file = states.keep(command, refused);
+            System.err.println("agent-host: " + command.tool() + " for task "
+                    + UndeliveredCommand.taskOf(command) + " was given up and is not tried again ("
+                    + refused.code() + "): " + refused.getMessage() + ". An earlier try may have gone"
+                    + " through. The command is kept in " + file);
+            return UndeliveredCommand.of(command, refused, file);
         }
+    }
+
+    /**
+     * Refuses to give a command up on the word of a coordinator that lost the transcript the
+     * command answers, or its end: it knows less about the task than the model did, and it can take
+     * the command once the transcript is back. An operator who says that the loss is real ends the
+     * wait.
+     */
+    private void requireSameTranscript(AgentHostState.PendingTurn batch, ToolRefusedException refused) {
+        if (batch.targetCursor() == 0 || config.resetOnTranscriptLoss()) {
+            return;
+        }
+        JsonNode last = readTool("delegation-watch", MAPPER.createObjectNode()
+                .put("afterCursor", batch.targetCursor() - 1).put("timeoutMs", 0).put("maxEvents", 1))
+                .path("events").path(0);
+        if (last.isMissingNode()
+                || !batch.targetFrameId().isEmpty() && !batch.targetFrameId().equals(frameId(last))) {
+            throw new AgentHostException(refused.getMessage() + "; the coordinator no longer has event "
+                    + batch.targetCursor() + ", which this command answers, so the command waits for"
+                    + " the transcript. Rerun with --reset-on-transcript-loss if the transcript is lost",
+                    refused);
+        }
+    }
+
+    private static String frameId(JsonNode event) {
+        JsonNode entry = event.path("entry");
+        return (entry.has("workerFrame") ? entry.path("workerFrame") : entry.path("coordinatorFrame"))
+                .path("frameId").asText();
     }
 
     private void syncProviderSession() {

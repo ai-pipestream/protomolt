@@ -33,7 +33,10 @@ The current coordinator closes a worker stream when it rejects a worker frame,
 including a completion candidate that violates its deliverable contract. The
 invalid candidate is not appended or sent for review. Catalog, MCP, and remote
 ACP callers receive `worker-stream-failed` and must register the same worker
-again before submitting a correction. Reconnection preserves recorded task
+again before submitting a correction. A frame from one of these callers that
+can never be recorded does not get that far: the coordinator refuses it with one
+of the codes under [Requests that cannot go through](#requests-that-cannot-go-through),
+and the stream stays open. Reconnection preserves recorded task
 history; it does not create another attempt or waive its contract. Read the
 current task state before retrying so the attempt, revision, and lease remain
 valid. A client-side JSON parsing error does not reach or close the stream.
@@ -485,9 +488,10 @@ directions. The coordinator refuses a worker's message about another worker's
 task, and a coordinator message to a worker that does not have the task, before
 anything is stored. The same holds for every other frame that a worker sends
 about a task. A worker whose task has moved to another worker can therefore not
-send a late message about it. `delegation-message` refuses a coordinator message
-to such a worker with `task-not-assigned`. Sending the same request again does
-not help. Address the worker that has the task now.
+send a late message about it. `delegation-message` refuses such a message with
+`task-not-assigned`, in both directions, and the worker's stream stays open.
+Sending the same request again does not help. Address the worker that has the
+task now.
 
 Earlier versions stored such messages, and then no coordinator could load the
 transcript again. It loads now. The entries stay in the transcript and in the
@@ -615,6 +619,28 @@ recorded. Upgrade clients and coordinator together: these fields are additive
 on the protobuf wire, but old review requests that omit them are intentionally
 refused. Never retry a stale verdict by replacing its selectors without reviewing
 the new candidate. The browser clears draft verdicts when its candidate changes.
+
+### Requests that cannot go through
+
+These error codes say that the same request will never go through, so its sender
+can stop sending it:
+
+| Code | Meaning |
+|---|---|
+| `task-moved-on` | The task is not at the point that the request is for, and the request must not wait for it. The attempt or the candidate it names is over or is not the one that is open, the offer ran out or was decided, the revision was submitted already, there is no open attempt to cancel, or an offer comes for a task that has an open attempt or is accepted. |
+| `task-not-assigned` | Another worker has the task. |
+| `delegation-not-recorded` | The transcript does not have the task, or the checkpoint that the offer resumes from. |
+| `invalid-input` | The request, or the frame that is built from it, breaks a rule of the contract. |
+| `idempotency-conflict` | The key was used for another request. |
+
+`delegation-rejected` says less. It also comes for an offer to a worker that has
+not registered yet, and from a coordinator that is closed or cannot save, so the
+same request can go through later. A worker's frame that is only early closes the
+stream with `worker-stream-failed`: progress, for example, while the worker's
+candidate is under review.
+
+The answer can also come for a request that went through before, when the first
+answer was lost. A request with an idempotency key gets the first answer again.
 
 `delegation-watch` is a long poll over the coordinator's cursor-addressable
 event feed. The caller passes its last cursor and a bounded timeout; the

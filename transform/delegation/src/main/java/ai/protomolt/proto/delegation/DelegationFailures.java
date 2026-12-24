@@ -24,6 +24,21 @@ final class DelegationFailures {
         return new ActionException("task-not-assigned", detail);
     }
 
+    /** What the request is about is over, so the same request cannot succeed later. */
+    static ActionException movedOn(String detail) {
+        return new ActionException("task-moved-on", detail);
+    }
+
+    /** The request names something that the transcript does not hold. */
+    static ActionException notRecorded(String detail) {
+        return new ActionException("delegation-not-recorded", detail);
+    }
+
+    /** The frame that the request asks for breaks a rule of the contract. */
+    static ActionException invalidContents(String detail) {
+        return new ActionException("invalid-input", detail);
+    }
+
     /** The worker's delegation stream already failed; re-register to continue. */
     static ActionException streamFailed(String workerId, String detail) {
         ObjectNode details = JsonNodeFactory.instance.objectNode();
@@ -32,7 +47,10 @@ final class DelegationFailures {
                 "Worker stream for '" + workerId + "' failed: " + detail, details);
     }
 
-    /** The coordinator refused the operation (unknown task, stale phase, bad frame). */
+    /**
+     * The coordinator refused the operation for a reason that has no code of its own. It can pass:
+     * a worker that is not admitted yet, or a coordinator that is closed or cannot save.
+     */
     static ActionException rejected(String detail) {
         return new ActionException("delegation-rejected", detail);
     }

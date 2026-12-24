@@ -212,6 +212,15 @@ abstract class DelegationAction implements ProtoAction {
         if (e instanceof TaskNotAssignedException) {
             return DelegationFailures.notAssigned(message);
         }
+        if (e instanceof TaskMovedOnException) {
+            return DelegationFailures.movedOn(message);
+        }
+        if (e instanceof NotRecordedException) {
+            return DelegationFailures.notRecorded(message);
+        }
+        if (e instanceof InvalidContentsException) {
+            return DelegationFailures.invalidContents(message);
+        }
         if (message.startsWith("worker is not registered")) {
             return DelegationFailures.unknownWorker(workerId);
         }

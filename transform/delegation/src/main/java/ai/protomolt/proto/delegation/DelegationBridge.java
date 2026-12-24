@@ -507,7 +507,7 @@ public final class DelegationBridge implements AutoCloseable {
     }
 
     /** One open worker stream plus its per-scope sequence counters. */
-    private static final class WorkerStream {
+    private final class WorkerStream {
         private final ReentrantLock streamLock = new ReentrantLock();
         private final String workerId;
         private final WorkerHello hello;
@@ -599,6 +599,9 @@ public final class DelegationBridge implements AutoCloseable {
                           DelegateRequest.Builder payload) {
             streamLock.lock();
             try {
+                if (!payload.hasHello()) {
+                    coordinator.requireStillOpenFor(workerId, taskId, payload);
+                }
                 if (!open) {
                     throw new IllegalStateException("worker stream is closed: " + workerId);
                 }
@@ -615,7 +618,7 @@ public final class DelegationBridge implements AutoCloseable {
                         .setSeq(seq)
                         .setSentAt(nowTimestamp())
                         .build();
-                DelegationValidation.validate(frame);
+                InvalidContentsException.check(() -> DelegationValidation.validate(frame));
                 sequences.put(scope(taskId, attempt), seq);
                 requests.onNext(frame);
                 if (failure != null) {

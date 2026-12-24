@@ -109,8 +109,7 @@ class FramePublisherTest {
     /** Nothing is wrong with the frame, so it can still be recorded, also by a retry of the turn. */
     @ParameterizedTest
     @ValueSource(strings = {"permission-denied", "unknown-action", "unknown-worker", "worker-stream-failed",
-            "delegation-unavailable", "task-not-assigned", "internal-error", "invalid-response",
-            "a-code-of-a-later-version", ""})
+            "delegation-unavailable", "internal-error", "invalid-response", "a-code-of-a-later-version", ""})
     void aFrameRefusedForAnyOtherReasonIsSentAgainInItsPlace(String code) {
         sender.refuse("c2", code, 2);
         sender.refuse("n1", code, 2);
@@ -119,6 +118,23 @@ class FramePublisherTest {
             sender.awaitRecorded("n2");
         }
         assertThat(sender.sent).containsExactly("c1", "c2", "c2", "c2", "c3", "n1", "n1", "n1", "n2");
+    }
+
+    /** The answer to one frame says it for the others too, so none of them is tried a second time. */
+    @ParameterizedTest
+    @ValueSource(strings = {"task-moved-on", "task-not-assigned"})
+    void aFrameThatComesTooLateEndsTheFramesOfBothKinds(String code) {
+        sender.refuse("c1", code);
+        sender.lose("n1", Integer.MAX_VALUE);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        HostReports.during(reported -> {
+            offer(publisher, "c1", "c2", "n1", "n2");
+            await(() -> reported.get().contains("no later checkpoint of the turn is sent")
+                    && reported.get().contains("no later progress note of the turn is sent"));
+        });
+        assertThatThrownBy(publisher::close).hasMessageContaining("refused c1")
+                .hasMessageContaining("2 checkpoint(s) and 2 progress note(s)");
+        assertThat(sender.sent).containsExactly("c1", "n1");
     }
 
     @Test

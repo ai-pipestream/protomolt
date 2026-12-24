@@ -301,8 +301,8 @@ A sidecar turn always runs for exactly one task attempt:
 
   | Answer | Where it comes from |
   |---|---|
-  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. |
-  | `delegation-rejected` | `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. Or `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `delegation-rejected` | `DelegationValidation` in a coordinator of an earlier version, for the same reason. |
   | `idempotency-conflict` | `DelegationAction`: the transcript has the key with other contents. |
   | `request-too-large` | `ActionCatalog`: the request is over the size limit of this worker. |
   | HTTP 413 | `McpHttpHandler`, or a proxy before it: the body is over the size limit of the server. |
@@ -318,16 +318,19 @@ A sidecar turn always runs for exactly one task attempt:
 - Every later frame waits behind a checkpoint that waits, so checkpoints are recorded in
   the order in which they were streamed, and a re-offer resumes from the latest of them.
   A progress note that waits holds back later notes only.
-- There is one exception. The coordinator closes the worker's stream, with
-  `worker-stream-failed`, when a frame comes for an attempt that is over, while the
-  worker's candidate for the task is under review, and when it cannot save a frame. The
-  answer does not say which. The coordinator writes every stream into its transcript,
-  which has a limited number of entries, so a turn must not go on opening them. A frame
-  that has closed five new streams opened for it is therefore given up, together with the
-  later ones of its kind. The pauses before the second to fifth stream are at least 200,
-  400, 800 and 1,600 milliseconds, also when new checkpoints arrive, so a coordinator
-  that cannot save has three seconds to recover. A registration that fails opens no
-  stream and does not count.
+- When a frame comes for an attempt that is over, the coordinator answers
+  `task-moved-on`, or `task-not-assigned` when another worker has the task. The host then
+  treats the attempt like one that was cancelled: it opens no further stream, and a frame
+  that fails is given up together with the later ones of its kind.
+- The coordinator closes the worker's stream, with `worker-stream-failed`, while the
+  worker's candidate for the task is under review and when it cannot save a frame, and one
+  of an earlier version also when the attempt is over. The answer does not say which. The
+  coordinator writes every stream into its transcript, which has a limited number of
+  entries, so a turn must not go on opening them. A frame that has closed five new streams
+  opened for it is therefore given up, together with the later ones of its kind. The
+  pauses before the second to fifth stream are at least 200, 400, 800 and 1,600
+  milliseconds, also when new checkpoints arrive, so a coordinator that cannot save has
+  three seconds to recover. A registration that fails opens no stream and does not count.
 - When one kind of frame is given up, the other is still sent. A note that can never be
   saved therefore costs no checkpoint. It costs up to ten streams, because each of its
   five tries also closes the stream that the next checkpoint needs.
@@ -490,11 +493,47 @@ command. There is still a narrow ambiguity if a remote mutation succeeds and
 the machine fails before its local command position is saved. Caller-supplied
 idempotency keys on MCP mutation tools are needed to close that final gap.
 
-A pending command that fails is tried again, also after a restart, and the
-commands and events behind it wait. The one exception is a coordinator message
-to a worker whose task has meanwhile moved to another worker. The coordinator
-refuses it with `task-not-assigned` every time, so the host reports it once on
-standard error, leaves it out, and goes on.
+### A command that cannot go through
+
+A pending command is given up only when a coordinator that still holds the
+events the command answers says that it can never take it: the command comes too
+late, it is about something the coordinator has no record of, or its contents
+are refused. Every other command that fails waits and is tried again, also after
+a restart, and the commands and events behind it wait with it.
+
+| Answer | What it says | Where it comes from |
+|---|---|---|
+| `task-moved-on` | The attempt, the offer, or the candidate that the command is about is over or is not the one that is open, or somebody else has offered the task already. | `TaskRuntime.requireStillOpenFor`, before a worker's frame goes to its stream; `CoordinatorTaskDispatch` for an offer and a cancellation; `CoordinatorReviewSettlement` for a review |
+| `task-not-assigned` | Another worker has the task. | `TaskRuntime.requireAssignedTo`, for a worker's frame and for a message to a worker |
+| `delegation-not-recorded` | The transcript does not have the task, or the checkpoint that an offer resumes from. | `DelegationCoordinatorState` |
+| `invalid-input`, `idempotency-conflict`, `request-too-large`, HTTP 413 | The contents are refused. | See the [table for a running turn](#local-worker-sidecar---provider-sidecar) |
+
+Two answers look final and are not. `delegation-rejected` also comes for a
+worker that has not registered yet, and from a coordinator that cannot save.
+`worker-stream-failed` also comes for a frame that is only early, such as
+progress behind the worker's own candidate, which goes through after a revision
+request.
+
+Before the host gives a command up, it reads the last event that the command
+answers. When the coordinator does not have that event any more, it has lost its
+transcript or the end of it, and the command waits until the transcript is back.
+When the loss is real, rerun with `--reset-on-transcript-loss`.
+
+Whoever sent the command learns of it in two ways:
+
+- The host writes one line to standard error, with the task, the tool, the error
+  code, and the coordinator's answer. It keeps the whole command in a file under
+  `<state file>.undelivered/`, and the line names that file. The host never
+  deletes these files.
+- The model gets the command back in its next packet, under
+  `undeliveredCommands`, with the code, the coordinator's answer, and the file.
+  Arguments of more than 4,000 characters are left out there. The state file
+  holds the notice until the model has answered that packet, so a restart does
+  not lose it. A provider that runs one turn per task is told only of the
+  commands of that task. At most 20 notices wait; the oldest go first.
+
+A command can be reported although an earlier try went through, when the host
+stopped before it noted the success, or when the answer was lost.
 
 ## A turn that accepts without submitting
 

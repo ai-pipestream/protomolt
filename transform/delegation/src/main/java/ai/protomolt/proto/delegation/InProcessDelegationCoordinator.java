@@ -10,6 +10,7 @@ import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AgentDelegationServiceGrpc;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateRequestOrBuilder;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.Lane;
@@ -483,6 +484,26 @@ public final class InProcessDelegationCoordinator
     /** Returns the current worker registrations, in first-seen order. */
     public List<WorkerView> workers() {
         return workerSessions.workers();
+    }
+
+    /**
+     * Refuses a worker's frame that no later moment can make valid, before it goes to the worker's
+     * stream. The stream refuses it as well, but it ends with that, and its answer is the same as
+     * for a failed save. A coordinator that cannot publish knows too little to refuse here, so the
+     * stream answers then.
+     */
+    void requireStillOpenFor(String workerId, String taskId, DelegateRequestOrBuilder frame) {
+        lock.lock();
+        try {
+            if (projection.closed || projection.publicationFenced()) {
+                return;
+            }
+            TaskRuntime task = projection.requireTask(taskId);
+            task.requireAssignedTo(workerId);
+            task.requireStillOpenFor(frame, publication.clock().instant());
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Cancels the current offer or lease. */

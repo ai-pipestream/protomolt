@@ -1,0 +1,52 @@
+package ai.protomolt.proto.agenthost;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import java.nio.file.Path;
+
+/**
+ * A command that the host gave up, as the model that wrote it is told.
+ *
+ * @param arguments the arguments, or only the task and a note when they are long
+ * @param code the coordinator's error code, see {@link ToolRefusedException#refusesForGood()}
+ * @param reason the coordinator's answer
+ * @param file where the host keeps the whole command
+ */
+record UndeliveredCommand(String tool, ObjectNode arguments, String code, String reason, String file) {
+
+    /**
+     * What a model is told has to fit into its next prompt. A command can be given up for its size
+     * alone, and then it would hold up the host again from there.
+     */
+    static final int MAX_ARGUMENTS_CHARS = 4_000;
+    private static final int MAX_REASON_CHARS = 1_000;
+    private static final int MAX_TASK_ID_CHARS = 100;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    static UndeliveredCommand of(AgentTurn.Command command, ToolRefusedException refused, Path file) {
+        ObjectNode arguments = command.arguments();
+        int chars = arguments.toString().length();
+        if (chars > MAX_ARGUMENTS_CHARS) {
+            arguments = MAPPER.createObjectNode()
+                    .put("taskId", start(taskOf(command), MAX_TASK_ID_CHARS))
+                    .put("leftOut", chars + " characters of arguments");
+        }
+        return new UndeliveredCommand(command.tool(), arguments, refused.code(),
+                start(refused.getMessage(), MAX_REASON_CHARS), file.toString());
+    }
+
+    static String taskOf(AgentTurn.Command command) {
+        return command.arguments().path("taskId").asText();
+    }
+
+    /** Whether the command is about this task. */
+    boolean concerns(String taskId) {
+        return taskId.equals(arguments.path("taskId").asText());
+    }
+
+    private static String start(String text, int chars) {
+        return text.length() <= chars ? text : text.substring(0, chars) + "...";
+    }
+}

@@ -62,16 +62,16 @@ final class DelegationReviewAction extends DelegationAction {
 
     private ReviewCandidateResponse executeReview(ReviewCandidateRequest request)
             throws ActionException {
-        CandidateReviewer.ReviewDecision review = switch (request.getDecision()) {
-            case REVIEW_DECISION_ACCEPT ->
-                    CandidateReviewer.ReviewDecision.accept(request.getVerdict());
-            case REVIEW_DECISION_REVISE ->
-                    CandidateReviewer.ReviewDecision.revise(request.getFeedback(),
-                            request.getFailedChecksList());
-            default -> throw DelegationFailures.rejected(
-                    "delegation-review needs a decision the contract defines");
-        };
         try {
+            CandidateReviewer.ReviewDecision review = switch (request.getDecision()) {
+                case REVIEW_DECISION_ACCEPT -> InvalidContentsException.build(() ->
+                        CandidateReviewer.ReviewDecision.accept(request.getVerdict()));
+                case REVIEW_DECISION_REVISE -> InvalidContentsException.build(() ->
+                        CandidateReviewer.ReviewDecision.revise(request.getFeedback(),
+                                request.getFailedChecksList()));
+                default -> throw DelegationFailures.rejected(
+                        "delegation-review needs a decision the contract defines");
+            };
             bridge.review(request.getTaskId(), request.getAttempt(), request.getRevision(), review);
         } catch (RuntimeException e) {
             throw failure(e);

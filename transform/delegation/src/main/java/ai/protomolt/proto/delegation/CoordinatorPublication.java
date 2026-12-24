@@ -123,7 +123,7 @@ final class CoordinatorPublication {
                 .setSeq(seq)
                 .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
                 .build();
-        DelegationValidation.validate(response);
+        InvalidContentsException.check(() -> DelegationValidation.validate(response));
         append(TranscriptEntry.newBuilder()
                 .setWorkerId(session.workerId)
                 .setLane(Lane.LANE_COORDINATOR)

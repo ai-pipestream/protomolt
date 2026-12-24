@@ -36,6 +36,8 @@ class ActiveTaskTurnPublicationTest {
 
     /** Between a turn and the coordinator, while {@link #withTurn} runs. */
     private LossyLink link;
+    /** A task that is offered and not accepted while {@link #withTurn} runs, for {@link #closeStream}. */
+    private String offered;
 
     @Test
     void aRefusedCheckpointPublicationFailsTheTurnOnClose() {
@@ -60,14 +62,14 @@ class ActiveTaskTurnPublicationTest {
     }
 
     /**
-     * The coordinator closes the stream of a worker that sends for an attempt it does not have. It
-     * writes every stream it opens into its transcript, so the turn does not go on opening them:
-     * there are five for its checkpoints and five for its notes.
+     * The coordinator closes the stream of a worker that sends a frame before it has accepted the
+     * offer. It writes every stream it opens into its transcript, so the turn does not go on opening
+     * them: there are five for its checkpoints and five for its notes.
      */
     @ParameterizedTest
     @CsvSource({"0, 5", "7, 10"})
     void anAttemptThatClosesFiveStreamsOfOneKindInARowOpensNoMore(int notes, int streams) {
-        withTurnForAMissingTask((turn, rejoins, register) -> {
+        withTurnBeforeTheAccept((turn, rejoins, register) -> {
             AgentProvider.TurnContext context = turn.context(1L, false);
             // Said while the turn runs: the checkpoints do not go on waiting for its end.
             HostReports.during(reported -> {
@@ -97,13 +99,13 @@ class ActiveTaskTurnPublicationTest {
         withTurn((coordinator, taskId) -> {
             register(coordinator);
             if (failures.getAndDecrement() > 0) {
-                closeStream(coordinator, taskId);
+                closeStream(coordinator, offered);
             }
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
             for (int seq = 1; seq <= 2; seq++) {
                 failures.set(4);
-                closeStream(coordinator, taskId);
+                closeStream(coordinator, offered);
                 turn.context(seq, false).checkpointListener().accept(checkpoint(seq));
                 String token = "token-" + seq;
                 await(() -> transcript(coordinator, taskId).contains(token));
@@ -122,11 +124,11 @@ class ActiveTaskTurnPublicationTest {
         withTurn((coordinator, taskId) -> {
             register(coordinator);
             if (System.nanoTime() - healthyAt.get() < 0) {
-                closeStream(coordinator, taskId);
+                closeStream(coordinator, offered);
             }
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
-            closeStream(coordinator, taskId);
+            closeStream(coordinator, offered);
             healthyAt.set(System.nanoTime() + Duration.ofSeconds(2).toNanos());
             AgentProvider.TurnContext context = turn.context(1L, false);
             for (int seq = 1; seq <= 60; seq++) {
@@ -158,7 +160,7 @@ class ActiveTaskTurnPublicationTest {
             }
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
-            closeStream(coordinator, taskId);
+            closeStream(coordinator, offered);
             AgentProvider.TurnContext context = turn.context(1L, false);
             int seq = 0;
             while (rejoins.get() < 7) {
@@ -199,11 +201,11 @@ class ActiveTaskTurnPublicationTest {
             register(coordinator);
             // Each try sends the note twice, and this runs in between. So the fifth try fails as well.
             if (link.calls("delegation-progress") < 10) {
-                closeStream(coordinator, taskId);
+                closeStream(coordinator, offered);
             }
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
-            closeStream(coordinator, taskId);
+            closeStream(coordinator, offered);
             AgentProvider.TurnContext context = turn.context(1L, false);
             context.progressListener().accept(progress(1));
             await(() -> link.calls("delegation-progress") >= 8);
@@ -229,7 +231,7 @@ class ActiveTaskTurnPublicationTest {
             register(coordinator);
             return true;
         }, (turn, coordinator, taskId, rejoins) -> {
-            link.before(note, () -> closeStream(coordinator, taskId));
+            link.before(note, () -> closeStream(coordinator, offered));
             link.failTool(note, "worker-stream-failed", Integer.MAX_VALUE);
             AgentProvider.TurnContext context = turn.context(1L, false);
             context.progressListener().accept(progress(1));
@@ -248,7 +250,7 @@ class ActiveTaskTurnPublicationTest {
 
     @Test
     void aRefusedRegistrationIsNotARefusalOfTheFrame() {
-        withTurnForAMissingTask((turn, rejoins, register) -> {
+        withTurnBeforeTheAccept((turn, rejoins, register) -> {
             Runnable accepted = register.get();
             register.set(() -> {
                 register.set(accepted);
@@ -263,7 +265,7 @@ class ActiveTaskTurnPublicationTest {
 
     @Test
     void aBudgetThatIsUsedUpByTheRegistrationIsWaitedForLikeAnyOther() {
-        withTurnForAMissingTask((turn, rejoins, register) -> {
+        withTurnBeforeTheAccept((turn, rejoins, register) -> {
             register.set(() -> {
                 throw new ThrottledException("no budget");
             });
@@ -290,14 +292,34 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
+    /** The feed did not show the turn that its attempt is over, so the answer to the frame says it. */
+    @Test
+    void theAnswerThatTheAttemptIsOverEndsThePublicationsAtOnce() {
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            ActiveTaskTurn over = ActiveTaskTurn.start("worker-1",
+                    new TaskTurns.TaskAttempt(taskId, 7, List.of("."), null, true), coordinator,
+                    new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
+                        rejoins.incrementAndGet();
+                        return true;
+                    });
+            HostReports.during(reported -> {
+                over.context(1L, false).checkpointListener().accept(checkpoint(1));
+                await(() -> reported.get().contains("no later checkpoint of the turn is sent"));
+            });
+            assertThatThrownBy(over::close).hasMessageContaining("1 checkpoint(s)");
+            assertThat(rejoins).hasValue(0);
+            turn.close();
+        });
+    }
+
     /** What the coordinator says about the contents of one checkpoint; the next one is recorded. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
             "`{\"resumeToken\":\"\"}`, invalid-input",
             "`{\"noSuchField\":1}`, invalid-input",
-            "`{\"resumeToken\":\"  \"}`, delegation-rejected",
+            "`{\"resumeToken\":\"  \"}`, invalid-input",
             "`{\"state\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\","
-                    + "\"mediaType\":\"text/plain\",\"sizeBytes\":\"16777217\"}}`, delegation-rejected",
+                    + "\"mediaType\":\"text/plain\",\"sizeBytes\":\"16777217\"}}`, invalid-input",
             "`{\"idempotencyKey\":\"key-1\"}`, idempotency-conflict"})
     void aCheckpointWithWrongContentsIsRefusedForThem(String contents, String code) {
         withTurn((turn, coordinator, taskId, rejoins) -> {
@@ -312,10 +334,11 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
-    /** The coordinator closes the worker's stream, and a new stream does not help. */
+    /** The coordinator says so and leaves the worker's stream open. */
     @ParameterizedTest
-    @ValueSource(strings = {"cancelled", "another attempt", "another task"})
-    void aCheckpointOfAnAttemptThatIsNotLeasedIsNotRefusedForItsContents(String reason) {
+    @CsvSource({"cancelled, task-moved-on", "another attempt, task-moved-on",
+            "another task, delegation-not-recorded"})
+    void aCheckpointOfAnAttemptThatIsNotLeasedIsNotRefusedForItsContents(String reason, String code) {
         withTurn((turn, coordinator, taskId, rejoins) -> {
             if ("cancelled".equals(reason)) {
                 coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
@@ -323,9 +346,10 @@ class ActiveTaskTurnPublicationTest {
             }
             ObjectNode late = checkpointOf("another task".equals(reason) ? UUID.randomUUID().toString() : taskId,
                     "another attempt".equals(reason) ? 2 : 1);
-            for (int stream = 0; stream < 2; stream++) {
-                assertRefused(coordinator, late, "worker-stream-failed", false);
-                register(coordinator);
+            for (int time = 0; time < 2; time++) {
+                assertRefused(coordinator, late, code, false);
+                assertThat(coordinator.callTool("delegation-worker-list", MAPPER.createObjectNode())
+                        .at("/workers/0/connected").asBoolean()).isTrue();
             }
             turn.close();
         });
@@ -358,9 +382,17 @@ class ActiveTaskTurnPublicationTest {
                 .put("workerId", "worker-1").put("provider", "idle"));
     }
 
-    /** The coordinator closes the stream of a worker that sends for an attempt it does not have. */
-    private static void closeStream(McpHttpClient coordinator, String taskId) {
-        assertRefused(coordinator, checkpointOf(taskId, 7), "worker-stream-failed", false);
+    /** The coordinator closes the stream of a worker that sends a checkpoint before its accept. */
+    private static void closeStream(McpHttpClient coordinator, String offeredTask) {
+        assertRefused(coordinator, checkpointOf(offeredTask, 1), "worker-stream-failed", false);
+    }
+
+    private static void offer(McpHttpClient coordinator, String taskId) {
+        ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
+        spec.putArray("allowedScope").add("src/main");
+        spec.putArray("requiredChecks").addObject().put("name", "tests").put("description", "pass");
+        coordinator.callTool("delegation-offer", MAPPER.createObjectNode().put("workerId", "worker-1")
+                .put("taskId", taskId).put("leaseSeconds", 60).set("spec", spec));
     }
 
     private static String transcript(McpHttpClient coordinator, String taskId) {
@@ -406,11 +438,9 @@ class ActiveTaskTurnPublicationTest {
             link = lossy;
             String taskId = UUID.randomUUID().toString();
             register(mcp);
-            ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
-            spec.putArray("allowedScope").add("src/main");
-            spec.putArray("requiredChecks").addObject().put("name", "tests").put("description", "pass");
-            mcp.callTool("delegation-offer", MAPPER.createObjectNode().put("workerId", "worker-1")
-                    .put("taskId", taskId).put("leaseSeconds", 60).set("spec", spec));
+            offer(mcp, taskId);
+            offered = UUID.randomUUID().toString();
+            offer(mcp, offered);
             mcp.callTool("delegation-accept", MAPPER.createObjectNode().put("workerId", "worker-1")
                     .put("taskId", taskId).put("attempt", 1));
             AtomicInteger rejoins = new AtomicInteger();
@@ -425,20 +455,23 @@ class ActiveTaskTurnPublicationTest {
         }
     }
 
-    private interface MissingTaskScenario {
+    private interface UnacceptedScenario {
         void run(ActiveTaskTurn turn, AtomicInteger rejoins, AtomicReference<Runnable> register);
     }
 
-    /** A turn of a worker without a stream, for a task the coordinator does not have. */
-    private static void withTurnForAMissingTask(MissingTaskScenario scenario) {
+    /** A turn of a worker without a stream, for an offer that it has not accepted. */
+    private static void withTurnBeforeTheAccept(UnacceptedScenario scenario) {
         try (ProtoMoltServe serve = ProtoMoltServe.start(
                 new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
              McpHttpClient mcp = new McpHttpClient(
                      URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
             AtomicInteger rejoins = new AtomicInteger();
             AtomicReference<Runnable> register = new AtomicReference<>(() -> register(mcp));
-            TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(
-                    UUID.randomUUID().toString(), 1, List.of("."), null, true);
+            String taskId = UUID.randomUUID().toString();
+            register(mcp);
+            offer(mcp, taskId);
+            closeStream(mcp, taskId);
+            TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true);
             scenario.run(ActiveTaskTurn.start("worker-1", attempt, mcp, new IdleProvider(), 0L,
                     Duration.ofSeconds(2), () -> {
                         rejoins.incrementAndGet();
