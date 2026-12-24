@@ -14,6 +14,8 @@ import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -203,10 +205,19 @@ final class CoordinatorReviewRuntime {
         }
     }
 
+    /** The deadlines of all running reviews. Callers hold the coordinator monitor. */
+    List<Instant> runningReviewDeadlines() {
+        return reduction().tasks().values().stream()
+                .filter(task -> task.phase() == DelegationReducer.Phase.CANDIDATE
+                        && task.review().status() == DelegationReducer.ReviewStatus.RUNNING)
+                .map(task -> DelegationTimes.toInstant(task.review().started().getDeadline()))
+                .toList();
+    }
+
     /**
      * Dispatches one started review to the configured reviewer on a runtime task and arms
-     * its deadline timer. Called outside the coordinator monitor; every projection access
-     * inside re-enters it. A reviewer callback that arrives after its invocation stopped
+     * its deadline timer. Callers need not hold the coordinator monitor; every projection
+     * access inside takes it. A reviewer callback that arrives after its invocation stopped
      * being current — deadline settled, manual verdict applied, or coordinator closed —
      * changes nothing.
      */
@@ -289,7 +300,7 @@ final class CoordinatorReviewRuntime {
     /**
      * Arms the deadline timer for one started review: a runtime task sleeps until the
      * recorded deadline and settles the review as a deadline failure when it is still the
-     * current one. Called outside the coordinator monitor; the timer re-enters it.
+     * current one. Callers need not hold the coordinator monitor; the timer takes it.
      */
     void scheduleReviewDeadline(ReviewDispatch dispatch) {
         if (!scheduleReviewDeadlines) return;
