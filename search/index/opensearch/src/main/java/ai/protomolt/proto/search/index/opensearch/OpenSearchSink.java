@@ -3,6 +3,7 @@ package ai.protomolt.proto.search.index.opensearch;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -478,7 +479,7 @@ public final class OpenSearchSink implements AutoCloseable {
 
     private HttpResponse<String> send(String method, String path, String contentType, String body)
             throws IOException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder request = EngineHttpRequests.newBuilder(URI.create(baseUrl + path))
                 .timeout(REQUEST_TIMEOUT);
         if (contentType != null) {
             request.header("Content-Type", contentType);
