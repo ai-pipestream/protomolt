@@ -237,7 +237,7 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
                             + OutboundHttpClient.sanitizeUriText(outbound.uri().toString()),
                     e);
         }
-        requireSameResource(outbound.uri(), response.uri());
+        requireSameResource(outbound.uri(), response.uri(), requestInfo.urlTemplate);
         if (response.statusCode() >= 400) {
             throw toApiException(response, errorMappings);
         }
@@ -251,11 +251,12 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
     /**
      * Refuses the answer of a redirect to something else, also when that is an error: a "not found"
      * from another group says nothing about this one. A redirect asks for the same thing when its
-     * path ends with the same names, and its query has the same values for what was asked. So the
-     * scheme, the host, the base path, the encoding, the order of the query and what a proxy adds
-     * to it may differ.
+     * path ends with the same names, and its query has the same values for every parameter that
+     * Apicurio has for this call. So the scheme, the host, the base path, the encoding, the order
+     * of the query and what a proxy adds for itself may differ. Two slashes in a row may not:
+     * Apicurio answers "not found" for such a path, whatever it holds.
      */
-    private static void requireSameResource(URI asked, URI answered) {
+    private static void requireSameResource(URI asked, URI answered, String urlTemplate) {
         if (asked.equals(answered)) {
             return;
         }
@@ -266,11 +267,25 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
         int base = target.size() - names.size();
         Map<String, Set<String>> query = queryValues(asked);
         Map<String, Set<String>> targetQuery = queryValues(answered);
-        targetQuery.keySet().retainAll(query.keySet());
-        if (base < 0 || !target.subList(base, target.size()).equals(names) || !targetQuery.equals(query)) {
+        targetQuery.keySet().retainAll(queryParameters(urlTemplate));
+        if (base < 0 || target.contains("") || !target.subList(base, target.size()).equals(names)
+                || !targetQuery.equals(query)) {
             throw new ApicurioAnswerException("the request was redirected to something else, "
                     + OutboundHttpClient.sanitizeUriText(answered.toString()));
         }
+    }
+
+    /** The query parameters Apicurio has for a call, from the end of its template: {@code {?limit*,offset*}}. */
+    private static Set<String> queryParameters(String urlTemplate) {
+        Set<String> names = new HashSet<>();
+        int start = urlTemplate.lastIndexOf("{?");
+        if (start >= 0) {
+            StringTokenizer listed = new StringTokenizer(urlTemplate.substring(start + 2), ",*}");
+            while (listed.hasMoreTokens()) {
+                names.add(listed.nextToken());
+            }
+        }
+        return names;
     }
 
     /**

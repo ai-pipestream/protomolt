@@ -223,6 +223,51 @@ class ApicurioBrokenAnswersTest {
         }
     }
 
+    /** What Apicurio has a parameter for changes what it answers, here to a part of it or to nothing. */
+    @ParameterizedTest(name = "{0} with {1}")
+    @CsvSource({
+        "/search/artifacts, name=orders", "/search/artifacts, artifactId=orders",
+        "/search/artifacts, description=orders", "/search/artifacts, labels=a", "/search/artifacts, globalId=1",
+        "/search/artifacts, contentId=1", "/search/artifacts, order=desc",
+        VERSIONS + ", order=desc", VERSIONS + ", skipCount=true",
+        REFERENCES + ", refType=INBOUND", CONTENT + ", references=DEREFERENCE"
+    })
+    void aRedirectThatAddsAParameterOfApicurioIsNotFollowed(String path, String added) throws Exception {
+        try (StubApicurio moved = new StubApicurio()) {
+            String asked = switch (path) {
+                case VERSIONS -> "limit=100&offset=0&orderby=globalId&";
+                case "/search/artifacts" ->
+                        "artifactType=PROTOBUF&groupId=fed-unit&limit=100&offset=0&orderby=artifactId&";
+                default -> "";
+            };
+            registry.answers("/search/artifacts", "{\"count\":1,\"artifacts\":[{\"artifactId\":\"orders\"}]}");
+            registry.redirects(path, moved.url() + StubApicurio.API + path + "?" + asked + added);
+            moved.answers(path, path.startsWith("/search") ? "{\"count\":0,\"artifacts\":[]}" : bodyOf(path));
+
+            assertThatThrownBy(() -> {
+                registry.peer("fed-unit").subjects();
+                registry.peer("fed-unit").history("orders");
+            }).isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("redirected to something else").hasMessageContaining(path);
+        }
+    }
+
+    /** Apicurio answers 404 for a path with two slashes in a row, wherever they are. */
+    @ParameterizedTest(name = "base path {0}")
+    @ValueSource(strings = {"/" + StubApicurio.API, StubApicurio.API + "/", "/proxy/" + StubApicurio.API, "/"})
+    void aRedirectToAPathWithTwoSlashesInARowIsNotFollowed(String base) throws Exception {
+        try (StubApicurio moved = new StubApicurio()) {
+            registry.redirects(VERSIONS,
+                    moved.url() + base + VERSIONS + "?limit=100&offset=0&orderby=globalId");
+            registry.redirects(GROUP_RULE, moved.url() + base + GROUP_RULE);
+
+            assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
+                    .isInstanceOf(RegistryStoreException.class).hasMessageContaining("redirected to something else");
+            assertThatThrownBy(() -> registry.peer("fed-unit").compatibilityMode("orders"))
+                    .isInstanceOf(RegistryStoreException.class).hasMessageContaining("redirected to something else");
+        }
+    }
+
     @ParameterizedTest(name = "[{index}] references answered with {0}")
     @CsvSource(delimiter = '|', nullValues = "EMPTY", value = {
         "EMPTY",

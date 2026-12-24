@@ -11,6 +11,8 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -450,8 +452,9 @@ class SelectiveRegistryFederationTest {
             assertThat(report.subjects()).satisfiesExactlyInAnyOrder(
                     before -> assertThat(before.conflicts()).isEmpty(),
                     broken -> assertThat(broken.conflicts()).singleElement().asString()
-                            .contains("v2: failed to write to target 'broken' in destination")
-                            .contains(ruleFails ? "no rule for broken" : "transport down for broken"),
+                            .isEqualTo("v2: failed to write to target 'broken' in destination: "
+                                    + (ruleFails ? "no rule for broken: HTTP 503"
+                                    : "transport down for broken: connection lost: ClosedChannelException")),
                     after -> assertThat(after.conflicts()).isEmpty());
             assertThat(destination.history("before")).hasSize(2);
             assertThat(destination.history("broken")).hasSize(1);
@@ -612,7 +615,8 @@ class SelectiveRegistryFederationTest {
         @Override
         public Optional<String> compatibilityMode(String subject) {
             if (subject.equals(unreadableRule)) {
-                throw new RegistryStoreException("no rule for " + subject);
+                throw new RegistryStoreException(
+                        "no rule for " + subject + ": HTTP 503", new IOException("HTTP 503"));
             }
             return Optional.empty();
         }
@@ -621,7 +625,8 @@ class SelectiveRegistryFederationTest {
         public RegisteredVersion registerTextVersion(
                 String subject, String schemaText, List<FederatedReference> references) {
             if (subject.equals(unwritableSubject)) {
-                throw new RegistryStoreException("transport down for " + subject);
+                throw new RegistryStoreException("transport down for " + subject,
+                        new IOException("connection lost", new ClosedChannelException()));
             }
             if (subject.equals(conflictSubject)) {
                 throw new ConcurrentRegistrationConflictException(

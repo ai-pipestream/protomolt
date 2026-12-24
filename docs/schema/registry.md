@@ -300,7 +300,9 @@ paths avoid touching unselected subjects:
   run instead of being read as absent. So does a version recorded as binary
   whose bytes are missing: its derived text never stands in for it. When a
   write or its compatibility check fails at the peer, that subject is reported
-  and the others go on. An Apicurio subject or version listing holds every
+  with the cause and the others go on. Only a subject that waits for a version
+  that was not written stops there too, so that nothing takes the place of its
+  own versions, and the next run completes both. An Apicurio subject or version listing holds every
   entry that is there during the whole read, also while others write to the
   registry. When it does not fit its own count, or too many entries disappear
   between two pages, the peer reads it again, up to five times in all, and

@@ -218,7 +218,7 @@ class ApicurioFederationPeerTest {
             assertThat(conflict).contains(scope).contains("compatibility rule");
             assertThatThrownBy(() -> peer.compatibilityMode("orders"))
                     .isInstanceOf(RegistryStoreException.class)
-                    .satisfies(e -> assertThat(conflict).endsWith(e.getMessage()));
+                    .satisfies(e -> assertThat(conflict).contains(": " + e.getMessage()));
             assertThat(registry.requests).contains("GET " + ARTIFACT_RULE);
             if (!global) {
                 assertThat(registry.requests)

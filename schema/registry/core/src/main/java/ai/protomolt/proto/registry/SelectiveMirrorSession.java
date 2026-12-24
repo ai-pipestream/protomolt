@@ -174,6 +174,7 @@ final class SelectiveMirrorSession {
     private final Map<VersionCoord, FederatedVersion> destLookup = new HashMap<>();
     private final Map<VersionCoord, String> mappedVersions = new HashMap<>();
     private final Map<VersionCoord, CompiledIdentity> splitOutIdentities = new HashMap<>();
+    private final Map<String, SubjectState> stateBySource = new HashMap<>();
     private final Set<String> explicitlySelected = new LinkedHashSet<>();
     private final Map<String, List<String>> preFailures = new LinkedHashMap<>();
     /** Subjects whose source history could not be read; each one is in {@link #errors}. */
@@ -214,9 +215,7 @@ final class SelectiveMirrorSession {
             }
             FederatedVersion stuck = state.historyFinished()
                     ? state.pendingSplitOut.getFirst() : state.history.get(state.nextIndex);
-            state.stop("v" + stuck.versionLabel()
-                    + ": references unresolved after synchronization: "
-                    + describeUnresolved(stuck.references()));
+            state.stop(unresolved(stuck, stuck.references()));
         }
 
         List<SubjectMirrorOutcome> outcomes = new ArrayList<>();
@@ -258,7 +257,7 @@ final class SelectiveMirrorSession {
                 rawHistory = source.history(subject);
             } catch (RegistryStoreException e) {
                 errors.add("failed to read source history for '" + subject + "' from "
-                        + source.target() + ": " + e.getMessage());
+                        + source.target() + ": " + reason(e));
                 unreadable.add(subject);
                 continue;
             }
@@ -396,7 +395,9 @@ final class SelectiveMirrorSession {
             String srcSubject = entry.getKey();
             String dstSubject = options.subjectMapper().apply(srcSubject);
             boolean depOnly = !explicitlySelected.contains(srcSubject);
-            states.add(new SubjectState(srcSubject, dstSubject, depOnly, entry.getValue()));
+            SubjectState state = new SubjectState(srcSubject, dstSubject, depOnly, entry.getValue());
+            states.add(state);
+            stateBySource.put(srcSubject, state);
         }
         return states;
     }
@@ -411,7 +412,7 @@ final class SelectiveMirrorSession {
             existing = destination.history(state.targetSubject);
         } catch (RegistryStoreException e) {
             state.stop("failed to read target history for '" + state.targetSubject
-                    + "' from " + destination.target() + ": " + e.getMessage());
+                    + "' from " + destination.target() + ": " + reason(e));
             state.pendingSplitOut.clear();
             return;
         }
@@ -434,21 +435,24 @@ final class SelectiveMirrorSession {
         }
     }
 
-    /** Mirrors the subject's own history in order, as far as its references allow. */
+    /**
+     * Mirrors the subject's own history in order, as far as its references allow. To stop is
+     * progress too: whoever waits for this subject has to stop before a split-out file is written.
+     */
     private boolean advanceHistory(SubjectState state) {
         boolean progressed = false;
         while (!state.stopped && !state.historyFinished()) {
             FederatedVersion candidate = state.history.get(state.nextIndex);
             List<FederatedReference> mappedRefs = resolveReferences(state, candidate);
             if (mappedRefs == null) {
-                return progressed;
+                return progressed || state.stopped;
             }
             CompiledIdentity identity;
             try {
                 identity = FederationSchemaIdentity.compile(candidate, this::lookupSourceVersion);
             } catch (RegistryStoreException e) {
                 state.stop(invalidSource(candidate, e));
-                return progressed;
+                return true;
             }
             Content content = contentOf(candidate, mappedRefs);
             String existing = existingLabel(state, candidate, identity, content);
@@ -456,7 +460,7 @@ final class SelectiveMirrorSession {
                 recordPresent(state, candidate, existing);
                 state.landed.putIfAbsent(content, existing);
             } else if (!append(state, candidate, identity, mappedRefs)) {
-                return progressed;
+                return true;
             }
             state.nextIndex++;
             progressed = true;
@@ -483,10 +487,14 @@ final class SelectiveMirrorSession {
             }
             CompiledIdentity identity = splitOutIdentities.get(coordinate(candidate));
             if (!append(state, candidate, identity, mappedRefs)) {
-                return progressed;
+                break;
             }
             pending.remove();
             progressed = true;
+        }
+        if (state.stopped) {
+            // The destination holds none of the rest: whoever waits for one of them waits in vain.
+            state.pendingSplitOut.clear();
         }
         return progressed;
     }
@@ -583,7 +591,7 @@ final class SelectiveMirrorSession {
         } catch (RegistryStoreException e) {
             // Says nothing about the other subjects, and the report names what is written already.
             state.stop("v" + candidate.versionLabel() + ": failed to write to target '"
-                    + state.targetSubject + "' in " + destination.target() + ": " + e.getMessage());
+                    + state.targetSubject + "' in " + destination.target() + ": " + reason(e));
             return false;
         }
     }
@@ -617,10 +625,29 @@ final class SelectiveMirrorSession {
         return new VersionCoord(version.subject(), version.versionLabel());
     }
 
+    /** The message of a failure, and of what caused it where the message does not say that already. */
+    private static String reason(RegistryStoreException failure) {
+        StringBuilder reason = new StringBuilder(String.valueOf(failure.getMessage()));
+        for (Throwable cause = failure.getCause(); cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage() == null
+                    ? cause.getClass().getSimpleName() : cause.getMessage();
+            if (reason.indexOf(message) < 0) {
+                reason.append(": ").append(message);
+            }
+        }
+        return reason.toString();
+    }
+
     private static String invalidSource(FederatedVersion candidate, RegistryStoreException cause) {
         return "v" + candidate.versionLabel() + ": invalid source schema: " + cause.getMessage();
     }
 
+    /**
+     * The candidate's references in the destination, or null when one is not mirrored yet. When it
+     * will not be, because its own subject stopped, this one stops too. A later version or a
+     * split-out file written in the candidate's place would keep it out for good, while a subject
+     * that only stopped short is completed by the next run.
+     */
     private List<FederatedReference> resolveReferences(
             SubjectState state,
             FederatedVersion candidate) {
@@ -632,9 +659,14 @@ final class SelectiveMirrorSession {
                 return null;
             }
             String targetRefSubject = options.subjectMapper().apply(ref.subject());
-            String dstVersion = mappedVersions.get(
-                    new VersionCoord(ref.subject(), ref.versionLabel()));
+            VersionCoord coord = new VersionCoord(ref.subject(), ref.versionLabel());
+            String dstVersion = mappedVersions.get(coord);
             if (dstVersion == null) {
+                SubjectState owner = stateBySource.get(ref.subject());
+                // The destination may still hold a split-out file that nobody looked for yet.
+                if (owner.stopped && !owner.pendingSplitOut.contains(sourceLookup.get(coord))) {
+                    state.stop(unresolved(candidate, List.of(ref)));
+                }
                 return null;
             }
             mapped.add(new FederatedReference(ref.name(), targetRefSubject, dstVersion));
@@ -793,7 +825,7 @@ final class SelectiveMirrorSession {
         return Optional.ofNullable(destLookup.get(key));
     }
 
-    private String describeUnresolved(List<FederatedReference> references) {
+    private String unresolved(FederatedVersion candidate, List<FederatedReference> references) {
         List<String> names = new ArrayList<>(references.size());
         for (FederatedReference ref : references) {
             VersionCoord coord = new VersionCoord(ref.subject(), ref.versionLabel());
@@ -801,6 +833,7 @@ final class SelectiveMirrorSession {
                 names.add(ref.subject() + "@" + ref.versionLabel());
             }
         }
-        return names.isEmpty() ? "(none)" : String.join(", ", names);
+        return "v" + candidate.versionLabel() + ": references unresolved after synchronization: "
+                + (names.isEmpty() ? "(none)" : String.join(", ", names));
     }
 }
