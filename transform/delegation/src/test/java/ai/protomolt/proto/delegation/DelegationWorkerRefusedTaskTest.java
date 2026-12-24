@@ -232,7 +232,7 @@ class DelegationWorkerRefusedTaskTest {
         assertRecordedOnce();
     }
 
-    /** The connection ends because of it each time, and nobody says which frame that was. */
+    /** The connection ends because of it each time. The server does not say which frame that was. */
     @ParameterizedTest
     @CsvSource({"DIRECT, server", "ASYNCHRONOUS, server", "DIRECT, client", "ASYNCHRONOUS, client"})
     void aResultThatOneSideCannotTakeHoldsNobodyUp(Transport transport, String side) throws Exception {
