@@ -290,10 +290,20 @@ know their request size (the catalog's JSON input, a gRPC request
 message, an HTTP body's declared length) and an oversize refusal
 spends no rate. A compressed gRPC message is inflated at most one
 byte past the cap, so its refusal names the cap ("more than N
-bytes") rather than the message's full size. The refusal is uniform: error code
-`resource-exhausted`, gRPC `RESOURCE_EXHAUSTED`, HTTP `429`, message
-naming the principal, the scope, and the exhausted limit — never a
-credential.
+bytes") rather than the message's full size. The message of a refusal names
+the principal, the scope, and the limit, never a credential.
+
+The two limits have different error codes, because only one of them passes:
+
+| Limit | Error code | gRPC | Registry and workflow console HTTP | REST gateway |
+|---|---|---|---|---|
+| The rate is used up; the same request can be sent again later | `resource-exhausted` | `RESOURCE_EXHAUSTED` | 429 | 400 |
+| The request is over the payload cap; it is refused every time | `request-too-large` | `RESOURCE_EXHAUSTED` | 413 | 413 |
+
+gRPC has one status for both, as it has for a message over its own size limit.
+On the catalog's gRPC service the trailer `protomolt-error` carries the error
+code. The scope interceptor of the search and metric services sends no error
+code, only the message, so the search console answers 429 for both.
 
 ## What this layer does not do
 

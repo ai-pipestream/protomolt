@@ -8,6 +8,7 @@ import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
+import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
@@ -18,6 +19,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -276,6 +278,24 @@ class SolrSinkTest {
             assertThatThrownBy(() -> sink.deleteChunksByDocId("protomolt", "doc-1", true))
                     .isInstanceOf(IOException.class)
                     .hasMessageContaining("not valid JSON");
+        }
+    }
+
+    @Test
+    void schemaCommandsAreNotLostToAnUpgradeOfTheConnection() throws IOException {
+        SolrSchemaGenerator.SolrSchema schema = new SolrSchemaGenerator.SolrSchema(
+                List.of(), List.of(), List.of(Map.of("source", "title", "dest", "_text_")));
+
+        try (var solr = new UpgradeThenCloseServer("{\"responseHeader\":{\"status\":0}}");
+                HttpClient shared = HttpClient.newHttpClient();
+                SolrSink sink = new SolrSink(solr.baseUrl());
+                SolrSink sinkOverSharedClient = new SolrSink(solr.baseUrl(), shared)) {
+            sink.applySchema("first", schema);
+            sinkOverSharedClient.applySchema("second", schema);
+
+            assertThat(solr.requestLines()).containsExactly(
+                    "GET /first/schema/copyfields", "POST /first/schema",
+                    "GET /second/schema/copyfields", "POST /second/schema");
         }
     }
 

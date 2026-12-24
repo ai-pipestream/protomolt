@@ -37,6 +37,14 @@ final class DelegationFailures {
         return new ActionException("delegation-rejected", detail);
     }
 
+    /**
+     * The coordinator cannot reach its transcript. It has not refused the operation: the same
+     * keyed request can succeed once the transcript is back.
+     */
+    static ActionException unavailable(String detail, Throwable cause) {
+        return new ActionException("delegation-unavailable", detail, null, cause);
+    }
+
     /** Caller reused an idempotency key with a different request payload. */
     static ActionException idempotencyConflict(String operation, String idempotencyKey) {
         ObjectNode details = JsonNodeFactory.instance.objectNode();

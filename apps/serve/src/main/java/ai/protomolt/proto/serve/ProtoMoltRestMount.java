@@ -14,6 +14,7 @@ import ai.protomolt.proto.http.rest.MalformedRequestException;
 import ai.protomolt.proto.http.rest.ProtoRestContextInvoker;
 import ai.protomolt.proto.http.rest.ProtoRestInvocationException;
 import ai.protomolt.proto.http.rest.ProtoRestMethodRegistry;
+import ai.protomolt.proto.http.rest.RequestTooLargeException;
 import ai.protomolt.proto.http.rest.UnauthorizedProtoRestException;
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
@@ -189,6 +190,10 @@ public final class ProtoMoltRestMount {
             }
             if ("permission-denied".equals(code)) {
                 throw new ForbiddenProtoRestException(e.code() + ": " + e.getMessage(), e);
+            }
+            if ("request-too-large".equals(code)) {
+                long limit = e.details().map(details -> details.path("maxPayloadBytes").asLong()).orElse(0L);
+                throw new RequestTooLargeException(e.code() + ": " + e.getMessage(), limit, e);
             }
             // Client-repairable action failures map to 400 with the stable code.
             throw new MalformedRequestException(e.code() + ": " + e.getMessage(), e);

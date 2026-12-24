@@ -20,6 +20,7 @@ import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.ChunkProvenance;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
@@ -32,7 +33,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -134,7 +134,7 @@ class SolrChunkLiveIntegrationTest {
         sink.ensureChunkSchema(COLLECTION, mapping, VECTOR_FIELD, 4, VectorSimilarity.COSINE);
 
         HttpResponse<String> response = HTTP.send(
-                HttpRequest.newBuilder(URI.create(baseUrl + "/" + COLLECTION + "/schema/fields"))
+                EngineHttpRequests.newBuilder(URI.create(baseUrl + "/" + COLLECTION + "/schema/fields"))
                         .GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(200);
