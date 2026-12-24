@@ -1,6 +1,8 @@
 package ai.protomolt.proto.graph;
 
 import ai.protomolt.proto.graph.SparqlDatasetAuthorizer.PatternVisitor;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.Transform;
@@ -8,6 +10,7 @@ import org.apache.jena.sparql.algebra.TransformCopy;
 import org.apache.jena.sparql.algebra.TransformWrapper;
 import org.apache.jena.sparql.algebra.Transformer;
 import org.apache.jena.sparql.algebra.op.OpFilter;
+import org.apache.jena.sparql.algebra.op.OpUnfold;
 import org.apache.jena.sparql.algebra.optimize.ExprTransformConstantFold;
 import org.apache.jena.sparql.algebra.optimize.OptimizerStd;
 import org.apache.jena.sparql.algebra.optimize.TransformExpandOneOf;
@@ -15,8 +18,13 @@ import org.apache.jena.sparql.algebra.optimize.TransformFilterDisjunction;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterPlacement;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterPlacementConservative;
 import org.apache.jena.sparql.expr.Expr;
+import org.apache.jena.sparql.expr.ExprFunction1;
+import org.apache.jena.sparql.expr.ExprFunction2;
+import org.apache.jena.sparql.expr.ExprFunction3;
+import org.apache.jena.sparql.expr.ExprFunctionN;
 import org.apache.jena.sparql.expr.ExprFunctionOp;
 import org.apache.jena.sparql.expr.ExprList;
+import org.apache.jena.sparql.expr.ExprTransform;
 import org.apache.jena.sparql.expr.ExprTransformCopy;
 import org.apache.jena.sparql.util.Context;
 
@@ -42,15 +50,10 @@ final class SparqlOptimizer extends OptimizerStd {
     @Override
     protected Op transformExprConstantFolding(Op op) {
         try {
-            return Transformer.transform(new TransformCopy(), new ConstantFolding(), op);
+            return new ExistsRepair(new ExprTransformConstantFold()).repair(op);
         } catch (IllegalArgumentException changedUnfold) {
             // Jena refuses an UNFOLD whose expression this step has changed. Computing ahead only saves time.
-            return Transformer.transform(new TransformCopy(), new ExprTransformCopy() {
-                @Override
-                public Expr transform(ExprFunctionOp exists, ExprList arguments, Op pattern) {
-                    return SparqlExists.of(exists, pattern);
-                }
-            }, op);
+            return new ExistsRepair(new ExprTransformCopy()).repair(op);
         }
     }
 
@@ -117,12 +120,55 @@ final class SparqlOptimizer extends OptimizerStd {
         }
     }
 
-    private static final class ConstantFolding extends ExprTransformConstantFold {
+    /** Makes each {@code EXISTS} a {@link SparqlExists}, and leaves every other function to {@code others}. */
+    private static final class ExistsRepair extends ExprTransformCopy {
+        private final ExprTransform others;
+        private final Map<Expr, Expr> results = new IdentityHashMap<>();
+
+        private ExistsRepair(ExprTransform others) {
+            this.others = others;
+        }
+
+        private Op repair(Op op) {
+            return Transformer.transform(new TransformCopy() {
+                /** Jena compares the new expression with the old one, and then keeps the old one. */
+                @Override
+                public Op transform(OpUnfold unfold, Op pattern) {
+                    Expr expression = results.getOrDefault(unfold.getExpr(), unfold.getExpr());
+                    return new OpUnfold(pattern, expression, unfold.getVar1(), unfold.getVar2());
+                }
+            }, this, op);
+        }
 
         /** Takes the pattern as it comes. It has been through this step already. */
         @Override
         public Expr transform(ExprFunctionOp exists, ExprList arguments, Op pattern) {
-            return SparqlExists.of(exists, pattern);
+            return remember(exists, SparqlExists.of(exists, pattern));
+        }
+
+        @Override
+        public Expr transform(ExprFunction1 function, Expr argument) {
+            return remember(function, others.transform(function, argument));
+        }
+
+        @Override
+        public Expr transform(ExprFunction2 function, Expr first, Expr second) {
+            return remember(function, others.transform(function, first, second));
+        }
+
+        @Override
+        public Expr transform(ExprFunction3 function, Expr first, Expr second, Expr third) {
+            return remember(function, others.transform(function, first, second, third));
+        }
+
+        @Override
+        public Expr transform(ExprFunctionN function, ExprList arguments) {
+            return remember(function, others.transform(function, arguments));
+        }
+
+        private Expr remember(Expr function, Expr result) {
+            results.put(function, result);
+            return result;
         }
     }
 }
