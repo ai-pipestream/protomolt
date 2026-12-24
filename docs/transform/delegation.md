@@ -49,7 +49,7 @@ The answer tells the worker what became of its hello:
 |---|---|---|
 | Admission decision | The hello and the decision are recorded | The next one |
 | `PERMISSION_DENIED` and the reason | Refused and not recorded: an admitted worker is connected under that identity, the last recorded answer is a refusal too, or the decision cannot be recorded | The same one |
-| `FAILED_PRECONDITION` | The number is higher than the one that this coordinator expects. If the worker counted right, the coordinator has not read the last hellos yet, which another coordinator recorded | The same one, until the coordinator has read them |
+| `FAILED_PRECONDITION` | The number is higher than the one that this coordinator expects. If the worker counted right, the coordinator has not read the last hellos yet, which another coordinator recorded | The same one, until the coordinator has read them. A hello does not make it read them: it does so when it next looks after a lease, or on a reload |
 | `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before. `DelegationWorker` goes one further with each `start()` |
 | Any other error | The hello may or may not be recorded, for example because the admission policy failed or the save did | Try the same one first |
 
