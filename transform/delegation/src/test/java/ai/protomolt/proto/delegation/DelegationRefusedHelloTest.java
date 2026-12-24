@@ -14,6 +14,7 @@ import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Heartbeat;
 import ai.protomolt.proto.delegation.v1.LatencyClass;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewRequest;
 import ai.protomolt.proto.delegation.v1.StructuredOutput;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
@@ -86,15 +87,15 @@ class DelegationRefusedHelloTest {
                         .toBuilder().setFrameId(worker.sent.getLast().getFrameId()).build()),
                 refused("the hello of the connected worker again", "already recorded",
                         worker -> worker.sent.getFirst()),
-                refused("a provider that the policy refuses", "the provider is not allowed",
+                notAdmitted("a provider that the policy refuses", "the provider is not allowed",
                         worker -> hello(2, REFUSED)),
-                refused("a decision that cannot be stored", "admission.reason", worker -> hello(2, TOO_LONG)));
+                notAdmitted("a decision that cannot be stored", "admission.reason", worker -> hello(2, TOO_LONG)));
     }
 
     @ParameterizedTest
     @MethodSource("refusedHellos")
     void aRefusedHelloLeavesTheConnectedWorkerAlone(
-            Function<WorkerStream, DelegateRequest> secondHello, String reason) {
+            Function<WorkerStream, DelegateRequest> secondHello, String reason, Status.Code code) {
         try (var coordinator = coordinator(CandidateReviewer.manual(), repository)) {
             WorkerStream worker = new WorkerStream(coordinator).hello(WORKER, 1, ALLOWED);
             coordinator.offer(WORKER, TASK, SPEC, LEASE);
@@ -106,7 +107,7 @@ class DelegationRefusedHelloTest {
             second.requests.onNext(secondHello.apply(worker));
 
             assertThat(second.error).isNotNull().hasMessageContaining(reason);
-            assertThat(Status.fromThrowable(second.error).getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+            assertThat(Status.fromThrowable(second.error).getCode()).isEqualTo(code);
             assertThat(second.received).isEmpty();
             assertThat(coordinator.transcript()).isEqualTo(before);
             assertThat(repository.load()).contains(before);
@@ -206,6 +207,101 @@ class DelegationRefusedHelloTest {
         }
     }
 
+    /** The first refusal after an admission is stored. Later ones are answered only. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRefusedWorkerThatKeepsRegisteringDoesNotFillTheTranscript(boolean ensured) {
+        int[] refusals = {0};
+        AdmissionPolicy policy = hello -> hello.getProvider().equals(REFUSED)
+                ? AdmissionPolicy.Decision.reject("refused " + ++refusals[0]) : AdmissionPolicy.Decision.admit();
+        try (var coordinator = new InProcessDelegationCoordinator(
+                     policy, CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                var answer = register(bridge, REFUSED, ensured);
+                assertThat(answer.admitted()).isFalse();
+                assertThat(answer.reason()).isEqualTo("refused " + attempt);
+                assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(2);
+            }
+
+            assertThat(register(bridge, ALLOWED, ensured).admitted()).isTrue();
+            bridge.close();
+            assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(4);
+        }
+        try (var restarted = new InProcessDelegationCoordinator(
+                     policy, CandidateReviewer.manual(), clock, repository);
+             var bridge = new DelegationBridge(restarted)) {
+            register(bridge, REFUSED, ensured);
+            assertThat(restarted.transcript().getEntriesCount()).as("refused after an admission").isEqualTo(6);
+            register(bridge, REFUSED, ensured);
+            assertThat(restarted.transcript().getEntriesCount()).isEqualTo(6);
+            assertThat(answers(restarted)).containsExactly("refused 1", "", "refused 6");
+        }
+        try (var restarted = coordinator(CandidateReviewer.manual(), repository);
+             var bridge = new DelegationBridge(restarted)) {
+            assertThat(restarted.workers()).singleElement().matches(view -> !view.admitted());
+            assertThat(register(bridge, REFUSED, ensured).admitted()).isFalse();
+            assertThat(restarted.transcript().getEntriesCount()).as("refused before the restart").isEqualTo(6);
+            assertThat(register(bridge, ALLOWED, ensured).admitted()).isTrue();
+            assertLoads(restarted.transcript());
+        }
+    }
+
+    /** A refusal that is not stored does not use the number of its hello. */
+    @Test
+    void aRepeatedRefusalOfAStreamEndsItAndLeavesItsNumberFree() {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), repository)) {
+            new WorkerStream(coordinator).hello(WORKER, 1, REFUSED);
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                WorkerStream again = new WorkerStream(coordinator).hello(WORKER, 2, REFUSED);
+                assertThat(again.received).isEmpty();
+                assertThat(Status.fromThrowable(again.error)).satisfies(status -> {
+                    assertThat(status.getCode()).isEqualTo(Status.Code.PERMISSION_DENIED);
+                    assertThat(status.getDescription()).isEqualTo("the provider is not allowed");
+                });
+            }
+
+            assertThat(new WorkerStream(coordinator).hello(WORKER, 2, ALLOWED).received).singleElement()
+                    .matches(frame -> frame.getAdmission().getAdmitted());
+        }
+    }
+
+    /** An earlier version could stop after it had stored a hello and before the answer. */
+    @Test
+    void aRefusalIsStoredWhenTheHelloBeforeItHasNoAnswer() {
+        try (var first = coordinator(CandidateReviewer.manual(), repository)) {
+            new WorkerStream(first).hello(WORKER, 1, REFUSED);
+        }
+        Transcript answered = repository.load().orElseThrow();
+        var stored = new InMemoryTranscriptRepository();
+        stored.save(answered.toBuilder().removeEntries(1).build());
+        try (var restarted = coordinator(CandidateReviewer.manual(), stored)) {
+            assertThat(new WorkerStream(restarted).hello(WORKER, 2, REFUSED).received).hasSize(1);
+            assertThat(answers(restarted)).containsExactly("the provider is not allowed");
+        }
+    }
+
+    /** The answer is the decision, also for a worker that is connected on a stream of its own. */
+    @Test
+    void theBridgeAnswersWithTheRefusalOfAWorkerThatIsConnectedElsewhere() {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            WorkerStream worker = new WorkerStream(coordinator).hello(WORKER, 1, ALLOWED);
+            RequestBinding key = RequestBinding.newBuilder().setIdempotencyKey("one").build();
+
+            var answer = bridge.registerWorker(helloOf(WORKER, REFUSED), key);
+
+            assertThat(answer).isEqualTo(new DelegationBridge.WorkerRegistration(
+                    WORKER, false, "", "the provider is not allowed"));
+            assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(2);
+            assertThat(bridge.liveKeyedRegistration(WORKER)).isEmpty();
+            coordinator.offer(WORKER, TASK, SPEC, LEASE);
+            worker.accept(1);
+            assertThat(worker.error).isNull();
+        }
+    }
+
     /** This coordinator does not know that the worker is connected to another one. */
     @Test
     void aWorkerThatAnotherCoordinatorRefusedConnectsAgainAndKeepsItsTask() {
@@ -268,6 +364,35 @@ class DelegationRefusedHelloTest {
             assertThat(returned.received).hasSize(1);
             assertThat(other.received.getLast().getOffer().getAttempt()).isEqualTo(2);
             assertThat(restarted.state().clean()).isTrue();
+        }
+    }
+
+    /**
+     * A restart gives a lease its timer back when its worker says hello, also when the refusal of
+     * that hello is not stored, because the worker was refused before the restart too.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRestoredLeaseEndsWhenItsWorkerIsRefusedAgain(boolean endedDuringTheRestart) throws Exception {
+        try (var first = coordinator(CandidateReviewer.manual(), repository)) {
+            leasedWithCheckpoint(first).requests.onCompleted();
+            new WorkerStream(first).hello(WORKER, 2, REFUSED);
+        }
+        if (endedDuringTheRestart) {
+            clock.advance(LEASE);
+        }
+        try (var restarted = coordinator(CandidateReviewer.manual(), repository)) {
+            WorkerStream other = new WorkerStream(restarted).hello(OTHER, 1, ALLOWED);
+            long entries = restarted.transcript().getEntriesCount();
+            new WorkerStream(restarted).hello(WORKER, 3, REFUSED);
+            if (!endedDuringTheRestart) {
+                assertThat(restarted.transcript().getEntriesCount()).isEqualTo(entries);
+                clock.advance(LEASE);
+            }
+
+            awaitOffer(restarted, 2);
+            assertThat(other.received.getLast().getOffer().getAttempt()).isEqualTo(2);
+            assertLoads(restarted.transcript());
         }
     }
 
@@ -384,6 +509,13 @@ class DelegationRefusedHelloTest {
         return worker;
     }
 
+    /** The reasons of the stored answers to a hello, empty for an admission. */
+    private static List<String> answers(InProcessDelegationCoordinator coordinator) {
+        return coordinator.transcript().getEntriesList().stream()
+                .filter(entry -> entry.getCoordinatorFrame().hasAdmission())
+                .map(entry -> entry.getCoordinatorFrame().getAdmission().getReason()).toList();
+    }
+
     private static void message(InProcessDelegationCoordinator coordinator) {
         coordinator.sendMessage(WORKER, TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "hello?", "", List.of());
     }
@@ -414,7 +546,12 @@ class DelegationRefusedHelloTest {
     }
 
     private static Arguments refused(String name, String reason, Function<WorkerStream, DelegateRequest> hello) {
-        return arguments(named(name, hello), reason);
+        return arguments(named(name, hello), reason, Status.Code.INVALID_ARGUMENT);
+    }
+
+    private static Arguments notAdmitted(String name, String reason,
+                                         Function<WorkerStream, DelegateRequest> hello) {
+        return arguments(named(name, hello), reason, Status.Code.PERMISSION_DENIED);
     }
 
     /** A hello of another process, which also brings a profile that nobody else has. */
