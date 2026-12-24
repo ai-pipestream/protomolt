@@ -29,6 +29,8 @@ final class KeptFrames {
         final DelegateRequest frame;
         /** Whether this frame may have ended an earlier stream. */
         boolean suspect;
+        /** Whether a stream has taken this frame, so that the coordinator may have recorded it. */
+        volatile boolean left;
 
         Sent(Object sender, DelegateRequest frame) {
             this.sender = sender;
@@ -44,6 +46,24 @@ final class KeptFrames {
 
     void remove(Sent sent) {
         frames.remove(sent);
+    }
+
+    /**
+     * Removes a frame that no stream has taken, and moves the later ones of its sender up by one
+     * number. The coordinator has not recorded those, because of the gap before them.
+     */
+    void removeWithItsNumber(Sent notSent) {
+        List<Sent> all = List.copyOf(frames);
+        frames.clear();
+        for (Sent sent : all) {
+            if (sent.sender.equals(notSent.sender) && sent.frame.getSeq() > notSent.frame.getSeq()) {
+                Sent moved = new Sent(sent.sender, sent.frame.toBuilder().setSeq(sent.frame.getSeq() - 1).build());
+                moved.suspect = sent.suspect;
+                frames.add(moved);
+            } else if (sent != notSent) {
+                frames.add(sent);
+            }
+        }
     }
 
     void removeIf(Predicate<Sent> condition) {

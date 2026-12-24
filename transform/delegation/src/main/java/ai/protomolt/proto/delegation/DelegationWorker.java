@@ -391,14 +391,20 @@ public final class DelegationWorker implements AutoCloseable {
 
     /**
      * This side could not send a frame, so no other one is to blame, and what went before it may never
-     * have been read. The frame gets a second chance behind the others. Called with the lock.
+     * have been read. The frame gets a second chance behind the others. If it is a message that never
+     * left, its number is free then, so that the later messages of its task arrive. Called with the lock.
      */
     private void couldNotSend(Sent sent, Throwable error) {
         if (sent.suspect) {
             LOG.log(System.Logger.Level.WARNING, "the " + sent.frame.getPayloadCase() + " frame about task "
                     + sent.frame.getTaskId() + " is not sent again, because this side could not send it twice;"
                     + " it is lost", error);
-            drop(sent);
+            if (sent.frame.hasTaskMessage() && !sent.left) {
+                kept.removeWithItsNumber(sent);
+                sequences.merge(scope(sent.frame.getTaskId(), 0), -1L, Long::sum);
+            } else {
+                drop(sent);
+            }
         }
         sent.suspect = true;
     }
@@ -730,6 +736,7 @@ public final class DelegationWorker implements AutoCloseable {
             call(observer -> {
                 sending = sent;
                 observer.onNext(sent.frame);
+                sent.left = true;
             });
         }
 

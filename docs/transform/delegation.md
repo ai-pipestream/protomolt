@@ -554,9 +554,10 @@ written, or a frame that came while the coordinator waited for its reload after
 a failed save: then everything is sent again, however often that happens. When
 the call that sends a frame fails on the worker's own side, `DelegationWorker`
 knows which frame that is. It sends it once more behind the others, and then not
-again, and the log says so. No other task loses anything. A frame that gRPC
-refuses only after that call, because the stub has a limit for outbound
-messages, is not named, and counts like an error without a name.
+again, and the log says so. No other task loses anything, and if the frame was a
+message that never went out, the other messages of its task still arrive. A
+frame that gRPC refuses only after that call, because the stub has a limit for
+outbound messages, is not named, and counts like an error without a name.
 
 A hello that got no answer does not leave a gap. The next `start()` sends the
 same number again. If the earlier hello was recorded after all, the coordinator
