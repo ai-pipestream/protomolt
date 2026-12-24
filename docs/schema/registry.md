@@ -302,7 +302,9 @@ paths avoid touching unselected subjects:
   write or its compatibility check fails at the peer, that subject is reported
   with the cause and the others go on. Only a subject that waits for a version
   that was not written stops there too, so that nothing takes the place of its
-  own versions, and the next run completes both. An Apicurio subject or version listing holds every
+  own versions. The next run goes on with both once the cause is gone; as long
+  as a version is in conflict, every subject that waits for it stays behind. An
+  Apicurio subject or version listing holds every
   entry that is there during the whole read, also while others write to the
   registry. When it does not fit its own count, or too many entries disappear
   between two pages, the peer reads it again, up to five times in all, and
