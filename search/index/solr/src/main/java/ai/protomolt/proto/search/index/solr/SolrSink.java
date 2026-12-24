@@ -3,6 +3,7 @@ package ai.protomolt.proto.search.index.solr;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import com.fasterxml.jackson.core.JsonGenerator;
@@ -438,7 +439,7 @@ public final class SolrSink implements AutoCloseable {
     }
 
     private HttpResponse<String> send(String method, String path, String body) throws IOException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder builder = EngineHttpRequests.newBuilder(URI.create(baseUrl + path))
                 .timeout(REQUEST_TIMEOUT);
         if (body != null) {
             builder.header("Content-Type", "application/json");

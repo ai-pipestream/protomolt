@@ -5,6 +5,7 @@ import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -107,7 +108,7 @@ class OpenSearchLiveIntegrationTest {
     }
 
     private static JsonNode send(String method, String path, Object body) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
+        HttpRequest.Builder request = EngineHttpRequests.newBuilder(URI.create(base + path))
                 .header("content-type", "application/json");
         request.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody()
@@ -316,7 +317,7 @@ class OpenSearchLiveIntegrationTest {
             assertThat(stored).isEqualTo(ciphertext).isNotEqualTo(plaintext);
 
             // ...while the engine refuses to search the ciphertext container at all.
-            HttpResponse<String> refused = HTTP.send(HttpRequest.newBuilder(
+            HttpResponse<String> refused = HTTP.send(EngineHttpRequests.newBuilder(
                             URI.create(base + "/" + secure + "/_search"))
                             .header("content-type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(
@@ -335,7 +336,7 @@ class OpenSearchLiveIntegrationTest {
             assertThat(recovered.getField(note.findFieldByName("content")))
                     .isEqualTo(plaintext);
         } finally {
-            HTTP.send(HttpRequest.newBuilder(URI.create(base + "/" + secure))
+            HTTP.send(EngineHttpRequests.newBuilder(URI.create(base + "/" + secure))
                     .DELETE().build(), HttpResponse.BodyHandlers.discarding());
         }
     }

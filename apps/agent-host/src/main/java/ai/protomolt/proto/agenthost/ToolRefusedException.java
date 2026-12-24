@@ -1,12 +1,40 @@
 package ai.protomolt.proto.agenthost;
 
+import java.util.Set;
+
 /**
- * The MCP server received a tool call and answered that it refuses it. Every other failed call is
- * a plain {@link AgentHostException}: it may not have arrived, or the server could not work on
- * it, so the same call can still succeed later. A tool can also name a state that passes, such as
- * {@code delegation-unavailable}, so a caller that wants to try again looks at the {@link #code()}.
+ * A tool answered a call with a failure, or the request was too large for the MCP server.
+ * Every other failed call is a plain {@link AgentHostException}. A tool can also name a state that
+ * passes, such as {@code delegation-unavailable}, so a caller that wants to try again asks
+ * {@link #refusesContents()}.
  */
 final class ToolRefusedException extends AgentHostException {
+
+    /** The coordinator's code for a stream of the worker that it has closed. */
+    static final String WORKER_STREAM_FAILED = "worker-stream-failed";
+
+    /** The code for a body that the MCP server did not take because of its size. */
+    static final String BODY_TOO_LARGE = "http-413";
+
+    /**
+     * The codes that a frame gets for its contents alone, so the same frame gets them each time,
+     * with the place in the server that gives them:
+     * <ul>
+     *   <li>{@code invalid-input}: {@code CatalogContract} finds that the arguments do not fit the
+     *       tool's request message, for example because a field is missing or too long;</li>
+     *   <li>{@code delegation-rejected}: {@code DelegationValidation} refuses the frame that
+     *       {@code DelegationBridge} builds from the arguments, before it goes to the worker's
+     *       stream;</li>
+     *   <li>{@code idempotency-conflict}: {@code DelegationAction} finds the key in the transcript
+     *       with other contents;</li>
+     *   <li>{@code request-too-large}: {@code ActionCatalog} compares the size with the caller's
+     *       limit;</li>
+     *   <li>{@code http-413}: {@code McpHttpHandler}, or a proxy before it, stops reading the
+     *       body.</li>
+     * </ul>
+     */
+    private static final Set<String> CONTENTS_REFUSALS = Set.of("invalid-input", "delegation-rejected",
+            "idempotency-conflict", "request-too-large", BODY_TOO_LARGE);
 
     private final String code;
 
@@ -16,11 +44,22 @@ final class ToolRefusedException extends AgentHostException {
     }
 
     /**
-     * The tool's stable error code, such as {@code delegation-rejected}. For a call refused before
-     * it reached a tool this is the JSON-RPC error code or {@code http-} and the status, and for
-     * a tool that names no code it is empty.
+     * The tool's stable error code, such as {@code delegation-rejected}, or
+     * {@link #BODY_TOO_LARGE}. It is empty for a tool that names no code.
      */
     String code() {
         return code;
+    }
+
+    /**
+     * Whether the call was refused for its own contents, so that sending it again cannot help. Any
+     * other code, also one that this version does not know, is about something that can change
+     * without the call: the worker's stream or its permission, or the coordinator itself.
+     *
+     * <p>{@code delegation-rejected} is about the contents: when a task attempt is over, the
+     * coordinator does not answer a frame with it, but closes the worker's stream.
+     */
+    boolean refusesContents() {
+        return CONTENTS_REFUSALS.contains(code);
     }
 }

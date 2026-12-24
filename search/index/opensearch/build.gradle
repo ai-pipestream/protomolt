@@ -14,6 +14,7 @@ dependencies {
 
     testImplementation libs.opensearch.testcontainers
     testImplementation libs.testcontainers.junit.jupiter
+    testImplementation testFixtures(project(':protomolt-search-index-spi'))
     testImplementation project(':protomolt-protobuf-metadata')
     // The live TEI lane exercises the orchestration against the real providers.
     testImplementation project(':protomolt-search-embedding-tei')

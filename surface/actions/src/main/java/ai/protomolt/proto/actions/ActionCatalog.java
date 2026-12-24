@@ -408,7 +408,11 @@ public final class ActionCatalog {
                 message -> emitter.emit(action.renderJsonReply(message, registry)));
     }
 
-    /** Spends the caller's budget on the action's scope, refusing when it is exhausted. */
+    /**
+     * Spends the caller's budget on the action's scope. A used-up rate is
+     * {@code resource-exhausted}, and the same request passes once the rate is renewed. A
+     * request over the payload cap is {@code request-too-large}, and never passes.
+     */
     private void requireBudget(ProtoAction action, Caller caller, Message request)
             throws ActionException {
         if (caller.unrestricted() || caller.budgets().isEmpty()) {
@@ -422,14 +426,25 @@ public final class ActionCatalog {
         long payloadBytes = budget.maxPayloadBytes() > 0 && request != null
                 ? request.getSerializedSize()
                 : -1;
-        Optional<String> refusal = budgets.refuse(caller, scope, payloadBytes);
-        if (refusal.isPresent()) {
-            ObjectNode details = JsonNodeFactory.instance.objectNode();
-            details.put("action", action.name());
-            details.put("caller", caller.name());
-            details.put("requiredScope", scope);
-            throw new ActionException("resource-exhausted", refusal.get(), details);
+        Optional<String> oversize = budgets.refuseOversize(caller, scope, payloadBytes);
+        if (oversize.isPresent()) {
+            throw new ActionException("request-too-large", oversize.get(),
+                    budgetDetails(action, caller)
+                            .put("maxPayloadBytes", budget.maxPayloadBytes()));
         }
+        Optional<String> exhausted = budgets.refuse(caller, scope, payloadBytes);
+        if (exhausted.isPresent()) {
+            throw new ActionException("resource-exhausted", exhausted.get(),
+                    budgetDetails(action, caller));
+        }
+    }
+
+    private static ObjectNode budgetDetails(ProtoAction action, Caller caller) {
+        ObjectNode details = JsonNodeFactory.instance.objectNode();
+        details.put("action", action.name());
+        details.put("caller", caller.name());
+        details.put("requiredScope", action.requiredScope());
+        return details;
     }
 
     /** Refuses a scoped caller that lacks the action's scope or that a gate turns away. */

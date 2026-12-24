@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -84,6 +86,20 @@ class OpenSearchSearchTest {
         assertThat(hits.get(1).id()).isEqualTo("doc-2");
         assertThat(hits.get(1).score()).isEqualTo(0.4);
         assertThat(hits.get(1).source()).containsEntry("sentence", "the cat sat");
+    }
+
+    @Test
+    void hitsAreNotLostToAnUpgradeOfTheConnection() throws IOException {
+        try (var engine = new UpgradeThenCloseServer(
+                        "{\"hits\":{\"hits\":[{\"_id\":\"doc-1\",\"_score\":0.9,\"_source\":{}}]}}");
+                HttpClient shared = HttpClient.newHttpClient();
+                OpenSearchSearch search = new OpenSearchSearch(engine.baseUrl());
+                OpenSearchSearch searchOverSharedClient = new OpenSearchSearch(engine.baseUrl(), shared)) {
+            assertThat(search.knn("books", "embedding", List.of(1f), 1))
+                    .singleElement().extracting(OpenSearchHit::id).isEqualTo("doc-1");
+            assertThat(searchOverSharedClient.knn("books", "embedding", List.of(1f), 1))
+                    .singleElement().extracting(OpenSearchHit::id).isEqualTo("doc-1");
+        }
     }
 
     @Test

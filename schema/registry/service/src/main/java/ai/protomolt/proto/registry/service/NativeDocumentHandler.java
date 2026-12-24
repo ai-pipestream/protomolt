@@ -243,6 +243,7 @@ final class NativeDocumentHandler {
                 case "invalid-input" -> 400;
                 case "invalid-response" -> 500;
                 case "permission-denied" -> 403;
+                case "request-too-large" -> 413;
                 case "resource-exhausted" -> 429;
                 default -> 422;
             };

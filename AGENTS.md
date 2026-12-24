@@ -147,6 +147,18 @@ production code. Reuse these mature modules and keep expanding their test suites
   `forgejo` = forgejo), fix it with:
   `git remote rename origin github && git remote rename forgejo origin`.
 
+## Review and merge
+
+- A `BLOCK` means a problem in the code, and the reviewer names it: the file and
+  the behaviour that is wrong. CI that has not finished, a reviewer standing aside
+  or recusing, and a conflict with main are not a `BLOCK`.
+- Open pull requests are brought together on the `develop` branch to integrate and
+  test them. `develop` reaches main only through the approval gate.
+- Reviews stay on each pull request, not on the `develop` branch.
+- This repository has neither a `develop` branch nor an automated approval gate yet.
+  Until both exist, pull requests reach main as before: the remote, CI and Renovate
+  rules in this file apply. This section is not approval to merge.
+
 ## CI layout (deliberate, 2026-08-02)
 
 - **GitHub Actions is the build of record** (`.github/workflows/ci.yml`:

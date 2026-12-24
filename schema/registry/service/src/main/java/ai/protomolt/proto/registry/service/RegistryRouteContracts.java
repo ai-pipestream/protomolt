@@ -503,7 +503,7 @@ final class RegistryRouteContracts {
                     RegistryHttpSupport.JSON_CONTENT_TYPE,
                     "ActionExecuteRequest",
                     "ActionExecuteResponse",
-                    List.of(200, 400, 403, 404, 422, 429),
+                    List.of(200, 400, 403, 404, 413, 422, 429),
                     authRequired,
                     StabilityTier.STABLE));
         }

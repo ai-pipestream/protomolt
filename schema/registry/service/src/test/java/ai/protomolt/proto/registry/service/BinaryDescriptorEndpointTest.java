@@ -339,7 +339,7 @@ class BinaryDescriptorEndpointTest {
                     HttpResponse.BodyHandlers.ofString());
             assertThat(unprocessable.statusCode()).isEqualTo(422);
 
-            // Scope budget payload cap exceeded -> 429
+            // Scope budget payload cap exceeded -> 413
             HttpResponse<String> overBudget = client.send(
                     HttpRequest.newBuilder(base.resolve(path))
                             .header("Authorization", "Bearer capped-tok")
@@ -347,7 +347,8 @@ class BinaryDescriptorEndpointTest {
                             .POST(HttpRequest.BodyPublishers.ofByteArray(validBytes))
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
-            assertThat(overBudget.statusCode()).isEqualTo(429);
+            assertThat(overBudget.statusCode()).isEqualTo(413);
+            assertThat(overBudget.body()).contains("capped-writer").contains("16-byte");
 
             // Writer scope -> 200
             HttpResponse<String> allowed = client.send(

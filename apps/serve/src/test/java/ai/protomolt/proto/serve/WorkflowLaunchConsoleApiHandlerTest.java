@@ -191,6 +191,7 @@ class WorkflowLaunchConsoleApiHandlerTest {
                 "permission-denied", 403,
                 "workflow-launch-conflict", 409,
                 "workflow-authoring-rejected", 412,
+                "request-too-large", 413,
                 "resource-exhausted", 429,
                 "invalid-upstream-response", 502,
                 "workflow-authoring-unavailable", 503,

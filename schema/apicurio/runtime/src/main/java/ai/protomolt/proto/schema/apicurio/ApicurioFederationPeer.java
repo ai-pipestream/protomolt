@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * {@link FederationPeer} over Apicurio Registry 3.x (native v3 API), routing all HTTP traffic
@@ -79,7 +80,9 @@ public final class ApicurioFederationPeer implements FederationPeer {
 
     @Override
     public List<String> subjects() {
+        String operation = "listing artifacts in group '" + groupId + "'";
         List<String> artifactIds = new ArrayList<>();
+        boolean counted = false;
         int offset = 0;
         try {
             while (true) {
@@ -90,23 +93,24 @@ public final class ApicurioFederationPeer implements FederationPeer {
                     cfg.queryParameters.offset = pageOffset;
                     cfg.queryParameters.limit = PAGE_LIMIT;
                 });
-                if (page == null || page.getArtifacts() == null || page.getArtifacts().isEmpty()) {
-                    break;
-                }
-                List<SearchedArtifact> items = page.getArtifacts();
+                List<SearchedArtifact> items = page == null ? null : page.getArtifacts();
+                Integer count = page == null ? null : page.getCount();
+                requireReadableList(operation, items, count, counted, offset);
+                counted = count != null;
                 for (SearchedArtifact item : items) {
                     if (item.getArtifactId() != null && !item.getArtifactId().isBlank()) {
                         artifactIds.add(item.getArtifactId());
                     }
                 }
                 offset += PAGE_LIMIT;
-                Integer count = page.getCount();
                 if (count != null ? offset >= count : items.size() < PAGE_LIMIT) {
                     break;
                 }
             }
+        } catch (RegistryStoreException e) {
+            throw e;
         } catch (Exception e) {
-            throw classifyFailure("listing artifacts in group '" + groupId + "'", e);
+            throw classifyFailure(operation, e);
         }
         Collections.sort(artifactIds);
         return List.copyOf(artifactIds);
@@ -147,34 +151,19 @@ public final class ApicurioFederationPeer implements FederationPeer {
     @Override
     public Optional<String> compatibilityMode(String subject) {
         RegistrationSupport.requireSubject(subject);
-        Rule artifactRule = null;
-        try {
-            artifactRule = client.groups().byGroupId(groupId)
-                    .artifacts().byArtifactId(subject)
-                    .rules().byRuleType(RuleType.COMPATIBILITY.getValue())
-                    .get();
-        } catch (Exception e) {
-            if (!isNotFound(e)) {
-                throw compatibilityReadFailure("reading the artifact compatibility rule", e);
-            }
-        }
-        if (artifactRule != null) {
-            return Optional.of(parseRuleMode(artifactRule, "artifact '" + subject + "'"));
-        }
-        Rule globalRule;
-        try {
-            globalRule = client.admin().rules()
-                    .byRuleType(RuleType.COMPATIBILITY.getValue())
-                    .get();
-        } catch (Exception e) {
-            if (isNotFound(e)) {
-                return Optional.empty();
-            }
-            throw compatibilityReadFailure("reading the global compatibility rule", e);
-        }
-        return globalRule == null
-                ? Optional.empty()
-                : Optional.of(parseRuleMode(globalRule, "global"));
+        Optional<String> artifactMode = readRuleMode(
+                "artifact '" + subject + "'",
+                () -> client.groups().byGroupId(groupId)
+                        .artifacts().byArtifactId(subject)
+                        .rules().byRuleType(RuleType.COMPATIBILITY.getValue())
+                        .get());
+        return artifactMode.isPresent()
+                ? artifactMode
+                : readRuleMode(
+                        "global",
+                        () -> client.admin().rules()
+                                .byRuleType(RuleType.COMPATIBILITY.getValue())
+                                .get());
     }
 
     @Override
@@ -235,8 +224,14 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private record VersionSnapshot(String version, Long globalId) {
     }
 
+    /**
+     * Every version of an artifact, or none when Apicurio answers 404 for the first page: there is
+     * no artifact.
+     */
     private List<SearchedVersion> listArtifactVersions(String artifactId) {
+        String operation = "listing versions of artifact '" + groupId + "/" + artifactId + "'";
         List<SearchedVersion> all = new ArrayList<>();
+        boolean counted = false;
         int offset = 0;
         try {
             while (true) {
@@ -247,24 +242,43 @@ public final class ApicurioFederationPeer implements FederationPeer {
                             cfg.queryParameters.offset = pageOffset;
                             cfg.queryParameters.limit = PAGE_LIMIT;
                         });
-                if (page == null || page.getVersions() == null || page.getVersions().isEmpty()) {
-                    break;
-                }
-                List<SearchedVersion> items = page.getVersions();
+                List<SearchedVersion> items = page == null ? null : page.getVersions();
+                Integer count = page == null ? null : page.getCount();
+                requireReadableList(operation, items, count, counted, offset);
+                counted = count != null;
                 all.addAll(items);
                 offset += PAGE_LIMIT;
-                Integer count = page.getCount();
                 if (count != null ? offset >= count : items.size() < PAGE_LIMIT) {
                     break;
                 }
             }
             return all;
+        } catch (RegistryStoreException e) {
+            throw e;
         } catch (Exception e) {
-            if (isNotFound(e)) {
+            if (offset == 0 && isNotFound(e)) {
                 return List.of();
             }
-            throw classifyFailure(
-                    "listing versions of artifact '" + groupId + "/" + artifactId + "'", e);
+            throw classifyFailure(operation, e);
+        }
+    }
+
+    /**
+     * Refuses a page of a listing that does not say what it lists. A page without a list fails the
+     * read, and so does an empty page unless its count says that nothing is missing. Read as "no
+     * entries", such an answer would let a mirror register over versions it never compared. A later
+     * page may be empty without a count: a listing without counts ends that way. If the page before
+     * was {@code counted}, a page without a count is broken. The client also reads a count that is
+     * not a number, or too large, as none.
+     */
+    private void requireReadableList(
+            String operation, List<?> items, Integer count, boolean counted, int offset) {
+        boolean readableCount = count == null ? !counted : count >= 0;
+        boolean nothingMissing = count == null ? offset > 0 : offset >= count;
+        if (items == null || !readableCount || items.isEmpty() && !nothingMissing) {
+            throw new RegistryStoreException(
+                    "Apicurio registry " + target + " gave an answer without a readable list while "
+                            + operation + " (count " + count + ", offset " + offset + ")");
         }
     }
 
@@ -362,11 +376,31 @@ public final class ApicurioFederationPeer implements FederationPeer {
         return !Objects.equals(before.version(), result.getVersion());
     }
 
+    /** The mode of one compatibility rule, or empty when Apicurio answers 404: there is no rule. */
+    private Optional<String> readRuleMode(String scope, Supplier<Rule> read) {
+        Rule rule;
+        try {
+            rule = read.get();
+        } catch (Exception e) {
+            if (isNotFound(e)) {
+                return Optional.empty();
+            }
+            throw classifyFailure("reading the " + scope + " compatibility rule", e);
+        }
+        return Optional.of(parseRuleMode(rule, scope));
+    }
+
     /**
-     * The mode a present compatibility rule names. A rule whose config names no mode fails the
-     * read instead of reading as "no rule", which would let the default mode apply.
+     * The mode a present compatibility rule names. A rule whose config names no mode, or that is
+     * answered with an empty body, fails the read instead of reading as "no rule", which would let
+     * the default mode apply.
      */
     private String parseRuleMode(Rule rule, String scope) {
+        if (rule == null) {
+            throw new RegistryStoreException(
+                    "Apicurio registry " + target() + " answered the read of its " + scope
+                            + " compatibility rule with an empty body");
+        }
         String config = rule.getConfig();
         String candidate = config == null ? "" : config.trim().toUpperCase(Locale.ROOT);
         if (!CompatibilityModes.isValid(candidate)) {
@@ -401,14 +435,6 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private static boolean isNotFound(Throwable error) {
         ApiException api = findApiException(error);
         return api != null && statusOf(api) == 404;
-    }
-
-    private RuntimeException compatibilityReadFailure(String operation, Exception error) {
-        OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(error);
-        if (policyEx != null) {
-            return policyEx;
-        }
-        return classifyFailure(operation, error);
     }
 
     private RuntimeException classifyFailure(String operation, Exception error) {

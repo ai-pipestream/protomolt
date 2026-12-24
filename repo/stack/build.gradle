@@ -5,6 +5,7 @@ dependencies {
     api project(':protomolt-repo-blob-spi')
 
     testImplementation project(':protomolt-repo-blob-s3')
+    testImplementation testFixtures(project(':protomolt-repo-blob-s3'))
     testImplementation libs.awssdk.s3
     testImplementation libs.awssdk.url.connection.client
     testImplementation libs.testcontainers.localstack

@@ -38,6 +38,11 @@ history; it does not create another attempt or waive its contract. Read the
 current task state before retrying so the attempt, revision, and lease remain
 valid. A client-side JSON parsing error does not reach or close the stream.
 
+A keyed request that arrives while the coordinator cannot reach its transcript
+fails with `delegation-unavailable`. That is not a refusal: send the same request
+with the same idempotency key again. A failed save also closes the worker's
+stream, so a worker frame may first need the registration described above.
+
 ## Task lifecycle
 
 The coordinator offers a bounded `TaskSpec` with:

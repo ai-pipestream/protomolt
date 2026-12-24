@@ -137,6 +137,7 @@ final class WorkflowLaunchConsoleApiHandler implements HttpHandler {
         return switch (code) {
             case "invalid-input" -> 400;
             case "permission-denied" -> 403;
+            case "request-too-large" -> 413;
             case "resource-exhausted" -> 429;
             case "workflow-launch-conflict", "workflow-authoring-conflict" -> 409;
             case "workflow-authoring-rejected" -> 412;

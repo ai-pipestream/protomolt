@@ -5,6 +5,7 @@ import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
+import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -255,6 +256,20 @@ class OpenSearchSinkTest {
         sink.ensureIndex("books", TEXT_MAPPING);
 
         assertThat(fake.requests.get(0).path()).isEqualTo("/books");
+    }
+
+    @Test
+    void bulkWritesAreNotLostToAnUpgradeOfTheConnection() throws IOException {
+        try (var engine = new UpgradeThenCloseServer(
+                        "{\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}");
+                HttpClient shared = HttpClient.newHttpClient();
+                OpenSearchSink sink = new OpenSearchSink(engine.baseUrl());
+                OpenSearchSink sinkOverSharedClient = new OpenSearchSink(engine.baseUrl(), shared)) {
+            sink.bulkWrite("first", Map.of("1", Map.of("title", "a")), false);
+            sinkOverSharedClient.bulkWrite("second", Map.of("1", Map.of("title", "a")), false);
+
+            assertThat(engine.requestLines()).containsExactly("POST /first/_bulk", "POST /second/_bulk");
+        }
     }
 
     @Test

@@ -105,11 +105,12 @@ public final class CatalogBridge {
             case "internal-error" -> io.grpc.Status.INTERNAL;
             case "unknown-action" -> io.grpc.Status.UNIMPLEMENTED;
             case "permission-denied" -> io.grpc.Status.PERMISSION_DENIED;
-            case "resource-exhausted" -> io.grpc.Status.RESOURCE_EXHAUSTED;
+            // gRPC itself answers a message over a size limit with this status too; the trailer tells which.
+            case "resource-exhausted", "request-too-large" -> io.grpc.Status.RESOURCE_EXHAUSTED;
             case "invalid-upstream-response", "invalid-response" -> io.grpc.Status.DATA_LOSS;
             case "workflow-authoring-rejected", "preparation-attempt-failed" -> io.grpc.Status.FAILED_PRECONDITION;
             case "workflow-launch-conflict", "workflow-preparation-conflict", "workflow-authoring-conflict" -> io.grpc.Status.ALREADY_EXISTS;
-            case "workflow-authoring-unavailable" -> io.grpc.Status.UNAVAILABLE;
+            case "workflow-authoring-unavailable", "delegation-unavailable" -> io.grpc.Status.UNAVAILABLE;
             case "workflow-authoring-deadline" -> io.grpc.Status.DEADLINE_EXCEEDED;
             case "workflow-authoring-storage-failed" -> io.grpc.Status.INTERNAL;
             default -> io.grpc.Status.INVALID_ARGUMENT;

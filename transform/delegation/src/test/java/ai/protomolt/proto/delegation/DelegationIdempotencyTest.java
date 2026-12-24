@@ -250,6 +250,76 @@ class DelegationIdempotencyTest {
     }
 
     @Test
+    void aKeyedRequestIsUnavailableAndNotRejectedWhileTheTranscriptCannotBeReached() throws Exception {
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            String taskId = UUID.randomUUID().toString();
+            bridge.offer(WORKER, taskId, spec("outlast an outage"), Duration.ofMinutes(5), null);
+            bridge.accept(WORKER, taskId, 1);
+            RecordCheckpointRequest request = RecordCheckpointRequest.newBuilder()
+                    .setWorkerId(WORKER).setTaskId(taskId).setAttempt(1)
+                    .setResumeToken("half-done").setIdempotencyKey("checkpoint-outage").build();
+
+            transcripts.unreachable(true);
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                assertThatThrownBy(() -> catalog.execute("delegation-checkpoint", request))
+                        .isInstanceOfSatisfying(ActionException.class, failure -> {
+                            assertThat(failure.code()).isEqualTo("delegation-unavailable");
+                            assertThat(failure).hasMessageContaining("the transcript store is away")
+                                    .hasRootCauseMessage("the transcript store is away");
+                        });
+            }
+
+            transcripts.unreachable(false);
+            // The failed save closed the worker's stream.
+            assertThatThrownBy(() -> catalog.execute("delegation-checkpoint", request))
+                    .isInstanceOfSatisfying(ActionException.class, failure ->
+                            assertThat(failure.code()).isEqualTo("worker-stream-failed"));
+            bridge.registerWorker(hello());
+            assertThat(((RecordCheckpointResponse) catalog.execute("delegation-checkpoint", request))
+                    .getCheckpointSeq()).isEqualTo(1);
+            assertThat(coordinator.transcript().getEntriesList())
+                    .filteredOn(entry -> entry.getWorkerFrame().hasCheckpoint()).hasSize(1);
+        }
+    }
+
+    /** The agent host sends later checkpoints after {@code delegation-rejected}, so it must not be that. */
+    @Test
+    void aFailedSaveOfAKeyedCheckpointIsNotReportedAsARefusalOfItsContents() throws Exception {
+        FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
+        try (InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
+                     AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                     Clock.systemUTC(), transcripts);
+             DelegationBridge bridge = new DelegationBridge(coordinator)) {
+            ActionCatalog catalog = DelegationActions.register(
+                    ActionCatalog.defaults(ActionContext.create()), bridge);
+            bridge.registerWorker(hello());
+            String taskId = UUID.randomUUID().toString();
+            bridge.offer(WORKER, taskId, spec("save it later"), Duration.ofMinutes(5), null);
+            bridge.accept(WORKER, taskId, 1);
+            RecordCheckpointRequest request = RecordCheckpointRequest.newBuilder()
+                    .setWorkerId(WORKER).setTaskId(taskId).setAttempt(1)
+                    .setResumeToken("half-done").setIdempotencyKey("checkpoint-save").build();
+
+            for (int stream = 1; stream <= 2; stream++) {
+                transcripts.rejectNextSaves(1);
+                assertThatThrownBy(() -> catalog.execute("delegation-checkpoint", request))
+                        .isInstanceOfSatisfying(ActionException.class, failure ->
+                                assertThat(failure.code()).isEqualTo("worker-stream-failed"));
+                bridge.registerWorker(hello());
+            }
+            assertThat(((RecordCheckpointResponse) catalog.execute("delegation-checkpoint", request))
+                    .getCheckpointSeq()).isEqualTo(1);
+        }
+    }
+
+    @Test
     void aLostAcknowledgementOnAKeyedMessageReplaysTheCommittedMessageInsteadOfAppendingASecond()
             throws Exception {
         FaultInjectingTranscripts transcripts = new FaultInjectingTranscripts();
@@ -382,12 +452,14 @@ class DelegationIdempotencyTest {
     }
 
     /**
-     * Simulates a revision conflict before a save or a lost acknowledgement after commit.
+     * Simulates a revision conflict before a save, a lost acknowledgement after commit, or a
+     * store that cannot be reached.
      */
     private static final class FaultInjectingTranscripts implements TranscriptRepository {
         private final InMemoryTranscriptRepository committed = new InMemoryTranscriptRepository();
         private final AtomicInteger rejectionsRemaining = new AtomicInteger();
         private final AtomicBoolean loseNext = new AtomicBoolean();
+        private final AtomicBoolean unreachable = new AtomicBoolean();
         private final AtomicInteger lost = new AtomicInteger();
 
         void rejectNextSaves(int count) {
@@ -398,17 +470,29 @@ class DelegationIdempotencyTest {
             loseNext.set(true);
         }
 
+        void unreachable(boolean away) {
+            unreachable.set(away);
+        }
+
+        private void requireReachable() {
+            if (unreachable.get()) {
+                throw new IllegalStateException("the transcript store is away");
+            }
+        }
+
         int acknowledgementsLost() {
             return lost.get();
         }
 
         @Override
         public Optional<Transcript> load() {
+            requireReachable();
             return committed.load();
         }
 
         @Override
         public void save(Transcript transcript) {
+            requireReachable();
             if (rejectionsRemaining.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
                 throw new TranscriptConflictException("transcript compare-and-set revision conflict");
             }

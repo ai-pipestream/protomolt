@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.v1.SearchResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -268,7 +269,7 @@ public final class OpenSearchSearch implements AutoCloseable {
 
     private HttpResponse<String> send(String method, String path, String contentType, String body)
             throws IOException {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder request = EngineHttpRequests.newBuilder(URI.create(baseUrl + path))
                 .timeout(REQUEST_TIMEOUT);
         if (contentType != null) {
             request.header("Content-Type", contentType);

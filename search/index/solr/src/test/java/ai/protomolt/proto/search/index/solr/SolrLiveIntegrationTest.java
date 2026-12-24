@@ -5,6 +5,7 @@ import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -97,7 +98,7 @@ class SolrLiveIntegrationTest {
 
     private static JsonNode post(String path, Object body, boolean allowAlreadyExists)
             throws Exception {
-        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(base() + path))
+        HttpResponse<String> response = HTTP.send(EngineHttpRequests.newBuilder(URI.create(base() + path))
                         .header("content-type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                         .build(),
@@ -117,7 +118,7 @@ class SolrLiveIntegrationTest {
     }
 
     private static JsonNode get(String path) throws Exception {
-        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(base() + path))
+        HttpResponse<String> response = HTTP.send(EngineHttpRequests.newBuilder(URI.create(base() + path))
                 .GET().build(), HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as("%s: %s", path, response.body()).isEqualTo(200);
         return JSON.readTree(response.body());

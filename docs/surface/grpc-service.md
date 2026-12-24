@@ -229,8 +229,11 @@ $ grpcurl -plaintext -d '{"sources": {"shop/v1/order.proto":
 
 Action failures map to gRPC statuses: client-repairable codes
 (`invalid-input`, `unknown-type`, …) become `INVALID_ARGUMENT`,
-`unknown-action` becomes `UNIMPLEMENTED`, and internal faults become
-`INTERNAL`. The status description carries `code: message`; trailers carry
+`unknown-action` becomes `UNIMPLEMENTED`, `delegation-unavailable` becomes
+`UNAVAILABLE` because the same request can succeed later, a used-up budget
+(`resource-exhausted`) and a request over the caller's size limit
+(`request-too-large`) become `RESOURCE_EXHAUSTED`, and internal faults
+become `INTERNAL`. The status description carries `code: message`; trailers carry
 the stable code (`protomolt-error`) and, when present, the details document
 (`protomolt-error-details-bin`).
 
@@ -258,7 +261,8 @@ $ curl -s -H 'content-type: application/json' \
 `GET /openapi.json` documents all operations with schemas derived
 from the same descriptors, and `GET /docs` serves Swagger UI over that
 document: a browsable, try-it console with no frontend build. Action
-failures with client-repairable codes return 400 with the code in the body;
+failures with client-repairable codes return 400 with the code in the body,
+`permission-denied` returns 403 and `request-too-large` returns 413;
 internal faults return 500 with details kept server-side.
 
 Two proto3 JSON semantics to know:

@@ -20,7 +20,8 @@ concurrency:
 
 jobs:
   forward:
-    runs-on: ubuntu-latest
+    # A short shell job: the arm64 runners take it, so it does not wait behind x64 builds.
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
         with:

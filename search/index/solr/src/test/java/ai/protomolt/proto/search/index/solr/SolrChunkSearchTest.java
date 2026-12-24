@@ -24,6 +24,7 @@ import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
+import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import ai.protomolt.proto.search.v1.SearchHit;
@@ -32,6 +33,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -71,6 +73,20 @@ class SolrChunkSearchTest {
     @AfterEach
     void stopServer() {
         server.stop(0);
+    }
+
+    @Test
+    void hitsAreNotLostToAnUpgradeOfTheConnection() throws IOException {
+        try (var solr = new UpgradeThenCloseServer(
+                        "{\"response\":{\"docs\":[{\"id\":\"doc-1\",\"score\":0.5}]}}");
+                HttpClient shared = HttpClient.newHttpClient();
+                SolrSearch search = new SolrSearch(solr.baseUrl());
+                SolrSearch searchOverSharedClient = new SolrSearch(solr.baseUrl(), shared)) {
+            assertThat(search.select("books", "*:*", 1))
+                    .singleElement().extracting(SolrHit::id).isEqualTo("doc-1");
+            assertThat(searchOverSharedClient.select("books", "*:*", 1))
+                    .singleElement().extracting(SolrHit::id).isEqualTo("doc-1");
+        }
     }
 
     @Test

@@ -9,6 +9,7 @@ import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -161,19 +162,11 @@ final class AgentHost implements AutoCloseable {
         if (config.role() != AgentRole.WORKER) {
             return;
         }
-        ObjectNode listed = readTool("delegation-worker-list", MAPPER.createObjectNode());
-        JsonNode existing = null;
-        for (JsonNode worker : listed.path("workers")) {
-            if (config.identity().equals(worker.path("workerId").asText())) {
-                existing = worker;
-                break;
-            }
-        }
-        if (existing != null && existing.path("admitted").asBoolean()
-                && existing.path("connected").asBoolean()) {
+        JsonNode existing = listedWorker(readTool("delegation-worker-list", MAPPER.createObjectNode()));
+        if (isConnected(existing)) {
             return;
         }
-        if (existing == null && state.cursor() > 0) {
+        if (existing.isMissingNode() && state.cursor() > 0) {
             if (!config.resetOnTranscriptLoss()) {
                 throw new AgentHostException("coordinator no longer knows worker '"
                         + config.identity() + "'; refusing to guess across transcript loss."
@@ -190,6 +183,47 @@ final class AgentHost implements AutoCloseable {
             state = state.withoutTranscriptPosition();
             states.save(state);
         }
+        register(registration());
+    }
+
+    /**
+     * Opens this worker's stream again while a turn runs. The arguments are built here, on the
+     * host's own thread, because the turn's publisher runs the result. A coordinator that no
+     * longer knows the worker has lost the task as well, so there is nothing to rejoin.
+     */
+    private ActiveTaskTurn.Rejoin rejoinDuringTurn() {
+        ObjectNode registration = registration();
+        return () -> {
+            // Not readTool: a turn tries this again and again, and would open a session each time.
+            JsonNode existing = listedWorker(
+                    mcp.callTool("delegation-worker-list", MAPPER.createObjectNode()));
+            if (existing.isMissingNode()) {
+                throw new AgentHostException("coordinator no longer knows worker '"
+                        + config.identity() + "'");
+            }
+            if (isConnected(existing)) {
+                return false;
+            }
+            register(registration);
+            return true;
+        };
+    }
+
+    /** This worker in the coordinator's list of workers, or a missing node. */
+    private JsonNode listedWorker(ObjectNode listed) {
+        for (JsonNode worker : listed.path("workers")) {
+            if (config.identity().equals(worker.path("workerId").asText())) {
+                return worker;
+            }
+        }
+        return MissingNode.getInstance();
+    }
+
+    private static boolean isConnected(JsonNode worker) {
+        return worker.path("admitted").asBoolean() && worker.path("connected").asBoolean();
+    }
+
+    private ObjectNode registration() {
         ObjectNode arguments = MAPPER.createObjectNode();
         arguments.put("workerId", config.identity());
         arguments.put("provider", provider.name());
@@ -200,7 +234,11 @@ final class AgentHost implements AutoCloseable {
         capabilities.addObject().put("name", "structured-delegation")
                 .put("description", "Consumes event batches and emits validated MCP commands");
         bidRouter.populateRegistration(arguments, provider.name());
-        ObjectNode registered = mcp.callTool("delegation-worker-register", arguments);
+        return arguments;
+    }
+
+    private void register(ObjectNode registration) {
+        ObjectNode registered = mcp.callTool("delegation-worker-register", registration);
         if (!registered.path("admitted").asBoolean()) {
             throw new AgentHostException("worker admission was rejected: "
                     + registered.path("reason").asText("no reason supplied"));
@@ -358,7 +396,7 @@ final class AgentHost implements AutoCloseable {
             provider.selectProfile(taskPlan.activeProfile());
         }
         try (ActiveTaskTurn active = ActiveTaskTurn.start(config.identity(), attempt, mcp,
-                provider, batchCursor, config.pollTimeout())) {
+                provider, batchCursor, config.pollTimeout(), rejoinDuringTurn())) {
             if (active.closedByCoordinator()) {
                 reportSkipped(attempt, active.closingReason());
                 return;
@@ -640,6 +678,8 @@ final class AgentHost implements AutoCloseable {
     private ObjectNode readTool(String tool, ObjectNode arguments) {
         try {
             return mcp.callTool(tool, arguments);
+        } catch (ThrottledException usedUp) {
+            throw usedUp;
         } catch (AgentHostException first) {
             mcp.reconnect();
             return mcp.callTool(tool, arguments);

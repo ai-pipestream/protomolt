@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
@@ -30,6 +31,8 @@ class ScopedRegistryTest {
     private static final String TOKEN = "reg-operator";
     private static final String READER = "reg-reader";
     private static final String WRITER = "reg-writer";
+    private static final String METERED = "reg-metered";
+    private static final String CAPPED = "reg-capped";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static SchemaRegistryServer server;
@@ -39,6 +42,10 @@ class ScopedRegistryTest {
     private static final CallerResolver RESOLVER = credential -> switch (credential) {
         case READER -> Optional.of(Caller.scoped("ci-reader", Set.of(Scopes.SCHEMA_READ)));
         case WRITER -> Optional.of(Caller.scoped("publisher", Set.of(Scopes.SCHEMA_WRITE)));
+        case METERED -> Optional.of(Caller.scoped("metered", Set.of(Scopes.SCHEMA_READ),
+                Map.of(Scopes.SCHEMA_READ, new Caller.Budget(2, 0))));
+        case CAPPED -> Optional.of(Caller.scoped("capped", Set.of(Scopes.SCHEMA_READ),
+                Map.of(Scopes.SCHEMA_READ, new Caller.Budget(0, 64))));
         default -> Optional.empty();
     };
 
@@ -121,6 +128,28 @@ class ScopedRegistryTest {
 
         assertThat(send("POST", "/protomolt/actions/list-types", "{}", READER)
                 .statusCode()).isNotEqualTo(403);
+    }
+
+    /** The routes and the actions agree: 413 for a request that never passes, 429 for one to send later. */
+    @Test
+    void aRequestOverTheCapIs413AndAUsedUpRateIs429() throws Exception {
+        String large = "x".repeat(100);
+        HttpResponse<String> route = send("POST", "/subjects/orders",
+                "{\"schema\":\"" + large + "\"}", CAPPED);
+        assertThat(route.statusCode()).isEqualTo(413);
+        assertThat(route.body()).contains("capped").contains("64-byte");
+        HttpResponse<String> action = send("POST", "/protomolt/actions/list-types",
+                "{\"filter\":\"" + large + "\"}", CAPPED);
+        assertThat(action.statusCode()).isEqualTo(413);
+        assertThat(action.body()).contains("request-too-large").contains("64-byte");
+        assertThat(send("POST", "/protomolt/actions/list-types", "{}", CAPPED).statusCode()).isEqualTo(200);
+
+        assertThat(send("GET", "/subjects", null, METERED).statusCode()).isEqualTo(200);
+        assertThat(send("GET", "/subjects", null, METERED).statusCode()).isEqualTo(200);
+        assertThat(send("GET", "/subjects", null, METERED).statusCode()).isEqualTo(429);
+        HttpResponse<String> later = send("POST", "/protomolt/actions/list-types", "{}", METERED);
+        assertThat(later.statusCode()).isEqualTo(429);
+        assertThat(later.body()).contains("resource-exhausted");
     }
 
     @Test

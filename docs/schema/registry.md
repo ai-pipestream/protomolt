@@ -297,7 +297,8 @@ paths avoid touching unselected subjects:
   registration rather than dropped. A binary version that no longer passes
   validation, a reference into another Apicurio group, or an unreadable
   descriptor-set or compatibility answer from a peer fails that subject or the
-  run instead of being read as absent. So does a version recorded as binary
+  run instead of being read as absent. So does an Apicurio subject or version
+  listing without a readable list, and so does a version recorded as binary
   whose bytes are missing: its derived text never stands in for it. A write that
   loses a race on the peer (HTTP 409 with `error_code` 40902) is reported as a
   race, not as an incompatible schema. A `nativePathPrefix` the peer does not

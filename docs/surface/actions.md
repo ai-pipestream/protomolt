@@ -323,7 +323,8 @@ and every run ends with a terminal status document.
 Constructing the registry server with a catalog mounts it under the native
 prefix: `GET /protomolt/actions` lists the manifest, and
 `POST /protomolt/actions/{name}` executes: `unknown-action` maps to 404,
-`invalid-input` to 400, other action errors to 422.
+`invalid-input` to 400, `permission-denied` to 403, `request-too-large` to 413,
+`resource-exhausted` to 429, `invalid-response` to 500, other action errors to 422.
 
 ```java
 var server = new SchemaRegistryServer(config, store,

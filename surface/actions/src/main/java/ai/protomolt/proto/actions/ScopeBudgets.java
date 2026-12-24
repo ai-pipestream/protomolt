@@ -57,8 +57,9 @@ public final class ScopeBudgets {
         if (budget == null) {
             return Optional.empty();
         }
-        if (budget.maxPayloadBytes() > 0 && payloadBytes > budget.maxPayloadBytes()) {
-            return Optional.of(payloadRefusal(caller, scope, String.valueOf(payloadBytes), budget));
+        Optional<String> oversize = refuseOversize(caller, scope, payloadBytes);
+        if (oversize.isPresent()) {
+            return oversize;
         }
         int limit = budget.requestsPerMinute();
         if (limit == 0) {
@@ -84,6 +85,25 @@ public final class ScopeBudgets {
         }
         pruneExpired(now);
         return Optional.empty();
+    }
+
+    /**
+     * Refuses a payload over {@code scope}'s cap, and spends nothing. The cap is not renewed
+     * like the rate, so the same request is refused every time. {@link #refuse} checks the cap
+     * too; a surface asks here first to tell its caller which of the two limits it met.
+     *
+     * @param caller the resolved caller
+     * @param scope the scope the operation requires
+     * @param payloadBytes the request payload size, or a negative value when it is not known
+     * @return the refusal message, or empty when the payload is within the cap or has none
+     */
+    public Optional<String> refuseOversize(Caller caller, String scope, long payloadBytes) {
+        Budget budget = caller.budgets().get(scope);
+        if (budget == null || budget.maxPayloadBytes() <= 0
+                || payloadBytes <= budget.maxPayloadBytes()) {
+            return Optional.empty();
+        }
+        return Optional.of(payloadRefusal(caller, scope, String.valueOf(payloadBytes), budget));
     }
 
     /**
