@@ -560,7 +560,12 @@ public final class InProcessDelegationCoordinator
 
     /** Returns all events after a cursor, optionally restricted to one task. */
     public List<Event> eventsAfter(String taskId, long afterCursor) {
-        return publication.eventsAfter(taskId, afterCursor);
+        return eventsAfter(taskId, Lane.LANE_UNSPECIFIED, afterCursor);
+    }
+
+    /** Like {@link #eventsAfter(String, long)}, restricted to one lane unless it is unspecified. */
+    List<Event> eventsAfter(String taskId, Lane lane, long afterCursor) {
+        return publication.eventsAfter(taskId, lane, afterCursor);
     }
 
     /**
@@ -570,7 +575,13 @@ public final class InProcessDelegationCoordinator
      */
     public Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
             throws InterruptedException {
-        return publication.waitForEvent(taskId, afterCursor, timeout);
+        return waitForEvent(taskId, Lane.LANE_UNSPECIFIED, afterCursor, timeout);
+    }
+
+    /** Like {@link #waitForEvent(String, long, Duration)}, restricted to one lane unless it is unspecified. */
+    Optional<Event> waitForEvent(String taskId, Lane lane, long afterCursor, Duration timeout)
+            throws InterruptedException {
+        return publication.waitForEvent(taskId, lane, afterCursor, timeout);
     }
 
     /** Reduces the current transcript for diagnostics or persistence gates. */

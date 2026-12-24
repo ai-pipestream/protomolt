@@ -38,6 +38,8 @@ class ActiveTaskTurnPublicationTest {
     private LossyLink link;
     /** A task that is offered and not accepted while {@link #withTurn} runs, for {@link #closeStream}. */
     private String offered;
+    /** How long one request of the turn's watch waits for an event. */
+    private Duration pollTimeout = Duration.ofSeconds(2);
 
     @Test
     void aRefusedCheckpointPublicationFailsTheTurnOnClose() {
@@ -46,7 +48,7 @@ class ActiveTaskTurnPublicationTest {
              McpHttpClient mcp = new McpHttpClient(
                      URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
             TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(
-                    "missing-task", 1, List.of("."), null, true);
+                    UUID.randomUUID().toString(), 1, List.of("."), null, true);
             ActiveTaskTurn turn = ActiveTaskTurn.start(
                     "worker-1", attempt, mcp, new IdleProvider(), 0L, Duration.ofSeconds(2), () -> false);
             turn.context(1L, false).checkpointListener().accept(
@@ -312,6 +314,51 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
+    /** Recorded frames are events of the feed that the turn watches, and a request costs budget. */
+    @Test
+    void theWatchForACancellationWaitsThroughTheFramesOfItsOwnTurn() {
+        pollTimeout = Duration.ofSeconds(25);
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            // One at the start of the turn, and the one that waits.
+            await(() -> link.calls("delegation-watch") == 2);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            for (int seq = 1; seq <= 20; seq++) {
+                context.checkpointListener().accept(checkpoint(seq));
+                context.progressListener().accept(progress(seq));
+            }
+            await(() -> coordinator.callTool("delegation-transcript", MAPPER.createObjectNode()
+                    .put("taskId", taskId)).toString().contains("\"note-20\""));
+            assertThat(link.calls("delegation-watch")).isEqualTo(2);
+
+            coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
+                    .put("taskId", taskId).put("reason", "no longer needed"));
+            long cancelled = System.nanoTime();
+            await(turn::closedByCoordinator);
+            assertThat(Duration.ofNanos(System.nanoTime() - cancelled)).isLessThan(Duration.ofSeconds(5));
+            assertThat(link.calls("delegation-watch")).isEqualTo(2);
+            turn.close();
+        });
+    }
+
+    /** One of an earlier version takes the lane for a mistake in the request. */
+    @Test
+    void aCoordinatorThatCannotWatchOneLaneIsAskedForBoth() {
+        withTurn((turn, coordinator, taskId, rejoins) -> {
+            link.failTool("\"lane\"", "invalid-input", Integer.MAX_VALUE);
+            try (McpHttpClient linked = new McpHttpClient(link.endpoint(), () -> null);
+                 ActiveTaskTurn later = ActiveTaskTurn.start("worker-1",
+                         new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), linked,
+                         new IdleProvider(), 0L, pollTimeout, () -> false)) {
+                coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
+                        .put("taskId", taskId).put("reason", "no longer needed"));
+                await(later::closedByCoordinator);
+                assertThat(later.closingReason()).isEqualTo("cancellation: no longer needed");
+            }
+            assertThat(link.lost()).isPositive();
+            turn.close();
+        });
+    }
+
     /** What the coordinator says about the contents of one checkpoint; the next one is recorded. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
@@ -446,7 +493,7 @@ class ActiveTaskTurnPublicationTest {
             AtomicInteger rejoins = new AtomicInteger();
             scenario.run(ActiveTaskTurn.start("worker-1",
                     new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), linked,
-                    new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
+                    new IdleProvider(), 0L, pollTimeout, () -> {
                         rejoins.incrementAndGet();
                         return rejoin.open(mcp, taskId);
                     }), mcp, taskId, rejoins);

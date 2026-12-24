@@ -16,6 +16,9 @@ final class ToolRefusedException extends AgentHostException {
     /** The code for a body that the MCP server did not take because of its size. */
     static final String BODY_TOO_LARGE = "http-413";
 
+    /** The code for arguments that break a rule of the contract, also for one that it does not have. */
+    static final String INVALID_INPUT = "invalid-input";
+
     /** The code for a refusal of the coordinator that has no code of its own. */
     private static final String REJECTED = "delegation-rejected";
 
@@ -36,7 +39,7 @@ final class ToolRefusedException extends AgentHostException {
      *       body.</li>
      * </ul>
      */
-    private static final Set<String> CONTENTS_REFUSALS = Set.of("invalid-input",
+    private static final Set<String> CONTENTS_REFUSALS = Set.of(INVALID_INPUT,
             "idempotency-conflict", "request-too-large", BODY_TOO_LARGE);
 
     /**

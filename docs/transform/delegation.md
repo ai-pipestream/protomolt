@@ -648,7 +648,10 @@ call blocks on a virtual thread until an event appears or the timeout
 elapses, then returns a bounded batch and the resumption cursor. MCP
 sessions are transport state only: a worker that disconnects and reconnects
 resumes its watch from the saved cursor and sees exactly the frames after
-it, with no lost or duplicated events.
+it, with no lost or duplicated events. `taskId` restricts the watch to one
+task, and `lane` to the frames of one side. Every frame that a worker sends is
+an event too, so a worker that only waits for the coordinator asks for
+`LANE_COORDINATOR`. Otherwise each of its own frames ends the call.
 
 `protomolt-serve` creates one coordinator per server and mounts
 the verbs and the delegation resources on its `/mcp` endpoint. The

@@ -25,6 +25,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.locks.Condition;
 import java.util.function.Consumer;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * The coordinator's durable transcript publication, frame emission, and cursor-addressable
@@ -254,25 +255,25 @@ final class CoordinatorPublication {
         eventAvailable.signalAll();
     }
 
-    /** Returns all events after a cursor, optionally restricted to one task. */
-    List<Event> eventsAfter(String taskId, long afterCursor) {
+    /**
+     * Returns all events after a cursor, optionally restricted to one task and to one lane.
+     *
+     * @param lane the only lane to return, or {@link Lane#LANE_UNSPECIFIED} for both
+     */
+    List<Event> eventsAfter(String taskId, Lane lane, long afterCursor) {
         lock.lock();
         try {
             state.requireOpen();
-            return state.events.stream()
-                    .filter(event -> event.cursor() > afterCursor)
-                    .filter(event -> taskId == null || taskId.isEmpty()
-                            || event.taskId().equals(taskId))
-                    .toList();
+            return matching(taskId, lane, afterCursor).toList();
         } finally {
             lock.unlock();
         }
     }
 
     /**
-     * Blocks until a matching event appears after {@code afterCursor} or the timeout elapses.
+     * Blocks until an event that {@link #eventsAfter} returns appears or the timeout elapses.
      */
-    Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
+    Optional<Event> waitForEvent(String taskId, Lane lane, long afterCursor, Duration timeout)
             throws InterruptedException {
         Objects.requireNonNull(timeout, "timeout");
         if (timeout.isNegative()) {
@@ -283,7 +284,7 @@ final class CoordinatorPublication {
         try {
             while (true) {
                 state.requireOpen();
-                Optional<Event> event = firstEvent(taskId, afterCursor);
+                Optional<Event> event = matching(taskId, lane, afterCursor).findFirst();
                 if (event.isPresent() || remaining <= 0) {
                     return event;
                 }
@@ -307,11 +308,11 @@ final class CoordinatorPublication {
         return false;
     }
 
-    private Optional<Event> firstEvent(String taskId, long afterCursor) {
+    private Stream<Event> matching(String taskId, Lane lane, long afterCursor) {
         return state.events.stream()
                 .filter(event -> event.cursor() > afterCursor)
                 .filter(event -> taskId == null || taskId.isEmpty()
                         || event.taskId().equals(taskId))
-                .findFirst();
+                .filter(event -> lane == Lane.LANE_UNSPECIFIED || event.entry().getLane() == lane);
     }
 }

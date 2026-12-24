@@ -352,6 +352,8 @@ A sidecar turn always runs for exactly one task attempt:
   fails the turn, and after a checkpoint without room no later one is sent. A
   checkpoint that is longer than that on its own holds back nothing.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
+  It asks only for the coordinator's frames of the task, so the notes and
+  checkpoints that the turn records cost no further requests.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the
   closing frame reaches the model on the next batch. An attempt already

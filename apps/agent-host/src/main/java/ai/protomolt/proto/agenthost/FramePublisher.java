@@ -52,8 +52,7 @@ final class FramePublisher implements AutoCloseable {
     /**
      * @param first the pause after the first time a frame did not get through; it doubles from there
      * @param longest the longest pause, and the one after a used-up budget
-     * @param betweenNotes the pause between the notes that waited for a used-up budget. A note
-     *     costs two requests, because it also wakes the turn's own watch of the feed.
+     * @param betweenNotes the pause between the notes that waited for a used-up budget
      */
     record Pauses(Duration first, Duration longest, Duration betweenNotes) {
         static final Pauses DEFAULT =

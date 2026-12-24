@@ -1008,6 +1008,13 @@ message WatchEventsRequest {
       int32: {gte: 1, lte: 256}
     }
   ];
+  // Restricts the watch to the frames of one side. A worker that waits for the
+  // coordinator asks for LANE_COORDINATOR, so that its own frames do not end
+  // the wait. Omitted watches both sides.
+  Lane lane = 5 [
+    (ai.protomolt.proto.validate.v1.field).enum = {defined_only: true},
+    (buf.validate.field).enum = {defined_only: true}
+  ];
 }
 
 // One long poll's outcome.

@@ -62,6 +62,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
     private volatile String closingReason = "";
+    /** Whether the coordinator knows how to watch one lane. */
+    private boolean watchesByLane = true;
 
     /** Opens the worker's coordinator stream again after it was closed or forgotten. */
     @FunctionalInterface
@@ -321,13 +323,13 @@ final class ActiveTaskTurn implements AutoCloseable {
 
     /** Reads one feed slice after {@code after}; returns the cursor to continue from. */
     private long scan(McpHttpClient watcher, long after, Duration timeout) {
-        ObjectNode watched = watcher.callTool("delegation-watch", MAPPER.createObjectNode()
+        ObjectNode watched = coordinatorFrames(watcher, MAPPER.createObjectNode()
+                .put("taskId", attempt.taskId())
                 .put("afterCursor", after)
                 .put("timeoutMs", timeout.toMillis())
                 .put("maxEvents", WATCH_MAX_EVENTS));
         for (JsonNode event : watched.path("events")) {
-            if (!attempt.taskId().equals(event.path("taskId").asText())
-                    || !workerId.equals(event.path("workerId").asText())) {
+            if (!workerId.equals(event.path("workerId").asText())) {
                 continue;
             }
             JsonNode frame = event.path("entry").path("coordinatorFrame");
@@ -343,6 +345,26 @@ final class ActiveTaskTurn implements AutoCloseable {
         }
         long next = watched.path("cursor").asLong(after);
         return Math.max(next, after);
+    }
+
+    /**
+     * Watches for frames of the coordinator only. The frames that the turn records are events of the
+     * same feed, so each of them would end the call and cost one more request of the worker's budget.
+     * A coordinator of an earlier version does not know the filter, and is asked without it.
+     */
+    private ObjectNode coordinatorFrames(McpHttpClient watcher, ObjectNode request) {
+        if (watchesByLane) {
+            try {
+                return watcher.callTool("delegation-watch", request.put("lane", "LANE_COORDINATOR"));
+            } catch (ToolRefusedException refused) {
+                if (!ToolRefusedException.INVALID_INPUT.equals(refused.code())) {
+                    throw refused;
+                }
+                watchesByLane = false;
+                request.remove("lane");
+            }
+        }
+        return watcher.callTool("delegation-watch", request);
     }
 
     private void deliverCancellation() throws InterruptedException {
