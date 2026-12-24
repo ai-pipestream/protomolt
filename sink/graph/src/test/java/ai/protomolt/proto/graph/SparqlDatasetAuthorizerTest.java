@@ -17,6 +17,7 @@ import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
 import io.grpc.Status;
 import java.util.List;
 import java.util.Set;
+import org.apache.jena.query.Query;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -130,6 +131,17 @@ class SparqlDatasetAuthorizerTest {
         // The trusted control plane writes any graph, so a graph pattern is not restricted here.
         JenaDatasetOperations.parseUpdateWithUsing(
                 capabilities, SparqlUpdateCall.of(shape.replace("%s", "GRAPH <urn:private> { ?x ?y ?z }")));
+    }
+
+    @Test
+    void theBaseOfAParsedQueryCanBeReplacedAndCleared() {
+        Query query = SparqlDatasetAuthorizer.authorizeAndParse(JenaGraphProvider.defaultCapabilities("test"),
+                SparqlQueryCall.of("BASE <http://example.org/> ASK {}", SCOPE)).parsedQuery();
+        assertThat(query.getBaseURI()).isEqualTo("http://example.org/");
+        query.setBaseURI("urn:other");
+        assertThat(query.getBaseURI()).isEqualTo("urn:other");
+        query.setBaseURI(null);
+        assertThat(query.getBaseURI()).isNull();
     }
 
     private static void requireDenied(String query) {

@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.jena.irix.IRIs;
+import org.apache.jena.sparql.expr.aggregate.AggregateRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -56,10 +57,29 @@ class GrpcGraphProviderQueryChecksTest {
         "SELECT ?v { <urn:a> DISTINCT(<java:org.example.Property>) ?v }",
         "SELECT ?v { <urn:a> MULTI(<urn:q>/<http://jena.apache.org/ARQ/property#unknown>) ?v }",
         "BASE <file:x> SELECT (<y> AS ?v) {}",
-        "SELECT (COUNT(*) AS ?v) {}"
+        "SELECT (COUNT(*) AS ?v) {}",
+        "SELECT (AGG <urn:x>(?s) AS ?v) { VALUES ?s { 1 2 } }",
+        "SELECT (<urn:x>(DISTINCT ?s) AS ?v) { VALUES ?s { 1 2 } }"
     })
     void theServerDecidesAboutFunctionsPathsAndTheBase(String text) throws Exception {
         assertThat(sent(SparqlQueryCall.of(text, scope(false)))).containsExactly(text);
+    }
+
+    /** The program of the client has an aggregate that is not one of Jena's. The server may have it too. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SELECT (AGG <urn:x>(?s) AS ?v) { VALUES ?s { 1 2 } }",
+        "SELECT (<urn:x>(DISTINCT ?s) AS ?v) { VALUES ?s { 1 2 } }"
+    })
+    void theServerDecidesAboutAnAggregateOfTheProgramOfTheClient(String text) throws Exception {
+        AggregateRegistry.register("urn:x", (aggregate, distinct) -> {
+            throw new AssertionError("the client computes nothing");
+        });
+        try {
+            assertThat(sent(SparqlQueryCall.of(text, scope(false)))).containsExactly(text);
+        } finally {
+            AggregateRegistry.unregister("urn:x");
+        }
     }
 
     @Test
