@@ -77,7 +77,11 @@ To consume the artifacts locally:
 Versions are derived from `v*` git tags via Axion; an untagged clone
 publishes a snapshot version. A specific version can be forced with
 `-PpublishVersion=…`. Artifact signing activates only when
-`GPG_PRIVATE_KEY` is set, so local publishing needs no signing setup.
+`GPG_PRIVATE_KEY` is set, so local publishing needs no signing setup. Test
+fixtures (`java-test-fixtures`) serve the tests of this build only: the root
+`build.gradle` keeps them out of every published module except
+`protomolt-repo-accession`, whose fixtures the published
+`protomolt-repo-fixtures` runs on.
 
 ## Build cost and the inner loop
 

@@ -48,15 +48,4 @@ ext.forbiddenRuntimeModules = [
 ]
 apply from: rootProject.file('gradle/runtime-boundaries.gradle')
 
-// IggyServerContainer is an internal test fixture; keep Testcontainers out of
-// protomolt-iggy's published POM and Gradle module metadata.
-components.named('java', AdhocComponentWithVariants) {
-    withVariantsFromConfiguration(configurations.testFixturesApiElements) {
-        skip()
-    }
-    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements) {
-        skip()
-    }
-}
-
 optInSuite('**/*Iggy*IT*', ['PROTOMOLT_INTEGRATION_IGGY=true'])

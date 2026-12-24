@@ -96,7 +96,9 @@ does not go through the outbound policy.
 
 Registry artifact references (protos importing other registered artifacts)
 are resolved recursively with cycle protection. An artifact whose references
-cannot be resolved is skipped with a warning rather than failing the load.
+cannot be resolved is skipped with a warning rather than failing the load. A
+listing that does not hold as many artifacts as it says is read again, up to
+five times in all, and then fails the load.
 
 Under Quarkus, the loader is wired from configuration:
 

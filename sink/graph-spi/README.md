@@ -4,6 +4,6 @@
 hierarchy, SPARQL dataset restriction contracts, dual-dialect (`validate.v1` and `buf.validate`)
 `GraphProviderCapabilities` and `GraphPublicationReceipt` protobuf contracts, `GraphProvider` SPI,
 `ServiceProfile` + `DescriptorArtifact` RPC discovery (`GraphServiceProfileDiscovery`), and the
-shared `GraphProviderConformanceContract` (`testFixtures`).
+shared `GraphProviderConformanceContract` (`testFixtures`, for the tests of this build only).
 
 This module carries zero Apache Jena runtime dependencies (`checkRuntimeBoundaries`).
