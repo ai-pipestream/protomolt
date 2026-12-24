@@ -373,7 +373,12 @@ final class CoordinatorWorkerSessions {
             }
             if (recordWorkerFrame(session.workerId, frame)) {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
-                leaseSchedule.wakeTimers();
+                switch (frame.getPayloadCase()) {
+                    case PROGRESS, CHECKPOINT, TASK_MESSAGE, CANCELLED -> {
+                        // These change neither the phase nor the expiry of a task.
+                    }
+                    default -> leaseSchedule.wakeTimers();
+                }
                 return dispatch;
             }
             return null;

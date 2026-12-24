@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -195,6 +194,10 @@ final class CoordinatorLeaseSchedule {
      */
     private void offerAgain(TaskRuntime task) {
         onLeaseExpired.accept(task);
+        lookAfterResumeWindow(task);
+    }
+
+    private void lookAfterResumeWindow(TaskRuntime task) {
         CoordinatorCheckpointReoffer.lastAutoReoffer(task).ifPresent(this::lookAfter);
     }
 
@@ -264,12 +267,10 @@ final class CoordinatorLeaseSchedule {
             lookAt(task.expiry);
             return;
         }
-        if (task.phase == DelegationReducer.Phase.EXPIRED) {
-            Optional<Instant> last = CoordinatorCheckpointReoffer.lastAutoReoffer(task);
-            if (last.isEmpty() || last.get().isBefore(now)) {
-                last.ifPresent(this::lookAfter);
-                return;
-            }
+        if (task.phase == DelegationReducer.Phase.EXPIRED
+                && !CoordinatorCheckpointReoffer.canAutoReoffer(task, now)) {
+            lookAfterResumeWindow(task);
+            return;
         }
         LeaseTimer timer = new LeaseTimer(task.taskId, task.attempt, task.expiry);
         if (armed.putIfAbsent(timer, lock.newCondition()) == null) {
@@ -293,17 +294,22 @@ final class CoordinatorLeaseSchedule {
         });
     }
 
-    /** Whether the timer still has something to do for {@code task}, now or later. */
-    private boolean stillApplies(LeaseTimer timer, TaskRuntime task) {
+    /** Whether {@code task} is still in the lease of the timer, or expired with it. */
+    private boolean isOfTimer(LeaseTimer timer, TaskRuntime task) {
         return !state.closed && !state.publicationFenced() && task != null
-                && task.attempt == timer.attempt() && task.expiry.equals(timer.due())
-                && (task.phase == DelegationReducer.Phase.EXPIRED || isLeasedOrOffered(task));
+                && task.attempt == timer.attempt() && task.expiry.equals(timer.due());
+    }
+
+    /** Whether the timer still has something to do for {@code task} at {@code now} or later. */
+    private boolean stillApplies(LeaseTimer timer, TaskRuntime task, Instant now) {
+        return isOfTimer(timer, task)
+                && (isLeasedOrOffered(task) || CoordinatorCheckpointReoffer.canAutoReoffer(task, now));
     }
 
     /** How long the timer has to wait for the expiry. An expired task does not wait for it. */
     private long nanosToExpiry(LeaseTimer timer, Instant now) {
         TaskRuntime task = state.tasks.get(timer.taskId());
-        return stillApplies(timer, task) && task.phase != DelegationReducer.Phase.EXPIRED
+        return stillApplies(timer, task, now) && task.phase != DelegationReducer.Phase.EXPIRED
                 ? nanosUntil(timer.due(), now) : 0;
     }
 
@@ -485,8 +491,9 @@ final class CoordinatorLeaseSchedule {
      */
     private void awaitTurn(LeaseTimer timer, Conflicts conflicts) throws InterruptedException {
         long pauseEnd = System.nanoTime() + conflictPause(conflicts.count).toNanos();
-        while (stillApplies(timer, state.tasks.get(timer.taskId()))) {
-            long wait = Math.max(pauseEnd - System.nanoTime(), nanosToExpiry(timer, clock.instant()));
+        Instant now;
+        while (stillApplies(timer, state.tasks.get(timer.taskId()), now = clock.instant())) {
+            long wait = Math.max(pauseEnd - System.nanoTime(), nanosToExpiry(timer, now));
             if (wait <= 0) return;
             armed.get(timer).await(wait, TimeUnit.NANOSECONDS);
         }
@@ -499,7 +506,8 @@ final class CoordinatorLeaseSchedule {
      */
     private boolean attempt(LeaseTimer timer, Conflicts conflicts) {
         TaskRuntime task = state.tasks.get(timer.taskId());
-        if (!stillApplies(timer, task)) {
+        if (!stillApplies(timer, task, clock.instant())) {
+            end(timer, conflicts);
             return false;
         }
         if (task.phase == DelegationReducer.Phase.OFFERED) {
@@ -514,21 +522,34 @@ final class CoordinatorLeaseSchedule {
                 expire(task, "lease deadline elapsed");
             }
         } catch (TranscriptConflictException conflict) {
-            onConflict.accept(conflict);
-            if (!stillApplies(timer, state.tasks.get(timer.taskId()))) {
-                return false; // What the other coordinator wrote has settled the matter.
-            }
-            conflicts.count++;
             conflicts.onReoffer = task.phase == DelegationReducer.Phase.EXPIRED;
-            logConflict(timer, conflicts);
-            return true;
+            onConflict.accept(conflict);
+            if (stillApplies(timer, state.tasks.get(timer.taskId()), clock.instant())) {
+                conflicts.count++;
+                logConflict(timer, conflicts);
+                return true;
+            }
         }
-        if (conflicts.onReoffer && task.phase == DelegationReducer.Phase.EXPIRED) {
+        end(timer, conflicts);
+        return false;
+    }
+
+    /**
+     * Ends a timer that can do nothing more. If its task is still expired, another coordinator can
+     * have offered it again, so this one looks after the resume window. Only a re-offer that was
+     * tried and refused is worth a warning.
+     */
+    private void end(LeaseTimer timer, Conflicts conflicts) {
+        TaskRuntime task = state.tasks.get(timer.taskId());
+        if (!isOfTimer(timer, task) || task.phase != DelegationReducer.Phase.EXPIRED) return;
+        lookAfterResumeWindow(task);
+        if (conflicts.onReoffer) {
             LOG.log(System.Logger.Level.WARNING, "the re-offer of task " + timer.taskId()
                     + " attempt " + timer.attempt() + " was not saved, and it is not possible now;"
-                    + " the task stays expired until a worker registers or someone offers it");
+                    + " the task stays expired until "
+                    + (CoordinatorCheckpointReoffer.canAutoReoffer(task, clock.instant())
+                            ? "a worker registers or " : "") + "someone offers it");
         }
-        return false;
     }
 
     /**

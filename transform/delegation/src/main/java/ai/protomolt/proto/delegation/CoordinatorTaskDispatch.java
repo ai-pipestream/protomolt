@@ -452,6 +452,7 @@ final class CoordinatorTaskDispatch {
                     publication.state().tasks.put(target.taskId(), task);
                 });
         leaseSchedule.scheduleExpiry(task);
+        leaseSchedule.wakeTimers();
         return offer;
     }
 
