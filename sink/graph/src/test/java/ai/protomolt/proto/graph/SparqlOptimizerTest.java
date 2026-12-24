@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import ai.protomolt.proto.graph.SparqlRoutes.Route;
 import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
+import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,6 +102,51 @@ class SparqlOptimizerTest {
         String pattern = nested(level.replace("OR", "||"));
         assertThat(routes.select(route, query("SELECT ?v { VALUES ?v { 'row' } " + pattern + " }")).rows())
                 .containsExactly(Map.of("v", RdfTerm.Literal.string("row")));
+    }
+
+    // Patterns into which Jena puts the values of each row, while the query runs
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | FILTER EXISTS { %s }       | ?s ?p ?o OPTIONAL { ?s ?p ?v %s }
+            GRPC  | FILTER EXISTS { %s }       | ?s ?p ?o OPTIONAL { ?s ?p ?v %s }
+            LOCAL | FILTER NOT EXISTS { %s }   | ?s ?p ?o OPTIONAL { ?s ?p ?v %s }
+            GRPC  | BIND (EXISTS { %s } AS ?b) | ?s ?p ?o OPTIONAL { ?s ?p ?v %s FILTER (?b) }
+            LOCAL | FILTER EXISTS { %s }       | ?s ?p ?v FILTER EXISTS { GRAPH ?g { ?s ?p ?v %s } }
+            LOCAL | FILTER EXISTS { %s }       | ?s ?p ?v FILTER EXISTS { { ?s ?p ?v %s } UNION { ?s <urn:none> ?v } }
+            LOCAL | OPTIONAL { ?s ?p ?o FILTER EXISTS { %s } } | ?s ?p ?v %s
+            """)
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aRowWithManyExistsInsideEachOtherEnds(Route route, String level, String text) {
+        assertThat(routes.select(route, rows(text.replace("%s", nested(level)))).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string("ab")));
+    }
+
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void anUpdateOfARowWithManyExistsInsideEachOtherEnds() {
+        routes.update(Route.LOCAL, update("INSERT { ?s ?p 'done' } WHERE { GRAPH <urn:g> { ?s ?p ?o OPTIONAL { "
+                + "?s ?p ?v " + nested("FILTER EXISTS { %s }") + " } } }"));
+        assertThat(routes.everyQuad()).extracting(RdfQuad::object).contains(RdfTerm.Literal.string("done"));
+    }
+
+    /** With Jena's own {@code EXISTS}, all of these fail or have no row. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | ?s ?p ?o LATERAL { OPTIONAL { ?s ?p ?v FILTER EXISTS { ?s ?p ?v } } }
+            GRPC  | ?s ?p ?o LATERAL { OPTIONAL { ?s ?p ?v FILTER EXISTS { ?s ?p ?v } } }
+            LOCAL | ?s ?p ?o LATERAL { OPTIONAL { ?s ?p ?v FILTER NOT EXISTS { ?s <urn:none> ?v } } }
+            LOCAL | ?s ?p ?v FILTER EXISTS { LATERAL { OPTIONAL { ?s ?p ?v FILTER EXISTS { ?s ?p ?v } } } }
+            LOCAL | ?s ?p ?o OPTIONAL { ?s ?p ?v FILTER EXISTS { SELECT ?s { ?s ?p ?w } ORDER BY ?w LIMIT 1 } }
+            LOCAL | UNFOLD (cdt:List(1 + 1) AS ?two) ?s ?p ?o LATERAL { OPTIONAL { ?s ?p ?v FILTER EXISTS { ?s ?p ?v } } }
+            """)
+    void theValuesOfARowReachAnExists(Route route, String text) {
+        assertThat(routes.select(route, rows(text)).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string("ab")));
+    }
+
+    private static SparqlQueryCall rows(String pattern) {
+        return query("SELECT ?v { GRAPH <urn:g> { " + pattern + " } }");
     }
 
     private static String nested(String level) {
