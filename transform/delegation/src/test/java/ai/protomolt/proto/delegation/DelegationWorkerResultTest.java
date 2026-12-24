@@ -19,16 +19,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -323,10 +323,9 @@ class DelegationWorkerResultTest {
     }
 
     /**
-     * Connections end at any moment, the policy refuses at random, and the tasks report and end
-     * meanwhile. Each result is handed over once. A frame that is under way when its connection
-     * breaks is lost, and no client can know that. The coordinator then refuses the later frames of
-     * that task. Every other result arrives.
+     * Connections end at any moment, some with everything that is under way, the policy refuses at
+     * random, some tasks are cancelled, and the tasks report and end meanwhile. Every task that ran and
+     * was not cancelled has its one result recorded in the end.
      */
     @ParameterizedTest
     @EnumSource
@@ -336,7 +335,7 @@ class DelegationWorkerResultTest {
         Random policy = new Random(1);
         connect(transport);
         admits = () -> calm.get() || policy.nextInt(3) > 0;
-        List<String> offered = new ArrayList<>();
+        Map<String, Phase> offered = new LinkedHashMap<>();
         var others = Executors.newVirtualThreadPerTaskExecutor();
         try {
             Future<?> host = others.submit(() -> {
@@ -353,7 +352,9 @@ class DelegationWorkerResultTest {
                 Random pause = new Random(2);
                 while (!calm.get()) {
                     Thread.sleep(pause.nextInt(60));
-                    if (pause.nextInt(10) == 0) {
+                    if (pause.nextInt(3) == 0) {
+                        network.connections.getLast().losesFrames = true;
+                        Thread.sleep(pause.nextInt(10));
                         network.connections.getLast().drop(Status.UNAVAILABLE);
                     } else {
                         network.connections.getLast().finish();
@@ -370,9 +371,9 @@ class DelegationWorkerResultTest {
                 } catch (IllegalStateException | IllegalArgumentException notConnected) {
                     continue;
                 }
-                offered.add(task);
                 int length = kind.nextInt(6);
                 boolean fails = kind.nextInt(4) == 0;
+                offered.put(task, fails ? Phase.FAILED : Phase.CANDIDATE);
                 tasks.end(task, 1, events -> {
                     for (int i = 0; i < length; i++) {
                         events.progress("step " + i);
@@ -383,19 +384,23 @@ class DelegationWorkerResultTest {
                     }
                     return ControlledTasks.candidate(1);
                 });
+                if (kind.nextInt(10) == 0) {
+                    Thread.sleep(kind.nextInt(5));
+                    try {
+                        coordinator.cancel(task, "not needed");
+                        offered.put(task, Phase.CANCELLED);
+                    } catch (TaskMovedOnException finished) {
+                        // Its result was faster.
+                    }
+                }
             }
             calm.set(true);
             breaks.get();
             // An offer can be under way as well, so not every task has run.
-            for (String task : offered) {
-                if (tasks.hasRun(task, 1)) {
-                    awaitTrue(() -> results(task).size() == 1);
-                }
-            }
-            // The coordinator ends connections until it has seen the last frame that it cannot take.
-            awaitTrue(() -> {
-                WorkerNetwork.Connection last = network.connections.getLast();
-                return worker.streamOpen() && !last.handedOver.isEmpty() && recorded().containsAll(ids(last.handedOver));
+            offered.keySet().removeIf(task -> !tasks.hasRun(task, 1));
+            awaitTrue(Duration.ofSeconds(60), () -> {
+                var recorded = coordinator.state().tasks();
+                return offered.keySet().stream().allMatch(task -> recorded.get(task).phase() == offered.get(task));
             });
             done.set(true);
             host.get();
@@ -406,26 +411,11 @@ class DelegationWorkerResultTest {
         assertThat(results().stream().filter(DelegateRequest::hasFailed))
                 .allMatch(result -> result.getFailed().getError().equals("broken"));
         assertThat(network.connections).hasSizeGreaterThan(20);
-
-        Set<String> recorded = recorded();
-        List<String> arrived = new ArrayList<>();
-        for (DelegateRequest result : results()) {
-            if (recorded.containsAll(ids(handedOver().filter(
-                    frame -> frame.getTaskId().equals(result.getTaskId())).toList()))) {
-                arrived.add(result.getTaskId());
-                assertThat(phase(result.getTaskId())).isEqualTo(result.hasFailed() ? Phase.FAILED : Phase.CANDIDATE);
-            }
-        }
-        assertThat(arrived).as("tasks without a lost frame").hasSizeGreaterThan(20);
+        assertThat(network.connections.stream().filter(connection -> connection.losesFrames)).hasSizeGreaterThan(5);
+        assertThat(offered).as("tasks that ran").hasSizeGreaterThan(200);
+        assertThat(recordedFrames().filter(frame -> frame.hasProgress() && offered.get(frame.getTaskId()) != Phase.CANCELLED))
+                .as("every report").hasSizeGreaterThan(400);
         assertThat(coordinator.state().clean()).isTrue();
-    }
-
-    private static Set<String> ids(List<DelegateRequest> frames) {
-        return frames.stream().map(DelegateRequest::getFrameId).collect(Collectors.toSet());
-    }
-
-    private Set<String> recorded() {
-        return ids(recordedFrames().toList());
     }
 
     /** Everything that the client handed to any connection. */
@@ -461,17 +451,18 @@ class DelegationWorkerResultTest {
         return coordinator.state().tasks().get(task).phase();
     }
 
+    /** The results that the client handed over. One that it hands over again is the very same frame. */
     private List<DelegateRequest> results() {
-        return handedOver().filter(frame -> frame.hasCompletion() || frame.hasFailed()).toList();
-    }
-
-    private List<DelegateRequest> results(String task) {
-        return results().stream().filter(frame -> frame.getTaskId().equals(task)).toList();
+        return handedOver().filter(frame -> frame.hasCompletion() || frame.hasFailed()).distinct().toList();
     }
 
     /** The condition can be true for a moment only, so it is not asked again. */
     private static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + PATIENCE.toNanos();
+        awaitTrue(PATIENCE, condition);
+    }
+
+    private static void awaitTrue(Duration patience, BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + patience.toNanos();
         while (!condition.getAsBoolean()) {
             assertThat(System.nanoTime()).as("still not true").isLessThan(deadline);
             Thread.sleep(2);
