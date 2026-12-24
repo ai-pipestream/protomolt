@@ -82,6 +82,7 @@ public final class ApicurioFederationPeer implements FederationPeer {
     public List<String> subjects() {
         String operation = "listing artifacts in group '" + groupId + "'";
         List<String> artifactIds = new ArrayList<>();
+        boolean counted = false;
         int offset = 0;
         try {
             while (true) {
@@ -94,7 +95,8 @@ public final class ApicurioFederationPeer implements FederationPeer {
                 });
                 List<SearchedArtifact> items = page == null ? null : page.getArtifacts();
                 Integer count = page == null ? null : page.getCount();
-                requireReadableList(operation, items, count, offset);
+                requireReadableList(operation, items, count, counted, offset);
+                counted = count != null;
                 for (SearchedArtifact item : items) {
                     if (item.getArtifactId() != null && !item.getArtifactId().isBlank()) {
                         artifactIds.add(item.getArtifactId());
@@ -222,10 +224,14 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private record VersionSnapshot(String version, Long globalId) {
     }
 
-    /** Every version of an artifact, or none when Apicurio answers 404: there is no artifact. */
+    /**
+     * Every version of an artifact, or none when Apicurio answers 404 for the first page: there is
+     * no artifact.
+     */
     private List<SearchedVersion> listArtifactVersions(String artifactId) {
         String operation = "listing versions of artifact '" + groupId + "/" + artifactId + "'";
         List<SearchedVersion> all = new ArrayList<>();
+        boolean counted = false;
         int offset = 0;
         try {
             while (true) {
@@ -238,7 +244,8 @@ public final class ApicurioFederationPeer implements FederationPeer {
                         });
                 List<SearchedVersion> items = page == null ? null : page.getVersions();
                 Integer count = page == null ? null : page.getCount();
-                requireReadableList(operation, items, count, offset);
+                requireReadableList(operation, items, count, counted, offset);
+                counted = count != null;
                 all.addAll(items);
                 offset += PAGE_LIMIT;
                 if (count != null ? offset >= count : items.size() < PAGE_LIMIT) {
@@ -249,7 +256,7 @@ public final class ApicurioFederationPeer implements FederationPeer {
         } catch (RegistryStoreException e) {
             throw e;
         } catch (Exception e) {
-            if (isNotFound(e)) {
+            if (offset == 0 && isNotFound(e)) {
                 return List.of();
             }
             throw classifyFailure(operation, e);
@@ -260,11 +267,15 @@ public final class ApicurioFederationPeer implements FederationPeer {
      * Refuses a page of a listing that does not say what it lists. A page without a list fails the
      * read, and so does an empty page unless its count says that nothing is missing. Read as "no
      * entries", such an answer would let a mirror register over versions it never compared. A later
-     * page may be empty without a count: a listing without counts ends that way.
+     * page may be empty without a count: a listing without counts ends that way. If the page before
+     * was {@code counted}, a page without a count is broken. The client also reads a count that is
+     * not a number, or too large, as none.
      */
-    private void requireReadableList(String operation, List<?> items, Integer count, int offset) {
+    private void requireReadableList(
+            String operation, List<?> items, Integer count, boolean counted, int offset) {
+        boolean readableCount = count == null ? !counted : count >= 0;
         boolean nothingMissing = count == null ? offset > 0 : offset >= count;
-        if (items == null || items.isEmpty() && !nothingMissing) {
+        if (items == null || !readableCount || items.isEmpty() && !nothingMissing) {
             throw new RegistryStoreException(
                     "Apicurio registry " + target + " gave an answer without a readable list while "
                             + operation + " (count " + count + ", offset " + offset + ")");
