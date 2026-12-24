@@ -28,7 +28,6 @@ import org.apache.jena.query.Dataset;
 import org.apache.jena.query.DatasetFactory;
 import org.apache.jena.query.ReadWrite;
 import org.apache.jena.sparql.core.DatasetGraph;
-import org.apache.jena.sparql.exec.UpdateExec;
 import org.apache.jena.tdb2.TDB2Factory;
 import org.apache.jena.tdb2.sys.TDBInternal;
 import org.apache.jena.update.UpdateException;
@@ -50,6 +49,7 @@ public final class JenaGraphProvider implements GraphProvider {
     /** Wraps an abortable transactional Jena {@link Dataset} with explicit provider capabilities. */
     public JenaGraphProvider(
             Dataset dataset, GraphProviderCapabilities capabilities, boolean expelTdb2OnClose) {
+        JenaDefaultBase.hideWorkingDirectory();
         this.dataset = Objects.requireNonNull(dataset, "dataset");
         if (!dataset.supportsTransactions() || !dataset.supportsTransactionAbort()) {
             throw new IllegalArgumentException("JenaGraphProvider requires an abortable transactional Dataset");
@@ -151,7 +151,7 @@ public final class JenaGraphProvider implements GraphProvider {
         executeTxn(ReadWrite.WRITE, () -> {
             cancellation.check();
             try {
-                UpdateExec.dataset(dataset.asDatasetGraph()).update(updateRequest).execute();
+                JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), updateRequest);
             } catch (UpdateException ex) {
                 throw GraphProviderException.invalidArgument("SPARQL Update failed: " + ex.getMessage(), ex);
             }
@@ -264,7 +264,7 @@ public final class JenaGraphProvider implements GraphProvider {
                     capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
             cancellation.check();
             UpdateRequest req = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
-            UpdateExec.dataset(dataset.asDatasetGraph()).update(req).execute();
+            JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), req);
             return 1L;
         }
     }

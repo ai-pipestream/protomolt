@@ -35,7 +35,7 @@ fi
 # with another layout. The mirror stores what it serves, so a stored path is no miss.
 echo "=== Paths no upstream served ==="
 action_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-upstreams=$(jq -r '.maven.repositories[].proxied[].reference' "$action_dir/repositories.json")
+upstreams=$(jq -r '.maven.repositories[].proxied[]?.reference | select(startswith("http"))' "$action_dir/repositories.json")
 misses=$(
   UPSTREAMS="$upstreams" awk '
     BEGIN { upstream_count = split(ENVIRON["UPSTREAMS"], upstreams, "\n") }

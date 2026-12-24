@@ -34,6 +34,7 @@ import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.engine.binding.Binding;
 import org.apache.jena.sparql.exec.QueryExec;
 import org.apache.jena.sparql.exec.RowSet;
+import org.apache.jena.sparql.exec.UpdateExec;
 import org.apache.jena.sparql.modify.UsingList;
 import org.apache.jena.update.UpdateException;
 import org.apache.jena.update.UpdateFactory;
@@ -195,7 +196,8 @@ final class JenaDatasetOperations {
         DatasetGraph restricted = SparqlDatasetAuthorizer.restrictDataset(dsg, authorized);
         Query query = authorized.parsedQuery();
         long responseBytes = 0L;
-        try (QueryExec qExec = QueryExec.dataset(restricted).query(query).build()) {
+        try (QueryExec qExec = QueryExec.dataset(restricted).query(query)
+                .context(SparqlFunctions.contextFor(restricted)).build()) {
             if (query.isSelectType()) {
                 List<String> vars = List.copyOf(query.getResultVars());
                 RowSet rowSet = qExec.select();
@@ -241,6 +243,10 @@ final class JenaDatasetOperations {
         }
     }
 
+    static void executeUpdateInActiveTxn(DatasetGraph dsg, UpdateRequest update) {
+        UpdateExec.dataset(dsg).update(update).context(SparqlFunctions.contextFor(dsg)).execute();
+    }
+
     static void validateWriteBudget(GraphProviderCapabilities capabilities, GraphWriteCommand command) {
         if (!command.entireDataset() && command.target().graphName() != null) {
             GraphCapabilityGuards.requireTermSupported(capabilities, command.target().graphName());
@@ -263,7 +269,7 @@ final class JenaDatasetOperations {
         try {
             String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
             UpdateRequest parsed = UpdateFactory.create(call.update(), base, Syntax.syntaxARQ);
-            SparqlDatasetAuthorizer.requireUpdateFederationAllowed(capabilities, parsed);
+            SparqlDatasetAuthorizer.requireNothingBesidesTheDataset(capabilities, parsed);
             if (call.usingGraphIris().isEmpty() && call.usingNamedGraphIris().isEmpty()) {
                 return parsed;
             }
