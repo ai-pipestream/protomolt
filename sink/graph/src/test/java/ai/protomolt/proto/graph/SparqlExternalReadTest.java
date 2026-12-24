@@ -140,7 +140,8 @@ class SparqlExternalReadTest {
                     "LOAD <FILE:%s/data.ttl>",
                     "LOAD SILENT <File:%s/data.ttl> INTO GRAPH <urn:g>",
                     "BASE <FILE:%s/> LOAD <data.ttl>",
-                    "LOAD <FILE:->")) {
+                    "LOAD <FILE:->",
+                    "LOAD SILENT <c:%s/data.ttl>")) {
                 requireRefused(Status.Code.INVALID_ARGUMENT, route,
                         SparqlUpdateCall.of(update.replace("%s", here.toString())));
                 assertThat(routes.everyQuad()).as(update).isEmpty();
@@ -150,6 +151,16 @@ class SparqlExternalReadTest {
         } finally {
             Files.delete(file);
             Files.delete(here);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aLoadFromAFileWithABadEscapeIsRefused(Route route) throws Exception {
+        start(SparqlRoutes.capabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD));
+        for (String source : List.of("FILE:x%zz.ttl", "FILE:///x%zz.ttl", "file:///x%zz.ttl", "file:x%")) {
+            requireRefused(Status.Code.INVALID_ARGUMENT, route, SparqlUpdateCall.of("LOAD <" + source + ">"));
+            requireRefused(Status.Code.INVALID_ARGUMENT, route, SparqlUpdateCall.of("LOAD SILENT <" + source + ">"));
         }
     }
 
