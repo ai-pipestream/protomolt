@@ -15,7 +15,9 @@ import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
+import org.apache.jena.query.QueryFactory;
 import org.apache.jena.query.SortCondition;
+import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
@@ -108,6 +110,20 @@ public final class SparqlDatasetAuthorizer {
      */
     public static AuthorizedQuery authorizeAndParse(
             GraphProviderCapabilities capabilities, SparqlQueryCall call) {
+        return authorizeAndParse(capabilities, call, true);
+    }
+
+    /**
+     * Checks a query like {@link #authorizeAndParse} before it is sent to a server, but leaves out
+     * the rules that protect the process that runs it: those of {@link SparqlFunctions} and
+     * {@link SparqlText}. The server has its own, and this process keeps the defaults of its Jena.
+     */
+    static AuthorizedQuery authorizeBeforeSending(GraphProviderCapabilities capabilities, SparqlQueryCall call) {
+        return authorizeAndParse(capabilities, call, false);
+    }
+
+    private static AuthorizedQuery authorizeAndParse(
+            GraphProviderCapabilities capabilities, SparqlQueryCall call, boolean runsHere) {
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(call, "call");
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_QUERY);
@@ -123,7 +139,9 @@ public final class SparqlDatasetAuthorizer {
 
         Query parsed;
         try {
-            parsed = SparqlText.parseQuery(call.query(), call.baseUri());
+            parsed = runsHere
+                    ? SparqlText.parseQuery(call.query(), call.baseUri())
+                    : parseForTheServer(call.query(), call.baseUri());
         } catch (QueryException ex) {
             throw GraphProviderException.invalidArgument("Malformed SPARQL query: " + ex.getMessage(), ex);
         }
@@ -144,7 +162,7 @@ public final class SparqlDatasetAuthorizer {
         boolean federationAllowed = restriction.allowFederation()
                 && capabilities.getCapabilitiesList()
                         .contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION);
-        inspectSyntaxAndAlgebra(parsed, restriction.namedGraphIris(), authorized, federationAllowed);
+        inspectSyntaxAndAlgebra(parsed, restriction.namedGraphIris(), authorized, federationAllowed, runsHere);
 
         // W3C SPARQL Protocol parity: protocol dataset overrides any query FROM / FROM NAMED.
         parsed.getGraphURIs().clear();
@@ -199,7 +217,8 @@ public final class SparqlDatasetAuthorizer {
             Query parsed,
             Set<String> authorizedNamed,
             Set<String> allAuthorized,
-            boolean federationAllowed) {
+            boolean federationAllowed,
+            boolean runsHere) {
         if (parsed.getQueryPattern() != null) {
             ElementWalker.walk(parsed.getQueryPattern(), new ElementVisitorBase() {
                 @Override
@@ -219,7 +238,7 @@ public final class SparqlDatasetAuthorizer {
                 }
             });
         }
-        walkEveryExpression(Algebra.compile(parsed), new PatternVisitor() {
+        walkEveryExpression(Algebra.compile(parsed), new PatternVisitor(runsHere) {
             @Override
             public void visit(OpService opService) {
                 if (!federationAllowed) {
@@ -264,7 +283,7 @@ public final class SparqlDatasetAuthorizer {
                         + GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD.name());
             }
             if (operation instanceof UpdateModify modify) {
-                walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor() {
+                walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor(true) {
                     @Override
                     public void visit(OpService opService) {
                         if (!federationAllowed) {
@@ -287,22 +306,26 @@ public final class SparqlDatasetAuthorizer {
 
     /**
      * Operator visitor that also reaches sort conditions, aggregate arguments and paths, which
-     * Jena's {@link Walker} leaves to the visitor. Refuses the functions outside {@link SparqlFunctions}.
+     * Jena's {@link Walker} leaves to the visitor. Refuses the functions outside {@link SparqlFunctions}
+     * if this process runs the text.
      *
      * <p>In Jena 6.4.0 two places evaluate without the settings of the query, so without its function
      * tables: the {@code ORDER BY} of a {@code FOLD}, and what is below {@code DISTINCT(path)} or
      * {@code MULTI(path)}. There this check is the only one.
      */
     private abstract static class PatternVisitor extends OpVisitorBase {
+        private final boolean runsHere;
         private final ExprVisitor expressions = new ExprVisitorBase() {
             @Override
             public void visit(ExprFunctionN function) {
-                SparqlFunctions.requireListed(function);
+                if (runsHere) {
+                    SparqlFunctions.requireListed(function);
+                }
             }
 
             @Override
             public void visit(ExprAggregator aggregate) {
-                requireListed(aggregate.getAggregator(), this);
+                visitArguments(aggregate.getAggregator(), this);
             }
         };
 
@@ -319,12 +342,18 @@ public final class SparqlDatasetAuthorizer {
 
             @Override
             public void visit(ExprAggregator aggregate) {
-                requireListed(aggregate.getAggregator(), this);
+                visitArguments(aggregate.getAggregator(), this);
             }
         };
 
-        private void requireListed(Aggregator aggregator, ExprVisitor visitor) {
-            SparqlFunctions.requireListed(aggregator);
+        private PatternVisitor(boolean runsHere) {
+            this.runsHere = runsHere;
+        }
+
+        private void visitArguments(Aggregator aggregator, ExprVisitor visitor) {
+            if (runsHere) {
+                SparqlFunctions.requireListed(aggregator);
+            }
             ExprList arguments = aggregator.getExprList();
             if (arguments == null) { // COUNT(*)
                 return;
@@ -332,12 +361,14 @@ public final class SparqlDatasetAuthorizer {
             int values = aggregator instanceof AggFoldList ? 1
                     : aggregator instanceof AggFoldMap ? 2 : arguments.size();
             Walker.walk(arguments.subList(0, values), this, visitor);
-            Walker.walk(arguments.tail(values), this, foldOrder);
+            Walker.walk(arguments.tail(values), this, runsHere ? foldOrder : visitor);
         }
 
         @Override
         public final void visit(OpPath path) {
-            path.getTriplePath().getPath().visit(new PathPredicates(false));
+            if (runsHere) {
+                path.getTriplePath().getPath().visit(new PathPredicates(false));
+            }
         }
 
         @Override
@@ -394,6 +425,11 @@ public final class SparqlDatasetAuthorizer {
         /** The predicates of a negated set are only compared with those in the data. */
         @Override
         public void visitNegPS(P_NegPropSet path) {}
+    }
+
+    private static Query parseForTheServer(String text, String baseIri) {
+        String base = baseIri == null || baseIri.isEmpty() ? null : baseIri;
+        return QueryFactory.create(text, base, Syntax.syntaxARQ);
     }
 
     private static void requireAuthorizedGraphReference(

@@ -1,6 +1,7 @@
 package ai.protomolt.proto.graph;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProviderException;
@@ -32,14 +33,19 @@ import org.apache.jena.sparql.ARQConstants;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DatasetGraphFactory;
 import org.apache.jena.sparql.exec.QueryExec;
+import org.apache.jena.sparql.expr.ExprList;
 import org.apache.jena.sparql.function.Function;
 import org.apache.jena.sparql.function.FunctionRegistry;
+import org.apache.jena.sparql.function.scripting.ScriptDenyException;
+import org.apache.jena.sparql.function.scripting.ScriptFunction;
 import org.apache.jena.sparql.pfunction.PropertyFunction;
 import org.apache.jena.sparql.pfunction.PropertyFunctionRegistry;
 import org.apache.jena.sparql.util.Context;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The function table of {@link SparqlFunctions} next to that of the Jena version in use. A Jena
@@ -48,6 +54,7 @@ import org.junit.jupiter.api.io.TempDir;
 class SparqlFunctionsTest {
     private static final String AFN = "http://jena.apache.org/ARQ/function#";
     private static final String APF = "http://jena.apache.org/ARQ/property#";
+    private static final String CDT = "http://w3id.org/awslabs/neptune/SPARQL-CDTs/";
     private static final String LEVIATHAN = "http://www.dotnetrdf.org/leviathan#";
 
     /** Functions of Jena that read or change the server process. */
@@ -57,8 +64,16 @@ class SparqlFunctionsTest {
     /** Not the same in two evaluations. */
     private static final Set<String> VARYING = Set.of("bnode", "now", "rand", "rnd", "uuid", "struuid");
 
+    /** Need the settings of the query, which {@code fn:apply} of Jena does not hand on. The query fails. */
+    private static final Set<String> FAILING_BELOW_APPLY = Set.of(AFN + "now", ARQConstants.fnPrefix + "apply",
+            CDT + "List", CDT + "Map", CDT + "put");
+
+    /** Starts the outcome of an evaluation that ended the query. */
+    private static final String STOPPED = "stopped by ";
+
     private static final List<String> ARGUMENTS = List.of(
             "", "'abc'", "'abc', 'b'", "'abc', 'b', 'c'", "'abc', 'b', 'c', 'i'", "'2026-12-23'", "'%s', 'a'",
+            "'abc', 2, 3", "<_:label>",
             "1", "2, 3", "0.5", "0.5, 0.25", "0.5, 0, 0", "0, 0, 1, 1", "4, 4, 3, 3", "1.25e0, 1", "12, '#0.0'", "true",
             "true, false",
             "<urn:x>", "<urn:x#y>, <urn:x#y>", "<urn:s>, <urn:p>, 1", "<<( <urn:s> <urn:p> 1 )>>",
@@ -125,16 +140,23 @@ class SparqlFunctionsTest {
                 .as(iri).isTrue());
     }
 
-    @Test
-    void everyListedFunctionGivesTheResultThatJenaGives() {
+    @ParameterizedTest
+    @ValueSource(strings = {"<%s>(", "fn:apply(<%s>, "})
+    void everyListedFunctionGivesTheResultThatJenaGives(String call) {
         DatasetGraph empty = DatasetGraphFactory.empty();
+        var withoutAResult = new TreeSet<String>();
+        var expectedWithoutAResult = new TreeSet<>(Set.of(ARQConstants.fnPrefix + "error"));
+        if (call.startsWith("fn:apply")) {
+            expectedWithoutAResult.addAll(FAILING_BELOW_APPLY);
+        }
         try (var provider = JenaGraphProvider.createInMemory(SparqlRoutes.capabilities())) {
             for (String iri : keys(listed)) {
                 var results = new ArrayList<String>();
                 for (String arguments : ARGUMENTS) {
-                    String query = "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>"
-                            + " PREFIX cdt: <http://w3id.org/awslabs/neptune/SPARQL-CDTs/>"
-                            + " SELECT (STR(<" + iri + ">(" + arguments + ")) AS ?v) {}";
+                    String start = call.replace("%s", iri);
+                    String query = "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX cdt: <" + CDT + ">"
+                            + " PREFIX fn: <http://www.w3.org/2005/xpath-functions#> SELECT (STR("
+                            + (arguments.isEmpty() ? start.replace(", ", "") : start + arguments) + ")) AS ?v) {}";
                     String expected = value(() -> {
                         try (var jena = QueryExec.dataset(empty)
                                 .query(QueryFactory.create(query, Syntax.syntaxARQ)).build()) {
@@ -144,19 +166,20 @@ class SparqlFunctionsTest {
                     });
                     String actual = value(() -> select(provider, query));
                     if (VARYING.contains(iri.substring(iri.indexOf('#') + 1))) {
-                        assertThat(actual == null).as(query).isEqualTo(expected == null);
+                        assertThat(kind(actual)).as(query + " gave " + actual).isEqualTo(kind(expected));
                     } else {
                         assertThat(actual).as(query).isEqualTo(expected);
                     }
-                    if (actual != null) {
+                    if (actual != null && !actual.startsWith(STOPPED)) {
                         results.add(actual);
                     }
                 }
-                if (!iri.endsWith("#error")) {
-                    assertThat(results).as("no arguments for " + iri).isNotEmpty();
+                if (results.isEmpty()) {
+                    withoutAResult.add(iri.replace("jena.hpl.hp.com", "jena.apache.org"));
                 }
             }
         }
+        assertThat(withoutAResult).containsExactlyInAnyOrderElementsOf(expectedWithoutAResult);
     }
 
     /** Jena sorts the values of {@code FOLD} with its own table, so only the same function may be named there. */
@@ -230,10 +253,39 @@ class SparqlFunctionsTest {
         ARQ.getContext().set(ARQ.symCustomFunctionScriptAllowList, "f");
         try {
             Context context = SparqlFunctions.contextFor(DatasetGraphFactory.empty());
-            assertThat(context.<String>get(ARQ.symCustomFunctionScriptAllowList)).isEmpty();
+            assertThat(context.isDefined(ARQ.symCustomFunctionScriptAllowList)).isFalse();
             assertThat(ARQ.getContext().<String>get(ARQ.symCustomFunctionScriptAllowList)).isEqualTo("f");
         } finally {
             ARQ.getContext().unset(ARQ.symCustomFunctionScriptAllowList);
+        }
+    }
+
+    /** The function without a name stands for the case that an empty list of allowed names would still allow. */
+    @ParameterizedTest
+    @ValueSource(strings = {"f", ""})
+    void aScriptIsDeniedAlsoIfTheHostProcessAllowsIt(String name) {
+        String property = System.getProperty(ARQ.systemPropertyScripting);
+        System.setProperty(ARQ.systemPropertyScripting, "true");
+        ARQ.getContext().set(ARQ.symCustomFunctionScriptAllowList, "f");
+        try (var provider = JenaGraphProvider.createInMemory(SparqlRoutes.capabilities())) {
+            Context context = SparqlFunctions.contextFor(DatasetGraphFactory.empty());
+            assertThatThrownBy(() -> new ScriptFunction().build(
+                    "http://jena.apache.org/ARQ/jsFunction#" + name, ExprList.emptyList, context))
+                    .isInstanceOf(ScriptDenyException.class);
+            for (String caller : List.of("CALL", "<" + AFN + "eval>")) {
+                String call = caller + "(IRI(CONCAT('http://jena.apache.org/ARQ/js', 'Function#" + name + "')), 1)";
+                assertThat(select(provider, "SELECT (" + call + " AS ?v) {}")).as(call).isNull();
+                provider.update(SparqlUpdateCall.of("INSERT { <s> <p> ?v } WHERE { BIND (" + call + " AS ?v) }"),
+                        Cancellation.NONE);
+            }
+            assertThat(provider.readGraph(new GraphReadSelection.EntireDataset(), Cancellation.NONE).quads()).isEmpty();
+        } finally {
+            ARQ.getContext().unset(ARQ.symCustomFunctionScriptAllowList);
+            if (property == null) {
+                System.clearProperty(ARQ.systemPropertyScripting);
+            } else {
+                System.setProperty(ARQ.systemPropertyScripting, property);
+            }
         }
     }
 
@@ -256,10 +308,14 @@ class SparqlFunctionsTest {
         try {
             return evaluation.run();
         } catch (GraphProviderException refused) {
-            return refused.getCause() == null ? refused.toString() : refused.getCause().toString();
+            return STOPPED + (refused.getCause() == null ? refused : refused.getCause());
         } catch (RuntimeException failed) {
-            return failed.toString();
+            return STOPPED + failed;
         }
+    }
+
+    private static String kind(String value) {
+        return value == null ? "no value" : value.startsWith(STOPPED) ? "stopped" : "a value";
     }
 
     private static String select(JenaGraphProvider provider, String query) {

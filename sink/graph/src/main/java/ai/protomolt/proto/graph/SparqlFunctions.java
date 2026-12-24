@@ -10,8 +10,10 @@ import java.util.Objects;
 import java.util.Set;
 import org.apache.jena.graph.Node;
 import org.apache.jena.query.ARQ;
+import org.apache.jena.query.QueryBuildException;
 import org.apache.jena.sparql.ARQConstants;
 import org.apache.jena.sparql.core.DatasetGraph;
+import org.apache.jena.sparql.engine.binding.Binding;
 import org.apache.jena.sparql.expr.E_Call;
 import org.apache.jena.sparql.expr.E_Function;
 import org.apache.jena.sparql.expr.Expr;
@@ -21,9 +23,12 @@ import org.apache.jena.sparql.expr.NodeValue;
 import org.apache.jena.sparql.expr.aggregate.AggCustom;
 import org.apache.jena.sparql.expr.aggregate.AggregateRegistry;
 import org.apache.jena.sparql.expr.aggregate.Aggregator;
+import org.apache.jena.sparql.function.Function;
 import org.apache.jena.sparql.function.FunctionBase;
+import org.apache.jena.sparql.function.FunctionEnv;
 import org.apache.jena.sparql.function.FunctionFactory;
 import org.apache.jena.sparql.function.FunctionRegistry;
+import org.apache.jena.sparql.function.library.SystemVar;
 import org.apache.jena.sparql.function.library.sprintf;
 import org.apache.jena.sparql.function.scripting.ScriptFunction;
 import org.apache.jena.sparql.pfunction.PropertyFunctionFactory;
@@ -115,8 +120,7 @@ final class SparqlFunctions {
             FUNCTIONS.replace(namespace + "sprintf", iri -> new SprintfWithDatesAsText());
             CALLERS.add(namespace + "eval");
         }
-        // Jena reads the clock for this one, in the time zone of the process. This is the time of NOW().
-        FUNCTIONS.replace(ARQConstants.fnSparql + "now", FUNCTIONS.getFunctionFactory(AFN.getFirst() + "now"));
+        FUNCTIONS.replace(ARQConstants.fnSparql + "now", iri -> new Now());
         FUNCTIONS.allow(ARQConstants.ARQFunctionLibraryURI, "adjust-to-timezone", "collation");
         CALLERS.add(ARQConstants.fnPrefix + "apply");
         FUNCTIONS.allow(CDT,
@@ -150,8 +154,8 @@ final class SparqlFunctions {
         Context context = Context.setupContextForDataset(ARQ.getContext(), dataset);
         FunctionRegistry.set(context, FUNCTIONS);
         PropertyFunctionRegistry.set(context, PROPERTY_FUNCTIONS);
-        // Script functions are not looked up in the registry.
-        context.set(ARQ.symCustomFunctionScriptAllowList, "");
+        // Script functions are not looked up in the registry. An empty text would allow the empty name.
+        context.unset(ARQ.symCustomFunctionScriptAllowList);
         context.set(ARQConstants.sysCurrentTime, NodeFactoryExtra.nowUTC());
         return context;
     }
@@ -283,6 +287,26 @@ final class SparqlFunctions {
         @Override
         public FunctionFactory getFunctionFactory(String iri) {
             return isRegistered(iri) ? super.getFunctionFactory(iri) : null;
+        }
+    }
+
+    /**
+     * {@code sparql:now} as {@code NOW()}. Jena reads the clock for it, in the time zone of the process.
+     *
+     * <p>Not a {@link FunctionBase} like {@code afn:now}: {@code fn:apply} calls one of those without
+     * the {@link FunctionEnv}, which has the time.
+     */
+    private static final class Now implements Function {
+        @Override
+        public void build(String iri, ExprList args, Context context) {
+            if (!args.isEmpty()) {
+                throw new QueryBuildException("Function <" + iri + "> takes no arguments");
+            }
+        }
+
+        @Override
+        public NodeValue exec(Binding binding, ExprList args, String iri, FunctionEnv env) {
+            return SystemVar.get(ARQConstants.sysCurrentTime, env);
         }
     }
 

@@ -10,8 +10,6 @@ import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlDatasetRestriction;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryResult;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlUpdateCall;
-import ai.protomolt.proto.graph.spi.jena.v1.ExecuteQueryRequest;
-import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.io.ByteArrayOutputStream;
@@ -165,8 +163,14 @@ class SparqlServerStateTest {
     @EnumSource
     void anErrorThatRepeatsARelativeIriDoesNotShowTheWorkingDirectory(Route route) {
         for (String query : List.of("SELECT * FROM <x> {}", "SELECT * { GRAPH <x> { ?s ?p ?o } }")) {
-            assertThatThrownBy(() -> routes.query(route, query(query)))
-                    .hasMessageContaining(BASE + "x").hasMessageNotContaining(WORKING_DIRECTORY);
+            // The client refuses these two before it sends them.
+            assertThatThrownBy(() -> {
+                if (route == Route.LOCAL || route == Route.LOCAL_TRANSACTION) {
+                    routes.query(route, query(query));
+                } else {
+                    routes.queryWithoutAClient(query, "urn:g");
+                }
+            }).hasMessageContaining(BASE + "x").hasMessageNotContaining(WORKING_DIRECTORY);
         }
     }
 
@@ -202,7 +206,9 @@ class SparqlServerStateTest {
     @EnumSource
     void theCurrentTimeDoesNotShowTheTimeZoneOfTheServer(Route route) {
         inTokyo(() -> {
-            for (String now : List.of("NOW()", "afn:now()", "sparql:now()", "CALL(IRI(CONCAT(STR(sparql:), 'now')))")) {
+            for (String now : List.of("NOW()", "afn:now()", "sparql:now()", "CALL(IRI(CONCAT(STR(sparql:), 'now')))",
+                    "fn:apply(sparql:now)", "COALESCE(fn:apply(sparql:now), 1)", "CALL(fn:apply, sparql:now)",
+                    "afn:eval(fn:apply, sparql:now)", "fn:apply(IRI(CONCAT(STR(sparql:), 'now')))")) {
                 assertThat(routes.select(route, query("SELECT (TZ(" + now + ") AS ?v) {}")).rows()).as(now)
                         .containsExactly(Map.of("v", RdfTerm.Literal.string("+00:00")));
                 assertThat(ask(route, now + " = NOW()")).as(now).isTrue();
@@ -284,9 +290,7 @@ class SparqlServerStateTest {
             requireDenied(() -> routes.update(route,
                     update("INSERT { <urn:s> <urn:p> ?v } WHERE { BIND (" + call + " AS ?v) }")));
         }
-        var unchecked = ExecuteQueryRequest.newBuilder()
-                .setQuery(PREFIXES + "SELECT (" + call + " AS ?v) {}").addNamedGraphUris("urn:g").build();
-        assertThatThrownBy(() -> RdfDatasetServiceGrpc.newBlockingStub(routes.channel()).executeQuery(unchecked).next())
+        assertThatThrownBy(() -> routes.queryWithoutAClient(PREFIXES + "SELECT (" + call + " AS ?v) {}", "urn:g"))
                 .isInstanceOfSatisfying(StatusRuntimeException.class,
                         error -> assertThat(error.getStatus().getCode()).isEqualTo(Status.Code.PERMISSION_DENIED));
         requireNothingReachedTheServer();
