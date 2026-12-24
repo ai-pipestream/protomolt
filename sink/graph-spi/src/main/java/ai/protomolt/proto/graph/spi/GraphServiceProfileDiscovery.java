@@ -36,7 +36,8 @@ public final class GraphServiceProfileDiscovery {
             GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS, List.of("Transaction"),
             GraphCapability.GRAPH_CAPABILITY_PATCH_FEED, List.of("ApplyPatch", "SubscribePatches"),
             GraphCapability.GRAPH_CAPABILITY_REPOSITORY_PUBLICATION, List.of("Transaction", "StreamRdf", "WriteRdf"),
-            GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION, List.of("ExecuteQuery"));
+            GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION, List.of("ExecuteQuery"),
+            GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD, List.of("ExecuteUpdate"));
 
     private GraphServiceProfileDiscovery() {}
 

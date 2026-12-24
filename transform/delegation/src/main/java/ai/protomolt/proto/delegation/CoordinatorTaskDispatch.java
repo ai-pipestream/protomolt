@@ -336,6 +336,7 @@ final class CoordinatorTaskDispatch {
                         task.phase = DelegationReducer.Phase.CANCELLED;
                         task.leaseGeneration++;
                     });
+            leaseSchedule.wakeTimers();
         } finally {
             publication.lock().unlock();
         }
@@ -407,7 +408,8 @@ final class CoordinatorTaskDispatch {
 
     private TaskOffer commitOffer(OfferTarget target, OfferTerms terms,
                                   ProfileSelection selection) {
-        Instant expiry = publication.clock().instant().plus(terms.leaseDuration());
+        Instant expiry = DelegationTimes.recordable(
+                publication.clock().instant().plus(terms.leaseDuration()));
         TaskOffer.Builder offerBuilder = TaskOffer.newBuilder()
                 .setAttempt(target.attempt())
                 .setSpec(terms.spec())
@@ -449,8 +451,8 @@ final class CoordinatorTaskDispatch {
                     task.leaseGeneration++;
                     publication.state().tasks.put(target.taskId(), task);
                 });
-        leaseSchedule.scheduleExpiry(target.taskId(), target.attempt(),
-                task.leaseGeneration, expiry);
+        leaseSchedule.scheduleExpiry(task);
+        leaseSchedule.wakeTimers();
         return offer;
     }
 

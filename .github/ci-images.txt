@@ -1,0 +1,21 @@
+# Docker Hub images that CI's tests start, for scripts/ci-images.sh.
+# <jobs of ci.yml that use the image, separated by commas>  <image>
+build              apache/gravitino-iceberg-rest:1.3.0
+integration        apache/gravitino-iceberg-rest:1.3.1
+build,integration  apache/iceberg-rest-fixture:1.10.1
+build,integration  apicurio/apicurio-registry:3.4.1
+integration        confluentinc/cp-schema-registry:8.4.1
+build,integration  docker.redpanda.com/redpandadata/redpanda:v26.3.2
+build              eclipse-temurin:25-jre
+build              localstack/localstack:3.8
+build              localstack/localstack:4.14
+build              localstack/localstack:4.14.0
+build,integration  opensearchproject/opensearch:3.10.1
+build              postgres:19-alpine
+build              python:3.12-slim
+build              qdrant/qdrant:v1.21.0
+integration        redis:7.2.12-alpine
+build,integration  rustfs/rustfs:1.0.0-beta.11-preview.1
+build,integration  solr:10.1.0
+build,integration  testcontainers/ryuk:0.14.0
+build              valkey/valkey:9.2.1-alpine

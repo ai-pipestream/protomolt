@@ -243,6 +243,8 @@ final class CoordinatorWorkerSessions {
                 if (!frame.getAccept().getProfileId().isEmpty()) {
                     task.acceptedProfileId = frame.getAccept().getProfileId();
                 }
+                // The timer of the offer serves the lease too, unless the clock was set back after it.
+                leaseSchedule.scheduleExpiry(task);
             }
             case REJECT -> {
                 task.phase = DelegationReducer.Phase.REJECTED;
@@ -370,7 +372,14 @@ final class CoordinatorWorkerSessions {
                         "worker stream is superseded or not admitted");
             }
             if (recordWorkerFrame(session.workerId, frame)) {
-                return handleWorkerFrame(session, frame);
+                CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
+                switch (frame.getPayloadCase()) {
+                    case PROGRESS, CHECKPOINT, TASK_MESSAGE, CANCELLED -> {
+                        // These change neither the phase nor the expiry of a task.
+                    }
+                    default -> leaseSchedule.wakeTimers();
+                }
+                return dispatch;
             }
             return null;
         }

@@ -55,6 +55,10 @@ abstract class DelegationAction implements ProtoAction {
      * executing again, and a commit under the same key with another digest is refused. There
      * is no second ledger that could disagree with the transcript.</p>
      *
+     * <p>The coordinator's publication lock is held from that search to the commit. Otherwise a
+     * lease timer could take over another coordinator's commit of the same request in between,
+     * and the request would run twice.</p>
+     *
      * <p>When an execution fails with publication fenced (a compare-and-set conflict or a save
      * whose acknowledgement was lost), the coordinator reloads the authoritative transcript.
      * If the write landed, the retry is answered from it; if it did not, the execution runs
@@ -74,7 +78,9 @@ abstract class DelegationAction implements ProtoAction {
                 idempotencyKey, request);
         InProcessDelegationCoordinator coordinator = bridge.coordinator();
         ReentrantLock lock = bridge.mutationLock();
+        ReentrantLock publicationLock = coordinator.publicationLock();
         lock.lock();
+        publicationLock.lock();
         try {
             reloadIfFenced(coordinator);
             Optional<T> replayed = replayCommitted(coordinator, binding, committedResponse);
@@ -99,6 +105,7 @@ abstract class DelegationAction implements ProtoAction {
                 }
             }
         } finally {
+            publicationLock.unlock();
             lock.unlock();
         }
     }
