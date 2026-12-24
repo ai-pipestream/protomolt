@@ -127,6 +127,7 @@ final class CoordinatorReviewSettlement {
                     .setCoordinatorFrame(frame)
                     .build());
             session.commitCoordinatorSeq(task.taskId, task.attempt, seq);
+            leaseSchedule.scheduleReviewDeadline(task.taskId, started);
             publication.deliver(session, frame);
             response = retryResponse(request, identity);
             dispatch = new CoordinatorReviewRuntime.ReviewDispatch(task.taskId, started);
@@ -181,6 +182,7 @@ final class CoordinatorReviewSettlement {
             case ReviewDecision.Pending _ -> {
             }
         }
+        leaseSchedule.wakeTimers(); // The verdict has ended the review.
     }
 
     private Optional<RetryCandidateReviewResponse> findExistingRetry(

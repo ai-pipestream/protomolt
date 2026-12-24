@@ -217,6 +217,8 @@ final class CoordinatorPublication {
         for (TranscriptEntry entry : batch) {
             state.record(entry);
         }
+        state.reduced = result;
+        state.reducedVersion = state.transcriptVersion;
         onCommit.run();
         eventAvailable.signalAll();
     }
