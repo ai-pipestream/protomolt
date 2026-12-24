@@ -181,7 +181,7 @@ public final class OidcCallerResolver implements CallerResolver {
                 .build();
         HttpResponse<String> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(http, request);
         } catch (IOException e) {
             throw new IllegalStateException("introspection endpoint unreachable", e);
         } catch (InterruptedException e) {

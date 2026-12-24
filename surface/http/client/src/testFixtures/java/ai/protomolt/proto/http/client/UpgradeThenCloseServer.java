@@ -4,14 +4,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * An HTTP engine that accepts the cleartext upgrade to HTTP/2 and then closes the connection in
@@ -22,7 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>Callers of Solr saw the same when Java's client dropped the end of an upgraded answer and
  * Solr closed the connection at its idle timeout. This server does not wait for a timeout.
  */
-public final class UpgradeThenCloseServer implements AutoCloseable {
+public final class UpgradeThenCloseServer extends RawHttpServer {
 
     private static final int DATA = 0;
     private static final int HEADERS = 1;
@@ -35,75 +30,34 @@ public final class UpgradeThenCloseServer implements AutoCloseable {
     /** A client that stays silent after the upgrade does not hold its connection longer than this. */
     private static final int SILENT_CLIENT_MILLIS = 10_000;
 
-    private final ServerSocket listener;
-    private final byte[] answer;
-    private final List<String> requestLines = new CopyOnWriteArrayList<>();
-
     /**
      * Starts the server on a free loopback port.
      *
      * @param answer JSON body of every answer, at most one HTTP/2 frame of 16 KB
      */
     public UpgradeThenCloseServer(String answer) throws IOException {
-        this.answer = answer.getBytes(StandardCharsets.UTF_8);
-        this.listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-        Thread.ofVirtual().start(this::accept);
-    }
-
-    /** Base URL without a trailing slash. */
-    public String baseUrl() {
-        return "http://" + listener.getInetAddress().getHostAddress() + ":" + listener.getLocalPort();
-    }
-
-    /** Request lines without the version, in the order they arrived. */
-    public List<String> requestLines() {
-        return List.copyOf(requestLines);
+        super(answer);
+        start();
     }
 
     @Override
-    public void close() throws IOException {
-        listener.close();
-    }
-
-    private void accept() {
-        while (!listener.isClosed()) {
-            try {
-                Socket socket = listener.accept();
-                Thread.ofVirtual().start(() -> serve(socket));
-            } catch (IOException e) {
-                if (!listener.isClosed()) {
-                    throw new UncheckedIOException(e);
-                }
-            }
+    boolean answer(String head, Socket socket) throws IOException {
+        InputStream in = socket.getInputStream();
+        OutputStream out = socket.getOutputStream();
+        if (!head.toLowerCase(Locale.ROOT).contains("\r\nupgrade: h2c\r\n")) {
+            out.write(headers());
+            out.write(answer);
+            return true;
         }
-    }
-
-    private void serve(Socket socket) {
-        try (socket) {
-            InputStream in = socket.getInputStream();
-            OutputStream out = socket.getOutputStream();
-            for (String head = readHead(in); !head.isEmpty(); head = readHead(in)) {
-                String requestLine = head.substring(0, head.indexOf("\r\n"));
-                requestLines.add(requestLine.substring(0, requestLine.lastIndexOf(' ')));
-                in.readNBytes(contentLength(head));
-                if (head.toLowerCase(Locale.ROOT).contains("\r\nupgrade: h2c\r\n")) {
-                    socket.setSoTimeout(SILENT_CLIENT_MILLIS);
-                    out.write(upgradeAndHalfTheAnswer());
-                    // Java's client reports a closed channel, not the end of the stream, when the
-                    // stream ends before it has sent its preface.
-                    in.readNBytes(PREFACE_LENGTH);
-                    socket.shutdownOutput();
-                    // Read what the client still sends, so that it sees an orderly close, not a reset.
-                    in.transferTo(OutputStream.nullOutputStream());
-                    return;
-                }
-                out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                        + answer.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-                out.write(answer);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        socket.setSoTimeout(SILENT_CLIENT_MILLIS);
+        out.write(upgradeAndHalfTheAnswer());
+        // Java's client reports a closed channel, not the end of the stream, when the stream ends
+        // before it has sent its preface.
+        in.readNBytes(PREFACE_LENGTH);
+        socket.shutdownOutput();
+        // Read what the client still sends, so that it sees an orderly close, not a reset.
+        in.transferTo(OutputStream.nullOutputStream());
+        return false;
     }
 
     private byte[] upgradeAndHalfTheAnswer() {
@@ -126,27 +80,5 @@ public final class UpgradeThenCloseServer implements AutoCloseable {
         out.write(type);
         out.write(flags);
         out.writeBytes(new byte[] {0, 0, 0, (byte) streamId});
-    }
-
-    /** The request head including its blank line, or an empty string at the end of the stream. */
-    private static String readHead(InputStream in) throws IOException {
-        StringBuilder head = new StringBuilder();
-        while (head.indexOf("\r\n\r\n") < 0) {
-            int next = in.read();
-            if (next < 0) {
-                return "";
-            }
-            head.append((char) next);
-        }
-        return head.toString();
-    }
-
-    private static int contentLength(String head) {
-        for (String line : head.split("\r\n")) {
-            if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
-                return Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
-            }
-        }
-        return 0;
     }
 }

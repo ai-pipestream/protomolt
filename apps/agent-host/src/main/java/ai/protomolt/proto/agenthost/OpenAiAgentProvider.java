@@ -12,6 +12,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -153,10 +154,12 @@ final class OpenAiAgentProvider implements AgentProvider {
         }
         HttpResponse<String> response;
         try {
-            response = http.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(http, requestBuilder.build());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AgentHostException("chat completions request was interrupted", e);
+        } catch (HttpTimeoutException e) {
+            throw new AgentHostException("chat completions endpoint did not answer in time: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new AgentHostException("chat completions endpoint is unavailable", e);
         }

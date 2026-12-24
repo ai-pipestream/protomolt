@@ -3,6 +3,7 @@ package ai.protomolt.proto.search.index.solr;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
@@ -21,6 +22,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -29,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 class SolrSinkTest {
 
@@ -296,6 +299,20 @@ class SolrSinkTest {
             assertThat(solr.requestLines()).containsExactly(
                     "GET /first/schema/copyfields", "POST /first/schema",
                     "GET /second/schema/copyfields", "POST /second/schema");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var solr = new StallingServer("{\"responseHeader\":{\"status\":0}}");
+                HttpClient client = HttpClient.newHttpClient();
+                SolrSink sink = new SolrSink(solr.baseUrl(), client, false, Duration.ofMillis(300));
+                SolrSearch search = new SolrSearch(solr.baseUrl(), client, false, Duration.ofMillis(300))) {
+            assertThatThrownBy(() -> sink.deleteChunksByDocId("books", "doc-1", true))
+                    .isInstanceOf(IOException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+            assertThatThrownBy(() -> search.select("books", "title:runs", 1))
+                    .isInstanceOf(IOException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
         }
     }
 

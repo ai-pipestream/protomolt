@@ -1,5 +1,6 @@
 package ai.protomolt.proto.inference.openvino;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.inference.spi.ChunkObserver;
 import ai.protomolt.proto.inference.spi.CredentialResolutionException;
@@ -20,6 +21,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -435,6 +437,40 @@ class OpenVinoProviderTest {
             assertThat(stream.completed).isTrue();
             assertThat(stream.deltas).containsExactly("VAL", "ID");
         }
+    }
+
+    @Test
+    @Timeout(20)
+    void aGenerationThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var backend = new StallingServer("{\"choices\":[{\"message\":{\"content\":\"VALID\"}}]}")) {
+            ModelEntry model = ModelEntry.newBuilder(model()).setEndpoint(backend.baseUrl()).build();
+            assertThatThrownBy(() -> new OpenVinoProvider(Duration.ofMillis(300)).generate(model, request("judge")))
+                    .isInstanceOf(InferenceException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+        }
+    }
+
+    /** A model may think between two parts of a stream for longer than a whole answer may take to begin. */
+    @Test
+    void aStreamMayPauseForLongerThanTheTimeout() {
+        server.createContext("/slow/v3/chat/completions", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                for (String delta : List.of("VAL", "ID")) {
+                    out.write(("data: {\"choices\":[{\"delta\":{\"content\":\"" + delta + "\"}}]}\n\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    Thread.sleep(1200);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        ModelEntry slow = ModelEntry.newBuilder(model()).setEndpoint(model().getEndpoint() + "/slow").build();
+        RecordedStream stream = new RecordedStream();
+        new OpenVinoProvider(Duration.ofMillis(800)).generateStream(slow, streamRequest(), stream);
+        assertThat(stream.error).isNull();
+        assertThat(stream.deltas).containsExactly("VAL", "ID");
     }
 
     private static GenerateStreamRequest streamRequest() {

@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# Keep the plain request builder of Java's HTTP client out of production Java sources (#1444).
-# Its requests to an http URL ask for an upgrade to HTTP/2, which can lose the answer or the
-# body of the request. HttpRequests.newBuilder(uri) in surface/http/client does not.
+# Keep two traps of Java's HTTP client out of production Java sources (#1444):
+#   - Its plain request builder. A request to an http URL then asks for an upgrade to HTTP/2, which
+#     can lose the answer or the body of the request. HttpRequests.newBuilder(uri) in
+#     surface/http/client does not ask.
+#   - Its handlers for a whole answer. The timeout ends with the headers, so an answer that stops in
+#     the middle holds the caller. HttpRequests.sendForString and sendForBytes end it.
 #
-# Reported in **/src/main/**/*.java, tracked or untracked, for java.net.http.HttpRequest only:
-#   - HttpRequest.newBuilder and HttpRequest::newBuilder, also over several lines
-#   - a static import of newBuilder, or of everything in HttpRequest
+# Reported in **/src/main/**/*.java, tracked or untracked, for the classes of java.net.http only:
+#   - HttpRequest.newBuilder, BodyHandlers.ofString and BodyHandlers.ofByteArray, also with "::" and
+#     over several lines
+#   - a static import of one of these methods, or of everything in one of the two classes
 #
 # Not reported: comments, text in quotes, and other classes of the same name, such as a
-# protobuf message HttpRequest, because the file must name the one in java.net.http. The search
-# uses fixed strings, no patterns. It does not see reflection, nor requests of a library.
+# protobuf message HttpRequest, because the file must name the one in java.net.http. Answers that
+# are read as a stream are not reported either: they may be slow on purpose. The search uses fixed
+# strings, no patterns. It does not see reflection, nor requests of a library.
 #
 # Every run first tests itself on code with and without such requests, so that an awk that
 # behaves differently cannot let everything pass. --self-test does only that.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The builder itself.
+# The class that has both.
 ALLOWED='surface/http/client/src/main/java/ai/protomolt/proto/http/client/HttpRequests.java'
 
-# Prints "line: text" for every place in one file that starts a plain request.
+# Prints "line: what to use instead: text" for every place in one file that uses one of the two.
 scan_file() {
   awk '
     function name_char(c) {
@@ -52,21 +57,34 @@ scan_file() {
       }
     }
     # Reports each use of "wanted" that is not the end of a longer class name.
-    function find(wanted,   start, at) {
+    function find(wanted, instead,   start, at) {
       start = 1
       while ((at = index(substr(code, start), wanted)) > 0) {
         at += start - 1
-        if (!name_char(at > 1 ? substr(code, at - 1, 1) : "")) hit[from[at]] = 1
+        if (!name_char(at > 1 ? substr(code, at - 1, 1) : "")) hit[from[at]] = instead
         start = at + 1
       }
     }
     { line[NR] = $0; add($0, NR) }
     END {
-      if (index(code, "java.net.http.HttpRequest") == 0 && index(code, "java.net.http.*") == 0) exit
-      find("HttpRequest.newBuilder")
-      find("HttpRequest::newBuilder")
-      find("HttpRequest.*")
-      for (i = 1; i <= NR; i++) if (i in hit) print i ": " line[i]
+      every = index(code, "java.net.http.*")
+      if (every || index(code, "java.net.http.HttpRequest")) {
+        instead = "HttpRequests.newBuilder, which asks for no upgrade to HTTP/2"
+        find("HttpRequest.newBuilder", instead)
+        find("HttpRequest::newBuilder", instead)
+        find("HttpRequest.*", instead)
+      }
+      if (every || index(code, "java.net.http.HttpResponse")) {
+        instead = "HttpRequests.sendForString or sendForBytes, which end an answer that stops"
+        find("BodyHandlers.ofString", instead)
+        find("BodyHandlers::ofString", instead)
+        # Not ofByteArrayConsumer, which gets each part as it comes.
+        find("BodyHandlers.ofByteArray(", instead)
+        find("BodyHandlers.ofByteArray;", instead)
+        find("BodyHandlers::ofByteArray", instead)
+        find("BodyHandlers.*", instead)
+      }
+      for (i = 1; i <= NR; i++) if (i in hit) print i ": use " hit[i] ": " line[i]
     }' "$1"
 }
 
@@ -92,10 +110,29 @@ class Violation {
     char i = '"'; Object j = HttpRequest.newBuilder(uri);
 }
 EOF
+  cat > "$dir/WholeAnswer.java" <<'EOF'
+import java.net.http.HttpResponse;
+import static java.net.http.HttpResponse.BodyHandlers.ofString;
+import static java.net.http.HttpResponse.BodyHandlers.ofByteArray;
+import static java.net.http.HttpResponse.BodyHandlers.*;
+class WholeAnswer {
+    Object a = client.send(request, HttpResponse.BodyHandlers.ofString());
+    Object b = client.send(request, HttpResponse.BodyHandlers
+            .ofByteArray());
+    Object c = BodyHandlers.ofString(UTF_8);
+    java.util.function.Supplier<Object> d = BodyHandlers::ofByteArray;
+}
+EOF
   hits="$(scan_file "$dir/Violation.java" | cut -d: -f1 | tr '\n' ' ')"
   expected='2 3 5 6 7 9 10 11 12 13 '
   if [[ "$hits" != "$expected" ]]; then
     echo "self-test FAIL: expected lines $expected, got: $hits" >&2
+    return 1
+  fi
+  hits="$(scan_file "$dir/WholeAnswer.java" | cut -d: -f1 | tr '\n' ' ')"
+  expected='2 3 4 6 7 9 10 '
+  if [[ "$hits" != "$expected" ]]; then
+    echo "self-test FAIL: expected whole answers in lines $expected, got: $hits" >&2
     return 1
   fi
 
@@ -103,19 +140,22 @@ EOF
 import java.net.http.*;
 class Wildcard {
     Object a = HttpRequest.newBuilder(uri);
+    Object b = HttpResponse.BodyHandlers.ofString();
 }
 EOF
-  hits="$(scan_file "$dir/Wildcard.java")"
-  if [[ -z "$hits" ]]; then
-    echo 'self-test FAIL: a wildcard import hid a plain request' >&2
+  hits="$(scan_file "$dir/Wildcard.java" | cut -d: -f1 | tr '\n' ' ')"
+  if [[ "$hits" != '3 4 ' ]]; then
+    echo "self-test FAIL: a wildcard import hid a request or an answer, got: $hits" >&2
     return 1
   fi
 
   cat > "$dir/FalsePositive.java" <<'EOF'
 import ai.protomolt.proto.http.client.HttpRequests;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
 /**
- * Not {@code HttpRequest.newBuilder(uri)}.
+ * Not {@code HttpRequest.newBuilder(uri)}, nor {@code BodyHandlers.ofString()}.
  */
 class FalsePositive {
     // HttpRequest.newBuilder(uri) asks for an upgrade
@@ -127,6 +167,11 @@ class FalsePositive {
             """;
     Object e = HttpRequest.BodyPublishers.noBody(); /* HttpRequest.newBuilder
         HttpRequest.newBuilder(uri) */
+    Object f = client.send(a.build(), HttpResponse.BodyHandlers.ofInputStream());
+    Object g = client.send(a.build(), BodyHandlers.discarding()); // BodyHandlers.ofString()
+    Object h = client.send(a.build(), BodyHandlers.ofByteArrayConsumer(sink));
+    Object i = OtherBodyHandlers.ofString();
+    Object j = HttpRequests.sendForString(client, a.build());
 }
 EOF
   cat > "$dir/Message.java" <<'EOF'
@@ -134,11 +179,12 @@ import com.google.logging.type.HttpRequest;
 import java.net.http.HttpClient;
 class Message {
     Object a = HttpRequest.newBuilder();
+    Object b = BodyHandlers.ofString();
 }
 EOF
   hits="$(scan_file "$dir/FalsePositive.java"; scan_file "$dir/Message.java")"
   if [[ -n "$hits" ]]; then
-    echo 'self-test FAIL: reported without a plain request:' >&2
+    echo 'self-test FAIL: reported without a plain request or a whole answer:' >&2
     echo "$hits" >&2
     return 1
   fi
@@ -158,8 +204,7 @@ while IFS= read -r -d '' file; do
   hits="$(scan_file "$file")"
   if [[ -n "$hits" ]]; then
     while IFS= read -r line; do
-      printf 'FAIL: %s:%s starts a request that asks for HTTP/2 on an http URL; use HttpRequests.newBuilder(uri) of protomolt-http-client (see #1444)\n' \
-        "$file" "$line" >&2
+      printf 'FAIL: %s:%s (protomolt-http-client, see #1444)\n' "$file" "$line" >&2
     done <<< "$hits"
     status=1
   fi

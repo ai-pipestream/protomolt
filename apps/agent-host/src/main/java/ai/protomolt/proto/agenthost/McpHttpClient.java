@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
@@ -35,6 +36,7 @@ final class McpHttpClient implements AutoCloseable {
     private final Supplier<String> bearerToken;
     private final HttpClient http;
     private final Duration betweenReplacements;
+    private final Duration requestTimeout;
     private final AtomicLong ids = new AtomicLong();
 
     private String sessionId;
@@ -50,9 +52,14 @@ final class McpHttpClient implements AutoCloseable {
     }
 
     McpHttpClient(URI endpoint, Supplier<String> bearerToken, Duration betweenReplacements) {
+        this(endpoint, bearerToken, betweenReplacements, REQUEST_TIMEOUT);
+    }
+
+    McpHttpClient(URI endpoint, Supplier<String> bearerToken, Duration betweenReplacements, Duration requestTimeout) {
         this.endpoint = validateEndpoint(endpoint);
         this.bearerToken = Objects.requireNonNull(bearerToken, "bearer token supplier");
         this.betweenReplacements = betweenReplacements;
+        this.requestTimeout = requestTimeout;
         this.http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_2)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -65,7 +72,7 @@ final class McpHttpClient implements AutoCloseable {
      * while a turn publishes progress.
      */
     McpHttpClient fork() {
-        return new McpHttpClient(endpoint, bearerToken, betweenReplacements);
+        return new McpHttpClient(endpoint, bearerToken, betweenReplacements, requestTimeout);
     }
 
     static McpHttpClient usingTokenEnvironment(URI endpoint, String tokenEnvironment) {
@@ -225,7 +232,7 @@ final class McpHttpClient implements AutoCloseable {
 
     private HttpResponse<String> send(ObjectNode body, boolean includeSession) {
         HttpRequest.Builder request = HttpRequests.newBuilder(endpoint)
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(requestTimeout)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
@@ -238,10 +245,13 @@ final class McpHttpClient implements AutoCloseable {
             request.header("Authorization", "Bearer " + token);
         }
         try {
-            return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            return HttpRequests.sendForString(http, request.build());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AgentHostException("MCP request was interrupted", e);
+        } catch (HttpTimeoutException e) {
+            forgetSession();
+            throw new AgentHostException("MCP endpoint did not answer in time: " + e.getMessage(), e);
         } catch (IOException e) {
             forgetSession();
             throw new AgentHostException("MCP endpoint is unavailable", e);

@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.index.opensearch;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
@@ -14,6 +15,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -21,6 +23,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -269,6 +272,21 @@ class OpenSearchSinkTest {
             sinkOverSharedClient.bulkWrite("second", Map.of("1", Map.of("title", "a")), false);
 
             assertThat(engine.requestLines()).containsExactly("POST /first/_bulk", "POST /second/_bulk");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var engine = new StallingServer("{\"errors\":false,\"items\":[]}");
+                HttpClient client = HttpClient.newHttpClient();
+                OpenSearchSink sink = new OpenSearchSink(engine.baseUrl(), client, false, Duration.ofMillis(300));
+                OpenSearchSearch search =
+                        new OpenSearchSearch(engine.baseUrl(), client, false, Duration.ofMillis(300))) {
+            assertThatThrownBy(() -> sink.bulkWrite("books", Map.of("1", Map.of("title", "a")), false))
+                    .isInstanceOf(IOException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+            assertThatThrownBy(() -> search.knn("books", "embedding", List.of(1f), 1))
+                    .isInstanceOf(IOException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
         }
     }
 

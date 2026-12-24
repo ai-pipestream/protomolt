@@ -3,6 +3,7 @@ package ai.protomolt.proto.intake.service.identity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Exercises the IdP-backed key store against a fake RFC 7662 introspection
@@ -140,6 +142,17 @@ class OidcIntrospectionResolverTest {
         assertThatThrownBy(() -> resolver.resolve("boom"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("500");
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var keycloak = new StallingServer("{\"active\": true}"); HttpClient client = HttpClient.newHttpClient()) {
+            var resolver = new OidcIntrospectionResolver(
+                    URI.create(keycloak.baseUrl()), "id", "secret", client, Duration.ofMillis(300));
+            assertThatThrownBy(() -> resolver.resolve("key"))
+                    .isInstanceOf(IllegalStateException.class).rootCause().hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+        }
     }
 
     @Test

@@ -1,11 +1,13 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -134,6 +137,19 @@ class McpHttpClientTest {
                                     refused -> assertThat(refused.code()).isEqualTo(refusal));
                         }
                     });
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws Exception {
+        try (var coordinator = new StallingServer("{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
+                McpHttpClient client = new McpHttpClient(URI.create(coordinator.baseUrl()), () -> null,
+                        Duration.ofMinutes(5), Duration.ofMillis(300))) {
+            for (McpHttpClient each : List.of(client, client.fork())) {
+                assertThatThrownBy(() -> each.callTool("some-tool", MAPPER.createObjectNode()))
+                        .isInstanceOf(AgentHostException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+            }
         }
     }
 

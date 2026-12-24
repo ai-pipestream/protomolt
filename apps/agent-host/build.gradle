@@ -23,6 +23,7 @@ dependencies {
 
     testImplementation project(':protomolt-serve')
     testImplementation project(':samples')
+    testImplementation testFixtures(project(':protomolt-http-client'))
 }
 
 application {

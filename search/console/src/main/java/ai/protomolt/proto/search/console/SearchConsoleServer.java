@@ -80,6 +80,7 @@ public final class SearchConsoleServer implements AutoCloseable {
     private final Supplier<String> actionsBaseUrl;
     private final ConsoleSessions sessions;
     private final ScopeBudgets budgets;
+    private final Duration actionsTimeout;
     private final HttpClient actionsClient = HttpClient.newBuilder()
             .connectTimeout(PROXY_TIMEOUT)
             .build();
@@ -126,6 +127,12 @@ public final class SearchConsoleServer implements AutoCloseable {
     public SearchConsoleServer(int port, String serviceTarget, Supplier<String> actionsBaseUrl,
                                ConsoleSessions sessions, ScopeBudgets budgets)
             throws IOException {
+        this(port, serviceTarget, actionsBaseUrl, sessions, budgets, PROXY_TIMEOUT);
+    }
+
+    SearchConsoleServer(int port, String serviceTarget, Supplier<String> actionsBaseUrl,
+                        ConsoleSessions sessions, ScopeBudgets budgets, Duration actionsTimeout)
+            throws IOException {
         if (serviceTarget == null || serviceTarget.isBlank()) {
             throw new IllegalArgumentException("serviceTarget must not be blank");
         }
@@ -134,6 +141,7 @@ public final class SearchConsoleServer implements AutoCloseable {
         }
         this.sessions = sessions;
         this.budgets = Objects.requireNonNull(budgets, "budgets");
+        this.actionsTimeout = actionsTimeout;
         this.channel = serviceTarget.startsWith(INPROCESS_TARGET_PREFIX)
                 ? InProcessChannelBuilder.forName(
                         serviceTarget.substring(INPROCESS_TARGET_PREFIX.length())).build()
@@ -348,7 +356,7 @@ public final class SearchConsoleServer implements AutoCloseable {
         try {
             if ("/actions".equals(path) && "GET".equals(exchange.getRequestMethod())) {
                 forward(exchange, HttpRequests.newBuilder(URI.create(base))
-                        .timeout(PROXY_TIMEOUT)
+                        .timeout(actionsTimeout)
                         .GET());
                 return;
             }
@@ -359,7 +367,7 @@ public final class SearchConsoleServer implements AutoCloseable {
                 return;
             }
             forward(exchange, HttpRequests.newBuilder(URI.create(base + "/" + name))
-                    .timeout(PROXY_TIMEOUT)
+                    .timeout(actionsTimeout)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(
                             exchange.getRequestBody().readAllBytes())));
@@ -392,8 +400,7 @@ public final class SearchConsoleServer implements AutoCloseable {
         // authority over which actions the principal may run.
         sessions.credential(exchange).ifPresent(
                 credential -> request.header("api_token", credential));
-        HttpResponse<byte[]> answer = actionsClient.send(
-                request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        HttpResponse<byte[]> answer = HttpRequests.sendForBytes(actionsClient, request.build());
         exchange.getResponseHeaders().set("Content-Type",
                 answer.headers().firstValue("Content-Type")
                         .orElse("application/json; charset=utf-8"));

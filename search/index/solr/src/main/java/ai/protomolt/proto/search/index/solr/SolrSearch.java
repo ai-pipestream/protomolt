@@ -41,6 +41,7 @@ public final class SolrSearch implements AutoCloseable {
     private final String baseUrl;
     private final HttpClient client;
     private final boolean ownsClient;
+    private final Duration requestTimeout;
 
     /**
      * Creates a search client for {@code baseUrl} (for example
@@ -52,7 +53,8 @@ public final class SolrSearch implements AutoCloseable {
         this(
                 Objects.requireNonNull(baseUrl, "baseUrl"),
                 HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(),
-                true);
+                true,
+                REQUEST_TIMEOUT);
     }
 
     /**
@@ -62,14 +64,15 @@ public final class SolrSearch implements AutoCloseable {
      * @param client caller-supplied HTTP client
      */
     public SolrSearch(String baseUrl, HttpClient client) {
-        this(baseUrl, client, false);
+        this(baseUrl, client, false, REQUEST_TIMEOUT);
     }
 
-    private SolrSearch(String baseUrl, HttpClient client, boolean ownsClient) {
+    SolrSearch(String baseUrl, HttpClient client, boolean ownsClient, Duration requestTimeout) {
         String url = Objects.requireNonNull(baseUrl, "baseUrl");
         this.baseUrl = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
         this.client = Objects.requireNonNull(client, "client");
         this.ownsClient = ownsClient;
+        this.requestTimeout = requestTimeout;
     }
 
     /**
@@ -330,12 +333,12 @@ public final class SolrSearch implements AutoCloseable {
 
     private HttpResponse<String> send(String path, String body) throws IOException {
         HttpRequest request = HttpRequests.newBuilder(URI.create(baseUrl + path))
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(requestTimeout)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         try {
-            return client.send(request, HttpResponse.BodyHandlers.ofString());
+            return HttpRequests.sendForString(client, request);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during POST " + path, e);

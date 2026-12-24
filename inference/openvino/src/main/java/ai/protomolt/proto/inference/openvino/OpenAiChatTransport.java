@@ -283,7 +283,7 @@ public final class OpenAiChatTransport {
                 .build();
         HttpResponse<String> response;
         try {
-            response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(client, httpRequest);
         } catch (IOException e) {
             throw new InferenceException("call to " + model.getId() + " at " + model.getEndpoint()
                     + " failed: " + e.getMessage(), e);
