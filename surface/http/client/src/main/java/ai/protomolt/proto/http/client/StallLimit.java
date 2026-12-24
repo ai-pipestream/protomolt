@@ -21,6 +21,7 @@ final class StallLimit<T> implements BodySubscriber<T> {
 
     private final BodySubscriber<T> answer;
     private final Duration limit;
+    private final long limitNanos;
 
     // Guarded by this: the client delivers parts on one thread while a stall is noticed on another.
     private Flow.Subscription subscription;
@@ -31,6 +32,8 @@ final class StallLimit<T> implements BodySubscriber<T> {
     StallLimit(BodySubscriber<T> answer, Duration limit) {
         this.answer = answer;
         this.limit = limit;
+        // The largest value for a limit that is longer, such as 300 years. toNanos() would throw.
+        this.limitNanos = TimeUnit.NANOSECONDS.convert(limit);
     }
 
     @Override
@@ -43,7 +46,7 @@ final class StallLimit<T> implements BodySubscriber<T> {
         synchronized (this) {
             this.subscription = subscription;
             lastPart = System.nanoTime();
-            lookAgainIn(limit.toNanos());
+            lookAgainIn(limitNanos);
         }
         answer.onSubscribe(subscription);
     }
@@ -77,9 +80,10 @@ final class StallLimit<T> implements BodySubscriber<T> {
         nextLook.thenRunAsync(this::look, Thread::startVirtualThread);
     }
 
-    private void look() {
+    /** Ends the answer when its time is up. It may come at the moment in which the answer ends by itself. */
+    void look() {
         synchronized (this) {
-            long left = limit.toNanos() - (System.nanoTime() - lastPart);
+            long left = limitNanos - (System.nanoTime() - lastPart);
             if (!ended && left > 0) {
                 lookAgainIn(left);
                 return;

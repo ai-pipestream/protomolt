@@ -32,9 +32,9 @@ import java.time.Duration;
  * the middle of the body then holds the caller for as long as the connection stays open. So whoever
  * needs the whole answer reads it with {@link #sendForString} or {@link #sendForBytes}.
  *
- * <p>{@code scripts/check-http-requests.sh} refuses {@link HttpRequest#newBuilder(URI)} and the
- * handlers {@link BodyHandlers#ofString()} and {@link BodyHandlers#ofByteArray()} everywhere else in
- * product code.
+ * <p>{@code scripts/check-http-requests.sh} refuses {@link HttpRequest#newBuilder(URI)}, and
+ * {@code ofString} and {@code ofByteArray} of {@link BodyHandlers} and
+ * {@link java.net.http.HttpResponse.BodySubscribers}, everywhere else in product code.
  */
 public final class HttpRequests {
 

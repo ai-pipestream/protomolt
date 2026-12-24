@@ -121,6 +121,32 @@ class HttpRequestsTest {
     }
 
     @Test
+    void anAnswerArrivesAsTheServerSentIt() throws Exception {
+        byte[] latin1 = "Zurück in fünf Minuten".getBytes(StandardCharsets.ISO_8859_1);
+        HttpServer busy = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        busy.createContext("/", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
+            exchange.sendResponseHeaders(503, latin1.length);
+            try (OutputStream body = exchange.getResponseBody()) {
+                body.write(latin1);
+            }
+        });
+        busy.start();
+        try {
+            // Longer than fits into a number of nanoseconds, for a caller that wants no limit.
+            HttpRequest request = HttpRequests.newBuilder(
+                    URI.create("http://127.0.0.1:" + busy.getAddress().getPort()))
+                    .timeout(Duration.ofDays(365 * 300)).build();
+            HttpResponse<String> text = HttpRequests.sendForString(client, request);
+            assertThat(text.statusCode()).isEqualTo(503);
+            assertThat(text.body()).as("in the character set that it names").isEqualTo("Zurück in fünf Minuten");
+            assertThat(HttpRequests.sendForBytes(client, request).body()).isEqualTo(latin1);
+        } finally {
+            busy.stop(0);
+        }
+    }
+
+    @Test
     void headersThatDoNotComeAreStillATimeout() throws Exception {
         try (var silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             HttpRequest request = HttpRequests.newBuilder(URI.create("http://127.0.0.1:" + silent.getLocalPort()))
