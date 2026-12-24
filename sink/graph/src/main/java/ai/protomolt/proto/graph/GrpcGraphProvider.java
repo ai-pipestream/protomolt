@@ -66,6 +66,9 @@ import java.util.function.Function;
  * Remote {@link GraphProvider} adapter speaking the binary {@code PB_RDF}
  * {@code org.apache.jena.grpc.v1.RdfDatasetService} protocol over a host-configured gRPC channel.
  * <p>
+ * Refuses a query that names a graph outside the caller's restriction before it sends it. Which
+ * functions a query may call is up to the server.
+ * <p>
  * Never sends or accepts {@code QUERY_RESULT_FORM_JSON}. Streams writes in bounded
  * {@code RDF_Stream} batches and executes repository-aware publication guards, purge fences,
  * and feed checkpoints atomically inside one remote {@code Transaction} stream.
@@ -406,7 +409,7 @@ public final class GrpcGraphProvider implements GraphProvider {
     private SparqlQueryResult queryWithTxn(
             SparqlQueryCall call, String txnId, Cancellation cancellation) {
         Objects.requireNonNull(cancellation, "cancellation").check();
-        AuthorizedQuery authorized = SparqlDatasetAuthorizer.authorizeAndParse(capabilities, call);
+        AuthorizedQuery authorized = SparqlDatasetAuthorizer.authorizeBeforeSending(capabilities, call);
         QueryResultForm expectedForm = authorized.parsedQuery().isSelectType()
                 ? QueryResultForm.QUERY_RESULT_FORM_SELECT
                 : authorized.parsedQuery().isAskType()

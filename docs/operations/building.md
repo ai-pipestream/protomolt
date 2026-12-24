@@ -185,6 +185,14 @@ pre-pulls the pinned image once via `scripts/prepull-redpanda-image.sh` with
 bounded retries and Registry V2 HTTP diagnostics before forking Gradle workers.
 They need Docker; without it they fail rather than skip.
 
+CI pulls its Docker Hub images from copies on GHCR, because Docker Hub limits
+anonymous pulls per address. `.github/ci-images.txt` lists them, and a push to main
+copies what has no copy yet (`scripts/ci-images.sh save`). An image without a copy
+comes from Docker Hub. Add an image that a test starts to the list;
+`scripts/check-deployment-statics.sh` fails when one is missing. A copy is never
+replaced: delete it on GHCR to take a newer build of a tag that moves, such as
+`postgres:19-alpine`. Local runs do not use the copies.
+
 The OpenSearch index lane (`:protomolt-search-index-opensearch`) also provisions
 its own engine: a Testcontainers container running the
 `opensearchproject/opensearch` image whose tag comes from `opensearch-image`

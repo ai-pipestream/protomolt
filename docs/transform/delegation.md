@@ -230,7 +230,53 @@ worker stops at the first such rule, so one warning names one rule. A later
 sweep that stops at another rule logs that one too. A restarted coordinator
 warns again. If an expiry or a re-offer fails on the lease timer, the
 coordinator logs an error with the cause. When the failure was a save, later
-calls carry the same cause until the transcript is reloaded.
+calls carry the same cause until the transcript is reloaded. The reload arms
+every live lease again, also when its worker is disconnected, so a lease that
+elapsed in the meantime expires and its task can move to another worker. It also
+offers again the tasks that have expired and still wait for their automatic
+re-offer.
+
+When another coordinator has written to the same transcript, the save of a lease
+timer is refused. The coordinator then takes over the stored transcript at once
+and looks at the lease again, so it stays usable and does not expire a lease
+that the other one renewed. A task whose expiry the other one saved first is
+still offered again automatically. If the other one keeps writing in between,
+the timer tries again after a pause that grows from 100 milliseconds to 10
+seconds, and logs a warning from the second refusal on. A refusal that is no
+conflict, such as a missing writer grant, is not tried again: it is logged with
+its cause, and the coordinator stays fenced until a reload. The same happens
+when the stored transcript does not continue the one that the coordinator knows,
+for example because an older copy was restored.
+
+A coordinator does not watch the stored transcript, so it learns what another
+one wrote only when it saves or loads. It loads by itself at the times until
+which the other one can have started a lease that it does not know:
+
+- the deadline of an open offer, because a worker may have accepted it there;
+- the end of the `resume_window` of an expired task that was not offered again;
+- the deadline of a running review that another coordinator started, because the
+  candidate may have been handed back.
+
+It looks at each of these times, and once more when a save that the other
+coordinator began just before must have ended. That is the `saveTimeout()` of
+the `TranscriptRepository` later: for the repository service the RPC timeout,
+30 seconds by default. A look is done once this coordinator has saved or loaded
+the transcript at that time or later. If it has not, it loads. One load finds
+everything stored until then, also tasks that this coordinator has never seen,
+and gives every lease its timer. Looks that are due together share one load.
+
+A load that fails does not fence the coordinator. It is tried again after a
+pause, eight times in a row at most. Calls do not wait for these loads. After
+the last look nothing is loaded any more: work that the other coordinator starts
+later, such as a new task, a new offer by a poster or a late verdict on a
+candidate, is found at the next save, reload or known deadline.
+
+This finds every lease that another coordinator started in time and that is
+stored before the second look, on the clock of the coordinator that looks. So
+the time that the save takes and the difference between the two clocks must
+together stay below the save timeout, and one of the tries of the second look
+has to work. A write that the storage completes later, although its caller has
+given up, can still be missed until the next save, reload or known deadline.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the
@@ -310,8 +356,8 @@ encrypted envelope and is restored with the rest of the task.
 Every accepted frame is durable before it enters the event feed or reaches a
 worker. A failed write does not consume a coordinator sequence, mutate task
 state, or expose a memory-only event. On restart, elapsed active leases expire
-when their worker reconnects; unexpired leases resume their expiry timer; a
-candidate awaiting review is not affected by either.
+when their worker reconnects; unexpired leases and open offers resume their
+expiry timer; a candidate awaiting review is not affected by either.
 
 Both `TranscriptRepository` implementations validate every candidate snapshot
 against `DelegationValidation` and `DelegationReducer` before mutating durable

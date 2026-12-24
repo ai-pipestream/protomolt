@@ -6,6 +6,7 @@ import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
 import ai.protomolt.proto.delegation.contract.ProfileScorecards;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AgentDelegationServiceGrpc;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -27,6 +28,8 @@ import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.util.JsonFormat;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Clock;
@@ -187,13 +190,15 @@ public final class InProcessDelegationCoordinator
         this.reviewRuntime = new CoordinatorReviewRuntime(lock, projection, reviewer, clock,
                 reviewWindow, scheduleReviewDeadlines, runtimeTasks, reducer, frames);
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
-                scheduleLeaseExpiries, runtimeTasks, frames);
+                transcripts.saveTimeout(), scheduleLeaseExpiries, runtimeTasks, frames);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
         CoordinatorCheckpointReoffer checkpointReoffer = new CoordinatorCheckpointReoffer(
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
+        this.leaseSchedule.onConflict(this::catchUp);
+        this.leaseSchedule.onLook(this::look);
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -588,16 +593,82 @@ public final class InProcessDelegationCoordinator
 
     /**
      * Re-derives what a reload replaced: routing profiles of admitted workers, interrupted
-     * reviews, and the lease timers of the live worker streams carried across the reload.
-     * Callers hold the coordinator monitor.
+     * reviews, and the timer of every task that waits for one, whether or not its worker is
+     * connected. Callers hold the coordinator monitor.
      */
     private void afterReload(List<Session> carried) {
+        restoreProfiles();
+        reviewRuntime.recordInterruptedReviews();
+        leaseSchedule.resumeReloadedTasks(carried);
+    }
+
+    /**
+     * Takes over what another coordinator wrote when that made the save of a lease timer fail.
+     * A refusal that taking over cannot cure is thrown again, and publication stays fenced with
+     * it: the repository reports a stale revision as {@code ABORTED}, and uses
+     * {@code FAILED_PRECONDITION} for a missing writer grant and the like. Another coordinator
+     * only adds entries, so a stored transcript that does not continue this one was not written
+     * by one. Callers hold the coordinator monitor.
+     */
+    private void catchUp(TranscriptConflictException conflict) {
+        if (conflict.getCause() instanceof StatusRuntimeException refused
+                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION) {
+            throw conflict;
+        }
+        try {
+            publication.recoverFromTranscript(
+                    loaded -> requireContinuation(loaded, conflict), carried -> afterCatchUp());
+        } catch (RuntimeException | Error failure) {
+            if (failure != conflict) {
+                failure.addSuppressed(conflict);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Takes over what another coordinator wrote without a refused save. Callers do not hold the
+     * coordinator monitor, because the load can take long.
+     */
+    private void look() {
+        publication.lookForNewEntries(loaded -> requireContinuation(loaded, new TranscriptConflictException(
+                "the stored transcript does not continue the one that this coordinator saved")),
+                carried -> afterCatchUp());
+    }
+
+    private void requireContinuation(List<TranscriptEntry> loaded, TranscriptConflictException refusal) {
+        List<TranscriptEntry> known = projection.entries;
+        if (loaded.size() <= known.size() || !loaded.subList(0, known.size()).equals(known)) {
+            throw refusal;
+        }
+    }
+
+    /**
+     * Like {@link #afterReload}, but leaves running reviews alone: the coordinator that wrote
+     * the newer entries may still be running them. An elapsed lease is left to its timer, which
+     * can take another conflict. The other coordinator can hand a candidate back with a new lease
+     * until the deadline of its review, so this one looks again then. Callers hold the coordinator
+     * monitor.
+     */
+    private void afterCatchUp() {
+        restoreProfiles();
+        leaseSchedule.resumeReloadedTasks(List.of());
+        reviewRuntime.runningReviewDeadlines().forEach(leaseSchedule::lookAt);
+    }
+
+    private void restoreProfiles() {
         projection.sessions.values().stream()
                 .filter(s -> s.admitted)
                 .forEach(s -> routing.recordWorkerProfiles(s.hello));
         routing.syncPersistedProfiles();
-        reviewRuntime.recordInterruptedReviews();
-        carried.forEach(leaseSchedule::resumeRestoredLeases);
+    }
+
+    /**
+     * The lock that guards the projection and every append. A keyed request holds it from the
+     * search for an earlier commit to its own commit. It is taken after a bridge's mutation lock.
+     */
+    ReentrantLock publicationLock() {
+        return lock;
     }
 
     /**
