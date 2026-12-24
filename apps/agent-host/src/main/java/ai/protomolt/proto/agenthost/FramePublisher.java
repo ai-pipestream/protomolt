@@ -15,8 +15,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>A frame is given up at once only when it was refused for its own contents
  * ({@link ToolRefusedException#refusesContents()}); every other frame that was not recorded waits
  * and is sent again, with pauses that grow up to a limit, until the turn ends. After the turn there
- * are no more pauses, and a frame that then fails twice is given up, because the first try may only
- * find out that the session is gone. Once the attempt is closed, the first failure is enough.
+ * are no more pauses, and a frame is given up when two tries fail that began after the end. The first
+ * of them may only find out that the session is gone. Once the attempt is closed, the first failure is
+ * enough.
  *
  * <p>A task that is offered again resumes from the checkpoint recorded last. So no checkpoint may
  * be recorded while an earlier one is missing that a retry of the turn can still record, because
@@ -88,6 +89,9 @@ final class FramePublisher implements AutoCloseable {
         /** How often the first waiting frame did not get through, and when it did not last. */
         private int losses;
         private long lostAt;
+        /** Whether its last try began after the turn had ended, and how many of those failed. */
+        private boolean triedAfterTurn;
+        private int lossesAfterTurn;
         /** Whether the first waiting frame is held until {@link #dueAt}. */
         private boolean paused;
         private long dueAt;
@@ -105,6 +109,7 @@ final class FramePublisher implements AutoCloseable {
         void removeFirst() {
             waitingChars -= waiting.removeFirst().chars();
             losses = 0;
+            lossesAfterTurn = 0;
             paused = false;
         }
 
@@ -128,6 +133,7 @@ final class FramePublisher implements AutoCloseable {
             waiting.clear();
             waitingChars = 0;
             losses = 0;
+            lossesAfterTurn = 0;
             paused = false;
             closed = true;
         }
@@ -222,9 +228,6 @@ final class FramePublisher implements AutoCloseable {
         lock.lock();
         try {
             turnEnded = true;
-            // Every frame has two more tries, however often it was lost before.
-            notes.losses = 0;
-            checkpoints.losses = 0;
             changed.signalAll();
         } finally {
             lock.unlock();
@@ -290,7 +293,8 @@ final class FramePublisher implements AutoCloseable {
         if (notes.waiting.isEmpty() || checkpoints.waiting.isEmpty()) {
             return !notes.waiting.isEmpty() ? notes : !checkpoints.waiting.isEmpty() ? checkpoints : null;
         }
-        if (throttled) {
+        // After the turn a note that has failed must not take the time that is left of the lease.
+        if (throttled || turnEnded && notes.losses > 0) {
             return checkpoints;
         }
         if (notes.losses == 0) {
@@ -306,6 +310,7 @@ final class FramePublisher implements AutoCloseable {
         lock.lock();
         try {
             lane.joined = false;
+            lane.triedAfterTurn = turnEnded;
             return lane.waiting.getFirst();
         } finally {
             lock.unlock();
@@ -348,7 +353,10 @@ final class FramePublisher implements AutoCloseable {
         try {
             lane.losses++;
             lane.lostAt = System.nanoTime();
-            if (attemptClosed || (turnEnded && lane.losses > 1)) {
+            if (lane.triedAfterTurn) {
+                lane.lossesAfterTurn++;
+            }
+            if (attemptClosed || lane.lossesAfterTurn > 1) {
                 lane.dropWaiting();
                 fail(lane, command, lost);
                 return;

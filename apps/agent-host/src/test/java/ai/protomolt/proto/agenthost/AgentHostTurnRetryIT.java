@@ -369,6 +369,41 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    /** The same, but the turn ends before the coordinator's failure has arrived. */
+    @Test
+    void aTryThatIsUnderWayWhenTheTurnEndsCostsNoCheckpoint() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+                await("the first try is under way", 60, () -> link.sent(CHECKPOINT_FIRST) > 0);
+            };
+            link.loseLate(CHECKPOINT_FIRST, 503, Duration.ofSeconds(1));
+            link.lose(CHECKPOINT_FIRST, 404, 1);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(2);
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
+        });
+    }
+
+    /** The coordinator has room for a limited number of sessions, which its clients share. */
+    @ParameterizedTest
+    @ValueSource(strings = {CHECKPOINT_FIRST, "\"delegation-watch\""})
+    void anHttp400ThatLastsOpensOneNewSession(String refused) throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            long[] opened = {0};
+            provider.turn = context -> {
+                opened[0] = link.sent("\"initialize\"");
+                link.lose(refused, 400, 4);
+                checkpoint(context, 1, "first");
+                await("four calls are refused", 60, () -> link.lost() == 4);
+                awaitRecorded(coord, taskId, List.of("checkpoint:first"));
+            };
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.sent("\"initialize\"")).isEqualTo(opened[0] + 1);
+        });
+    }
+
     @Test
     void aTurnThatEndsWithoutBudgetFailsAndItsRetryRecordsEveryCheckpointInOrder() throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {

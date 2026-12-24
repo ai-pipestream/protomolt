@@ -39,7 +39,10 @@ final class LossyLink implements AutoCloseable {
     private final HttpServer server;
     private volatile Budget budget;
 
-    private record Answer(int status, String body) {
+    private record Answer(int status, String body, Duration delay) {
+        Answer(int status, String body) {
+            this(status, body, Duration.ZERO);
+        }
     }
 
     /** Answers the next {@code left} requests whose body holds {@code text}. */
@@ -95,6 +98,11 @@ final class LossyLink implements AutoCloseable {
     /** Answers {@code status} to the next {@code times} requests whose body holds {@code text}. */
     void lose(String text, int status, int times) {
         rules.add(new Rule(text, new Answer(status, ""), new AtomicInteger(times)));
+    }
+
+    /** Answers {@code status} to the next request whose body holds {@code text}, but only after a while. */
+    void loseLate(String text, int status, Duration delay) {
+        rules.add(new Rule(text, new Answer(status, "", delay), new AtomicInteger(1)));
     }
 
     /** Fails the next {@code times} tool calls whose body holds {@code text} with this error code. */
@@ -169,6 +177,7 @@ final class LossyLink implements AutoCloseable {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             Answer own = ownAnswer(body);
             if (own != null) {
+                Thread.sleep(own.delay());
                 lost.incrementAndGet();
                 answer(exchange, own.status(), own.body().getBytes(StandardCharsets.UTF_8));
                 return;

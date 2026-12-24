@@ -9,11 +9,14 @@ import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -30,6 +33,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 class ActiveTaskTurnPublicationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Duration FAR_AWAY = Duration.ofHours(1);
+
+    /** Between a turn and the coordinator, while {@link #withTurn} runs. */
+    private LossyLink link;
 
     @Test
     void aRefusedCheckpointPublicationFailsTheTurnOnClose() {
@@ -82,7 +89,7 @@ class ActiveTaskTurnPublicationTest {
     @Test
     void fourClosedStreamsInARowCostNoCheckpointHoweverOftenItHappens() {
         AtomicInteger failures = new AtomicInteger();
-        withTurn((coordinator, taskId) -> {
+        withTurn(Duration.ZERO, (coordinator, taskId) -> {
             register(coordinator);
             if (failures.getAndDecrement() > 0) {
                 closeStream(coordinator, taskId);
@@ -99,6 +106,54 @@ class ActiveTaskTurnPublicationTest {
             }
             turn.close();
             assertThat(rejoins).hasValue(10);
+        });
+    }
+
+    /** A coordinator that cannot save for some seconds must not cost the checkpoints of that time. */
+    @Test
+    void framesThatComeQuicklyDoNotUseUpTheNewStreams() {
+        AtomicBoolean failing = new AtomicBoolean(true);
+        withTurn(FAR_AWAY, (coordinator, taskId) -> {
+            register(coordinator);
+            if (failing.get()) {
+                closeStream(coordinator, taskId);
+            }
+            return true;
+        }, (turn, coordinator, taskId, rejoins) -> {
+            closeStream(coordinator, taskId);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            // Without a pause between the streams, five are used up after about one second.
+            for (int seq = 1; seq <= 60; seq++) {
+                context.checkpointListener().accept(checkpoint(seq));
+                context.progressListener().accept(progress(seq));
+                pause(50);
+            }
+            assertThat(rejoins).hasValue(1);
+            failing.set(false);
+            // At the end of the turn there is no pause.
+            turn.close();
+            assertThat(rejoins).hasValue(2);
+            assertThat(coordinator.callTool("delegation-transcript", MAPPER.createObjectNode()
+                    .put("taskId", taskId).put("maxEntries", 500)).toString())
+                    .contains("\"token-1\"", "\"token-60\"", "\"note-60\"");
+        });
+    }
+
+    /** Every recorded checkpoint starts the count of lost streams again, but not the note's pause. */
+    @Test
+    void aNoteThatIsNeverSavedDoesNotKeepOpeningStreamsWhileCheckpointsAreRecorded() {
+        withTurn(FAR_AWAY, (coordinator, taskId) -> true, (turn, coordinator, taskId, rejoins) -> {
+            link.failTool("\"message\":\"note-1\"", "worker-stream-failed", Integer.MAX_VALUE);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            context.progressListener().accept(progress(1));
+            await(() -> rejoins.get() == 1);
+            for (int seq = 1; seq <= 40; seq++) {
+                context.checkpointListener().accept(checkpoint(seq));
+                pause(50);
+            }
+            assertThat(link.sent("\"message\":\"note-1\"")).isGreaterThan(4);
+            assertThat(rejoins).hasValue(1);
+            assertThatThrownBy(turn::close).hasMessageContaining("0 checkpoint(s) and 1 progress note(s)");
         });
     }
 
@@ -222,11 +277,15 @@ class ActiveTaskTurnPublicationTest {
     /** Ends with the test's time limit, which interrupts it. */
     private static void await(BooleanSupplier reached) {
         while (!reached.getAsBoolean()) {
-            try {
-                TimeUnit.MILLISECONDS.sleep(5);
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
-            }
+            pause(5);
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            TimeUnit.MILLISECONDS.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
         }
     }
 
@@ -239,15 +298,18 @@ class ActiveTaskTurnPublicationTest {
     }
 
     /** A turn of a connected worker for a task it has accepted. */
-    private static void withTurn(LeasedScenario scenario) {
-        withTurn((coordinator, taskId) -> false, scenario);
+    private void withTurn(LeasedScenario scenario) {
+        withTurn(Duration.ZERO, (coordinator, taskId) -> false, scenario);
     }
 
-    private static void withTurn(LeasedRejoin rejoin, LeasedScenario scenario) {
+    private void withTurn(Duration betweenStreams, LeasedRejoin rejoin, LeasedScenario scenario) {
         try (ProtoMoltServe serve = ProtoMoltServe.start(
                 new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0));
              McpHttpClient mcp = new McpHttpClient(
-                     URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
+                     URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null);
+             LossyLink lossy = new LossyLink(URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"));
+             McpHttpClient linked = new McpHttpClient(lossy.endpoint(), () -> null)) {
+            link = lossy;
             String taskId = UUID.randomUUID().toString();
             register(mcp);
             ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
@@ -259,11 +321,13 @@ class ActiveTaskTurnPublicationTest {
                     .put("taskId", taskId).put("attempt", 1));
             AtomicInteger rejoins = new AtomicInteger();
             scenario.run(ActiveTaskTurn.start("worker-1",
-                    new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), mcp,
+                    new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), linked,
                     new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
                         rejoins.incrementAndGet();
                         return rejoin.open(mcp, taskId);
-                    }), mcp, taskId, rejoins);
+                    }, betweenStreams), mcp, taskId, rejoins);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -286,7 +350,7 @@ class ActiveTaskTurnPublicationTest {
                         rejoins.incrementAndGet();
                         register.get().run();
                         return true;
-                    }), rejoins, register);
+                    }, Duration.ZERO), rejoins, register);
         }
     }
 

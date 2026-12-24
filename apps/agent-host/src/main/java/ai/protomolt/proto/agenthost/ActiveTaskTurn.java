@@ -61,6 +61,7 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final AgentProvider provider;
     private final Duration pollTimeout;
     private final Rejoin rejoin;
+    private final Duration betweenStreams;
     private final FramePublisher publisher;
     private final List<AgentTurn.Command> held = new ArrayList<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
@@ -68,6 +69,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     private volatile String closingReason = "";
     /** How many streams were opened for a frame and closed by it since the last recorded frame. */
     private int lostStreams;
+    /** When a frame last closed the stream that was opened for it, by its tool. */
+    private final Map<String, Long> streamLostAt = new HashMap<>();
 
     /** Opens the worker's coordinator stream again after it was closed or forgotten. */
     @FunctionalInterface
@@ -78,13 +81,15 @@ final class ActiveTaskTurn implements AutoCloseable {
     }
 
     private ActiveTaskTurn(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
-                           AgentProvider provider, Duration pollTimeout, Rejoin rejoin) {
+                           AgentProvider provider, Duration pollTimeout, Rejoin rejoin,
+                           Duration betweenStreams) {
         this.workerId = workerId;
         this.attempt = attempt;
         this.mcp = mcp;
         this.provider = provider;
         this.pollTimeout = pollTimeout;
         this.rejoin = rejoin;
+        this.betweenStreams = betweenStreams;
         this.publisher = new FramePublisher(
                 "task " + attempt.taskId() + " attempt " + attempt.attempt(), this::record);
     }
@@ -97,7 +102,16 @@ final class ActiveTaskTurn implements AutoCloseable {
     static ActiveTaskTurn start(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
                                 AgentProvider provider, long afterCursor, Duration pollTimeout,
                                 Rejoin rejoin) {
-        ActiveTaskTurn turn = new ActiveTaskTurn(workerId, attempt, mcp, provider, pollTimeout, rejoin);
+        return start(workerId, attempt, mcp, provider, afterCursor, pollTimeout, rejoin,
+                FramePublisher.Pauses.DEFAULT.longest());
+    }
+
+    /** Starts supervising with another pause between new streams, see {@link #record}. */
+    static ActiveTaskTurn start(String workerId, TaskTurns.TaskAttempt attempt, McpHttpClient mcp,
+                                AgentProvider provider, long afterCursor, Duration pollTimeout,
+                                Rejoin rejoin, Duration betweenStreams) {
+        ActiveTaskTurn turn = new ActiveTaskTurn(
+                workerId, attempt, mcp, provider, pollTimeout, rejoin, betweenStreams);
         McpHttpClient watcher = mcp.fork();
         long next;
         try {
@@ -263,11 +277,17 @@ final class ActiveTaskTurn implements AutoCloseable {
     /**
      * Records one frame, as {@link FramePublisher.Sender} asks for it, on a new stream when the
      * worker's stream is gone. The coordinator closes the stream when it takes no frame of the
-     * attempt any more, and also when it cannot save a frame, and its answer is the same for both.
-     * So the frame waits like any other, but once {@link #MAX_LOST_STREAMS} new streams in a row
-     * were closed by the frame they were opened for, the attempt counts as closed. The
-     * coordinator writes every stream into its transcript, which has a limited number of entries,
-     * so the turn must not go on opening them.
+     * attempt any more, while it judges the worker's candidate, and also when it cannot save a
+     * frame, and its answer is the same each time. So the frame waits like any other, but once
+     * {@link #MAX_LOST_STREAMS} new streams in a row were closed by the frame they were opened for,
+     * the attempt counts as closed. The coordinator writes every stream into its transcript, which
+     * has a limited number of entries, so the turn must not go on opening them.
+     *
+     * <p>A coordinator that cannot save may need some seconds, and frames that come quickly would
+     * use up all new streams before that. So after a stream that was closed this way, a frame of the
+     * same kind opens the next one only {@link #betweenStreams} later. A note must not keep a
+     * checkpoint waiting, so each kind has a pause of its own, and at the end of the turn there is
+     * none.
      */
     private void record(AgentTurn.Command command) {
         try {
@@ -275,7 +295,7 @@ final class ActiveTaskTurn implements AutoCloseable {
         } catch (ToolRefusedException refused) {
             boolean streamGone = WORKER_STREAM_FAILED.equals(refused.code())
                     || UNKNOWN_WORKER.equals(refused.code());
-            if (!streamGone || !reopened(refused)) {
+            if (!streamGone || !reopened(command, refused)) {
                 throw refused;
             }
             recordOnNewStream(command);
@@ -287,16 +307,22 @@ final class ActiveTaskTurn implements AutoCloseable {
         try {
             mcp.callTool(command.tool(), command.arguments());
         } catch (ToolRefusedException refused) {
-            if (WORKER_STREAM_FAILED.equals(refused.code()) && ++lostStreams == MAX_LOST_STREAMS) {
-                publisher.attemptClosed();
+            if (WORKER_STREAM_FAILED.equals(refused.code())) {
+                streamLostAt.put(command.tool(), System.nanoTime());
+                if (++lostStreams == MAX_LOST_STREAMS) {
+                    publisher.attemptClosed();
+                }
             }
             throw refused;
         }
     }
 
-    /** Opens a new stream, unless there is one already or the attempt is over. */
-    private boolean reopened(ToolRefusedException refused) {
-        if (closedByCoordinator.get() || lostStreams == MAX_LOST_STREAMS) {
+    /** Opens a new stream, unless there is one already, it is too soon, or the attempt is over. */
+    private boolean reopened(AgentTurn.Command command, ToolRefusedException refused) {
+        Long lostAt = streamLostAt.get(command.tool());
+        boolean tooSoon = lostAt != null && stopped.getCount() != 0
+                && System.nanoTime() - lostAt < betweenStreams.toNanos();
+        if (tooSoon || closedByCoordinator.get() || lostStreams == MAX_LOST_STREAMS) {
             return false;
         }
         try {

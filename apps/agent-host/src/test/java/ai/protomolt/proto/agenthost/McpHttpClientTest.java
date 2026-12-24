@@ -1,6 +1,7 @@
 package ai.protomolt.proto.agenthost;
 
 import ai.protomolt.proto.serve.ProtoMoltServe;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -14,6 +15,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -160,6 +162,38 @@ class McpHttpClientTest {
         }
     }
 
+    /**
+     * The server still has the old session after these answers, and no new one helps when the cause
+     * is another one. Calls that go through in between say nothing about that.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {400, 403})
+    void anAnswerThatLastsOpensOneNewSession(int status) throws Exception {
+        try (CannedServer server = new CannedServer("refused-tool", status, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            client.callTool("some-tool", MAPPER.createObjectNode());
+            for (int call = 0; call < 5; call++) {
+                assertThatThrownBy(() -> client.callTool("refused-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP " + status);
+                client.callTool("some-tool", MAPPER.createObjectNode());
+            }
+            assertThat(server.sessions).hasValue(2);
+        }
+    }
+
+    /** It can still be about the session the next time. */
+    @Test
+    void afterAWhileSuchAnAnswerOpensANewSessionAgain() throws Exception {
+        try (CannedServer server = new CannedServer(400, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null, Duration.ofNanos(1))) {
+            for (int call = 0; call < 3; call++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP 400");
+            }
+            assertThat(server.sessions).hasValue(3);
+        }
+    }
+
     /** The server can also close a session that was opened for this very call. */
     @ParameterizedTest
     @CsvSource({"-32600, 3", "-32602, 3", "-32603, 1", "-32000, 1"})
@@ -174,7 +208,7 @@ class McpHttpClientTest {
         }
     }
 
-    /** Answers every request of one method the same way, and opens a session otherwise. */
+    /** Answers every request of one method, or call of one tool, the same way, and grants the others. */
     private static final class CannedServer implements AutoCloseable {
         final AtomicInteger sessions = new AtomicInteger();
         private final HttpServer server;
@@ -188,8 +222,9 @@ class McpHttpClientTest {
             server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             server.createContext("/mcp", exchange -> {
                 try (exchange) {
-                    String method = MAPPER.readTree(exchange.getRequestBody()).path("method").asText();
-                    if (method.equals(canned)) {
+                    JsonNode request = MAPPER.readTree(exchange.getRequestBody());
+                    String method = request.path("method").asText();
+                    if (canned.equals(method) || canned.equals(request.at("/params/name").asText())) {
                         exchange.getResponseHeaders().set("Mcp-Session-Id", "canned");
                         answer(exchange, status, body);
                         return;
@@ -201,6 +236,7 @@ class McpHttpClientTest {
                             answer(exchange, 200, "{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
                         }
                         case "notifications/initialized" -> answer(exchange, 202, "");
+                        case "tools/call" -> answer(exchange, 200, "{\"result\":{\"structuredContent\":{}}}");
                         default -> throw new IOException("no answer for " + method);
                     }
                 }

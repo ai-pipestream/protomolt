@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -367,6 +369,51 @@ class FramePublisherTest {
         assertThat(sender.recorded).containsExactly(first, second);
     }
 
+    /** Its answer comes after the end, but it could not know yet what the tries after the end find. */
+    @ParameterizedTest
+    @ValueSource(strings = {"c", "n"})
+    void aTryThatIsUnderWayWhenTheTurnEndsIsNoneOfTheTriesAfterIt(String kind) throws Exception {
+        String first = kind + "1";
+        String second = kind + "2";
+        CountDownLatch blocked = new CountDownLatch(1);
+        sender.blocked = blocked;
+        sender.lose(first, 2);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offer(publisher, first, second);
+        sender.awaitStarted(first, 1);
+        Future<?> closed = closeWhileATryIsUnderWay(publisher);
+        blocked.countDown();
+        closed.get();
+        assertThat(sender.sent).containsExactly(first, first, first, second);
+        assertThat(sender.recorded).containsExactly(first, second);
+    }
+
+    /** The lease can end before a note that does not get through has used up its tries. */
+    @Test
+    void afterTheTurnACheckpointGoesAheadOfANoteThatHasFailed() throws Exception {
+        sender.lose("n1", 1);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offerAndAwaitLosses(publisher, 1, "n1");
+        CountDownLatch blocked = new CountDownLatch(1);
+        sender.blocked = blocked;
+        offer(publisher, "c1", "n2", "c2");
+        sender.awaitStarted("c1", 1);
+        Future<?> closed = closeWhileATryIsUnderWay(publisher);
+        blocked.countDown();
+        closed.get();
+        assertThat(sender.sent).containsExactly("n1", "c1", "c2", "n1", "n2");
+    }
+
+    @Test
+    void afterTheTurnACheckpointThatHasFailedTooStillGoesFirst() {
+        sender.lose("n1", 2);
+        sender.lose("c1", 2);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offerAndAwaitLosses(publisher, 2, "n1", "c1", "n2");
+        publisher.close();
+        assertThat(sender.sent).containsExactly("n1", "c1", "c1", "c1", "n1", "n1", "n2");
+    }
+
     @Test
     void afterTheTurnAFrameIsGivenUpAtItsSecondLoss() {
         sender.lose("c1", Integer.MAX_VALUE);
@@ -486,6 +533,14 @@ class FramePublisherTest {
             await(() -> reported.get().lines().filter(line -> line.contains("did not get through"))
                     .count() == losses);
         });
+    }
+
+    /** Returns once the turn has ended for the publisher, which then waits for the try. */
+    private static Future<?> closeWhileATryIsUnderWay(FramePublisher publisher) {
+        FutureTask<?> closed = new FutureTask<>(publisher::close, null);
+        Thread closing = Thread.ofPlatform().daemon().start(closed);
+        await(() -> closing.getState() == Thread.State.TIMED_WAITING);
+        return closed;
     }
 
     /** Ends with the test's time limit, which interrupts it. */

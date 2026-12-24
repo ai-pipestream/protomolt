@@ -21,6 +21,8 @@ final class McpHttpClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PROTOCOL_VERSION = "2025-06-18";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
+    /** The least time between two new sessions for an answer that can have another cause as well. */
+    private static final Duration BETWEEN_REPLACEMENTS = Duration.ofMinutes(5);
     /** JSON-RPC: invalid request, invalid parameters. The server gives them for a closed session. */
     private static final Set<Integer> CLOSED_SESSION_CODES = Set.of(-32600, -32602);
     /** The tool error code of a used-up rate; the same limit is HTTP 429 on other surfaces. */
@@ -29,14 +31,22 @@ final class McpHttpClient implements AutoCloseable {
     private final URI endpoint;
     private final Supplier<String> bearerToken;
     private final HttpClient http;
+    private final Duration betweenReplacements;
     private final AtomicLong ids = new AtomicLong();
 
     private String sessionId;
     private String negotiatedVersion;
+    /** When a session was last given up that the server may still have; null before the first time. */
+    private Long replacedAt;
 
     McpHttpClient(URI endpoint, Supplier<String> bearerToken) {
+        this(endpoint, bearerToken, BETWEEN_REPLACEMENTS);
+    }
+
+    McpHttpClient(URI endpoint, Supplier<String> bearerToken, Duration betweenReplacements) {
         this.endpoint = validateEndpoint(endpoint);
         this.bearerToken = Objects.requireNonNull(bearerToken, "bearer token supplier");
+        this.betweenReplacements = betweenReplacements;
         this.http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_2)
                 .connectTimeout(Duration.ofSeconds(10))
@@ -49,7 +59,7 @@ final class McpHttpClient implements AutoCloseable {
      * while a turn publishes progress.
      */
     McpHttpClient fork() {
-        return new McpHttpClient(endpoint, bearerToken);
+        return new McpHttpClient(endpoint, bearerToken, betweenReplacements);
     }
 
     static McpHttpClient usingTokenEnvironment(URI endpoint, String tokenEnvironment) {
@@ -90,7 +100,8 @@ final class McpHttpClient implements AutoCloseable {
 
     /**
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
-     * session gone forgets it, so the next call opens a new one.
+     * session gone forgets it, so the next call opens a new one. An answer that can also have
+     * another cause, such as HTTP 400, does that at most once in {@link #BETWEEN_REPLACEMENTS}.
      *
      * @throws ToolRefusedException when the tool fails, or the body is too large for the server
      * @throws ThrottledException when the caller has used up a limit
@@ -106,10 +117,14 @@ final class McpHttpClient implements AutoCloseable {
         HttpResponse<String> response = send(request("tools/call", params), true);
         int status = response.statusCode();
         if (status != 200) {
+            // The server has no such session.
+            if (status == 404 || status == 410) {
+                forgetSession();
+            }
             // 400 is the answer to a protocol version that is not the one of the session, and 403
             // also the one to a session that belongs to an earlier credential.
-            if (status == 400 || status == 403 || status == 404 || status == 410) {
-                forgetSession();
+            if (status == 400 || status == 403) {
+                replaceSession();
             }
             if (status == 413) {
                 throw new ToolRefusedException(
@@ -230,6 +245,19 @@ final class McpHttpClient implements AutoCloseable {
             return MAPPER.readTree(body);
         } catch (IOException e) {
             throw new AgentHostException("MCP endpoint returned invalid JSON", e);
+        }
+    }
+
+    /**
+     * Forgets a session that the server may still have. When the answer stays the same on a new one,
+     * it is about something else. The server has room for a limited number of sessions, and with a
+     * new one for each call it would close those of other clients.
+     */
+    private void replaceSession() {
+        long now = System.nanoTime();
+        if (replacedAt == null || now - replacedAt >= betweenReplacements.toNanos()) {
+            replacedAt = now;
+            forgetSession();
         }
     }
 
