@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
@@ -316,8 +317,18 @@ public final class SparqlDatasetAuthorizer {
      * Visits every operator of {@code algebra}, including those of an {@code EXISTS} or
      * {@code NOT EXISTS} inside any expression.
      */
-    static void walkEveryExpression(Op algebra, PatternVisitor visitor) {
+    private static void walkEveryExpression(Op algebra, PatternVisitor visitor) {
         Walker.walk(algebra, visitor, visitor.expressions);
+    }
+
+    /** Passes on the pattern of each {@code EXISTS} and {@code NOT EXISTS}, also of those inside another one. */
+    static void forEachExists(Op algebra, Consumer<Op> visitor) {
+        walkEveryExpression(algebra, new PatternVisitor(false) {
+            @Override
+            void visitExists(Op pattern) {
+                visitor.accept(pattern);
+            }
+        });
     }
 
     /**
@@ -330,7 +341,7 @@ public final class SparqlDatasetAuthorizer {
      * {@code MULTI(path)}. There this check is the only one. A listed property function inside a path
      * also runs without them, which changes nothing, because these functions look up no names.
      */
-    abstract static class PatternVisitor extends OpVisitorBase {
+    private abstract static class PatternVisitor extends OpVisitorBase {
         private final boolean runsHere;
         private final ExprVisitor expressions = new ExprVisitorBase() {
             @Override
@@ -342,7 +353,7 @@ public final class SparqlDatasetAuthorizer {
 
             @Override
             public void visit(ExprFunctionOp exists) {
-                visitExists();
+                visitExists(exists.getGraphPattern());
             }
 
             @Override
@@ -368,12 +379,12 @@ public final class SparqlDatasetAuthorizer {
             }
         };
 
-        PatternVisitor(boolean runsHere) {
+        private PatternVisitor(boolean runsHere) {
             this.runsHere = runsHere;
         }
 
-        /** Called for each {@code EXISTS} and {@code NOT EXISTS}, after its pattern. */
-        void visitExists() {}
+        /** Called for each {@code EXISTS} and {@code NOT EXISTS}, after everything in its pattern. */
+        void visitExists(Op pattern) {}
 
         private void visitArguments(Aggregator aggregator, ExprVisitor visitor) {
             if (runsHere) {

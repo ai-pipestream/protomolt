@@ -1,15 +1,21 @@
 package ai.protomolt.proto.graph;
 
-import ai.protomolt.proto.graph.SparqlDatasetAuthorizer.PatternVisitor;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.algebra.OpLib;
 import org.apache.jena.sparql.algebra.Transform;
 import org.apache.jena.sparql.algebra.TransformCopy;
 import org.apache.jena.sparql.algebra.TransformWrapper;
 import org.apache.jena.sparql.algebra.Transformer;
+import org.apache.jena.sparql.algebra.op.Op1;
+import org.apache.jena.sparql.algebra.op.Op2;
+import org.apache.jena.sparql.algebra.op.OpBGP;
 import org.apache.jena.sparql.algebra.op.OpFilter;
+import org.apache.jena.sparql.algebra.op.OpLeftJoin;
+import org.apache.jena.sparql.algebra.op.OpN;
+import org.apache.jena.sparql.algebra.op.OpQuadPattern;
 import org.apache.jena.sparql.algebra.op.OpUnfold;
 import org.apache.jena.sparql.algebra.optimize.ExprTransformConstantFold;
 import org.apache.jena.sparql.algebra.optimize.OptimizerStd;
@@ -29,16 +35,21 @@ import org.apache.jena.sparql.expr.ExprTransformCopy;
 import org.apache.jena.sparql.util.Context;
 
 /**
- * Jena's optimizer, with a repair of the step that computes constant expressions ahead of time.
+ * Jena's optimizer, with a repair of the step that computes constant expressions ahead of time, and
+ * with a limit for the steps that copy an {@code EXISTS}.
  *
- * <p>In Jena 6.4.0 that step works through the pattern of an {@code EXISTS} twice, so each
+ * <p>In Jena 6.4.0 the first one works through the pattern of an {@code EXISTS} twice, so each
  * {@code EXISTS} inside another one doubles its time, and 30 of them take minutes. Turning the step
  * off is no way out: {@code FILTER (?name = CONCAT("a", "b"))} would then test every triple instead
  * of looking up the value. The step is also where each {@code EXISTS} becomes a {@link SparqlExists}.
  */
 final class SparqlOptimizer extends OptimizerStd {
-    /** More than a readable query has. The steps of Jena need less than a second for so many. */
-    private static final int MAX_EXISTS = 10_000;
+    /**
+     * What the copies of one step may cost, where a small {@code EXISTS} costs one. That is enough for
+     * the longest {@code IN} that Jena turns into lookups, which has 249 values. Without the copies it
+     * would read the whole graph.
+     */
+    private static final int MAX_COPIES = 250;
 
     private final Context context;
 
@@ -57,66 +68,119 @@ final class SparqlOptimizer extends OptimizerStd {
         }
     }
 
-    // Three steps copy an EXISTS: for each value of an IN, and for each branch of an OR.
-
+    /** A copy for each value of an {@code IN} saves nothing. It only runs the {@code EXISTS} again. */
     @Override
     protected Op transformFilterExpandOneOf(Op op) {
-        return unlessCopiedTooOften(new TransformExpandOneOf(), op);
+        return withFewCopies(new TransformExpandOneOf(), 0, op);
     }
 
+    /** Copies the pattern of a filter for each value that it can look up. */
     @Override
     protected Op transformFilterDisjunction(Op op) {
-        return unlessCopiedTooOften(new TransformFilterDisjunction(), op);
+        return withFewCopies(new TransformFilterDisjunction(), MAX_COPIES, op);
     }
 
+    /** Copies a filter into each branch of a {@code UNION} and to both sides of a join. */
     @Override
     protected Op transformFilterPlacement(Op op) {
-        return unlessCopiedTooOften(context.isTrue(ARQ.optFilterPlacementConservative)
+        return withFewCopies(context.isTrue(ARQ.optFilterPlacementConservative)
                 ? new TransformFilterPlacementConservative()
-                : new TransformFilterPlacement(context.isTrueOrUndef(ARQ.optFilterPlacementBGP)), op);
+                : new TransformFilterPlacement(context.isTrueOrUndef(ARQ.optFilterPlacementBGP)), MAX_COPIES, op);
+    }
+
+    private static Op withFewCopies(Transform step, int copies, Op op) {
+        return apply(existsIn(op) == 0 ? step : new FewCopies(step, copies), op);
+    }
+
+    private static int existsIn(Op op) {
+        int[] number = new int[1];
+        SparqlDatasetAuthorizer.forEachExists(op, pattern -> number[0]++);
+        return number[0];
+    }
+
+    /** Counts the operators and their triples, but not those of an {@code EXISTS} in an expression. */
+    private static int operatorsIn(Op op) {
+        return 1 + switch (op) {
+            case OpBGP triples -> triples.getPattern().size();
+            case OpQuadPattern quads -> quads.getBasicPattern().size();
+            case Op1 one -> operatorsIn(one.getSubOp());
+            case Op2 two -> operatorsIn(two.getLeft()) + operatorsIn(two.getRight());
+            case OpN many -> many.getElements().stream().mapToInt(SparqlOptimizer::operatorsIn).sum();
+            case null, default -> 0;
+        };
+    }
+
+    /** One for a small {@code EXISTS}, more for a big one, and ten more for each {@code EXISTS} inside. */
+    private static int costOfCopy(Op pattern) {
+        return 1 + operatorsIn(pattern) / 10 + 10 * existsIn(pattern);
     }
 
     /**
-     * Applies a step, unless it leaves too many {@code EXISTS}. If they are inside each other, the
-     * copies multiply, and the step itself and every later one work through each of them. The step
-     * only saves time, so it can be left out.
+     * Applies a step to one filter after the other, but leaves out what copies an {@code EXISTS} too
+     * often. A pattern that runs for each row, like the one of an {@code EXISTS}, costs each row time
+     * for every copy in it. Copies of copies also multiply: with two of each, 30 {@code EXISTS}
+     * inside each other would become a thousand million.
      */
-    private static Op unlessCopiedTooOften(Transform step, Op op) {
-        var countingStep = new TransformWrapper(step) {
-            @Override
-            public Op transform(OpFilter filter, Op pattern) {
-                requireFewExists(filter);
+    private static final class FewCopies extends TransformWrapper {
+        private final Map<Op, Integer> costs = new IdentityHashMap<>();
+        private int left;
+
+        private FewCopies(Transform step, int copies) {
+            super(step);
+            this.left = copies;
+        }
+
+        @Override
+        public Op transform(OpFilter filter, Op pattern) {
+            int before = cost(filter);
+            if (before == 0) {
                 return super.transform(filter, pattern);
             }
-        };
-        try {
-            Op result = apply(countingStep, op);
-            requireFewExists(result);
-            return result;
-        } catch (TooManyExists stop) {
-            return op;
-        }
-    }
-
-    private static void requireFewExists(Op op) {
-        SparqlDatasetAuthorizer.walkEveryExpression(op, new PatternVisitor(false) {
-            private int count;
-
-            @Override
-            void visitExists() {
-                if (++count > MAX_EXISTS) {
-                    throw new TooManyExists();
-                }
+            // A step may write into the filters that it is given, so it gets a new one.
+            OpFilter whole = OpFilter.tidy(filter);
+            Op result = super.transform(whole, whole.getSubOp());
+            if (result == whole) {
+                return filter;
             }
-        });
-    }
+            if (accepts(before, cost(result))) {
+                return result;
+            }
+            var withExists = new ExprList();
+            var others = new ExprList();
+            for (Expr condition : OpFilter.tidy(filter).getExprs()) {
+                (cost(new ExprList(condition)) > 0 ? withExists : others).add(condition);
+            }
+            result = super.transform(OpFilter.filterDirect(others, whole.getSubOp()), whole.getSubOp());
+            result = OpFilter.filterBy(withExists, result);
+            return accepts(before, cost(result)) ? result : filter;
+        }
 
-    /** Ends a step. */
-    private static final class TooManyExists extends RuntimeException {
-        private static final long serialVersionUID = 1L;
+        @Override
+        public Op transform(OpLeftJoin join, Op left, Op right) {
+            int before = cost(join.getExprs());
+            Op result = super.transform(join, left, right);
+            return before == 0 || accepts(before, cost(((OpLeftJoin) result).getExprs()))
+                    ? result : OpLeftJoin.create(left, right, join.getExprs());
+        }
 
-        private TooManyExists() {
-            super(null, null, false, false);
+        private boolean accepts(int before, int after) {
+            int copies = Math.max(after - before, 0);
+            if (copies > left) {
+                return false;
+            }
+            left -= copies;
+            return true;
+        }
+
+        private int cost(ExprList conditions) {
+            return conditions == null ? 0 : cost(OpFilter.filterDirect(conditions, OpLib.unit()));
+        }
+
+        private int cost(Op op) {
+            int[] cost = new int[1];
+            SparqlDatasetAuthorizer.forEachExists(op, pattern ->
+                    cost[0] += costs.computeIfAbsent(pattern, SparqlOptimizer::costOfCopy));
+            return cost[0];
         }
     }
 
