@@ -242,6 +242,29 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   `GRAPH_CAPABILITY_SPARQL_LOAD`. The default capabilities do not declare it, and
   `GRAPH_CAPABILITY_SPARQL_FEDERATION` does not include it. Add it only where every caller that
   may send updates may also read what the server can reach.
+- Relative IRIs: a query or update without a base resolves them against
+  `http://relative-iri.invalid/`, never against the working directory of the server. A `BASE`
+  in the text or a base in the call works as usual, but a `file:` base must have an absolute
+  path (`file:///data/`, not `file:data/`), or the call fails with `INVALID_ARGUMENT`. Jena keeps
+  its default base for the whole process, so creating a provider changes it for any other use of
+  Jena in that process too.
+- Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
+  the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
+  Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are
+  `afn:print` and `afn:execTime` (write to the output of the server), `afn:wait` (holds a
+  thread), `afn:nowtz` and `afn:system-timezone` (read its time zone), script functions, and
+  `java:` IRIs, which would load any class on the class path. Naming one of them, or a function
+  that the host process added to Jena, fails with `PERMISSION_DENIED` before anything runs. A
+  function name that the query computes, as in `CALL(?f, 1)`, finds the listed functions only.
+- Time zone: `NOW()`, `afn:now()` and `sparql:now()` give the start of the query in UTC, whatever
+  the time zone of the server is. `afn:sprintf` takes a date or time as its text, so `%s` works and
+  `%tY` is an evaluation error; use `YEAR()` and the like. One trace of the server's zone is left:
+  Jena subtracts two dates without a zone by the daylight saving rules of the server. Give such
+  dates a zone.
+- Log: Jena writes a warning for some errors of a query, such as a bad IRI, an unknown function or a
+  value that an `ORDER BY` cannot convert. The warning repeats the value from the query, line breaks
+  included. Use a log format that escapes line breaks, or set the loggers `SPARQL` and
+  `org.apache.jena` to `ERROR`, where callers are not trusted.
 
 `:protomolt-repo-service` remains completely independent of Jena.
 

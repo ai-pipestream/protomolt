@@ -15,9 +15,7 @@ import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
-import org.apache.jena.query.QueryFactory;
 import org.apache.jena.query.SortCondition;
-import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
@@ -31,8 +29,12 @@ import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.DynamicDatasets;
 import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.expr.ExprAggregator;
+import org.apache.jena.sparql.expr.ExprFunctionN;
 import org.apache.jena.sparql.expr.ExprVisitor;
 import org.apache.jena.sparql.expr.ExprVisitorBase;
+import org.apache.jena.sparql.expr.aggregate.AggFoldList;
+import org.apache.jena.sparql.expr.aggregate.AggFoldMap;
+import org.apache.jena.sparql.expr.aggregate.Aggregator;
 import org.apache.jena.sparql.modify.request.UpdateLoad;
 import org.apache.jena.sparql.modify.request.UpdateModify;
 import org.apache.jena.sparql.syntax.ElementNamedGraph;
@@ -50,7 +52,8 @@ import org.apache.jena.update.UpdateRequest;
  * or internal system graph fails with {@code PERMISSION_DENIED} before evaluation. Federated
  * {@code SERVICE} clauses fail with {@code PERMISSION_DENIED} unless both the provider capability
  * and per-request restriction explicitly authorize federation. An update may use {@code SERVICE}
- * and {@code LOAD} only when the provider declares the capability for it.
+ * and {@code LOAD} only when the provider declares the capability for it. A query or update that
+ * names a function outside {@link SparqlFunctions} fails with {@code PERMISSION_DENIED}.
  */
 public final class SparqlDatasetAuthorizer {
 
@@ -110,8 +113,7 @@ public final class SparqlDatasetAuthorizer {
 
         Query parsed;
         try {
-            String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
-            parsed = QueryFactory.create(call.query(), base, Syntax.syntaxARQ);
+            parsed = SparqlText.parseQuery(call.query(), call.baseUri());
         } catch (QueryException ex) {
             throw GraphProviderException.invalidArgument("Malformed SPARQL query: " + ex.getMessage(), ex);
         }
@@ -238,10 +240,10 @@ public final class SparqlDatasetAuthorizer {
      * Refuses the operations of {@code update} that read data from outside the dataset, unless
      * {@code capabilities} declares them: {@code LOAD}, which fetches a URL or reads a file of
      * this process, and {@code SERVICE} in a {@code WHERE} clause. {@code SILENT} does not change
-     * that. An update has no per-request graph restriction: it is reserved for the trusted
-     * control plane.
+     * that. Refuses the same functions as in a query. An update has no per-request graph
+     * restriction: it is reserved for the trusted control plane.
      */
-    static void requireExternalReadsAllowed(GraphProviderCapabilities capabilities, UpdateRequest update) {
+    static void requireNothingBesidesTheDataset(GraphProviderCapabilities capabilities, UpdateRequest update) {
         List<GraphCapability> declared = capabilities.getCapabilitiesList();
         boolean loadAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD);
         boolean federationAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION);
@@ -251,12 +253,14 @@ public final class SparqlDatasetAuthorizer {
                         + capabilities.getProviderName() + "' does not declare "
                         + GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD.name());
             }
-            if (operation instanceof UpdateModify modify && !federationAllowed) {
+            if (operation instanceof UpdateModify modify) {
                 walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor() {
                     @Override
                     public void visit(OpService opService) {
-                        throw GraphProviderException.permissionDenied(
-                                "SPARQL SERVICE federated updates are refused");
+                        if (!federationAllowed) {
+                            throw GraphProviderException.permissionDenied(
+                                    "SPARQL SERVICE federated updates are refused");
+                        }
                     }
                 });
             }
@@ -273,15 +277,38 @@ public final class SparqlDatasetAuthorizer {
 
     /**
      * Operator visitor that also reaches sort conditions and aggregate arguments, which Jena's
-     * {@link Walker} leaves to the visitor.
+     * {@link Walker} leaves to the visitor. Refuses the functions outside {@link SparqlFunctions}.
      */
     private abstract static class PatternVisitor extends OpVisitorBase {
-        private final ExprVisitor expressions = new ExprVisitorBase() {
+        private final ExprVisitor expressions = new FunctionVisitor(true);
+        /** Jena evaluates the {@code ORDER BY} of a {@code FOLD} without the settings of the query. */
+        private final ExprVisitor sortedFoldExpressions = new FunctionVisitor(false);
+
+        private final class FunctionVisitor extends ExprVisitorBase {
+            private final boolean computedNames;
+
+            private FunctionVisitor(boolean computedNames) {
+                this.computedNames = computedNames;
+            }
+
+            @Override
+            public void visit(ExprFunctionN function) {
+                SparqlFunctions.requireListed(function, computedNames);
+            }
+
             @Override
             public void visit(ExprAggregator aggregate) {
-                Walker.walk(aggregate.getAggregator().getExprList(), PatternVisitor.this, this);
+                Aggregator aggregator = aggregate.getAggregator();
+                SparqlFunctions.requireListed(aggregator);
+                Walker.walk(aggregator.getExprList(), PatternVisitor.this,
+                        sortsItsValues(aggregator) ? sortedFoldExpressions : this);
             }
-        };
+        }
+
+        private static boolean sortsItsValues(Aggregator aggregator) {
+            return aggregator instanceof AggFoldList && aggregator.getExprList().size() > 1
+                    || aggregator instanceof AggFoldMap && aggregator.getExprList().size() > 2;
+        }
 
         @Override
         public final void visit(OpOrder order) {
