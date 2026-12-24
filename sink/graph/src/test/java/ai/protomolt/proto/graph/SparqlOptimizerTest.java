@@ -1,0 +1,128 @@
+package ai.protomolt.proto.graph;
+
+import static ai.protomolt.proto.graph.SparqlServerStateTest.query;
+import static ai.protomolt.proto.graph.SparqlServerStateTest.update;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ai.protomolt.proto.graph.SparqlRoutes.Route;
+import ai.protomolt.proto.graph.spi.RdfTerm;
+import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import org.apache.jena.query.ARQ;
+import org.apache.jena.query.QueryFactory;
+import org.apache.jena.query.Syntax;
+import org.apache.jena.sparql.algebra.Algebra;
+import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.core.DatasetGraphFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.Timeout.ThreadMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** What Jena's optimizer does to a query and an update before they read any data. */
+class SparqlOptimizerTest {
+    /**
+     * Jena's own optimizer needs twice as long for each level, about eight minutes for these. A
+     * computer that is a hundred times slower still ends in time, and one that is ten times faster
+     * than ours still does not end with Jena's own.
+     */
+    private static final int LEVELS = 32;
+    private static final int SECONDS = 20;
+
+    private SparqlRoutes routes;
+
+    @BeforeEach
+    void start() throws Exception {
+        routes = new SparqlRoutes(SparqlRoutes.capabilities(), Set.of("urn:g"));
+        routes.update(Route.LOCAL, update("INSERT DATA { GRAPH <urn:g> { <urn:a> <urn:q> 'ab' } }"));
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        routes.close();
+    }
+
+    // EXISTS inside EXISTS. An even number of NOT EXISTS is an EXISTS.
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | FILTER EXISTS { %s }           | SELECT ?v { VALUES ?v { 'row' } %s }
+            GRPC  | FILTER EXISTS { %s }           | SELECT ?v { VALUES ?v { 'row' } %s }
+            LOCAL | FILTER NOT EXISTS { %s }       | SELECT ?v { VALUES ?v { 'row' } %s }
+            GRPC  | FILTER NOT EXISTS { %s }       | SELECT ?v { VALUES ?v { 'row' } %s }
+            LOCAL | BIND (EXISTS { %s } AS ?b)     | SELECT ?v { VALUES ?v { 'row' } %s FILTER (?b) }
+            GRPC  | BIND (EXISTS { %s } AS ?b)     | SELECT ?v { VALUES ?v { 'row' } %s FILTER (?b) }
+            LOCAL | FILTER EXISTS { %s }           | SELECT ?v { VALUES ?v { 'row' } } ORDER BY (EXISTS { %s })
+            GRPC  | FILTER EXISTS { %s }           | SELECT ?v { VALUES ?v { 'row' } } ORDER BY (EXISTS { %s })
+            LOCAL | FILTER EXISTS { %s }           | SELECT (MAX(IF(EXISTS { %s }, 'row', '')) AS ?v) {}
+            LOCAL | FILTER (1 = 1 && EXISTS { %s }) | SELECT ?v { VALUES ?v { 'row' } %s }
+            """)
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aQueryWithManyExistsInsideEachOtherEnds(Route route, String level, String text) {
+        assertThat(routes.select(route, query(text.replace("%s", nested(level)))).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string("row")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | FILTER EXISTS { %s }       | INSERT { <urn:s> <urn:p> 'done' } WHERE { %s }
+            GRPC  | FILTER EXISTS { %s }       | INSERT { <urn:s> <urn:p> 'done' } WHERE { %s }
+            LOCAL | FILTER NOT EXISTS { %s }   | DELETE { ?s ?p ?o } INSERT { <urn:s> <urn:p> 'done' } WHERE { %s }
+            GRPC  | BIND (EXISTS { %s } AS ?b) | INSERT { <urn:s> <urn:p> 'done' } WHERE { %s FILTER (?b) }
+            """)
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void anUpdateWithManyExistsInsideEachOtherEnds(Route route, String level, String text) {
+        routes.update(route, update(text.replace("%s", nested(level))));
+        assertThat(routes.everyQuad()).extracting(RdfQuad::object).contains(RdfTerm.Literal.string("done"));
+    }
+
+    private static String nested(String level) {
+        String pattern = "GRAPH <urn:g> { <urn:a> <urn:q> ?o }";
+        for (int i = 0; i < LEVELS; i++) {
+            pattern = level.replace("%s", pattern);
+        }
+        return pattern;
+    }
+
+    // Everything else that the optimizer does
+
+    /** Without its constant expression, the pattern has the value, and the query reads one triple. */
+    @Test
+    void aConstantExpressionBecomesPartOfThePattern() {
+        assertThat(optimized("SELECT * { ?s <urn:q> ?o FILTER (?o = CONCAT('a', LCASE('B'))) }"))
+                .isEqualTo(optimized("SELECT * { ?s <urn:q> ?o FILTER (?o = 'ab') }"))
+                .asString().contains("\"ab\"").doesNotContain("filter");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SELECT * { ?s ?p ?o FILTER (?o < 5 * 2 - STRLEN(CONCAT('a', 'b'))) }",
+        "SELECT * { ?s ?p ?o FILTER REGEX(?o, CONCAT('^a', 'b')) }",
+        "SELECT * { ?s ?p ?o FILTER EXISTS { ?s ?q ?v FILTER (?v = CONCAT('a', 'b')) } }",
+        "SELECT * { ?s ?p ?o FILTER (EXISTS { ?s ?q ?v FILTER (?v = CONCAT('a', 'b')) } = (1 = 1)) }",
+        "SELECT * { ?s ?p ?o FILTER NOT EXISTS { BIND (1 + 1 AS ?v) FILTER EXISTS { ?s ?q 2 FILTER (1 = 2) } } }",
+        "SELECT (SUM(IF(EXISTS { ?s ?q 2 FILTER (1 = 2) }, 1 + 1, 0)) AS ?v) { ?s ?p ?o } GROUP BY (1 + 1)",
+        "SELECT * { ?s ?p ?o } ORDER BY (EXISTS { ?s ?q ?v FILTER (?v = 1 + 1) }) (?o + (1 + 1))",
+        "SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (?v = 1 + 1) } MINUS { ?s ?p ?w FILTER (1 = 2) } }",
+        "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5"
+    })
+    void theOptimizedQueryIsTheOneOfJena(String text) {
+        assertThat(optimized(text)).isEqualTo(
+                Algebra.optimize(compiled(text), ARQ.getContext().copy()));
+    }
+
+    private static Op optimized(String text) {
+        return Algebra.optimize(compiled(text), SparqlFunctions.contextFor(DatasetGraphFactory.empty()));
+    }
+
+    private static Op compiled(String text) {
+        return Algebra.compile(QueryFactory.create(query(text).query(), Syntax.syntaxARQ));
+    }
+}
