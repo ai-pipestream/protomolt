@@ -18,6 +18,7 @@ part of the contributor workflow.
 | `service-workspace-smoke.mjs` | Rehearses the service-workspace tutorial against the published authoring starter (Node 22+). |
 | `check-deployment-statics.sh` | Static checks for the deployment package: shell syntax, YAML, secret placeholders, Dockerfile layout, no em dashes. |
 | `prepull-redpanda-image.sh` | Verifies the pinned Redpanda image tag agrees across the version catalog, Compose stack, and Java tests, and pre-pulls it with bounded retries and Registry V2 HTTP diagnostics. |
+| `ci-images.sh` | Copies the Docker Hub images that CI starts (`.github/ci-images.txt`) to GHCR once, pulls a job's images from there, and checks that the list is complete. |
 | `check-buf-pin.sh` | Verify the Buf CLI pins and installed version. |
 | `check-proto-compatibility.sh` | `buf breaking` against a baseline git ref. |
 | `check-stale-build-output.sh` | Finds `build/` output and `.class` files orphaned by module or package renames. |

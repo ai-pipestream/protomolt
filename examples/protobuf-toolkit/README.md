@@ -48,12 +48,17 @@ from the wrapper's checksum-pinned distribution URL on a cache miss.
 
 In Actions, check **Restore public releases** for the cache key and hit or miss.
 The key includes the job, platform, dependency declarations, wrappers and mirror
-configuration. An exact hit restores the public release files. On a miss, a run
-that only reads the cache starts from the newest cache of the same job. A push
-to main does so only while the files in the key are unchanged, and starts empty
-otherwise. Reposilite stores successful upstream fetches, including redirects.
+configuration. An exact hit restores the public release files. On a miss,
+the job starts from its newest cache of any key: those files move to a second
+repository, `previous`, which Reposilite asks before upstream, and it copies back
+what the build uses. Main then saves only those, so unused files drop out.
+Reposilite stores successful upstream fetches, including redirects.
 For example, the osdetector POM and JAR appear under
 `$RUNNER_TEMP/public-maven/repositories/releases/com/google/gradle/osdetector-gradle-plugin/1.7.3/`.
+`MirrorFront.java` stands before Reposilite and keeps the release paths that no
+upstream has in `.missing-paths` beside the releases. Gradle asks for the jar of
+every plugin marker, which does not exist. An exact hit answers those paths without
+a request, and other runs use the list when upstream refuses to answer.
 Only successful main pushes save the release files, checksum-verified Reposilite
 JAR and wrapper distributions. The mirror has a 1 GB quota and Actions evicts
 unused entries under its cache policy. Gradle dependency and build caches,

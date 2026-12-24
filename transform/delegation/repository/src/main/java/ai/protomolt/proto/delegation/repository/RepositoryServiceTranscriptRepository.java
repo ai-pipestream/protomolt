@@ -221,6 +221,15 @@ public final class RepositoryServiceTranscriptRepository implements TranscriptRe
                 documents, driveName, objectKey, writeKeyReference, codec, rpcTimeout);
     }
 
+    /**
+     * Returns the deadline of one RPC, because a save is one RPC. A service that stores a write
+     * after its caller has given up can exceed it.
+     */
+    @Override
+    public Duration saveTimeout() {
+        return rpcTimeout;
+    }
+
     private void requireActive() {
         if (failed) throw new IllegalStateException(
                 "transcript repository requires recovery through a new instance");

@@ -6,6 +6,7 @@ import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /**
  * Protobuf time conversions shared by the coordinator and its extracted review-runtime and
@@ -26,6 +27,16 @@ final class DelegationTimes {
     /** Full-precision instant for one protobuf timestamp. */
     static Instant toInstant(Timestamp timestamp) {
         return Instant.ofEpochSecond(timestamp.getSeconds(), timestamp.getNanos());
+    }
+
+    /**
+     * The first time from {@code instant} on that the transcript can record. A time that is kept
+     * in memory and recorded has to be rounded like this first, or it no longer equals itself
+     * after a reload. Rounding up keeps a lease from ending early.
+     */
+    static Instant recordable(Instant instant) {
+        Instant millis = instant.truncatedTo(ChronoUnit.MILLIS);
+        return millis.equals(instant) ? instant : millis.plusMillis(1);
     }
 
     /** Nanosecond-precision protobuf duration for one {@link java.time.Duration}. */
