@@ -24,6 +24,16 @@ class ProtoRestExceptionsTest {
     }
 
     @Test
+    void requestTooLargeCanNameALimitOfTheCaller() {
+        IllegalStateException cause = new IllegalStateException("over the budget");
+        RequestTooLargeException e =
+                new RequestTooLargeException("request-too-large: over the budget", 64, cause);
+
+        assertThat(e).hasMessage("request-too-large: over the budget").hasCause(cause);
+        assertThat(e.maxRequestBytes()).isEqualTo(64);
+    }
+
+    @Test
     void httpMethodNotAllowedExposesAnImmutableAllowList() {
         HttpMethodNotAllowedException e =
                 new HttpMethodNotAllowedException("GET", List.of("POST", "PUT"));
