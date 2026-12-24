@@ -104,7 +104,9 @@ final class StallLimit<T> implements BodySubscriber<T> {
         }
         ended = true;
         // Lets go of the answer now. Otherwise the timer would hold it until the limit has passed.
-        nextLook.cancel(false);
+        if (nextLook != null) {
+            nextLook.cancel(false);
+        }
         return true;
     }
 

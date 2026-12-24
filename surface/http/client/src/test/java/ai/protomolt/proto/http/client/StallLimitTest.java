@@ -124,6 +124,14 @@ class StallLimitTest {
     }
 
     @Test
+    void anErrorBeforeTheAnswerBeginsIsPassedOn() {
+        StallLimit<String> limit = limit(LATER);
+        limit.onError(new IOException("connection reset"));
+        assertThatThrownBy(() -> result(limit).get()).hasRootCauseMessage("connection reset");
+        assertThat(signals).containsExactly("error");
+    }
+
+    @Test
     void whatComesAfterTheStallChangesNothing() throws Exception {
         StallLimit<String> limit = limit(SOON);
         limit.onSubscribe(connection);
