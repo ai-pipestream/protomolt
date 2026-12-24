@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 /**
  * Connects worker clients to a coordinator in the same process. A connection can break for its
@@ -51,6 +52,10 @@ final class WorkerNetwork implements AutoCloseable {
     final List<String> trace = new CopyOnWriteArrayList<>();
     /** Whether a new connection fails at once, before the call that opens it returns. */
     volatile boolean unreachable;
+    /** Whether the coordinator is one that ends a stream without a word about the frame it refused. */
+    volatile boolean olderCoordinator;
+    /** Which frames the server cannot take. It ends the connection without a word to the coordinator. */
+    volatile Predicate<DelegateRequest> tooLarge = frame -> false;
     private final ManagedChannel channel;
     private final Server server;
 
@@ -97,6 +102,8 @@ final class WorkerNetwork implements AutoCloseable {
         private final SynchronizationContext down = direction();
         private Listener<DelegateResponse> client;
         private boolean upEnded;
+        /** Whether what the client hands over gets lost on the way. */
+        volatile boolean losesFrames;
         /** Whether the client knows that the connection has ended. */
         volatile boolean downEnded;
         /** Number of frames that the client has taken from the coordinator. */
@@ -180,7 +187,7 @@ final class WorkerNetwork implements AutoCloseable {
 
                 @Override
                 public void onClose(Status status, Metadata trailers) {
-                    down.execute(() -> end(status, trailers));
+                    down.execute(() -> end(status, olderCoordinator ? new Metadata() : trailers));
                 }
             }, headers));
             connections.add(this);
@@ -198,7 +205,11 @@ final class WorkerNetwork implements AutoCloseable {
             up.execute(() -> {
                 handedOver.add(frame);
                 trace.add(frame.getPayloadCase().name());
-                if (!upEnded) {
+                if (!upEnded && tooLarge.test(frame)) {
+                    down.execute(() -> end(Status.RESOURCE_EXHAUSTED, new Metadata()));
+                    endUp();
+                }
+                if (!upEnded && !losesFrames) {
                     super.sendMessage(frame);
                 }
             });

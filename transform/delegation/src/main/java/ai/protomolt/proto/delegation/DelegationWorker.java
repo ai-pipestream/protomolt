@@ -24,12 +24,18 @@ import io.grpc.stub.StreamObserver;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +43,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Connects a provider-neutral {@link WorkerRunner} to the delegation bidi stream.
@@ -47,6 +54,11 @@ import java.util.function.Supplier;
  *
  * <p>Until the worker is admitted, only its hello is sent. The result of a task waits, and so does
  * its last report of each kind, over as many calls of {@link #start} as it takes.
+ *
+ * <p>The coordinator does not say which frames it has recorded, and one that is under way when the
+ * stream ends is lost. So the client keeps what it has sent, and sends it again as it was once it is
+ * admitted again. The coordinator passes over a frame that it knows. When it ends the stream because
+ * of a frame that it refuses, the attempt of that frame is given up. Everything else goes on.
  */
 public final class DelegationWorker implements AutoCloseable {
 
@@ -54,6 +66,12 @@ public final class DelegationWorker implements AutoCloseable {
 
     /** Maximum coordinator task messages buffered for the runner's host to drain. */
     private static final int MAX_BUFFERED_MESSAGES = 256;
+
+    /**
+     * How many frames are kept to be sent again. Far fewer are under way at a time, so when there are
+     * more, the oldest one counts as recorded.
+     */
+    private static final int MAX_KEPT_FRAMES = 1_000;
 
     private final ReentrantLock lock = new ReentrantLock();
     /** Signalled when a stream is admitted or ends, when an attempt ends, and by close(). */
@@ -63,6 +81,8 @@ public final class DelegationWorker implements AutoCloseable {
     private final ExecutorService tasks = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, ActiveTask> active = new HashMap<>();
     private final Map<String, Long> sequences = new HashMap<>();
+    /** What the coordinator may not have recorded, in the order in which the last stream got it. */
+    private final Deque<Sent> kept = new ArrayDeque<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<TaskMessage> messages =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     /** The stream of the last {@link #start}, or null before the first one. Set under the lock. */
@@ -176,7 +196,8 @@ public final class DelegationWorker implements AutoCloseable {
     /**
      * Sends a non-transitioning task message to the coordinator. The message is
      * recorded and sequenced like any other frame but never moves the lifecycle. After
-     * {@link #close} it is not sent.
+     * {@link #close} it is not sent. If the coordinator refuses it, for example because
+     * another worker has the task now, it is lost, and only the log says so.
      *
      * @return the emitted message, with its generated id and timestamp
      * @throws IllegalStateException if the worker is not admitted; the message was not sent then. If
@@ -209,7 +230,7 @@ public final class DelegationWorker implements AutoCloseable {
                 return message;
             }
             // Messages sequence in the task's attempt-0 scope on both lanes.
-            target = queue(taskId, 0, DelegateRequest.newBuilder().setTaskMessage(message));
+            target = queue(taskId, taskId, 0, DelegateRequest.newBuilder().setTaskMessage(message));
         } finally {
             lock.unlock();
         }
@@ -251,7 +272,12 @@ public final class DelegationWorker implements AutoCloseable {
                     task.leaseLastsUntil(DelegationTimes.toInstant(frame.getRenewal().getExpiresAt()));
                 }
             }
-            case REVIEW_STARTED, REVIEW_FAILED, REVIEW_DEFERRED -> {
+            case REVIEW_STARTED -> {
+                if (frame.getReviewStarted().getPreviousInvocationId().isEmpty()) {
+                    resultArrived(task);
+                }
+            }
+            case REVIEW_FAILED, REVIEW_DEFERRED -> {
                 // Durable review status does not start, revise or cancel work.
                 // The coordinator decides separately through a bound verdict.
             }
@@ -289,14 +315,95 @@ public final class DelegationWorker implements AutoCloseable {
         }
         stream.state = State.ADMITTED;
         changed.signalAll();
-        for (ActiveTask task : List.copyOf(active.values())) {
-            if (task.leaseHasEnded(DelegationTimes.toInstant(frame.getSentAt()))) {
-                giveUp(task);
-            } else {
-                List<Report> waiting = List.copyOf(task.waiting.values());
-                task.waiting.clear();
-                waiting.forEach(report -> send(task, report));
+        Instant now = DelegationTimes.toInstant(frame.getSentAt());
+        List.copyOf(active.values()).stream().filter(task -> task.leaseHasEnded(now)).forEach(this::giveUp);
+        kept.removeIf(sent -> sent.sender instanceof ActiveTask task && task.leaseHasEnded(now));
+        sendAgain();
+        for (ActiveTask task : active.values()) {
+            List<Report> waiting = List.copyOf(task.waiting.values());
+            task.waiting.clear();
+            waiting.forEach(report -> send(task, report));
+        }
+    }
+
+    /**
+     * Sends the kept frames once more, those of one sender after those of another. The senders that
+     * may have ended an earlier stream come last.
+     */
+    private void sendAgain() {
+        Map<Object, List<Sent>> bySender = kept.stream()
+                .collect(Collectors.groupingBy(sent -> sent.sender, LinkedHashMap::new, Collectors.toList()));
+        kept.clear();
+        bySender.values().stream().sorted(Comparator.comparing(frames -> frames.getFirst().suspect))
+                .forEach(frames -> frames.forEach(stream::send));
+    }
+
+    /** The first review of a result starts when the coordinator records the result. Called with the lock. */
+    private void resultArrived(ActiveTask task) {
+        kept.stream().filter(sent -> sent.sender == task).reduce((earlier, last) -> last).ifPresent(result -> {
+            forgetBefore(result);
+            kept.removeFirst();
+        });
+    }
+
+    /** The coordinator has read a frame of this stream, so it has recorded everything before it. */
+    private void forgetBefore(Sent read) {
+        while (kept.getFirst() != read) {
+            kept.removeFirst();
+        }
+    }
+
+    /**
+     * Deals with an error that ended the current stream while the worker was admitted. If the
+     * coordinator names the frame that it refused, the attempt of that frame is over for the
+     * coordinator, or misses a frame for good. A refused message ends no attempt, and its number is
+     * free again. Called with the lock.
+     */
+    private void endedBy(Status.Code code, Throwable error) {
+        Optional<String> named = RefusedFrameException.frameId(error);
+        if (named.isEmpty()) {
+            endedBySomebody(code == Status.Code.INVALID_ARGUMENT, error);
+            return;
+        }
+        kept.stream().filter(sent -> sent.frame.getFrameId().equals(named.get())).findFirst().ifPresent(sent -> {
+            forgetBefore(sent);
+            refuse(sent.sender, error);
+            if (sent.frame.hasTaskMessage()) {
+                sequences.put(scope(sent.frame.getTaskId(), 0), sent.frame.getSeq());
             }
+        });
+    }
+
+    /**
+     * Nobody says which frame ended the stream: the coordinator is an older one, or the error comes
+     * from elsewhere, for example because a frame is too large for the server. If only one sender
+     * used the stream, a refusal is about that one. Otherwise nobody can know. But the frames that
+     * came first were read, or one of them is the bad one. After a refusal they are not sent again.
+     * After any other error they get a second chance behind the others. So a bad frame holds the
+     * others up for some connections at most, and none of those gets lost.
+     */
+    private void endedBySomebody(boolean refused, Throwable error) {
+        if (refused && stream.senders.size() == 1) {
+            refuse(stream.senders.iterator().next(), error);
+        }
+        Sent last = stream.lastOfTheFirstSender;
+        kept.removeIf(sent -> {
+            boolean suspect = sent.sender.equals(last.sender) && sent.frame.getSeq() <= last.frame.getSeq();
+            boolean done = suspect && (refused || sent.suspect);
+            sent.suspect |= suspect;
+            return done;
+        });
+    }
+
+    private void refuse(Object sender, Throwable error) {
+        if (sender instanceof ActiveTask task) {
+            LOG.log(System.Logger.Level.WARNING, "attempt " + task.offer.getAttempt() + " of task "
+                    + task.taskId + " is given up, because the coordinator refuses its frames", error);
+            giveUp(task);
+        } else {
+            LOG.log(System.Logger.Level.WARNING, "the coordinator refuses the messages about task "
+                    + sender + ", so those that it has not recorded are lost", error);
+            forget(sender);
         }
     }
 
@@ -306,10 +413,10 @@ public final class DelegationWorker implements AutoCloseable {
         if (earlier != null && earlier.offer.getAttempt() >= offer.getAttempt()) {
             throw new IllegalStateException("worker already has task " + frame.getTaskId());
         }
-        queue(frame.getTaskId(), offer.getAttempt(), DelegateRequest.newBuilder()
+        ActiveTask task = new ActiveTask(frame.getTaskId(), offer);
+        queue(task, DelegateRequest.newBuilder()
                 .setAccept(TaskAccept.newBuilder().setAttempt(offer.getAttempt())));
         giveUp(earlier);
-        ActiveTask task = new ActiveTask(frame.getTaskId(), offer);
         active.put(task.taskId, task);
         execute(task, Optional.empty());
     }
@@ -319,20 +426,32 @@ public final class DelegationWorker implements AutoCloseable {
             return;
         }
         giveUp(task);
-        queue(task.taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
+        queue(task, DelegateRequest.newBuilder()
                 .setCancelled(CancelledNotice.newBuilder()
                         .setAttempt(task.offer.getAttempt())
                         .setNote(note.length() <= 1_024
                                 ? note : note.substring(0, 1_024))));
+        // The attempt is over without the notice too.
+        forget(task);
     }
 
     /** Ends an attempt, if there is one: nothing is sent for it any more. Called with the lock. */
     private void giveUp(ActiveTask task) {
         if (task != null) {
-            task.ended = true;
-            active.remove(task.taskId, task);
-            changed.signalAll();
+            end(task);
+            forget(task);
         }
+    }
+
+    private void end(ActiveTask task) {
+        task.ended = true;
+        active.remove(task.taskId, task);
+        changed.signalAll();
+    }
+
+    /** Nothing of this sender is sent again. */
+    private void forget(Object sender) {
+        kept.removeIf(sent -> sent.sender.equals(sender));
     }
 
     private void execute(ActiveTask task, Optional<RevisionRequested> revision) {
@@ -375,13 +494,13 @@ public final class DelegationWorker implements AutoCloseable {
                 return;
             }
             try {
-                target = queue(task.taskId, task.offer.getAttempt(), result);
+                target = queue(task, result);
             } catch (IllegalArgumentException invalid) {
                 result = failure(task, invalid);
-                target = queue(task.taskId, task.offer.getAttempt(), result);
+                target = queue(task, result);
             }
             if (result.hasFailed()) {
-                giveUp(task);
+                end(task);
             } else {
                 task.inReview = true;
             }
@@ -427,8 +546,12 @@ public final class DelegationWorker implements AutoCloseable {
     }
 
     private void send(ActiveTask task, Report report) {
-        queue(task.taskId, task.offer.getAttempt(), report.payload().get());
+        queue(task, report.payload().get());
         report.sent().run();
+    }
+
+    private Stream queue(ActiveTask task, DelegateRequest.Builder payload) {
+        return queue(task, task.taskId, task.offer.getAttempt(), payload);
     }
 
     /**
@@ -439,7 +562,7 @@ public final class DelegationWorker implements AutoCloseable {
      *
      * @return the stream, whose calls have to be drained without the lock
      */
-    private Stream queue(String taskId, int attempt, DelegateRequest.Builder payload) {
+    private Stream queue(Object sender, String taskId, int attempt, DelegateRequest.Builder payload) {
         Stream target = stream;
         if (target == null) {
             throw new NotSentException("worker is not started");
@@ -452,7 +575,10 @@ public final class DelegationWorker implements AutoCloseable {
         }
         DelegateRequest frame = nextFrame(taskId, attempt, payload);
         sequences.put(scope(taskId, attempt), frame.getSeq() + 1);
-        target.call(observer -> observer.onNext(frame));
+        target.send(new Sent(sender, frame));
+        if (kept.size() > MAX_KEPT_FRAMES) {
+            kept.removeFirst();
+        }
         return target;
     }
 
@@ -485,6 +611,23 @@ public final class DelegationWorker implements AutoCloseable {
         }
     }
 
+    /** One frame that the coordinator may not have recorded. Guarded by the lock of the worker. */
+    private static final class Sent {
+        /**
+         * The {@link ActiveTask}, or the id of the task for a message about it. The coordinator counts
+         * the frames of each sender on their own.
+         */
+        private final Object sender;
+        private final DelegateRequest frame;
+        /** Whether it came first on a stream that ended with an error about nobody in particular. */
+        private boolean suspect;
+
+        private Sent(Object sender, DelegateRequest frame) {
+            this.sender = sender;
+            this.frame = frame;
+        }
+    }
+
     private enum State {
         /** The stream is being opened, or its hello has no answer yet. */
         HELLO_SENT,
@@ -508,6 +651,10 @@ public final class DelegationWorker implements AutoCloseable {
         /** The answer to the hello, also after the stream has ended. */
         private boolean admitted;
         private boolean helloUnanswered;
+        /** Who has sent something on this stream. */
+        private final Set<Object> senders = new HashSet<>();
+        /** The last frame before the second sender began. */
+        private Sent lastOfTheFirstSender;
 
         private Stream(DelegateRequest hello) {
             this.hello = hello;
@@ -534,6 +681,16 @@ public final class DelegationWorker implements AutoCloseable {
                     call.accept(requests);
                 }
             });
+        }
+
+        /** Sends a frame, and keeps it. Called with the lock. */
+        private void send(Sent sent) {
+            senders.add(sent.sender);
+            if (senders.size() == 1) {
+                lastOfTheFirstSender = sent;
+            }
+            kept.add(sent);
+            call(observer -> observer.onNext(sent.frame));
         }
 
         /** Ends the stream from this side, if it has not ended. Called with the lock. */
@@ -598,7 +755,18 @@ public final class DelegationWorker implements AutoCloseable {
 
         @Override
         public void onError(Throwable throwable) {
-            ended(Status.fromThrowable(throwable).getCode(), throwable);
+            Status.Code code = Status.fromThrowable(throwable).getCode();
+            lock.lock();
+            try {
+                boolean wasAdmitted = state == State.ADMITTED;
+                ended(code, throwable);
+                // A connection that is lost says nothing about the frames.
+                if (wasAdmitted && code != Status.Code.UNAVAILABLE) {
+                    endedBy(code, throwable);
+                }
+            } finally {
+                lock.unlock();
+            }
         }
 
         @Override

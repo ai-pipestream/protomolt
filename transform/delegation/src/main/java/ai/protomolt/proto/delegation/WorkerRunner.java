@@ -58,8 +58,9 @@ public interface WorkerRunner {
         void heartbeat(String note);
 
         /**
-         * Returns whether this attempt has ended, for example because the coordinator cancelled it
-         * or its lease ran out. Nothing is sent for it any more then, and its result neither.
+         * Returns whether this attempt has ended, for example because the coordinator cancelled it or
+         * refused one of its frames, or because its lease ran out. Nothing is sent for it any more
+         * then, and its result neither.
          */
         boolean cancelled();
     }

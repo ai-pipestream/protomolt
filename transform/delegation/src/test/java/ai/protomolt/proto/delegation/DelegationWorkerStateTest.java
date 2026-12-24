@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +38,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -71,8 +73,14 @@ class DelegationWorkerStateTest {
         RESULT(Source.TASK), FAILURE(Source.TASK),
         ADMISSION(Source.COORDINATOR), REFUSAL(Source.COORDINATOR), CANCELLATION(Source.COORDINATOR),
         EXPIRY(Source.COORDINATOR), NEXT_OFFER(Source.COORDINATOR), SAME_OFFER(Source.COORDINATOR),
-        BAD_FRAME(Source.COORDINATOR), LOST(Source.COORDINATOR), HELLO_NUMBER_USED(Source.COORDINATOR),
-        END(Source.COORDINATOR);
+        BAD_FRAME(Source.COORDINATOR), LOST(Source.COORDINATOR), END(Source.COORDINATOR),
+        /** The error that a used number gets. An older coordinator gives it for a refused frame too. */
+        HELLO_NUMBER_USED(Source.COORDINATOR),
+        /** The coordinator says that it refuses the acceptance, the last frame of the worker. */
+        FRAME_REFUSED(Source.COORDINATOR),
+        /** Another stream has taken the worker over, so the coordinator refuses this one, and no frame. */
+        SUPERSEDED(Source.COORDINATOR),
+        COORDINATOR_FAILED(Source.COORDINATOR);
 
         private final Source source;
 
@@ -96,98 +104,112 @@ class DelegationWorkerStateTest {
      *       failure. Empty when nothing changes.</li>
      *   <li>Next hello: whether it takes the next number, or the last one again. Empty when the
      *       worker sends none, because its stream goes on or because it is closed.</li>
-     *   <li>Later: what the client sends once the worker is admitted. "Over" says that the attempt
-     *       has ended. Everywhere else its result still arrives after that, once.</li>
+     *   <li>Again: what the client sends once more, as it was, when the worker is admitted.</li>
+     *   <li>Later: what it sends after that. "Over" says that the attempt has ended. Everywhere else
+     *       its result still arrives after that, once.</li>
      * </ul>
      */
     private static final String TABLE = """
-            Event                 | States               | At once         | Afterwards     | Next hello | Later
-            START                 | NO_STREAM            | HELLO           | hello sent     | next       |
-            START                 | REFUSED, ENDED       | HELLO           | hello sent     | next       |
-            START                 | HELLO_SENT, ADMITTED | already started |                |            |
-            START                 | CLOSED               | is closed       |                |            |
-            START_WITHOUT_A_HELLO | NO_STREAM            | no hello        |                | next       |
-            START_WITHOUT_A_HELLO | HELLO_SENT, ADMITTED | no hello        |                |            |
-            START_WITHOUT_A_HELLO | REFUSED, ENDED       | no hello        |                | next       |
-            START_WITHOUT_A_HELLO | CLOSED               | no hello        |                |            |
-            CLOSE                 | NO_STREAM            |                 | closed         |            |
-            CLOSE                 | REFUSED              |                 | closed         |            | over
-            CLOSE                 | ENDED                |                 | closed, failed |            | over
-            CLOSE                 | HELLO_SENT, ADMITTED | END             | closed         |            | over
-            CLOSE                 | CLOSED               |                 |                |            |
-            MESSAGE               | NO_STREAM            | not started     |                | next       |
-            MESSAGE               | HELLO_SENT           | not admitted    |                |            |
-            MESSAGE               | ADMITTED             | TASK_MESSAGE    |                |            |
-            MESSAGE               | REFUSED, ENDED       | terminated      |                | next       |
-            MESSAGE               | CLOSED               |                 |                |            |
-            PROGRESS              | HELLO_SENT           |                 |                |            | PROGRESS
-            PROGRESS              | ADMITTED             | PROGRESS        |                |            |
-            PROGRESS              | REFUSED, ENDED       |                 |                | next       | PROGRESS
-            PROGRESS              | CLOSED               |                 |                |            |
-            CHECKPOINT            | HELLO_SENT           |                 |                |            | CHECKPOINT
-            CHECKPOINT            | ADMITTED             | CHECKPOINT      |                |            |
-            CHECKPOINT            | REFUSED, ENDED       |                 |                | next       | CHECKPOINT
-            CHECKPOINT            | CLOSED               |                 |                |            |
-            HEARTBEAT             | HELLO_SENT           |                 |                |            | HEARTBEAT
-            HEARTBEAT             | ADMITTED             | HEARTBEAT       |                |            |
-            HEARTBEAT             | REFUSED, ENDED       |                 |                | next       | HEARTBEAT
-            HEARTBEAT             | CLOSED               |                 |                |            |
-            RESULT                | HELLO_SENT           |                 |                |            | COMPLETION
-            RESULT                | ADMITTED             | COMPLETION      |                |            |
-            RESULT                | REFUSED, ENDED       |                 |                | next       | COMPLETION
-            RESULT                | CLOSED               |                 |                |            |
-            FAILURE               | HELLO_SENT           |                 |                |            | FAILED
-            FAILURE               | ADMITTED             | FAILED          |                |            |
-            FAILURE               | REFUSED, ENDED       |                 |                | next       | FAILED
-            FAILURE               | CLOSED               |                 |                |            |
-            ADMISSION             | HELLO_SENT           |                 | admitted       |            |
-            ADMISSION             | ADMITTED, CLOSED     |                 |                |            |
-            ADMISSION             | REFUSED              |                 |                | next       |
-            REFUSAL               | HELLO_SENT, ADMITTED | END             | down           | next       |
-            REFUSAL               | REFUSED              |                 |                | next       |
-            REFUSAL               | CLOSED               |                 |                |            |
-            CANCELLATION          | HELLO_SENT           | ERROR           | down, failed   | same       | over
-            CANCELLATION          | ADMITTED             | CANCELLED       |                |            | over
-            CANCELLATION          | REFUSED              |                 |                | next       |
-            CANCELLATION          | CLOSED               |                 |                |            |
-            EXPIRY                | HELLO_SENT, ADMITTED |                 |                |            | over
-            EXPIRY                | REFUSED              |                 |                | next       |
-            EXPIRY                | CLOSED               |                 |                |            |
-            NEXT_OFFER            | HELLO_SENT           | ERROR           | down, failed   | same       |
-            NEXT_OFFER            | ADMITTED             | ACCEPT          |                |            | over
-            NEXT_OFFER            | REFUSED              |                 |                | next       |
-            NEXT_OFFER            | CLOSED               |                 |                |            |
-            SAME_OFFER            | HELLO_SENT           | ERROR           | down, failed   | same       |
-            SAME_OFFER            | ADMITTED             | ERROR           | down, failed   | next       |
-            SAME_OFFER            | REFUSED              |                 |                | next       |
-            SAME_OFFER            | CLOSED               |                 |                |            |
-            BAD_FRAME             | HELLO_SENT           | ERROR           | down, failed   | same       |
-            BAD_FRAME             | ADMITTED             | ERROR           | down, failed   | next       |
-            BAD_FRAME             | REFUSED              |                 |                | next       |
-            BAD_FRAME             | CLOSED               |                 |                |            |
-            LOST                  | HELLO_SENT           |                 | down, failed   | same       |
-            LOST                  | ADMITTED, REFUSED    |                 | down, failed   | next       |
-            LOST                  | CLOSED               |                 | closed, failed |            |
-            HELLO_NUMBER_USED     | HELLO_SENT           |                 | down, failed   | next       |
-            HELLO_NUMBER_USED     | ADMITTED, REFUSED    |                 | down, failed   | next       |
-            HELLO_NUMBER_USED     | CLOSED               |                 | closed, failed |            |
-            END                   | HELLO_SENT           |                 | down           | same       |
-            END                   | ADMITTED, REFUSED    |                 | down           | next       |
-            END                   | CLOSED               |                 |                |            |
+            Event                 | States               | At once         | Afterwards     | Next hello | Again  | Later
+            START                 | NO_STREAM            | HELLO           | hello sent     | next       |        |
+            START                 | REFUSED, ENDED       | HELLO           | hello sent     | next       | ACCEPT |
+            START                 | HELLO_SENT           | already started |                |            | ACCEPT |
+            START                 | ADMITTED             | already started |                |            |        |
+            START                 | CLOSED               | is closed       |                |            |        |
+            START_WITHOUT_A_HELLO | NO_STREAM            | no hello        |                | next       |        |
+            START_WITHOUT_A_HELLO | HELLO_SENT           | no hello        |                |            | ACCEPT |
+            START_WITHOUT_A_HELLO | ADMITTED             | no hello        |                |            |        |
+            START_WITHOUT_A_HELLO | REFUSED, ENDED       | no hello        |                | next       | ACCEPT |
+            START_WITHOUT_A_HELLO | CLOSED               | no hello        |                |            |        |
+            CLOSE                 | NO_STREAM            |                 | closed         |            |        |
+            CLOSE                 | REFUSED              |                 | closed         |            |        | over
+            CLOSE                 | ENDED                |                 | closed, failed |            |        | over
+            CLOSE                 | HELLO_SENT, ADMITTED | END             | closed         |            |        | over
+            CLOSE                 | CLOSED               |                 |                |            |        |
+            MESSAGE               | NO_STREAM            | not started     |                | next       |        |
+            MESSAGE               | HELLO_SENT           | not admitted    |                |            | ACCEPT |
+            MESSAGE               | ADMITTED             | TASK_MESSAGE    |                |            |        |
+            MESSAGE               | REFUSED, ENDED       | terminated      |                | next       | ACCEPT |
+            MESSAGE               | CLOSED               |                 |                |            |        |
+            PROGRESS              | HELLO_SENT           |                 |                |            | ACCEPT | PROGRESS
+            PROGRESS              | ADMITTED             | PROGRESS        |                |            |        |
+            PROGRESS              | REFUSED, ENDED       |                 |                | next       | ACCEPT | PROGRESS
+            PROGRESS              | CLOSED               |                 |                |            |        |
+            CHECKPOINT            | HELLO_SENT           |                 |                |            | ACCEPT | CHECKPOINT
+            CHECKPOINT            | ADMITTED             | CHECKPOINT      |                |            |        |
+            CHECKPOINT            | REFUSED, ENDED       |                 |                | next       | ACCEPT | CHECKPOINT
+            CHECKPOINT            | CLOSED               |                 |                |            |        |
+            HEARTBEAT             | HELLO_SENT           |                 |                |            | ACCEPT | HEARTBEAT
+            HEARTBEAT             | ADMITTED             | HEARTBEAT       |                |            |        |
+            HEARTBEAT             | REFUSED, ENDED       |                 |                | next       | ACCEPT | HEARTBEAT
+            HEARTBEAT             | CLOSED               |                 |                |            |        |
+            RESULT                | HELLO_SENT           |                 |                |            | ACCEPT | COMPLETION
+            RESULT                | ADMITTED             | COMPLETION      |                |            |        |
+            RESULT                | REFUSED, ENDED       |                 |                | next       | ACCEPT | COMPLETION
+            RESULT                | CLOSED               |                 |                |            |        |
+            FAILURE               | HELLO_SENT           |                 |                |            | ACCEPT | FAILED
+            FAILURE               | ADMITTED             | FAILED          |                |            |        |
+            FAILURE               | REFUSED, ENDED       |                 |                | next       | ACCEPT | FAILED
+            FAILURE               | CLOSED               |                 |                |            |        |
+            ADMISSION             | HELLO_SENT, ADMITTED | ACCEPT          | admitted       |            |        |
+            ADMISSION             | CLOSED               |                 |                |            |        |
+            ADMISSION             | REFUSED              |                 |                | next       | ACCEPT |
+            REFUSAL               | HELLO_SENT, ADMITTED | END             | down           | next       | ACCEPT |
+            REFUSAL               | REFUSED              |                 |                | next       | ACCEPT |
+            REFUSAL               | CLOSED               |                 |                |            |        |
+            CANCELLATION          | HELLO_SENT           | ERROR           | down, failed   | same       |        | over
+            CANCELLATION          | ADMITTED             | CANCELLED       |                |            |        | over
+            CANCELLATION          | REFUSED              |                 |                | next       | ACCEPT |
+            CANCELLATION          | CLOSED               |                 |                |            |        |
+            EXPIRY                | HELLO_SENT, ADMITTED |                 |                |            |        | over
+            EXPIRY                | REFUSED              |                 |                | next       | ACCEPT |
+            EXPIRY                | CLOSED               |                 |                |            |        |
+            NEXT_OFFER            | HELLO_SENT           | ERROR           | down, failed   | same       | ACCEPT |
+            NEXT_OFFER            | ADMITTED             | ACCEPT          |                |            |        | over
+            NEXT_OFFER            | REFUSED              |                 |                | next       | ACCEPT |
+            NEXT_OFFER            | CLOSED               |                 |                |            |        |
+            SAME_OFFER            | HELLO_SENT           | ERROR           | down, failed   | same       | ACCEPT |
+            SAME_OFFER            | ADMITTED             | ERROR           | down, failed   | next       | ACCEPT |
+            SAME_OFFER            | REFUSED              |                 |                | next       | ACCEPT |
+            SAME_OFFER            | CLOSED               |                 |                |            |        |
+            BAD_FRAME             | HELLO_SENT           | ERROR           | down, failed   | same       | ACCEPT |
+            BAD_FRAME             | ADMITTED             | ERROR           | down, failed   | next       | ACCEPT |
+            BAD_FRAME             | REFUSED              |                 |                | next       | ACCEPT |
+            BAD_FRAME             | CLOSED               |                 |                |            |        |
+            LOST                  | HELLO_SENT           |                 | down, failed   | same       | ACCEPT |
+            LOST                  | ADMITTED, REFUSED    |                 | down, failed   | next       | ACCEPT |
+            LOST                  | CLOSED               |                 | closed, failed |            |        |
+            HELLO_NUMBER_USED     | HELLO_SENT           |                 | down, failed   | next       | ACCEPT |
+            HELLO_NUMBER_USED     | REFUSED              |                 | down, failed   | next       | ACCEPT |
+            HELLO_NUMBER_USED     | ADMITTED             |                 | down, failed   | next       |        | over
+            HELLO_NUMBER_USED     | CLOSED               |                 | closed, failed |            |        |
+            END                   | HELLO_SENT           |                 | down           | same       | ACCEPT |
+            END                   | ADMITTED, REFUSED    |                 | down           | next       | ACCEPT |
+            END                   | CLOSED               |                 |                |            |        |
+            FRAME_REFUSED         | ADMITTED             |                 | down, failed   | next       |        | over
+            FRAME_REFUSED         | HELLO_SENT, REFUSED  |                 | down, failed   | next       | ACCEPT |
+            FRAME_REFUSED         | CLOSED               |                 | closed, failed |            |        |
+            SUPERSEDED            | HELLO_SENT           |                 | down, failed   | next       | ACCEPT |
+            SUPERSEDED            | ADMITTED, REFUSED    |                 | down, failed   | next       | ACCEPT |
+            SUPERSEDED            | CLOSED               |                 | closed, failed |            |        |
+            COORDINATOR_FAILED    | HELLO_SENT           |                 | down, failed   | same       | ACCEPT |
+            COORDINATOR_FAILED    | ADMITTED, REFUSED    |                 | down, failed   | next       | ACCEPT |
+            COORDINATOR_FAILED    | CLOSED               |                 | closed, failed |            |        |
             """;
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', useHeadersInDisplayName = true, emptyValue = "", textBlock = TABLE)
     void whatAnEventDoesDependsOnTheState(
-            Event event, String states, String atOnce, String afterwards, String nextHello, String later)
-            throws Exception {
+            Event event, String states, String atOnce, String afterwards, String nextHello, String again,
+            String later) throws Exception {
         for (State state : states(states)) {
             for (Transport transport : Transport.values()) {
                 try (Script script = new Script(transport)) {
                     script.reach(state);
                     String before = script.state();
                     assertThat(script.outcome(event)).as("%s, %s", state, transport).isEqualTo(new Outcome(
-                            text(atOnce), afterwards == null ? before : afterwards, text(nextHello), text(later)));
+                            text(atOnce), afterwards == null ? before : afterwards, text(nextHello), text(again),
+                            text(later)));
                 }
             }
         }
@@ -317,6 +339,91 @@ class DelegationWorkerStateTest {
         }
     }
 
+    /**
+     * What the client sends once more on the last of several streams. It has accepted task A and then
+     * task B. A2 is the second frame about A, and a1 the first message about it: the messages of a task
+     * have numbers of their own. At the end of a stream the coordinator refuses a frame, fails, is
+     * lost, or sends something invalid.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', useHeadersInDisplayName = true, emptyValue = "", textBlock = """
+            What happened                                       | Sent again     | Given up
+            is lost                                             | A1 B1          |
+            A reports, B reports, A reports, is lost            | A1 A2 A3 B1 B2 |
+            A says, A reports, A says, is lost                  | A1 A2 B1 a1 a2 |
+            A fails, is lost                                    | A1 A2 B1       | A
+            A ends, is lost                                     | A1 A2 B1       |
+            B reports, A ends, B reports, reviews A, is lost    | B3             |
+            B reports, A ends, B reports, retries A, is lost    | A1 A2 B1 B2 B3 |
+            A reports, expires A, is lost                       | B1             | A
+            A reports, cancels A, is lost                       | B1             | A
+            A reports, is lost, is lost                         | A1 A2 B1       |
+            A fails, B ends, is lost for an hour                | B1 B2          | A
+            A reports, B reports, A reports, refuses A2         | B2             | A
+            is lost, B reports, A reports, refuses B2           | A2             | B
+            A says, B reports, A says, refuses a1               | B2             |
+            A says, A reports, A reports, refuses A3, A says, is lost | a2       | A
+            A reports, refuses nobody                           | A1 A2 B1       |
+            A reports, talks nonsense                           | A1 A2 B1       |
+            A reports, refuses                                  | B1 A2          |
+            A reports, is lost, refuses                         | B1             |
+            A reports, is lost, refuses, refuses                |                | B
+            A reports, fails                                    | B1 A1 A2       |
+            A reports, fails, fails                             | B1 A1 A2       |
+            A reports, fails, fails, fails                      | A1 A2          |
+            A reports, fails, fails, fails, A reports, fails    | A2 A3          |
+            fails, is lost, is lost                             | B1 A1          |
+            """)
+    void whatTheCoordinatorMayNotHaveIsSentAgain(String history, String again, String givenUp) throws Exception {
+        for (Transport transport : Transport.values()) {
+            try (Script script = new Script(transport)) {
+                script.start();
+                script.say(script.admission(true));
+                for (String task : List.of("A", "B")) {
+                    script.say(script.offer(1).setTaskId(uuid(task)));
+                    script.tasks.running(uuid(task), 1);
+                }
+                for (String step : history.split(", ")) {
+                    script.step(step.split(" "));
+                }
+                assertThat(script.lastSent()).as("%s", transport).isEqualTo(text(again));
+                assertThat(Stream.of("A", "B").filter(script::isOver)).containsExactlyElementsOf(
+                        givenUp == null ? List.of() : List.of(givenUp));
+            }
+        }
+    }
+
+    /** The coordinator does not count a message that it refuses, so the next one takes its number. */
+    @ParameterizedTest
+    @EnumSource
+    void theNumberOfARefusedMessageIsUsedAgain(Transport transport) throws Exception {
+        try (Script script = new Script(transport)) {
+            script.start();
+            script.say(script.admission(true));
+            for (String step : List.of("A says", "is lost", "A says", "A says", "refuses a2", "A says", "is lost")) {
+                script.step(step.split(" "));
+            }
+            assertThat(script.lastSent()).isEqualTo("a2");
+        }
+    }
+
+    /** What has been sent long ago has arrived. The client would need more and more memory for it. */
+    @ParameterizedTest
+    @EnumSource
+    void onlyTheLastThousandFramesAreSentAgain(Transport transport) throws Exception {
+        try (Script script = new Script(transport)) {
+            script.reach(State.ADMITTED);
+            for (int i = 0; i < 1_200; i++) {
+                script.happens(Event.PROGRESS);
+            }
+            script.step("is", "lost");
+            List<DelegateRequest> again = script.network.connections.getLast().handedOver;
+            assertThat(again).hasSize(1_001);
+            assertThat(again.get(1).getSeq()).isEqualTo(202);
+            assertThat(again.getLast().getSeq()).isEqualTo(1_201);
+        }
+    }
+
     /** The runner of these tasks ignores the interrupt, so only close() can tell the thread. */
     @ParameterizedTest
     @EnumSource(names = {"HELLO_SENT", "REFUSED", "ENDED"})
@@ -433,7 +540,7 @@ class DelegationWorkerStateTest {
         return cell == null ? "" : cell;
     }
 
-    private record Outcome(String atOnce, String afterwards, String nextHello, String later) {
+    private record Outcome(String atOnce, String afterwards, String nextHello, String again, String later) {
     }
 
     /** A worker, and a coordinator that says what the test tells it to. */
@@ -481,6 +588,73 @@ class DelegationWorkerStateTest {
             }
         }
 
+        /** One step of a history of several streams, for example "A reports" or "refuses A2". */
+        void step(String... words) throws Exception {
+            String task = uuid(words[words.length - 1]);
+            switch (words[0]) {
+                case "A", "B" -> does(uuid(words[0]), words[1]);
+                case "reviews", "retries" -> {
+                    DelegateResponse.Builder frame = response(task);
+                    say(frame.setReviewStarted(DelegationFixtures.reviewStarted(task, frame.getSentAt(),
+                            words[0].equals("retries"))));
+                }
+                case "expires" -> say(response(task).setExpired(
+                        LeaseExpired.newBuilder().setAttempt(1).setReason("lease deadline elapsed")));
+                case "cancels" -> say(response(task).setCancellation(
+                        Cancellation.newBuilder().setAttempt(1).setReason("not needed")));
+                case "is" -> {
+                    later = words.length > 2 ? Durations.fromHours(1) : later;
+                    comesBackAfter(() -> coordinator.onError(Status.UNAVAILABLE.asRuntimeException()));
+                }
+                case "talks" -> comesBackAfter(() -> coordinator.onNext(DelegateResponse.getDefaultInstance()));
+                case "fails" -> comesBackAfter(() -> coordinator.onError(Status.INTERNAL.asRuntimeException()));
+                case "refuses" -> {
+                    String id = words.length == 1 || words[1].equals("nobody") ? "" : handedOver()
+                            .filter(frame -> !frame.hasHello() && name(frame).equals(words[1]))
+                            .findFirst().orElseThrow().getFrameId();
+                    Status refused = Status.INVALID_ARGUMENT;
+                    comesBackAfter(() -> coordinator.onError(words.length == 1 ? refused.asRuntimeException()
+                            : refused.asRuntimeException(new RefusedFrameException(id, "refused", null).trailers())));
+                }
+                default -> throw new AssertionError(words[0]);
+            }
+        }
+
+        private void does(String task, String what) throws Exception {
+            int before = network.trace.size();
+            switch (what) {
+                case "says" -> worker.sendMessage(task, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "note", "", List.of());
+                case "reports" -> tasks.running(task, 1).events().progress("halfway");
+                default -> tasks.finish(task, 1, what.equals("fails") ? new IllegalStateException("broken") : null);
+            }
+            awaitTrue(() -> network.trace.size() > before);
+        }
+
+        private void comesBackAfter(Runnable end) throws InterruptedException {
+            ends(end);
+            start();
+            say(admission(true));
+        }
+
+        /** The frames of the last stream. */
+        String lastSent() {
+            return network.connections.getLast().handedOver.stream().skip(1).map(this::name)
+                    .collect(Collectors.joining(" "));
+        }
+
+        private String name(DelegateRequest frame) {
+            String task = frame.getTaskId().equals(uuid("A")) ? "A" : "B";
+            return (frame.hasTaskMessage() ? task.toLowerCase(Locale.ROOT) : task) + frame.getSeq();
+        }
+
+        boolean isOver(String task) {
+            try {
+                return tasks.running(uuid(task), 1).events().cancelled();
+            } catch (Exception neverRan) {
+                throw new AssertionError(neverRan);
+            }
+        }
+
         /** What an event does, now and after the worker has come back. */
         Outcome outcome(Event event) throws Exception {
             boolean active = tasks.hasRun(TASK, 1) && !closed;
@@ -500,9 +674,13 @@ class DelegationWorkerStateTest {
                 start();
             }
             int back = network.trace.size();
+            long handedOver = handedOver().count();
             if (!closed && !worker.awaitAdmission(Duration.ZERO)) {
                 say(admission(true));
             }
+            List<String> again = sentAgain(handedOver);
+            assertThat(since(back)).as("comes before anything else").startsWith(again.toArray(String[]::new));
+            back += again.size();
             List<String> later = since(back);
             if (tasks.hasRun(TASK, 1)) {
                 tasks.finish(TASK, 1, null);
@@ -512,7 +690,8 @@ class DelegationWorkerStateTest {
                     later.add("over");
                 }
             }
-            return new Outcome(atOnce, afterwards, nextHello(hellos), String.join(", ", later));
+            return new Outcome(atOnce, afterwards, nextHello(hellos), String.join(", ", again),
+                    String.join(", ", later));
         }
 
         private void happens(Event event) throws Exception {
@@ -549,8 +728,11 @@ class DelegationWorkerStateTest {
                 case SAME_OFFER -> say(offer(1));
                 case BAD_FRAME -> say(DelegateResponse.newBuilder());
                 case LOST -> ends(() -> coordinator.onError(Status.UNAVAILABLE.asRuntimeException()));
-                case HELLO_NUMBER_USED -> ends(() -> coordinator.onError(Status.INVALID_ARGUMENT.asRuntimeException()));
                 case END -> ends(coordinator::onCompleted);
+                case HELLO_NUMBER_USED -> ends(() -> coordinator.onError(Status.INVALID_ARGUMENT.asRuntimeException()));
+                case FRAME_REFUSED -> refuses(handedOver().filter(DelegateRequest::hasAccept).findFirst().orElseThrow().getFrameId());
+                case SUPERSEDED -> refuses("");
+                case COORDINATOR_FAILED -> ends(() -> coordinator.onError(Status.INTERNAL.asRuntimeException()));
             }
         }
 
@@ -567,6 +749,12 @@ class DelegationWorkerStateTest {
             int taken = connection.taken.get();
             coordinator.onNext(frame.build());
             awaitTrue(() -> connection.taken.get() > taken);
+        }
+
+        /** Ends the stream because of one frame, or because of none. */
+        private void refuses(String frameId) throws InterruptedException {
+            ends(() -> coordinator.onError(Status.INVALID_ARGUMENT.asRuntimeException(
+                    new RefusedFrameException(frameId, "refused", null).trailers())));
         }
 
         private void ends(Runnable end) throws InterruptedException {
@@ -601,12 +789,23 @@ class DelegationWorkerStateTest {
         }
 
         private List<String> since(int position) {
-            return List.copyOf(network.trace.subList(position, network.trace.size()));
+            return network.trace.stream().skip(position).toList();
+        }
+
+        /** Which of the frames after the first {@code earlier} ones the client had handed over before. */
+        private List<String> sentAgain(long earlier) {
+            Set<DelegateRequest> known = handedOver().limit(earlier).collect(Collectors.toSet());
+            return handedOver().skip(earlier).filter(known::contains)
+                    .map(frame -> frame.getPayloadCase().name()).toList();
+        }
+
+        /** Everything that the client has handed over, on all its connections. */
+        private Stream<DelegateRequest> handedOver() {
+            return network.connections.stream().flatMap(connection -> connection.handedOver.stream());
         }
 
         private List<Long> hellos() {
-            return network.connections.stream().flatMap(connection -> connection.handedOver.stream())
-                    .filter(DelegateRequest::hasHello).map(DelegateRequest::getSeq).toList();
+            return handedOver().filter(DelegateRequest::hasHello).map(DelegateRequest::getSeq).toList();
         }
 
         private String nextHello(List<Long> before) {
@@ -646,6 +845,8 @@ class DelegationWorkerStateTest {
             worker.close();
             tasks.finish(TASK, 1, null);
             tasks.finish(TASK, 2, null);
+            tasks.finish(uuid("A"), 1, null);
+            tasks.finish(uuid("B"), 1, null);
             network.close();
         }
     }

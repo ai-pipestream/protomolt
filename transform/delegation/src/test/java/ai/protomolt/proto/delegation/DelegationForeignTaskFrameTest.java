@@ -87,10 +87,12 @@ class DelegationForeignTaskFrameTest {
             stream.onNext(log.hello(OTHER).lastEntry().getWorkerFrame());
             Transcript before = coordinator.transcript();
 
-            stream.onNext(foreign.apply(log).lastEntry().getWorkerFrame());
+            DelegateRequest refused = foreign.apply(log).lastEntry().getWorkerFrame();
+            stream.onNext(refused);
 
             assertThat(responses.error).isNotNull();
             assertThat(Status.fromThrowable(responses.error).getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+            assertThat(RefusedFrameException.frameId(responses.error)).contains(refused.getFrameId());
             assertThat(coordinator.transcript()).isEqualTo(before);
             assertThat(repository.load()).contains(before);
             assertLoads(before);
