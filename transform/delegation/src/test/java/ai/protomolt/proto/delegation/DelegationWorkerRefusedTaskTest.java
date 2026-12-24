@@ -179,8 +179,9 @@ class DelegationWorkerRefusedTaskTest {
         coordinator.cancel(TASK, "somebody else does it");
         coordinator.offer(OTHER_WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
 
-        comeBackUntil(() -> arrived(silent));
-        assertThat(network.connections).hasSizeLessThanOrEqualTo(3);
+        // The results can arrive before the refusal, on the connection that then ends because of it.
+        comeBackUntil(() -> arrived(silent) && network.connections.size() > 2 && worker.awaitAdmission(PATIENCE));
+        assertThat(network.connections).hasSize(3);
         coordinator.cancel(TASK, "back to the first one");
         coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
         tasks.running(TASK, 3);
