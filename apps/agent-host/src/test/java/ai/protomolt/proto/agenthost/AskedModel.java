@@ -30,6 +30,8 @@ final class AskedModel implements AgentProvider {
     Consumer<TurnContext> streams = context -> { };
     /** The commands of the next answer. */
     List<AgentTurn.Command> answer = List.of();
+    /** The commands of every answer that a test gives no commands of its own. */
+    List<AgentTurn.Command> otherwise = List.of();
     final List<JsonNode> packets = new ArrayList<>();
     final List<String> prompts = new ArrayList<>();
     private final CountDownLatch cancelled = new CountDownLatch(1);
@@ -64,7 +66,7 @@ final class AskedModel implements AgentProvider {
         ArrayNode cursors = turn.putArray("handledEventCursors");
         packet.path("events").forEach(event -> cursors.add(event.path("cursor").asLong()));
         ArrayNode commands = turn.putArray("commands");
-        for (AgentTurn.Command command : answer) {
+        for (AgentTurn.Command command : answer.isEmpty() ? otherwise : answer) {
             commands.addObject().put("tool", command.tool()).set("arguments", command.arguments());
         }
         if (commands.isEmpty()) {

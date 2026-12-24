@@ -46,6 +46,14 @@ record UndeliveredCommand(String tool, ObjectNode arguments, String code, String
         return taskId.equals(arguments.path("taskId").asText());
     }
 
+    /**
+     * Whether this is an offer that the coordinator never took. After {@code task-moved-on} the task has
+     * been offered already, by an earlier try whose answer was lost or by somebody else.
+     */
+    boolean isRefusedOffer() {
+        return AgentHost.OFFER_TOOL.equals(tool) && !ToolRefusedException.TASK_MOVED_ON.equals(code);
+    }
+
     private static String start(String text, int chars) {
         return text.length() <= chars ? text : text.substring(0, chars) + "...";
     }

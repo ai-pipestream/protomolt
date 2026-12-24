@@ -55,8 +55,8 @@ context grows every turn, burns tokens without changing the outcome.
 Consecutive rejections on the same saved cursor count as one batch; a
 successful batch, or a rejection after the cursor has advanced, resets the
 count. After `--max-batch-failures` consecutive rejections on one batch
-(default 6) the host gives up: it logs the batch's cursor and rejection
-count, closes the provider, and stops, leaving the cursor untouched so a
+(default 6) the host gives up: it logs the batch's cursor, the rejection
+count, and the last reason, closes the provider, and stops, leaving the cursor untouched so a
 restart re-presents the same batch to an operator or a fixed model instead
 of retrying it forever. `protomolt-agent-host` then exits with status 3.
 Every other `AgentHostException` keeps the original uncapped seconds-scale
@@ -165,8 +165,14 @@ the workspace-write sandbox, and automatic approval review. The first turn
 saves the returned thread id. Later turns use `codex exec resume`.
 
 A coordinator can start with a plain-text bootstrap objective. The objective
-is processed once and must produce at least one `delegation-offer`. The saved
-state prevents the bootstrap from running twice.
+must produce at least one `delegation-offer`. It is done once the coordinator
+has one of the offers, and the saved state prevents it from running again. Until
+then the host works on no events. When the coordinator refuses every offer for
+good, the model gets the objective again at once, with the refused commands and
+the reasons (see [A command that cannot go
+through](#a-command-that-cannot-go-through)). If it repeats the mistake, the
+pauses and the limit described there apply: the host exits with status 3 and the
+reason, and the next start begins with the objective and the refusals again.
 
 ```shell
 printf '%s\n' \
@@ -516,12 +522,16 @@ Two answers look final and are not. `delegation-rejected` also comes for a
 worker that has not registered yet, and from a coordinator that cannot save.
 `worker-stream-failed` also comes for a frame that is only early, such as
 progress behind the worker's own candidate, which goes through after a revision
-request.
+request. An offer that the coordinator's routing policy refuses for this worker
+gets `delegation-rejected` as well: it can go through once the worker registers
+with other profiles, and until then it holds up the host.
 
 Before the host gives a command up, it reads the last event that the command
 answers. When the coordinator does not have that event any more, it has lost its
 transcript or the end of it, and the command waits until the transcript is back.
-When the loss is real, rerun with `--reset-on-transcript-loss`.
+When the loss is real, rerun with `--reset-on-transcript-loss`. The check does not
+see that a coordinator has lost only what the same batch of commands had recorded
+since that event.
 
 Whoever sent the command learns of it in two ways:
 
@@ -535,6 +545,20 @@ Whoever sent the command learns of it in two ways:
   holds the notice until the model has answered that packet, so a restart does
   not lose it. A provider that runs one turn per task is told only of the
   commands of that task. At most 20 notices wait; the oldest go first.
+
+A worker's model is told with its next event, and the coordinator sends one when
+the attempt ends. A coordinator's model may have nothing left to wait for, for
+example when its only offer was refused. So when a poll brings no events, the host
+in the coordinator role runs a turn whose packet has no events, only the
+`undeliveredCommands`. The model answers with new commands or with `host-ack`.
+
+When the new commands are refused for good as well, or the answer cannot be read
+after its repair turn, the next such turn waits 1, 2, 4, 8, and then 15 minutes.
+Events are worked on during the pause, and a turn for an event has the notices
+too. After `--max-batch-failures` failed turns in a row (default 6) the host
+prints the last refusal and exits with status 3. The notices stay in the state
+file, so the next start tells the model again. An answer that goes through starts
+the count again.
 
 A command can be reported although an earlier try went through, when the host
 stopped before it noted the success, or when the answer was lost.
@@ -568,3 +592,5 @@ A model that reliably returns only an accept is not a host fault, and this
 message is how you tell that apart from a slow one.
 
 Use `--once` to connect, perform one poll, and exit for deployment smoke tests.
+A host in the coordinator role then exits with status 2 when a command was
+[given up](#a-command-that-cannot-go-through) and its model was not told yet.

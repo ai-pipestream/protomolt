@@ -7,6 +7,7 @@ import ai.protomolt.proto.delegation.DelegationFixtures.TranscriptBuilder;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.CancelTaskRequest;
+import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -153,6 +155,43 @@ class DelegationLateRequestTest {
         for (Map.Entry<String, Message> request : requests.entrySet()) {
             catalog.execute(request.getKey(), request.getValue());
         }
+    }
+
+    /** What it remembers of the task may be behind the transcript, so it leaves the answer to the stream. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCoordinatorThatIsClosedOrFencedCallsNoFrameLate(boolean closed) {
+        bridge.offer(WORKER, SECOND_TASK, SPEC, Duration.ofMinutes(5), null);
+        bridge.cancel(TASK, "no longer needed");
+        assertThat(refusal("delegation-progress", progress(TASK))).isEqualTo(LATE);
+
+        if (closed) {
+            coordinator.close();
+        } else {
+            transcripts.away = true;
+            assertThat(refusal("delegation-cancel", CancelTaskRequest.newBuilder()
+                    .setTaskId(SECOND_TASK).setReason("no longer needed").build())).isEqualTo("delegation-rejected");
+        }
+        assertThat(refusal("delegation-progress", progress(TASK))).isEqualTo("worker-stream-failed");
+    }
+
+    /** The worker would start over from a state that is not the one it is told to go on with. */
+    @Test
+    void anOfferThatResumesNamesTheCheckpointThatWasRecorded() throws Exception {
+        catalog.execute("delegation-checkpoint", RecordCheckpointRequest.newBuilder()
+                .setWorkerId(WORKER).setTaskId(TASK).setAttempt(1).setResumeToken("half-done").build());
+        bridge.cancel(TASK, "no longer needed");
+        CheckpointReference recorded = CheckpointReference.newBuilder()
+                .setAttempt(1).setCheckpointSeq(1).setResumeToken("half-done").build();
+
+        for (CheckpointReference other : List.of(
+                recorded.toBuilder().setResumeToken("made-up").build(),
+                recorded.toBuilder().setCheckpointSeq(2).build(),
+                recorded.toBuilder().setAttempt(2).build())) {
+            assertThat(refusal("delegation-offer", offer(TASK, WORKER).toBuilder().setResumeFrom(other).build()))
+                    .as(other.toString()).isEqualTo("delegation-not-recorded");
+        }
+        catalog.execute("delegation-offer", offer(TASK, WORKER).toBuilder().setResumeFrom(recorded).build());
     }
 
     /** How far a task can be, with a clock that is before or after the end of its lease. */

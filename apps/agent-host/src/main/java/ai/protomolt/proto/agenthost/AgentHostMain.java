@@ -22,8 +22,12 @@ public final class AgentHostMain {
             System.out.println(Options.usage());
             return;
         }
+        start(args, WorkerProviderRegistry.defaults());
+    }
+
+    /** Runs the program with these providers, and ends it with a status when it cannot go on. */
+    static void start(String[] args, WorkerProviderRegistry registry) {
         try {
-            WorkerProviderRegistry registry = WorkerProviderRegistry.defaults();
             Options options = Options.parse(args, registry);
             run(options, registry);
         } catch (IllegalArgumentException | AgentHostException e) {
@@ -60,9 +64,10 @@ public final class AgentHostMain {
                     throw new AgentHostException("could not read bootstrap objective", e);
                 }
                 host.bootstrap(objective);
+                exitIfGivenUp(host);
             }
             if (options.once()) {
-                host.pollOnce();
+                pollOnce(host, options.role());
                 return;
             }
             Thread runner = Thread.ofVirtual().name("protomolt-agent-host-")
@@ -74,9 +79,26 @@ public final class AgentHostMain {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            if (host.gaveUp()) {
-                System.exit(3);
-            }
+            exitIfGivenUp(host);
+        }
+    }
+
+    /** A coordinator's model that was not told yet is told at the next start, so this one is no success. */
+    private static void pollOnce(AgentHost host, AgentRole role) {
+        host.pollOnce();
+        exitIfGivenUp(host);
+        List<UndeliveredCommand> waiting = host.state().undelivered();
+        if (role == AgentRole.COORDINATOR && !waiting.isEmpty()) {
+            UndeliveredCommand last = waiting.getLast();
+            throw new AgentHostException(waiting.size() + " command(s) were given up and the model does not"
+                    + " know yet, the last one is " + last.tool() + " for task "
+                    + last.arguments().path("taskId").asText() + " (" + last.code() + "): " + last.reason());
+        }
+    }
+
+    private static void exitIfGivenUp(AgentHost host) {
+        if (host.gaveUp()) {
+            System.exit(3);
         }
     }
 

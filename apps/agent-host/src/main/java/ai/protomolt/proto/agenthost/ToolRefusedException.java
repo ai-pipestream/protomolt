@@ -13,6 +13,9 @@ final class ToolRefusedException extends AgentHostException {
     /** The coordinator's code for a stream of the worker that it has closed. */
     static final String WORKER_STREAM_FAILED = "worker-stream-failed";
 
+    /** The code for a request about an attempt, an offer or a candidate that is not the open one. */
+    static final String TASK_MOVED_ON = "task-moved-on";
+
     /** The code for a body that the MCP server did not take because of its size. */
     static final String BODY_TOO_LARGE = "http-413";
 
@@ -60,7 +63,7 @@ final class ToolRefusedException extends AgentHostException {
      *       {@code CoordinatorTaskDispatch} for a message to a worker.</li>
      * </ul>
      */
-    private static final Set<String> TOO_LATE = Set.of("task-moved-on", "task-not-assigned");
+    private static final Set<String> TOO_LATE = Set.of(TASK_MOVED_ON, "task-not-assigned");
 
     /**
      * The code for a request that names a task or a checkpoint that is not in the transcript

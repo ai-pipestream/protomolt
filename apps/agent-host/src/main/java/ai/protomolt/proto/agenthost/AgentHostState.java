@@ -108,7 +108,17 @@ record AgentHostState(String identity, AgentRole role, String provider, String w
     AgentHostState completePending() {
         return new AgentHostState(identity, role, provider, workspace,
                 pending.targetCursor(), providerSessionId,
-                bootstrapped || pending.bootstrap(), null, contracts, undelivered);
+                bootstrapped || pending.bootstrap() && offersATask(), null, contracts, undelivered);
+    }
+
+    /**
+     * Whether the coordinator has one of the offers of the pending bootstrap. All undelivered commands
+     * are from the same batch then, because the model was told of the earlier ones with the objective.
+     */
+    private boolean offersATask() {
+        long offers = pending.commands().stream()
+                .filter(command -> AgentHost.OFFER_TOOL.equals(command.tool())).count();
+        return undelivered.stream().filter(UndeliveredCommand::isRefusedOffer).count() < offers;
     }
 
     AgentHostState withCursor(long nextCursor) {

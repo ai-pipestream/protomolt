@@ -77,7 +77,7 @@ final class HostPromptFormatter {
                     + " turn that the coordinator can no longer take. They are not tried again. An"
                     + " earlier try may have gone through. The file of each holds the whole command."
                     + " If their work still matters, send new commands that fit the task as it is"
-                    + " now.");
+                    + " now. Otherwise host-ack is enough for them.");
         }
         if (error != null) {
             prompt.append(" Your previous response was rejected: ").append(error)

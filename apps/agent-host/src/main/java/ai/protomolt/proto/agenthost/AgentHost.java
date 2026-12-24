@@ -43,7 +43,8 @@ final class AgentHost implements AutoCloseable {
      *     operator stating that the loss is real, which is what a rebuilt coordinator means.
      * @param maxBatchFailures how many consecutive rejected model replies on the same batch
      *     (same saved cursor) {@link #run()} tolerates before it gives up on that batch and
-     *     stops the host. Only {@link ModelReplyException} counts toward this limit.
+     *     stops the host. Only {@link ModelReplyException} counts toward this limit. The turns that
+     *     the model gets only for undelivered commands have a count of their own with the same limit.
      */
     record Config(AgentRole role, String identity, String model, Path workspace,
                   Duration pollTimeout, int maxEvents, boolean resetOnTranscriptLoss,
@@ -102,6 +103,11 @@ final class AgentHost implements AutoCloseable {
     @FunctionalInterface
     interface Sleeper {
         void sleep(Duration duration) throws InterruptedException;
+
+        /** The time by which the host measures a pause that it does not sleep through. */
+        default long nanoTime() {
+            return System.nanoTime();
+        }
     }
 
     private static final Sleeper REAL_SLEEPER = Thread::sleep;
@@ -122,6 +128,12 @@ final class AgentHost implements AutoCloseable {
     private long batchCursor;
     /** The undelivered commands that the packets of the current batch hold. */
     private final Set<UndeliveredCommand> told = new HashSet<>();
+    /**
+     * How many turns in a row that the model got only for undelivered commands have failed, and when
+     * the next one may run. Such a turn does not wait for an event, so nothing else limits them.
+     */
+    private int failedNoticeTurns;
+    private long nextNoticeTurn;
 
     AgentHost(Config config, McpHttpClient mcp, AgentProvider provider,
               AgentHostStateStore states, AgentHostState state) {
@@ -249,8 +261,9 @@ final class AgentHost implements AutoCloseable {
     }
 
     /**
-     * Gives the coordinator agent one durable startup turn. The bootstrap is executed once even
-     * after a process restart and must produce at least one task offer.
+     * Gives the coordinator agent a durable startup turn, which must produce at least one task offer.
+     * The bootstrap is done, also after a process restart, once the coordinator has one of the offers.
+     * When it refuses all of them, the model gets the objective again together with the refusals.
      */
     void bootstrap(String objective) {
         if (config.role() != AgentRole.COORDINATOR) {
@@ -265,6 +278,13 @@ final class AgentHost implements AutoCloseable {
         if (objective == null || objective.isBlank()) {
             throw new AgentHostException("bootstrap objective is empty");
         }
+        while (!state.bootstrapped() && !closed.get()) {
+            awaitNoticeTurn();
+            runBootstrapTurn(objective);
+        }
+    }
+
+    private void runBootstrapTurn(String objective) {
         ObjectNode workers = readTool("delegation-worker-list", MAPPER.createObjectNode());
         ObjectNode packet = MAPPER.createObjectNode();
         packet.put("kind", "bootstrap");
@@ -272,15 +292,81 @@ final class AgentHost implements AutoCloseable {
         packet.set("workers", workers.path("workers"));
         told.clear();
         tellUndelivered(packet, command -> true);
+        String lastFrame = lastFrameId();
         AgentTurn turn = prompt(packet, List.of(), null);
         if (turn.commands().stream().noneMatch(
-                command -> "delegation-offer".equals(command.tool()))) {
+                command -> OFFER_TOOL.equals(command.tool()))) {
             throw new AgentHostException("coordinator bootstrap must offer at least one task");
         }
+        runAnswerWithoutEvents(turn, true, lastFrame);
+    }
+
+    /**
+     * Tells a coordinator's model of its undelivered commands when no event brings a turn that could.
+     * The command may be the very one that would have given the workers something to answer. A worker
+     * needs no such turn, because the coordinator sends it an event when its attempt ends.
+     */
+    private boolean runNoticeTurn() {
+        if (config.role() != AgentRole.COORDINATOR || state.undelivered().isEmpty()
+                || nanosUntilNoticeTurn() > 0) {
+            return false;
+        }
+        told.clear();
+        ObjectNode packet = eventsPacket(MAPPER.createArrayNode(), command -> true);
+        String lastFrame = lastFrameId();
+        AgentTurn turn;
+        try {
+            turn = prompt(packet, List.of(), null);
+        } catch (ModelReplyException rejected) {
+            // Not left to run(): events for others come in between, and there each starts a new count.
+            noticeTurnFailed(rejected.getMessage());
+            return true;
+        }
+        runAnswerWithoutEvents(turn, false, lastFrame);
+        return true;
+    }
+
+    private void runAnswerWithoutEvents(AgentTurn turn, boolean bootstrap, String lastFrame) {
         state = state.withoutUndelivered(told).withPending(new AgentHostState.PendingTurn(
-                state.cursor(), List.of(), turn.commands(), 0, true));
+                state.cursor(), List.of(), turn.commands(), 0, bootstrap, lastFrame));
         states.save(state);
         executePending();
+    }
+
+    /** The id of the frame up to which the model knows the transcript, or an empty text. */
+    private String lastFrameId() {
+        return state.cursor() == 0 ? "" : frameId(eventAt(state.cursor()));
+    }
+
+    /** Counts a turn whose commands were given up again, or whose answer could not be read. */
+    private void noticeTurnFailed(String reason) {
+        failedNoticeTurns++;
+        if (failedNoticeTurns >= config.maxBatchFailures()) {
+            giveUp("the commands that were given up, after " + failedNoticeTurns
+                    + " failed turns to correct them", reason);
+            return;
+        }
+        Duration pause = pauseAfter(failedNoticeTurns);
+        nextNoticeTurn = sleeper.nanoTime() + pause.toNanos();
+        System.err.println("agent-host: turn " + failedNoticeTurns + " to correct the commands that were"
+                + " given up has failed: " + reason + "; next one in " + pause.toMinutes() + " minutes");
+    }
+
+    private long nanosUntilNoticeTurn() {
+        return failedNoticeTurns == 0 ? 0 : nextNoticeTurn - sleeper.nanoTime();
+    }
+
+    private void awaitNoticeTurn() {
+        long wait = nanosUntilNoticeTurn();
+        if (wait <= 0) {
+            return;
+        }
+        try {
+            sleeper.sleep(Duration.ofNanos(wait));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AgentHostException("the bootstrap was interrupted", e);
+        }
     }
 
     /** Polls once and runs the provider turns needed for the relevant events. */
@@ -301,7 +387,7 @@ final class AgentHost implements AutoCloseable {
         ObjectNode watched = readTool("delegation-watch", arguments);
         ArrayNode events = watched.withArray("events");
         if (events.isEmpty()) {
-            return false;
+            return runNoticeTurn();
         }
         long targetCursor = watched.path("cursor").asLong(state.cursor());
         if (targetCursor <= state.cursor()) {
@@ -511,6 +597,9 @@ final class AgentHost implements AutoCloseable {
      * success resets the count, and a failure on a different (advanced) cursor starts a new
      * one. Every other {@link AgentHostException} keeps the original uncapped seconds-scale
      * backoff.
+     *
+     * <p>A turn for undelivered commands alone has the same pauses and limit, but its pauses do not
+     * hold up the events, see {@link #runNoticeTurn()}.
      */
     void run() {
         int failures = 0;
@@ -530,19 +619,16 @@ final class AgentHost implements AutoCloseable {
                 batchFailures = cursor == batchCursor ? batchFailures + 1 : 1;
                 batchCursor = cursor;
                 if (batchFailures >= config.maxBatchFailures()) {
-                    System.err.println("agent-host: giving up on the batch after cursor "
-                            + cursor + " after " + batchFailures
-                            + " rejected replies; operator action needed");
-                    close();
-                    gaveUp.set(true);
+                    giveUp("the batch after cursor " + cursor + " after " + batchFailures
+                            + " rejected replies", e.getMessage());
                     return;
                 }
-                long minutes = batchFailures <= 4 ? (1L << (batchFailures - 1)) : 15;
+                Duration pause = pauseAfter(batchFailures);
                 System.err.println("agent-host: batch after cursor " + cursor + " rejected "
                         + batchFailures + " time(s): " + e.getMessage()
-                        + "; next attempt in " + minutes + " minutes");
+                        + "; next attempt in " + pause.toMinutes() + " minutes");
                 try {
-                    sleeper.sleep(Duration.ofMinutes(minutes));
+                    sleeper.sleep(pause);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
@@ -563,7 +649,19 @@ final class AgentHost implements AutoCloseable {
         }
     }
 
-    /** Whether {@link #run()} stopped because a batch exhausted its rejected-reply limit. */
+    /** The pause after this many model turns in a row that led to nothing. */
+    private static Duration pauseAfter(int failures) {
+        return Duration.ofMinutes(failures <= 4 ? 1L << (failures - 1) : 15);
+    }
+
+    /** Stops the host for an operator. A restart begins again with what is in the state file. */
+    private void giveUp(String what, String reason) {
+        System.err.println("agent-host: giving up on " + what + ": " + reason + "; operator action needed");
+        gaveUp.set(true);
+        close();
+    }
+
+    /** Whether the host stopped because its model exhausted the limit of failed turns. */
     boolean gaveUp() {
         return gaveUp.get();
     }
@@ -667,6 +765,8 @@ final class AgentHost implements AutoCloseable {
         provider.outputSchema(AgentTurn.outputSchema(config.role(), contracts));
     }
 
+    /** The coordinator command that gives a task to a worker. */
+    static final String OFFER_TOOL = "delegation-offer";
     /** The worker command that takes on a task. */
     private static final String ACCEPT_TOOL = "delegation-accept";
     /** The worker command that submits finished work for review. */
@@ -715,9 +815,18 @@ final class AgentHost implements AutoCloseable {
             states.save(state);
             pending = state.pending();
         }
-        if (state.pending() != null) {
-            state = state.completePending();
-            states.save(state);
+        AgentHostState.PendingTurn done = state.pending();
+        if (done == null) {
+            return;
+        }
+        state = state.completePending();
+        states.save(state);
+        if (state.undelivered().isEmpty()) {
+            failedNoticeTurns = 0;
+        } else if (done.eventCursors().isEmpty() && !told.isEmpty()) {
+            UndeliveredCommand last = state.undelivered().getLast();
+            noticeTurnFailed(last.tool() + " for task " + last.arguments().path("taskId").asText()
+                    + " was refused again (" + last.code() + "): " + last.reason());
         }
     }
 
@@ -758,9 +867,7 @@ final class AgentHost implements AutoCloseable {
         if (batch.targetCursor() == 0 || config.resetOnTranscriptLoss()) {
             return;
         }
-        JsonNode last = readTool("delegation-watch", MAPPER.createObjectNode()
-                .put("afterCursor", batch.targetCursor() - 1).put("timeoutMs", 0).put("maxEvents", 1))
-                .path("events").path(0);
+        JsonNode last = eventAt(batch.targetCursor());
         if (last.isMissingNode()
                 || !batch.targetFrameId().isEmpty() && !batch.targetFrameId().equals(frameId(last))) {
             throw new AgentHostException(refused.getMessage() + "; the coordinator no longer has event "
@@ -768,6 +875,13 @@ final class AgentHost implements AutoCloseable {
                     + " the transcript. Rerun with --reset-on-transcript-loss if the transcript is lost",
                     refused);
         }
+    }
+
+    /** The event at this cursor, or a missing node when the coordinator does not have it. */
+    private JsonNode eventAt(long cursor) {
+        return readTool("delegation-watch", MAPPER.createObjectNode()
+                .put("afterCursor", cursor - 1).put("timeoutMs", 0).put("maxEvents", 1))
+                .path("events").path(0);
     }
 
     private static String frameId(JsonNode event) {
