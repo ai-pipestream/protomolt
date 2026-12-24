@@ -684,6 +684,214 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
         }
     }
 
+    /** What was saved or reloaded during the load is newer, so its failure counts for nothing. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLoadThatFailsAfterASaveOrAReloadDoesNotCountForTheNextLook(boolean reload) throws Exception {
+        store.saveTimeout = LEASE.multipliedBy(2);
+        AtomicInteger loads = new AtomicInteger();
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch superseded = new CountDownLatch(1);
+        IllegalStateException unavailable = new IllegalStateException("storage went away");
+        try (var log = new CoordinatorWarnings();
+             var coordinator = coordinator("only", CandidateReviewer.manual())) {
+            new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+            store.beforeLoad = view -> {
+                loading.countDown();
+                await(superseded);
+                throw unavailable;
+            };
+            clock.advance(LEASE);
+            await(loading);
+            store.beforeLoad = view -> { };
+            if (reload) {
+                coordinator.reloadFromTranscript();
+            } else {
+                new Worker(coordinator, HEALTHY_WORKER, 1);
+            }
+            superseded.countDown();
+            Thread.sleep(300);
+            assertThat(log.messages).as("the first look is done").isEmpty();
+            store.beforeLoad = view -> {
+                loads.incrementAndGet();
+                throw unavailable;
+            };
+            clock.advance(store.saveTimeout);
+
+            assertThat(log.failure.poll(PATIENCE.toSeconds(), TimeUnit.SECONDS)).as("the warning").isNotNull();
+            assertThat(log.failure.poll(PATIENCE.toSeconds(), TimeUnit.SECONDS)).as("the error").isNotNull();
+            Thread.sleep(500);
+            assertThat(loads).hasValue(8);
+            assertThat(log.messages).hasSize(2);
+        }
+    }
+
+    /** The timer of the offer is over when the clock is set back, and then the worker accepts. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLeaseThatIsAcceptedAfterTheClockWasSetBackExpires(boolean reload) throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+            store.beforeLoad = view -> loads.incrementAndGet();
+            clock.advance(LEASE);
+            awaitCount(loads, 1);
+            if (reload) {
+                coordinator.reloadFromTranscript();
+            }
+            Thread.sleep(200);
+            clock.instant = START;
+            worker.accept(TASK, 1);
+            worker.disconnect();
+            clock.advance(LEASE);
+
+            awaitExpiry(coordinator, 1);
+        }
+    }
+
+    /** The load runs without the lock, so a save can fence before the close breaks it off. */
+    @Test
+    void aLoadThatTheCloseOfAFencedCoordinatorBreaksOffIsNotLogged() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch never = new CountDownLatch(1);
+        try (var log = new CoordinatorWarnings();
+             var other = coordinatorWithoutTimers("other")) {
+            try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
+                new Worker(coordinator, WORKER, 1);
+                coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+                store.beforeLoad = view -> {
+                    if (view.equals("only")) {
+                        loading.countDown();
+                        await(never);
+                    }
+                };
+                clock.advance(LEASE);
+                await(loading);
+                fence(coordinator, other);
+            }
+            Thread.sleep(500);
+
+            assertThat(log.messages).isEmpty();
+        }
+    }
+
+    /**
+     * The other clock is 40 seconds ahead, so the expiry is stored long before its time here. A
+     * survivor that already {@code knew} the lease has a timer that still sleeps until then.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTaskThatACoordinatorWithAFastClockExpiredIsReofferedAtOnce(boolean knew) throws Exception {
+        try (var survivor = coordinator("survivor", CandidateReviewer.manual())) {
+            new Worker(survivor, HEALTHY_WORKER, 1);
+            try (var leaving = coordinatorAhead("leaving", Duration.ofSeconds(40))) {
+                leaving.reloadFromTranscript();
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, TASK, reofferingToOthers(), LEASE);
+                lost.accept(TASK, 1);
+                lost.checkpoint(TASK);
+                lost.disconnect();
+                if (knew) {
+                    survivor.reloadFromTranscript();
+                    Thread.sleep(200);
+                }
+                clock.advance(LEASE);
+                awaitExpiry(leaving, 1);
+            }
+            survivor.reloadFromTranscript();
+
+            assertThat(awaitSecondOffer(survivor)).isEqualTo(HEALTHY_WORKER);
+        }
+    }
+
+    /**
+     * A load or a save reads the store before the second look is due and returns after that. What
+     * the other coordinator stores in between is unknown, so the second look is still needed.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aSlowLoadOrSaveShowsOnlyWhatWasStoredWhenItBegan(boolean save) throws Exception {
+        store.saveTimeout = LEASE.multipliedBy(2);
+        CountDownLatch done = new CountDownLatch(1);
+        CountDownLatch returns = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        try (var survivor = coordinatorAhead("survivor", LEASE)) {
+            Thread saving = null;
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE.multipliedBy(2));
+                survivor.reloadFromTranscript();
+                store.afterLoad = view -> {
+                    if (view.equals("survivor") && loads.incrementAndGet() == 1 && !save) {
+                        done.countDown();
+                        await(returns);
+                    }
+                };
+                clock.advance(LEASE.plusMillis(500)); // Past the deadline only for the survivor.
+                if (save) {
+                    awaitCount(loads, 1);
+                    Thread.sleep(200);
+                    store.afterSave = last -> {
+                        if (last.getWorkerId().equals(HEALTHY_WORKER)
+                                && last.getCoordinatorFrame().hasAdmission()) {
+                            done.countDown();
+                            await(returns);
+                        }
+                    };
+                    saving = Thread.ofPlatform().start(() -> new Worker(survivor, HEALTHY_WORKER, 1));
+                }
+                await(done);
+                leaving.reloadFromTranscript();
+                lost.accept(TASK, 1);
+                lost.disconnect();
+            }
+            clock.advance(store.saveTimeout);
+            returns.countDown();
+            if (saving != null) {
+                saving.join();
+            }
+
+            awaitExpiry(survivor, 1);
+        }
+    }
+
+    /** A save that failed during the load is in doubt, and only a reload may settle that. */
+    @Test
+    void aLookThatReturnsWithNewsAfterAFenceDoesNotLiftIt() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch fenced = new CountDownLatch(1);
+        CountDownLatch loaded = new CountDownLatch(1);
+        try (var survivor = coordinator("survivor", CandidateReviewer.manual());
+             var other = coordinatorWithoutTimers("other")) {
+            new Worker(other, WORKER, 1);
+            other.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+            survivor.reloadFromTranscript();
+            int known = survivor.transcript().getEntriesCount();
+            store.beforeLoad = view -> {
+                if (view.equals("survivor")) {
+                    loading.countDown();
+                    await(fenced);
+                }
+            };
+            store.afterLoad = view -> {
+                if (view.equals("survivor")) {
+                    loaded.countDown();
+                }
+            };
+            clock.advance(LEASE);
+            await(loading);
+            fence(survivor, other);
+            fenced.countDown();
+            await(loaded);
+            Thread.sleep(500);
+
+            assertThat(store.stored().getEntriesCount()).as("there was news").isGreaterThan(known);
+            assertThat(survivor.isPublicationFenced()).isTrue();
+        }
+    }
+
     /** The coordinator {@code survivor} saves the expiry. Returns the last instant of the resume window. */
     private Instant expireWithAResumeWindow(InProcessDelegationCoordinator leaving,
             InProcessDelegationCoordinator survivor) throws InterruptedException {

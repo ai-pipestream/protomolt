@@ -243,6 +243,8 @@ final class CoordinatorWorkerSessions {
                 if (!frame.getAccept().getProfileId().isEmpty()) {
                     task.acceptedProfileId = frame.getAccept().getProfileId();
                 }
+                // The timer of the offer serves the lease too, unless the clock was set back after it.
+                leaseSchedule.scheduleExpiry(task);
             }
             case REJECT -> {
                 task.phase = DelegationReducer.Phase.REJECTED;

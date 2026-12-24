@@ -200,8 +200,8 @@ final class CoordinatorLeaseSchedule {
     /**
      * Re-arms expiry timers for one session's restored leases: a lease that elapsed while
      * the coordinator was offline expires immediately; a live one gets its timer back. An open
-     * offer gets its timer back too, because accepting it arms none. Callers hold the
-     * coordinator monitor.
+     * offer gets its timer back too, because another coordinator can have a worker that accepts
+     * it. Callers hold the coordinator monitor.
      */
     void resumeRestoredLeases(Session session) {
         for (TaskRuntime task : state.tasks.values()) {
@@ -241,8 +241,12 @@ final class CoordinatorLeaseSchedule {
                 || task.phase == DelegationReducer.Phase.OFFERED;
     }
 
-    /** The lease a timer was armed for, as the projection held it then. */
-    private record LeaseTimer(String taskId, int attempt, Instant due) {
+    /**
+     * The lease a timer was armed for, as the projection held it then. {@code expiredEarly} means
+     * that a coordinator whose clock is ahead has expired it before it is due here. Such a timer
+     * does not wait. It is another one than the timer that may still sleep until {@code due}.
+     */
+    private record LeaseTimer(String taskId, int attempt, Instant due, boolean expiredEarly) {
     }
 
     /**
@@ -269,7 +273,8 @@ final class CoordinatorLeaseSchedule {
                 return;
             }
         }
-        arm(new LeaseTimer(task.taskId, task.attempt, task.expiry));
+        arm(new LeaseTimer(task.taskId, task.attempt, task.expiry,
+                task.phase == DelegationReducer.Phase.EXPIRED && task.expiry.isAfter(now)));
     }
 
     /**
@@ -313,32 +318,36 @@ final class CoordinatorLeaseSchedule {
      */
     private void lookUntilDone() throws InterruptedException {
         Failures failures = null;
-        while (awaitLook()) {
-            Instant begun = clock.instant();
+        Failures load;
+        while ((load = awaitLook()) != null) {
             try {
                 onLook.run();
                 failures = null;
             } catch (RuntimeException | Error failure) {
-                failures = lookFailed(failure, begun, failures);
+                failures = lookFailed(failure, load, failures);
                 Thread.sleep(conflictPause(failures == null ? 0 : failures.count()));
             }
         }
     }
 
-    /** Waits until a look is due. Returns false when none is left or this one cannot look. */
-    private boolean awaitLook() throws InterruptedException {
+    /**
+     * Waits until a look is due. Returns the start of its load, which has not failed yet, or
+     * {@code null} when no look is left or this coordinator cannot look.
+     */
+    private Failures awaitLook() throws InterruptedException {
         lock.lock();
         try {
             Instant next;
             while (!state.closed && !state.publicationFenced() && (next = nextLook()) != null) {
-                java.time.Duration wait = java.time.Duration.between(clock.instant(), next);
+                Instant now = clock.instant();
+                java.time.Duration wait = java.time.Duration.between(now, next);
                 if (!wait.isPositive()) {
-                    return true;
+                    return new Failures(now, state.transcriptVersion, 0);
                 }
                 looksChanged.await(TimeUnit.NANOSECONDS.convert(wait), TimeUnit.NANOSECONDS);
             }
             looking = false;
-            return false;
+            return null;
         } finally {
             lock.unlock();
         }
@@ -352,26 +361,30 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Counts a failed load. The last failure in a row gives up the looks that were due when the
-     * row began, so each look gets all its tries, and returns {@code null}. Throws
-     * {@code failure} when this coordinator cannot look any more.
+     * Counts a failed {@code load}, unless a save or a reload has shown more since it began. The
+     * last failure in a row gives up the looks that were due when the row began, so each look gets
+     * all its tries. Returns {@code null} when no row goes on. Throws {@code failure} when this
+     * coordinator cannot look any more.
      */
-    private Failures lookFailed(Throwable failure, Instant begun, Failures before) {
+    private Failures lookFailed(Throwable failure, Failures load, Failures before) {
         lock.lock();
         try {
-            if (state.publicationFenced() || failure instanceof Error) {
+            if (failure instanceof Error error) {
                 looking = false;
-                if (failure instanceof Error error) {
-                    throw error;
-                }
-                throw (RuntimeException) failure;
+                throw error;
             }
             if (state.closed) {
                 return null; // The close broke the load off.
             }
-            Failures row = before != null && before.version() == state.transcriptVersion
-                    ? new Failures(before.begun(), before.version(), before.count() + 1)
-                    : new Failures(begun, state.transcriptVersion, 1);
+            if (state.publicationFenced()) {
+                looking = false;
+                throw (RuntimeException) failure;
+            }
+            if (load.version() != state.transcriptVersion) {
+                return null;
+            }
+            Failures row = before != null && before.version() == load.version() ? before : load;
+            row = new Failures(row.begun(), row.version(), row.count() + 1);
             if (row.count() == MAX_FAILED_LOOKS) {
                 LOG.log(System.Logger.Level.ERROR, "could not look for the work of other coordinators"
                         + " in " + MAX_FAILED_LOOKS + " tries; a lease that one of them started may not"
@@ -428,7 +441,8 @@ final class CoordinatorLeaseSchedule {
         Conflicts conflicts = new Conflicts();
         boolean again = true;
         while (again) {
-            java.time.Duration delay = java.time.Duration.between(clock.instant(), timer.due());
+            java.time.Duration delay = timer.expiredEarly() ? java.time.Duration.ZERO
+                    : java.time.Duration.between(clock.instant(), timer.due());
             java.time.Duration pause = conflictPause(conflicts.count);
             if (pause.compareTo(delay) > 0) {
                 delay = pause;
@@ -461,7 +475,7 @@ final class CoordinatorLeaseSchedule {
             return false;
         }
         boolean expired = task.phase == DelegationReducer.Phase.EXPIRED;
-        if (!expired && !isLeasedOrOffered(task)) {
+        if (!expired && (timer.expiredEarly() || !isLeasedOrOffered(task))) {
             return false;
         }
         if (timer.due().isAfter(clock.instant()) && !expired) {

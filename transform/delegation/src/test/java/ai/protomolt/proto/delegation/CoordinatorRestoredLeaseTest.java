@@ -34,6 +34,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CoordinatorRestoredLeaseTest extends CoordinatorLeaseFixture {
 
+    /** The clock has nanoseconds, and rounding down would end the lease before its time. */
+    @Test
+    void theExpiryIsRoundedUpToAMillisecond() {
+        try (var coordinator = coordinator(CandidateReviewer.manual())) {
+            new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+
+            assertThat(DelegationTimes.toInstant(store.stored().getEntriesList().getLast()
+                    .getCoordinatorFrame().getOffer().getExpiresAt()))
+                    .isEqualTo("2026-12-10T06:00:01.124Z");
+        }
+    }
+
     @Test
     void anOfferAcceptedAfterARestartExpiresWhenItsWorkerDisappears() throws Exception {
         try (var first = coordinator(CandidateReviewer.manual())) {
