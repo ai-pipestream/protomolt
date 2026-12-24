@@ -27,6 +27,7 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
 import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static ai.protomolt.proto.delegation.v1.ReviewFailureCode.REVIEW_FAILURE_CODE_DEADLINE;
+import static ai.protomolt.proto.delegation.v1.ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE;
 import static ai.protomolt.proto.delegation.v1.ReviewFailureCode.REVIEW_FAILURE_CODE_INTERRUPTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -419,6 +420,36 @@ class CoordinatorReviewDeadlineTest extends CoordinatorReviewFixture {
             runner.decisions.add(() -> ReviewDecision.accept("too late"));
 
             awaitFailures(REVIEW_FAILURE_CODE_DEADLINE);
+        }
+    }
+
+    /** The deadline passes just after the check. The failure carries the time that was checked. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aReviewerThatFailsJustInTimeFailsInTime(boolean withoutAnAnswer) throws Exception {
+        try (var runner = new Coordinator("runner", LONG_LEASE)) {
+            runner.worker = new Worker(runner.api, WORKER, 1);
+            runner.offerAndAccept(TASK, LONG_LEASE);
+            runner.newTimer(1, () -> runner.complete(TASK, 1));
+            awaitCount(runner.reviews, 1);
+            Instant inTime = START.plus(LONG_LEASE).minusSeconds(1);
+            AtomicInteger reads = new AtomicInteger();
+            runner.clock.beforeRead = () -> {
+                if (Arrays.stream(Thread.currentThread().getStackTrace())
+                        .anyMatch(frame -> frame.getMethodName().contains("dispatchReview"))
+                        && reads.incrementAndGet() == 2) {
+                    runner.clock.instant = START.plus(LONG_LEASE).plusMillis(1);
+                }
+            };
+            runner.clock.instant = inTime;
+            runner.decisions.add(() -> {
+                if (withoutAnAnswer) return null;
+                throw new IllegalStateException("the reviewer is broken");
+            });
+
+            awaitFailures(REVIEW_FAILURE_CODE_INFRASTRUCTURE);
+            assertThat(awaitEntry(entry -> entry.getCoordinatorFrame().hasReviewFailed()).getCoordinatorFrame()
+                    .getSentAt()).isEqualTo(DelegationTimes.toTimestamp(inTime));
         }
     }
 

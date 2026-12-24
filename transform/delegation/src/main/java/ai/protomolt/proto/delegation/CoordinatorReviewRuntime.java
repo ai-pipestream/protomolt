@@ -17,6 +17,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
@@ -234,15 +235,25 @@ final class CoordinatorReviewRuntime {
     }
 
     /**
-     * Whether the reviewer can still end this review. After the deadline only the timer does that,
-     * because it takes over the stored transcript when its save is refused. The timer is woken, in
-     * case the clock was set forward. Callers hold the coordinator monitor.
+     * The time by the clock if the reviewer can still end this review, or empty. After the deadline
+     * only the timer does that, because it takes over the stored transcript when its save is refused.
+     * The timer is woken, in case the clock was set forward. Callers hold the coordinator monitor.
      */
-    private boolean isStillInTime(TaskRuntime task, ReviewStarted started) {
-        if (!isCurrentReview(task, started)) return false;
-        if (!isOver(started, clock.instant())) return true;
+    private Optional<Instant> timeBeforeDeadline(TaskRuntime task, ReviewStarted started) {
+        if (!isCurrentReview(task, started)) return Optional.empty();
+        Instant now = clock.instant();
+        if (!isOver(started, now)) return Optional.of(now);
         wakeTimers.run();
-        return false;
+        return Optional.empty();
+    }
+
+    /**
+     * Fails a review whose reviewer gave no usable answer, unless that came too late. The failure
+     * carries the time that was checked. Callers hold the coordinator monitor.
+     */
+    private void failInTime(TaskRuntime task, ReviewStarted started) {
+        timeBeforeDeadline(task, started).ifPresent(now -> recordReviewFailure(task, started,
+                ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE, now));
     }
 
     /**
@@ -259,7 +270,7 @@ final class CoordinatorReviewRuntime {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(dispatch.taskId());
-                    if (!isStillInTime(task, dispatch.started())) return;
+                    if (timeBeforeDeadline(task, dispatch.started()).isEmpty()) return;
                     context = new ReviewContext(task.taskId, task.workerId,
                             task.offer.getSpec(), task.candidate);
                 } finally {
@@ -271,10 +282,7 @@ final class CoordinatorReviewRuntime {
                 } catch (Exception failure) {
                     lock.lock();
                     try {
-                        TaskRuntime task = state.tasks.get(dispatch.taskId());
-                        if (isStillInTime(task, dispatch.started())) {
-                            recordInfrastructureFailure(task, dispatch.started());
-                        }
+                        failInTime(state.tasks.get(dispatch.taskId()), dispatch.started());
                     } finally {
                         lock.unlock();
                     }
@@ -283,11 +291,11 @@ final class CoordinatorReviewRuntime {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(dispatch.taskId());
-                    if (!isStillInTime(task, dispatch.started())) return;
                     if (decision == null) {
-                        recordInfrastructureFailure(task, dispatch.started());
+                        failInTime(task, dispatch.started());
                         return;
                     }
+                    if (timeBeforeDeadline(task, dispatch.started()).isEmpty()) return;
                     try {
                         if (decision instanceof ReviewDecision.Pending) {
                             frames.emit(state.workerOf(task), task.taskId, task.attempt,
@@ -301,9 +309,7 @@ final class CoordinatorReviewRuntime {
                         }
                     } catch (IllegalArgumentException invalidDecision) {
                         // Also refused when the deadline has passed just now.
-                        if (isStillInTime(task, dispatch.started())) {
-                            recordInfrastructureFailure(task, dispatch.started());
-                        }
+                        failInTime(task, dispatch.started());
                     }
                 } finally {
                     lock.unlock();
@@ -314,16 +320,12 @@ final class CoordinatorReviewRuntime {
             try {
                 TaskRuntime task = state.tasks.get(dispatch.taskId());
                 if (isCurrentReview(task, dispatch.started())) {
-                    recordInfrastructureFailure(task, dispatch.started());
+                    recordReviewFailure(task, dispatch.started(),
+                            ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE, clock.instant());
                 }
             } finally {
                 lock.unlock();
             }
         }
-    }
-
-    private void recordInfrastructureFailure(TaskRuntime task, ReviewStarted started) {
-        recordReviewFailure(task, started, ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE,
-                clock.instant());
     }
 }
