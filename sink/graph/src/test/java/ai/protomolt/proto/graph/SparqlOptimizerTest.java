@@ -70,6 +70,12 @@ class SparqlOptimizerTest {
             GRPC  | FILTER EXISTS { %s }           | SELECT ?v { VALUES ?v { 'row' } } ORDER BY (EXISTS { %s })
             LOCAL | FILTER EXISTS { %s }           | SELECT (MAX(IF(EXISTS { %s }, 'row', '')) AS ?v) {}
             LOCAL | FILTER (1 = 1 && EXISTS { %s }) | SELECT ?v { VALUES ?v { 'row' } %s }
+            LOCAL | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
+            GRPC  | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
+            LOCAL | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) \
+                  | SELECT ?v { VALUES ?v { 'row' } UNFOLD (cdt:List(1 + 1) AS ?two) OPTIONAL { %s } }
+            LOCAL | UNFOLD (cdt:List(EXISTS { GRAPH <urn:g> { ?s ?p ?w FILTER EXISTS { %s } } }) AS ?u) \
+                  | SELECT ('row' AS ?v) {} HAVING (EXISTS { %s })
             """)
     @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
     void aQueryWithManyExistsInsideEachOtherEnds(Route route, String level, String text) {
@@ -83,6 +89,8 @@ class SparqlOptimizerTest {
             GRPC  | FILTER EXISTS { %s }       | INSERT { <urn:s> <urn:p> 'done' } WHERE { %s }
             LOCAL | FILTER NOT EXISTS { %s }   | DELETE { ?s ?p ?o } INSERT { <urn:s> <urn:p> 'done' } WHERE { %s }
             GRPC  | BIND (EXISTS { %s } AS ?b) | INSERT { <urn:s> <urn:p> 'done' } WHERE { %s FILTER (?b) }
+            GRPC  | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) \
+                  | INSERT { <urn:s> <urn:p> 'done' } WHERE { VALUES ?v { 1 } OPTIONAL { %s } }
             """)
     @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
     void anUpdateWithManyExistsInsideEachOtherEnds(Route route, String level, String text) {
@@ -161,6 +169,8 @@ class SparqlOptimizerTest {
             GRPC  | NOT EXISTS | FILTER EXISTS { %s } | ab
             LOCAL | EXISTS     | LATERAL { %s }       | none
             LOCAL | NOT EXISTS | LATERAL { %s }       | ab
+            LOCAL | EXISTS     | UNFOLD (cdt:List(EXISTS { %s }) AS ?b) FILTER (?b) | none
+            GRPC  | NOT EXISTS | UNFOLD (cdt:List(EXISTS { %s }) AS ?b) FILTER (?b) | ab
             """)
     void anExistsAnswersForItsOwnRow(Route route, String exists, String text, String found) {
         String pattern = "GRAPH <urn:g> { ?s ?p ?o MINUS { ?s ?p ?o FILTER " + exists + " { ?x ?y ?v } } }";
