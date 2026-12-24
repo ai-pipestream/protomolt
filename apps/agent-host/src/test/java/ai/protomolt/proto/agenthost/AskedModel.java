@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -25,11 +26,14 @@ final class AskedModel implements AgentProvider {
     int unreadable;
     /** Whether the model runs one turn per task. */
     boolean taskScoped;
+    /** What each turn for one task streams while it runs. */
+    Consumer<TurnContext> streams = context -> { };
     /** The commands of the next answer. */
     List<AgentTurn.Command> answer = List.of();
     final List<JsonNode> packets = new ArrayList<>();
     final List<String> prompts = new ArrayList<>();
     private final CountDownLatch cancelled = new CountDownLatch(1);
+    private TurnContext context;
 
     @Override
     public String name() {
@@ -49,6 +53,9 @@ final class AskedModel implements AgentProvider {
         Runnable now = meanwhile;
         meanwhile = () -> { };
         now.run();
+        if (context != null) {
+            streams.accept(context);
+        }
         if (unreadable > 0) {
             unreadable--;
             return "I will do that.";
@@ -70,6 +77,11 @@ final class AskedModel implements AgentProvider {
     @Override
     public boolean taskScopedTurns() {
         return taskScoped;
+    }
+
+    @Override
+    public void prepareTurn(TurnContext context) {
+        this.context = context;
     }
 
     @Override

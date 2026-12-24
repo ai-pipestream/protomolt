@@ -169,7 +169,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     /**
      * The turn's commands with the held progress and checkpoints placed right after its accept
      * of this attempt. Held frames of an attempt the turn did not accept have no lease to
-     * belong to, so this method refuses rather than dropping them.
+     * belong to, so this method refuses rather than dropping them. Only when the attempt is
+     * over it reports them and leaves them out, because a retry could not record them either.
      */
     List<AgentTurn.Command> withHeldFrames(List<AgentTurn.Command> commands) {
         List<AgentTurn.Command> frames;
@@ -189,6 +190,12 @@ final class ActiveTaskTurn implements AutoCloseable {
                 out.addAll(frames);
                 placed = true;
             }
+        }
+        if (!placed && attempt.over()) {
+            System.err.println("agent-host: task " + attempt.taskId() + " attempt "
+                    + attempt.attempt() + " is over, so " + frames.size() + " progress or checkpoint"
+                    + " frame(s) that its turn streamed are not recorded");
+            return commands;
         }
         if (!placed) {
             throw new AgentHostException("task " + attempt.taskId() + " attempt "

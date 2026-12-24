@@ -287,7 +287,9 @@ A sidecar turn always runs for exactly one task attempt:
   this worker already accepted they are published while the turn runs. For an
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, the turn fails.
+  turn does not accept, the turn fails. A turn can also run for an attempt that is
+  over, for example when its candidate was accepted. Its frames can never be recorded,
+  so the host says so on standard error, leaves them out, and goes on.
 - A frame is given up at once only when its own contents were refused. Everything else
   waits and is tried again until the turn ends. The host goes by the HTTP status and
   the error code, never by the message:

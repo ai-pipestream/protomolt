@@ -48,7 +48,7 @@ class ActiveTaskTurnPublicationTest {
              McpHttpClient mcp = new McpHttpClient(
                      URI.create("http://127.0.0.1:" + serve.httpPort() + "/mcp"), () -> null)) {
             TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(
-                    UUID.randomUUID().toString(), 1, List.of("."), null, true);
+                    UUID.randomUUID().toString(), 1, List.of("."), null, true, false);
             ActiveTaskTurn turn = ActiveTaskTurn.start(
                     "worker-1", attempt, mcp, new IdleProvider(), 0L, Duration.ofSeconds(2), () -> false);
             turn.context(1L, false).checkpointListener().accept(
@@ -299,7 +299,7 @@ class ActiveTaskTurnPublicationTest {
     void theAnswerThatTheAttemptIsOverEndsThePublicationsAtOnce() {
         withTurn((turn, coordinator, taskId, rejoins) -> {
             ActiveTaskTurn over = ActiveTaskTurn.start("worker-1",
-                    new TaskTurns.TaskAttempt(taskId, 7, List.of("."), null, true), coordinator,
+                    new TaskTurns.TaskAttempt(taskId, 7, List.of("."), null, true, false), coordinator,
                     new IdleProvider(), 0L, Duration.ofSeconds(2), () -> {
                         rejoins.incrementAndGet();
                         return true;
@@ -347,7 +347,7 @@ class ActiveTaskTurnPublicationTest {
             link.failTool("\"lane\"", "invalid-input", Integer.MAX_VALUE);
             try (McpHttpClient linked = new McpHttpClient(link.endpoint(), () -> null);
                  ActiveTaskTurn later = ActiveTaskTurn.start("worker-1",
-                         new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), linked,
+                         new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true, false), linked,
                          new IdleProvider(), 0L, pollTimeout, () -> false)) {
                 coordinator.callTool("delegation-cancel", MAPPER.createObjectNode()
                         .put("taskId", taskId).put("reason", "no longer needed"));
@@ -492,7 +492,7 @@ class ActiveTaskTurnPublicationTest {
                     .put("taskId", taskId).put("attempt", 1));
             AtomicInteger rejoins = new AtomicInteger();
             scenario.run(ActiveTaskTurn.start("worker-1",
-                    new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true), linked,
+                    new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true, false), linked,
                     new IdleProvider(), 0L, pollTimeout, () -> {
                         rejoins.incrementAndGet();
                         return rejoin.open(mcp, taskId);
@@ -518,7 +518,7 @@ class ActiveTaskTurnPublicationTest {
             register(mcp);
             offer(mcp, taskId);
             closeStream(mcp, taskId);
-            TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true);
+            TaskTurns.TaskAttempt attempt = new TaskTurns.TaskAttempt(taskId, 1, List.of("."), null, true, false);
             scenario.run(ActiveTaskTurn.start("worker-1", attempt, mcp, new IdleProvider(), 0L,
                     Duration.ofSeconds(2), () -> {
                         rejoins.incrementAndGet();
