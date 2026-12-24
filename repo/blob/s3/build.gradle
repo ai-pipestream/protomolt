@@ -14,13 +14,3 @@ dependencies {
 }
 ext.forbiddenRuntimeModules = ['protomolt-repo-container', 'jedis', 'hibernate-core', 'HikariCP', 'postgresql', 'kafka-clients']
 apply from: rootProject.file('gradle/runtime-boundaries.gradle')
-
-// RustFsReadiness is an internal test fixture; keep it out of the published module.
-components.named('java', AdhocComponentWithVariants) {
-    withVariantsFromConfiguration(configurations.testFixturesApiElements) {
-        skip()
-    }
-    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements) {
-        skip()
-    }
-}

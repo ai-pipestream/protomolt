@@ -281,6 +281,19 @@ subprojects {
             }
         }
 
+        // Test fixtures serve the tests of this build only. Without this a module with fixtures
+        // publishes them, and its POM names Testcontainers and JUnit. The one exception is
+        // protomolt-repo-accession: the published protomolt-repo-fixtures runs on its fixtures.
+        if (project.name != 'protomolt-repo-accession') {
+            plugins.withId('java-test-fixtures') {
+                components.named('java', AdhocComponentWithVariants) {
+                    [configurations.testFixturesApiElements, configurations.testFixturesRuntimeElements].each {
+                        withVariantsFromConfiguration(it) { skip() }
+                    }
+                }
+            }
+        }
+
         publishing {
             repositories {
                 // Snapshots publish to the ai.pipestream dev registry; releases go to
