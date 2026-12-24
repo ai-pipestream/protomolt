@@ -30,10 +30,12 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** The worker client can start again after the coordinator refused its hello. */
 class DelegationWorkerRefusedHelloTest {
@@ -44,7 +46,8 @@ class DelegationWorkerRefusedHelloTest {
 
     /** What goes wrong before the worker has an answer to its hello. */
     private enum Fault {
-        NONE(1), POLICY_FAILS(1), NOT_SAVED(1), CONNECTION_LOST_BEFORE_THE_HELLO(1),
+        NONE(1), POLICY_FAILS(1), POLICY_CANNOT_READ_A_NUMBER(1), POLICY_GIVES_NO_REASON(1), NOT_SAVED(1),
+        CONNECTION_LOST_BEFORE_THE_HELLO(1), ENDED_WITHOUT_AN_ANSWER(1),
         SAVED_BUT_REPORTED_AS_FAILED(2), CONNECTION_LOST_BEFORE_THE_ANSWER(2);
 
         /** The number of starts until the worker is admitted, once nothing goes wrong any more. */
@@ -60,6 +63,9 @@ class DelegationWorkerRefusedHelloTest {
     private volatile String refusal = "";
     /** Whether the coordinator learns only after a while that the worker has ended its stream. */
     private volatile boolean slowEnd;
+    /** The end of a stream reaches the coordinator only when this is complete. */
+    private volatile CompletableFuture<Void> endArrives = CompletableFuture.completedFuture(null);
+    private volatile WorkerRunner.WorkerEvents events;
     private final InMemoryTranscriptRepository stored = new InMemoryTranscriptRepository();
     private final InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
             hello -> decide(), CandidateReviewer.manual(), Clock.systemUTC(), new TranscriptRepository() {
@@ -80,6 +86,8 @@ class DelegationWorkerRefusedHelloTest {
             });
     private final CountDownLatch finish = new CountDownLatch(1);
     private final List<DelegationWorker> workers = new ArrayList<>();
+    /** The coordinator that new connections reach. */
+    private volatile InProcessDelegationCoordinator reached = coordinator;
     private volatile Connection connection;
     private ManagedChannel channel;
     private Server server;
@@ -92,7 +100,7 @@ class DelegationWorkerRefusedHelloTest {
                     @Override
                     public StreamObserver<DelegateRequest> delegate(StreamObserver<DelegateResponse> responses) {
                         connection = new Connection(responses);
-                        connection.requests = coordinator.delegate(connection.responses);
+                        connection.requests = reached.delegate(connection.responses);
                         return connection;
                     }
                 }).build().start();
@@ -211,16 +219,80 @@ class DelegationWorkerRefusedHelloTest {
         assertThat(hellos()).containsExactly(1L, 2L);
     }
 
-    private AdmissionPolicy.Decision decide() {
-        if (fault == Fault.POLICY_FAILS) {
-            throw new IllegalStateException("the directory of the policy is down");
+    /**
+     * Two coordinators share the transcript, and one of them has not read the last hello yet. The
+     * number that the worker sends is right, so it has to send the same one until it gets in.
+     */
+    @Test
+    void aCoordinatorThatIsBehindDoesNotLockTheWorkerOut() throws Exception {
+        try (var behind = new InProcessDelegationCoordinator(
+                hello -> decide(), CandidateReviewer.manual(), Clock.systemUTC(), stored)) {
+            DelegationWorker worker = worker();
+            assertThat(admitted(worker)).isTrue();
+            connection.drop(Status.UNAVAILABLE, false);
+
+            reached = behind;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                assertThat(admitted(worker)).isFalse();
+                assertThat(worker.streamFailure()).hasValueSatisfying(failure ->
+                        assertThat(failure).hasMessageContaining("frame seq 2 skips expected seq 1"));
+            }
+
+            reached = coordinator;
+            assertThat(admitted(worker)).isTrue();
+            connection.drop(Status.UNAVAILABLE, false);
+            reached = behind;
+            assertThat(admitted(worker)).isFalse();
+            behind.reloadFromTranscript();
+            assertThat(admitted(worker)).isTrue();
+            coordinator.reloadFromTranscript();
+            assertThat(hellos()).containsExactly(1L, 2L, 3L);
         }
-        return refusal.isEmpty() ? AdmissionPolicy.Decision.admit() : AdmissionPolicy.Decision.reject(refusal);
+    }
+
+    /** The task that still runs may report something between the refusal and the end of the stream. */
+    @Test
+    void aTaskSendsNothingOnAStreamThatWasRefused() throws Exception {
+        DelegationWorker worker = worker();
+        assertThat(admitted(worker)).isTrue();
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), Duration.ofMinutes(5));
+        awaitTrue(() -> events != null);
+        events.progress("one");
+        connection.drop(Status.UNAVAILABLE, false);
+        refusal = "not today";
+        endArrives = new CompletableFuture<>();
+        worker.start();
+        assertThat(worker.streamOpen()).as("the end has not arrived yet").isTrue();
+
+        assertThatThrownBy(() -> events.progress("two"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("terminated");
+
+        endArrives.complete(null);
+        assertThat(worker.awaitAdmission(PATIENCE)).isFalse();
+        refusal = "";
+        assertThat(admitted(worker)).isTrue();
+        events.progress("three");
+        finish.countDown();
+        awaitCandidate();
+        assertThat(coordinator.transcript().getEntriesList().stream()
+                .filter(entry -> entry.getWorkerFrame().hasProgress())
+                .map(entry -> entry.getWorkerFrame().getProgress().getMessage())).containsExactly("one", "three");
+    }
+
+    private AdmissionPolicy.Decision decide() {
+        return switch (fault) {
+            case POLICY_FAILS -> throw new IllegalStateException("the directory of the policy is down");
+            case POLICY_CANNOT_READ_A_NUMBER -> throw new NumberFormatException("the limit of the policy is empty");
+            case POLICY_GIVES_NO_REASON -> AdmissionPolicy.Decision.reject("");
+            default -> refusal.isEmpty()
+                    ? AdmissionPolicy.Decision.admit() : AdmissionPolicy.Decision.reject(refusal);
+        };
     }
 
     private DelegationWorker worker() {
         workers.add(new DelegationWorker(AgentDelegationServiceGrpc.newStub(channel),
-                new ScriptedWorkerRunner(HELLO, List.of((task, events) -> {
+                new ScriptedWorkerRunner(HELLO, List.of((task, sink) -> {
+                    events = sink;
                     assertThat(finish.await(PATIENCE.toSeconds(), TimeUnit.SECONDS)).isTrue();
                     return CompletionCandidate.newBuilder().setAttempt(1).setRevision(1).setSummary("done")
                             .addCommits(DelegationFixtures.commit("done"))
@@ -241,11 +313,15 @@ class DelegationWorkerRefusedHelloTest {
     }
 
     private void awaitCandidate() throws InterruptedException {
+        awaitTrue(() -> coordinator.state().tasks().get(TASK).phase() == Phase.CANDIDATE);
+    }
+
+    private static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.nanoTime() + PATIENCE.toNanos();
-        while (coordinator.state().tasks().get(TASK).phase() != Phase.CANDIDATE && System.nanoTime() < deadline) {
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
             Thread.sleep(10);
         }
-        assertThat(coordinator.state().tasks().get(TASK).phase()).isEqualTo(Phase.CANDIDATE);
+        assertThat(condition.getAsBoolean()).isTrue();
     }
 
     /** One connection between the client and the coordinator that can break on the client's side only. */
@@ -291,6 +367,12 @@ class DelegationWorkerRefusedHelloTest {
 
         @Override
         public void onNext(DelegateRequest frame) {
+            if (fault == Fault.ENDED_WITHOUT_AN_ANSWER) {
+                dropped = true;
+                requests.onCompleted();
+                client.onCompleted();
+                return;
+            }
             boolean lost = fault == Fault.CONNECTION_LOST_BEFORE_THE_ANSWER
                     || fault == Fault.CONNECTION_LOST_BEFORE_THE_HELLO;
             dropped |= lost;
@@ -317,7 +399,7 @@ class DelegationWorkerRefusedHelloTest {
             if (slowEnd) {
                 CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS).execute(requests::onCompleted);
             } else {
-                requests.onCompleted();
+                endArrives.thenRun(requests::onCompleted);
             }
         }
     }

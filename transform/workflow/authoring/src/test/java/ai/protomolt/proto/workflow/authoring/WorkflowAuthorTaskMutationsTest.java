@@ -118,6 +118,21 @@ class WorkflowAuthorTaskMutationsTest {
         }
     }
 
+    @Test void anAuthorThatWasRefusedCanRegisterAgain() throws Exception {
+        try (Fixture fixture = new Fixture(new InMemoryTranscriptRepository(), temp.resolve("refused"))) {
+            fixture.refusal = "not today";
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var refused = fixture.mutations.register(registration(), AUTHOR);
+                assertThat(refused.getAdmitted()).isFalse();
+                assertThat(refused.getReason()).isEqualTo("not today");
+            }
+
+            fixture.refusal = "";
+            assertThat(fixture.mutations.register(registration(), AUTHOR).getAdmitted()).isTrue();
+            fails(() -> fixture.mutations.register(registration(), AUTHOR), WorkflowPreparationException.Kind.CONFLICT);
+        }
+    }
+
     @Test void missingOrCorruptPolicyCannotAcceptAndCandidateEvidenceMustMatchPackedDeliverable()
             throws Exception {
         try (Fixture fixture = new Fixture(new InMemoryTranscriptRepository(), temp.resolve("policy"))) {
@@ -272,6 +287,8 @@ class WorkflowAuthorTaskMutationsTest {
         final WorkflowAuthorTaskMutations mutations;
         final FileSystemArtifactRepository artifacts;
         final ArtifactReference policy;
+        /** Why the coordinator refuses every worker, or empty when it admits. */
+        volatile String refusal = "";
         Fixture(InMemoryTranscriptRepository repository, Path artifactRoot) throws Exception {
             artifacts = new FileSystemArtifactRepository(artifactRoot);
             var descriptors = FileDescriptorSet.newBuilder();
@@ -287,7 +304,9 @@ class WorkflowAuthorTaskMutationsTest {
                     .addPermittedCalls(WorkflowPermittedCall.newBuilder().setTarget("local")
                             .setMethod("example.Echo/Run"));
             policy = artifacts.save(policyMessage.build().toByteArray(), "application/x-protobuf", false);
-            coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(), CandidateReviewer.manual(), Clock.systemUTC(), repository);
+            coordinator = new InProcessDelegationCoordinator(hello -> refusal.isEmpty()
+                    ? AdmissionPolicy.Decision.admit() : AdmissionPolicy.Decision.reject(refusal),
+                    CandidateReviewer.manual(), Clock.systemUTC(), repository);
             bridge = new DelegationBridge(coordinator);
             mutations = new WorkflowAuthorTaskMutations(bridge, artifacts, policy, Clock.systemUTC());
         }

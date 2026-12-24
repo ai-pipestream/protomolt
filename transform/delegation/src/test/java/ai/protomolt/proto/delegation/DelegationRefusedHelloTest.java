@@ -82,7 +82,8 @@ class DelegationRefusedHelloTest {
     static Stream<Arguments> refusedHellos() {
         return Stream.of(
                 refused("a second process that starts at sequence 1", "rewinds", worker -> hello(1, ALLOWED)),
-                refused("a sequence that skips one", "skips expected seq", worker -> hello(3, ALLOWED)),
+                arguments(named("a sequence that skips one", (Function<WorkerStream, DelegateRequest>)
+                        worker -> hello(3, ALLOWED)), "skips expected seq", Status.Code.FAILED_PRECONDITION),
                 refused("a frame id that is in use", "different payload", worker -> hello(2, ALLOWED)
                         .toBuilder().setFrameId(worker.sent.getLast().getFrameId()).build()),
                 refused("the hello of the connected worker again", "already recorded",
