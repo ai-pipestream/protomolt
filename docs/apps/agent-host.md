@@ -501,14 +501,16 @@ forgot it), and registers from the start. The flag is off by default because
 resuming against a transcript that is gone would invent continuity.
 
 A cursor alone does not show the loss, because a new transcript counts its
-events from the start again. So before the host uses events, and before it runs a
-turn without events, it reads the event at its cursor again and compares the id
-of the frame. When the coordinator has no event there, or another one, the host
-runs no turn, keeps its state, says so on standard error, and tries again after
-some seconds. That ends by itself when the coordinator was only behind another one
-on the same stored transcript: the question makes it look at what is stored. It
-also ends when the lost transcript is back. When the loss is real, rerun with
-`--reset-on-transcript-loss`. A host in the coordinator role then keeps its cursor
+events from the start again. So after each poll, with or without events, and
+before the objective, the host reads the event at its cursor again and compares
+the id of the frame. When the coordinator has no event there, or another one, the
+host runs no turn, keeps its state, says so on standard error, and tries again
+after some seconds. With `--once` it exits with status 2. The wait ends by itself
+when the coordinator was only behind another one on the same stored transcript:
+the question makes it look at what is stored. It also ends when the lost
+transcript is back. When the loss is real, rerun with
+`--reset-on-transcript-loss`. One start with it is enough: the state file remembers
+that the old event is lost. A host in the coordinator role then keeps its cursor
 and goes on once the new feed has passed it. A state file of an older host version
 has no id. The host then takes the one that the coordinator has.
 

@@ -59,16 +59,34 @@ class AgentHostExitStatusTest {
         assertThat(desk.frames(TASK, "offer")).isEmpty();
     }
 
+    /** From outside, a host that says nothing here looks like one that has nothing to do. */
+    @Test
+    void anEmptyFeedIsReportedAtOnceUntilTheOperatorSaysThatTheLossIsReal() throws Exception {
+        AgentHostStateStore store = new AgentHostStateStore(temporary.resolve("state/host.json"));
+        store.save(AgentHostState.initial("lead", AgentRole.COORDINATOR, "fixture-lead",
+                        temporary.toAbsolutePath().normalize().toString())
+                .withCursor(7, "the-frame-of-a-transcript-that-is-gone"));
+
+        assertThat(exitStatus("--once")).isEqualTo(2);
+        assertThat(Files.readString(errors)).contains("does not have event 7", "--reset-on-transcript-loss");
+        Process host = start("--max-events", "64");
+        try {
+            await("does not have event 7");
+            assertThat(host.isAlive()).isTrue();
+        } finally {
+            host.destroyForcibly().waitFor();
+        }
+
+        assertThat(exitStatus("--once", "--reset-on-transcript-loss")).isZero();
+        assertThat(exitStatus("--once")).as("the host remembers it").isZero();
+    }
+
     /** The provider can have a process and a session of its own. */
     @Test
     void aStopDuringThePauseOfTheBootstrapClosesTheProvider() throws Exception {
         Process host = start("--bootstrap", objective.toString());
         try {
-            long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (!Files.readString(errors).contains("next one in 1 minutes")) {
-                assertThat(System.nanoTime()).as("the host pauses").isLessThan(deadline);
-                DelegationDesk.pause(Duration.ofMillis(50));
-            }
+            await("next one in 1 minutes");
             assertThat(Files.readString(errors)).doesNotContain(CLOSED);
             host.destroy();
             assertThat(host.waitFor(10, TimeUnit.SECONDS)).as("the host ends").isTrue();
@@ -79,14 +97,27 @@ class AgentHostExitStatusTest {
     }
 
     private void assertEndsWith(int status, String... more) throws IOException, InterruptedException {
+        int ended = exitStatus(more);
+        assertThat(Files.readString(errors)).contains("delegation-offer for task " + TASK, "invalid-input", CLOSED);
+        assertThat(ended).isEqualTo(status);
+    }
+
+    private int exitStatus(String... more) throws IOException, InterruptedException {
         Process host = start(more);
         try {
             assertThat(host.waitFor(30, TimeUnit.SECONDS)).as("the host ends").isTrue();
         } finally {
             host.destroyForcibly();
         }
-        assertThat(Files.readString(errors)).contains("delegation-offer for task " + TASK, "invalid-input", CLOSED);
-        assertThat(host.exitValue()).isEqualTo(status);
+        return host.exitValue();
+    }
+
+    private void await(String line) throws IOException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!Files.readString(errors).contains(line)) {
+            assertThat(System.nanoTime()).as("the host says '%s'", line).isLessThan(deadline);
+            DelegationDesk.pause(Duration.ofMillis(50));
+        }
     }
 
     private Process start(String... more) throws IOException {

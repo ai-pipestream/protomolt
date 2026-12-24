@@ -246,30 +246,30 @@ class AgentHostTurnTableTest {
     /** It must not get an answer that rests on events which it does not have, and nothing is given up. */
     @ParameterizedTest(name = "{0} after {1}, once: {2}, {3}")
     @CsvSource(delimiter = '|', textBlock = """
-            # turn    | before  | once  | transcript | waits
-            EVENT     | NOTHING | false | SHORTER    | false
-            EVENT     | NOTHING | true  | SHORTER    | false
-            EVENT     | NOTHING | false | ANOTHER    | true
-            EVENT     | NOTHING | true  | ANOTHER    | true
-            EVENT     | REFUSAL | false | SHORTER    | true
-            EVENT     | REFUSAL | true  | SHORTER    | true
-            EVENT     | REFUSAL | false | ANOTHER    | true
-            EVENT     | REFUSAL | true  | ANOTHER    | true
-            NOTICE    | REFUSAL | false | SHORTER    | true
-            NOTICE    | REFUSAL | true  | SHORTER    | true
-            NOTICE    | REFUSAL | false | ANOTHER    | true
-            NOTICE    | REFUSAL | true  | ANOTHER    | true
-            OBJECTIVE | NOTHING | false | SHORTER    | true
-            OBJECTIVE | NOTHING | true  | SHORTER    | true
-            OBJECTIVE | NOTHING | false | ANOTHER    | true
-            OBJECTIVE | NOTHING | true  | ANOTHER    | true
-            OBJECTIVE | REFUSAL | false | SHORTER    | true
-            OBJECTIVE | REFUSAL | true  | SHORTER    | true
-            OBJECTIVE | REFUSAL | false | ANOTHER    | true
-            OBJECTIVE | REFUSAL | true  | ANOTHER    | true
+            # turn    | before  | once  | transcript
+            EVENT     | NOTHING | false | SHORTER
+            EVENT     | NOTHING | true  | SHORTER
+            EVENT     | NOTHING | false | ANOTHER
+            EVENT     | NOTHING | true  | ANOTHER
+            EVENT     | REFUSAL | false | SHORTER
+            EVENT     | REFUSAL | true  | SHORTER
+            EVENT     | REFUSAL | false | ANOTHER
+            EVENT     | REFUSAL | true  | ANOTHER
+            NOTICE    | REFUSAL | false | SHORTER
+            NOTICE    | REFUSAL | true  | SHORTER
+            NOTICE    | REFUSAL | false | ANOTHER
+            NOTICE    | REFUSAL | true  | ANOTHER
+            OBJECTIVE | NOTHING | false | SHORTER
+            OBJECTIVE | NOTHING | true  | SHORTER
+            OBJECTIVE | NOTHING | false | ANOTHER
+            OBJECTIVE | NOTHING | true  | ANOTHER
+            OBJECTIVE | REFUSAL | false | SHORTER
+            OBJECTIVE | REFUSAL | true  | SHORTER
+            OBJECTIVE | REFUSAL | false | ANOTHER
+            OBJECTIVE | REFUSAL | true  | ANOTHER
             """)
-    void aCoordinatorWithoutTheTranscript(Turn turn, Before before, boolean once, Transcript transcript,
-                                          boolean waits) throws Exception {
+    void aCoordinatorWithoutTheTranscript(Turn turn, Before before, boolean once, Transcript transcript)
+            throws Exception {
         if (before == Before.REFUSAL) {
             lead.withNotice(MISTAKE, "invalid-input", "spec.objective must not be blank");
         }
@@ -288,33 +288,33 @@ class AgentHostTurnTableTest {
             }
             for (int start = 1; start <= 2; start++) {
                 lead.start(second.endpoint());
-                if (waits) {
-                    assertThatThrownBy(() -> run(turn, once)).isExactlyInstanceOf(AgentHostException.class)
-                            .hasMessageContaining("--reset-on-transcript-loss");
-                } else {
-                    run(turn, once);
-                }
+                assertThatThrownBy(() -> run(turn, once)).isExactlyInstanceOf(AgentHostException.class)
+                        .hasMessageContaining("--reset-on-transcript-loss");
                 assertThat(lead.saved().withProviderSession("")).isEqualTo(saved);
             }
             assertThat(lead.model.prompts).isEmpty();
             assertThat(second.frames(NEXT, "offer")).isEmpty();
 
-            // The operator says that the loss is real.
-            if (turn != Turn.EVENT || transcript == Transcript.ANOTHER) {
-                lead.start(second.endpoint(), true);
-                run(turn, once);
-                assertThat(second.frames(NEXT, "offer")).hasSize(1);
-                // That has to be said only once.
+            // The operator says that the loss is real. A shorter feed has no event yet that needs a turn.
+            boolean asked = turn != Turn.EVENT || before == Before.REFUSAL || transcript == Transcript.ANOTHER;
+            lead.start(second.endpoint(), true);
+            run(turn, once);
+            assertThat(second.frames(NEXT, "offer")).hasSize(asked ? 1 : 0);
+            // That has to be said only once.
+            String task = asked ? NEXT : OTHER;
+            if (asked) {
                 second.run(accept(NEXT, FIRST, 1));
-                do {
-                    second.run(progress(NEXT, FIRST, 1, "at work"));
-                } while (second.end() <= saved.cursor());
-                lead.model.otherwise = List.of(guidance(NEXT));
-                lead.start(second.endpoint());
-                lead.pollUntilIdle();
-                assertThat(lead.model.packets).last().satisfies(packet ->
-                        assertThat(packet.path("events").isEmpty()).isFalse());
+            } else {
+                second.lease(OTHER, FIRST);
             }
+            do {
+                second.run(progress(task, FIRST, 1, "at work"));
+            } while (second.end() <= saved.cursor());
+            lead.model.otherwise = List.of(guidance(task));
+            lead.start(second.endpoint());
+            lead.pollUntilIdle();
+            assertThat(lead.model.packets).last().satisfies(packet ->
+                    assertThat(packet.path("events").isEmpty()).isFalse());
         }
     }
 

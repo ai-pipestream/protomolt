@@ -334,7 +334,6 @@ final class AgentHost implements AutoCloseable {
                 || failedTurns.untilNext().isPositive()) {
             return false;
         }
-        requireTranscript();
         told.clear();
         runTurnWithoutEvents(eventsPacket(MAPPER.createArrayNode(), command -> true), false);
         return true;
@@ -409,11 +408,12 @@ final class AgentHost implements AutoCloseable {
         arguments.put("timeoutMs", config.pollTimeout().toMillis());
         arguments.put("maxEvents", config.maxEvents());
         ObjectNode watched = readTool("delegation-watch", arguments);
+        // Also without events: a feed that starts again brings none until it has passed this cursor.
+        requireTranscript();
         ArrayNode events = watched.withArray("events");
         if (events.isEmpty()) {
             return runNoticeTurn();
         }
-        requireTranscript();
         long targetCursor = watched.path("cursor").asLong(state.cursor());
         if (targetCursor <= state.cursor()) {
             throw new AgentHostException("delegation watch cursor did not advance");
@@ -915,9 +915,11 @@ final class AgentHost implements AutoCloseable {
                     + ", up to which this host has read the feed, so the host waits for the transcript."
                     + " Rerun with --reset-on-transcript-loss if the transcript is lost" + waiting());
         }
-        if (!there.equals(state.cursorFrameId())) {
-            // An older host kept no id, or the loss is real and the host goes on without the old frame.
-            state = state.withCursor(state.cursor(), there);
+        // An older host kept no id, or the loss is real and the host goes on without the old frame. A
+        // feed that is still shorter has none in its place, and the next start must not ask again.
+        String known = there.isEmpty() ? FeedFrames.LOST : there;
+        if (!known.equals(state.cursorFrameId())) {
+            state = state.withCursor(state.cursor(), known);
             states.save(state);
         }
     }
