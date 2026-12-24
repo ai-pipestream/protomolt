@@ -521,10 +521,11 @@ the same time. Three boundaries stay loud rather than silently repaired:
 A frame can be lost with its stream before the coordinator recorded it, and the
 coordinator reads nothing behind a frame that it refuses. The worker cannot see
 either of that. So `DelegationWorker` keeps what it has sent, up to the last
-1,000 frames, and sends it again as it was after the next admission. The
-coordinator passes over the frames that it has recorded. The start of the review
-of a candidate shows that everything before the candidate is recorded, and
-nothing of that is sent again.
+1,000 frames, and sends it again as it was after the next admission. When there
+are more, heartbeats and progress events make room first, and the log of the
+worker names every result that has to go. The coordinator passes over the frames
+that it has recorded. The start of the review of a candidate shows that
+everything before the candidate is recorded, and nothing of that is sent again.
 
 One refused task therefore costs its worker one connection, and no other task
 loses anything. The error of a refused frame carries the `frame_id` in the
@@ -539,7 +540,13 @@ from elsewhere, for example because a frame is larger than the server allows.
 error is `INVALID_ARGUMENT` and nothing but frames of that attempt went over the
 stream. Otherwise it begins each new stream with the frames of another task. The
 results of the other tasks get through, but it can take one or two connections
-for each task that the worker has.
+for each task that the worker has. A frame that comes first on two streams that
+end like this is not sent a third time, because it may be the bad one. After
+`INVALID_ARGUMENT` it is not even sent a second time. The log says which task that
+is about. If it was a result, and the coordinator has not recorded it, the attempt
+ends with its lease. `UNAVAILABLE` says nothing about the frames, and neither does
+a save that failed because another coordinator had written: then everything is
+sent again, however often that happens.
 
 A hello that got no answer does not leave a gap. The next `start()` sends the
 same number again. If the earlier hello was recorded after all, the coordinator

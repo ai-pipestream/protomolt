@@ -115,7 +115,6 @@ final class DelegationFixtures {
                 .build();
     }
 
-    /** A content-addressed artifact reference. */
     /** The start of a review of the first candidate, as the worker gets it. */
     static ReviewStarted reviewStarted(String task, Timestamp at, boolean again) {
         return ReviewStarted.newBuilder().setIdentity(CandidateReviewIdentity.newBuilder()
@@ -127,6 +126,7 @@ final class DelegationFixtures {
                 .build();
     }
 
+    /** A content-addressed artifact reference. */
     static ArtifactReference artifact(String seed) {
         return ArtifactReference.newBuilder()
                 .setSha256(fingerprint(seed))

@@ -234,12 +234,17 @@ abstract class CoordinatorLeaseFixture {
 
     /** What the coordinators log while a test runs. */
     static final class CoordinatorWarnings extends Handler implements AutoCloseable {
-        final Logger logger = Logger.getLogger(InProcessDelegationCoordinator.class.getName());
+        final Logger logger;
         final List<String> messages = new CopyOnWriteArrayList<>();
         final BlockingQueue<Throwable> failure = new LinkedBlockingQueue<>();
         volatile Consumer<String> onMessage = message -> { };
 
         CoordinatorWarnings() {
+            this(InProcessDelegationCoordinator.class);
+        }
+
+        CoordinatorWarnings(Class<?> source) {
+            logger = Logger.getLogger(source.getName());
             logger.addHandler(this);
         }
 

@@ -24,6 +24,15 @@ final class RefusedFrameException extends IllegalArgumentException {
     }
 
     Metadata trailers() {
+        return trailers(frameId);
+    }
+
+    /** The trailers of a stream that ends because another stream or another coordinator came first. */
+    static Metadata noFrameToBlame() {
+        return trailers("");
+    }
+
+    private static Metadata trailers(String frameId) {
         Metadata trailers = new Metadata();
         trailers.put(FRAME_ID, frameId);
         return trailers;

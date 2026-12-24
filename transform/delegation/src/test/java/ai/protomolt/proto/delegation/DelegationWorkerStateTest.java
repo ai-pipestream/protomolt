@@ -4,6 +4,7 @@ import ai.protomolt.proto.delegation.WorkerNetwork.Transport;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.Cancellation;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
+import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.LeaseExpired;
@@ -11,6 +12,7 @@ import ai.protomolt.proto.delegation.v1.LeaseRenewal;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
+import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
@@ -24,6 +26,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -31,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -373,6 +377,11 @@ class DelegationWorkerStateTest {
             A reports, fails, fails, fails                      | A1 A2          |
             A reports, fails, fails, fails, A reports, fails    | A2 A3          |
             fails, is lost, is lost                             | B1 A1          |
+            A ends, fails, fails, fails, fails, fails, is lost  |                |
+            A ends, fails, fails, fails, fails, fails, is lost for an hour |     | A B
+            A reports, refuses a stranger                       | B1 A2          |
+            A ends, conflicts, conflicts, conflicts, conflicts  | A1 A2 B1       |
+            B reports, B reports, cancels B, refuses B2         | A1             | B
             """)
     void whatTheCoordinatorMayNotHaveIsSentAgain(String history, String again, String givenUp) throws Exception {
         for (Transport transport : Transport.values()) {
@@ -388,7 +397,7 @@ class DelegationWorkerStateTest {
                 }
                 assertThat(script.lastSent()).as("%s", transport).isEqualTo(text(again));
                 assertThat(Stream.of("A", "B").filter(script::isOver)).containsExactlyElementsOf(
-                        givenUp == null ? List.of() : List.of(givenUp));
+                        givenUp == null ? List.of() : List.of(givenUp.split(" ")));
             }
         }
     }
@@ -407,6 +416,85 @@ class DelegationWorkerStateTest {
         }
     }
 
+    /** Somebody has to be able to see why a task never got its result, and the next offer has to get in. */
+    @ParameterizedTest
+    @EnumSource
+    void aResultThatIsDroppedIsInTheLog(Transport transport) throws Exception {
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
+             Script script = new Script(transport)) {
+            script.reach(State.ADMITTED);
+            script.happens(Event.RESULT);
+            script.step("fails");
+            script.step("fails");
+
+            assertThat(log.messages).singleElement().asString()
+                    .startsWith("2 frame(s) about task " + TASK + " are not sent again")
+                    .endsWith(": ACCEPT, COMPLETION");
+        }
+    }
+
+    /** Progress makes room for the result of another task. Messages do not, so then the log has to say it. */
+    @ParameterizedTest
+    @CsvSource({"DIRECT, reports, true", "ASYNCHRONOUS, reports, true",
+        "DIRECT, says, false", "ASYNCHRONOUS, says, false"})
+    void aResultIsKeptLongerThanProgress(Transport transport, String others, boolean kept) throws Exception {
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
+             Script script = new Script(transport)) {
+            script.start();
+            script.say(script.admission(true));
+            for (String task : List.of("A", "B")) {
+                script.say(script.offer(1).setTaskId(uuid(task)));
+                script.tasks.running(uuid(task), 1);
+            }
+            script.step("A", "ends");
+            for (int i = 0; i < 1_010; i++) {
+                script.step("B", others);
+            }
+            assertThat(log.messages).filteredOn(line -> line.contains("the COMPLETION frame about task " + uuid("A")))
+                    .hasSize(kept ? 0 : 1);
+            assertThat(log.messages).as("one line for each stream, and one for each result").hasSize(kept ? 1 : 2);
+
+            script.step("is", "lost");
+            assertThat(script.lastSent().contains("A2")).isEqualTo(kept);
+            script.step("is", "lost", "for", "an", "hour");
+            assertThat(script.isOver("A")).as("the attempt ends with its lease").isEqualTo(!kept);
+        }
+    }
+
+    /** A connection can last for months, and the text of a task can be long. */
+    @Test
+    void aStreamForgetsTheTasksThatAreOver() throws Exception {
+        List<WeakReference<TaskOffer>> offers = new CopyOnWriteArrayList<>();
+        WorkerRunner runner = new WorkerRunner() {
+            @Override
+            public WorkerHello hello() {
+                return new ControlledTasks().hello();
+            }
+
+            @Override
+            public CompletionCandidate run(WorkerTask task, WorkerEvents events) {
+                offers.add(new WeakReference<>(task.offer()));
+                return ControlledTasks.candidate(1);
+            }
+        };
+        try (Script script = new Script(Transport.DIRECT, runner)) {
+            script.start();
+            script.say(script.admission(true));
+            for (int i = 1; i <= 5; i++) {
+                String task = "task" + i;
+                int before = script.network.trace.size();
+                script.say(script.offer(1).setTaskId(uuid(task)));
+                awaitTrue(() -> script.network.trace.size() == before + 2); // The acceptance and the result.
+                script.step("reviews", task);
+                script.step("expires", task);
+            }
+            awaitTrue(() -> {
+                System.gc();
+                return offers.subList(1, 4).stream().allMatch(offer -> offer.get() == null);
+            });
+        }
+    }
+
     /** What has been sent long ago has arrived. The client would need more and more memory for it. */
     @ParameterizedTest
     @EnumSource
@@ -419,7 +507,8 @@ class DelegationWorkerStateTest {
             script.step("is", "lost");
             List<DelegateRequest> again = script.network.connections.getLast().handedOver;
             assertThat(again).hasSize(1_001);
-            assertThat(again.get(1).getSeq()).isEqualTo(202);
+            assertThat(again.get(1).hasAccept()).isTrue();
+            assertThat(again.get(2).getSeq()).isEqualTo(203);
             assertThat(again.getLast().getSeq()).isEqualTo(1_201);
         }
     }
@@ -559,11 +648,15 @@ class DelegationWorkerStateTest {
         private long frames;
 
         Script(Transport transport) throws Exception {
+            this(transport, null);
+        }
+
+        Script(Transport transport, WorkerRunner runner) throws Exception {
             network = new WorkerNetwork(transport, responses -> {
                 opened.add(responses);
                 return new Listener(() -> onEnd.run());
             });
-            worker = new DelegationWorker(network.stub(), tasks);
+            worker = new DelegationWorker(network.stub(), runner == null ? tasks : runner);
         }
 
         void reach(State state) throws Exception {
@@ -608,8 +701,11 @@ class DelegationWorkerStateTest {
                 }
                 case "talks" -> comesBackAfter(() -> coordinator.onNext(DelegateResponse.getDefaultInstance()));
                 case "fails" -> comesBackAfter(() -> coordinator.onError(Status.INTERNAL.asRuntimeException()));
+                case "conflicts" -> comesBackAfter(() -> coordinator.onError(Status.INTERNAL
+                        .asRuntimeException(RefusedFrameException.noFrameToBlame())));
                 case "refuses" -> {
-                    String id = words.length == 1 || words[1].equals("nobody") ? "" : handedOver()
+                    String id = words.length == 1 || words[1].equals("nobody") ? "" : words[1].equals("a")
+                            ? "of somebody else" : handedOver()
                             .filter(frame -> !frame.hasHello() && name(frame).equals(words[1]))
                             .findFirst().orElseThrow().getFrameId();
                     Status refused = Status.INVALID_ARGUMENT;

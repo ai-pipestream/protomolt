@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -194,14 +195,18 @@ class DelegationWorkerRefusedTaskTest {
     }
 
     /**
-     * An older coordinator says only that it refused something. The client gives nothing up that may
-     * be good, and it still gets everything through. It finds the bad task once that is alone.
+     * An older coordinator says only that it refused something, and a name that the client does not
+     * know says no more. The client gives nothing up that may be good, and it still gets everything
+     * through. It finds the bad task once that is alone.
      */
     @ParameterizedTest
-    @CsvSource({"DIRECT, 0", "DIRECT, 3", "ASYNCHRONOUS, 0", "ASYNCHRONOUS, 3"})
-    void withAnOlderCoordinatorEveryResultArrivesToo(Transport transport, int reportingOthers) throws Exception {
+    @CsvSource({"DIRECT, 0, false", "DIRECT, 3, false", "ASYNCHRONOUS, 0, false", "ASYNCHRONOUS, 3, false",
+        "DIRECT, 0, true", "DIRECT, 3, true", "ASYNCHRONOUS, 0, true", "ASYNCHRONOUS, 3, true"})
+    void withoutTheNameOfTheRefusedFrameEveryResultArrivesToo(Transport transport, int reportingOthers,
+            boolean anotherName) throws Exception {
         connect(transport);
-        network.olderCoordinator = true;
+        network.olderCoordinator = !anotherName;
+        network.renamesRefusedFrames = anotherName;
         List<String> silent = tasks("silent", 8);
         offer(TASK);
         List<String> late = tasks("late", 8);
@@ -226,12 +231,17 @@ class DelegationWorkerRefusedTaskTest {
         assertRecordedOnce();
     }
 
-    /** The server ends the connection because of it each time, and nobody says which frame that was. */
+    /** The connection ends because of it each time, and nobody says which frame that was. */
     @ParameterizedTest
-    @EnumSource
-    void aResultThatIsTooLargeForTheServerHoldsNobodyUp(Transport transport) throws Exception {
+    @CsvSource({"DIRECT, server", "ASYNCHRONOUS, server", "DIRECT, client", "ASYNCHRONOUS, client"})
+    void aResultThatOneSideCannotTakeHoldsNobodyUp(Transport transport, String side) throws Exception {
         connect(transport);
-        network.tooLarge = frame -> frame.getTaskId().equals(TASK) && frame.hasCompletion();
+        Predicate<DelegateRequest> bad = frame -> frame.getTaskId().equals(TASK) && frame.hasCompletion();
+        if (side.equals("server")) {
+            network.tooLarge = bad;
+        } else {
+            network.unsendable = bad;
+        }
         List<String> early = tasks("early", 3);
         offer(TASK);
         List<String> late = tasks("late", 3);
@@ -286,11 +296,15 @@ class DelegationWorkerRefusedTaskTest {
         tasks.running(task, 1).events().progress(progress);
     }
 
+    /**
+     * Ever more slowly. On a direct transport one thread sends what all of them report, and on a busy
+     * machine it could never finish.
+     */
     private void keepReporting(String task) {
         reporters.submit(() -> {
             for (int i = 1; reporting.get(); i++) {
                 report(task, "step " + i);
-                Thread.sleep(2);
+                Thread.sleep(2 + i / 10);
             }
             return null;
         });
