@@ -40,7 +40,11 @@ public interface WorkerRunner {
         }
     }
 
-    /** Runtime callbacks available to a provider adapter. */
+    /**
+     * Runtime callbacks available to a provider adapter. While the worker has no connection, or is
+     * not admitted yet, a report throws {@link IllegalStateException} and is not sent. A later one
+     * goes through once the worker is back.
+     */
     interface WorkerEvents {
 
         /** Reports one monotonic progress update. */

@@ -84,6 +84,10 @@ public final class DelegationWorker implements AutoCloseable {
      * connection was lost, may or may not be recorded. The next one uses the same number. If the
      * coordinator refuses that with {@code INVALID_ARGUMENT}, because the earlier hello is
      * recorded, the one after it uses the next number.</p>
+     *
+     * <p>Until the coordinator has admitted the worker again, nothing else is sent: a message or an
+     * event of a task that still runs fails as it does while the stream is down. The result of
+     * a task waits for the answer to the hello.</p>
      */
     public void start() {
         lock.lock();
@@ -150,6 +154,7 @@ public final class DelegationWorker implements AutoCloseable {
      * recorded and sequenced like any other frame but never moves the lifecycle.
      *
      * @return the emitted message, with its generated id and timestamp
+     * @throws IllegalStateException if the worker is not admitted; the message was not sent then
      */
     public TaskMessage sendMessage(String taskId,
                                    ai.protomolt.proto.delegation.v1.TaskMessageKind kind,
@@ -285,6 +290,7 @@ public final class DelegationWorker implements AutoCloseable {
                         task.taskId, task.offer, revision);
                 CompletionCandidate candidate = runner.run(invocation,
                         new EventSink(task));
+                awaitAnswer();
                 if (task.cancelled.get()) {
                     return;
                 }
@@ -297,6 +303,7 @@ public final class DelegationWorker implements AutoCloseable {
                 send(task.taskId, task.offer.getAttempt(),
                         DelegateRequest.newBuilder().setCompletion(candidate));
             } catch (Exception e) {
+                awaitAnswer();
                 if (!task.cancelled.get()) {
                     String message = e.getMessage() == null
                             ? e.getClass().getSimpleName() : e.getMessage();
@@ -317,6 +324,18 @@ public final class DelegationWorker implements AutoCloseable {
                 }
             }
         });
+    }
+
+    /**
+     * Waits while the hello of the current stream has no answer. Nobody could send the result of a
+     * task again if it came too early.
+     */
+    private void awaitAnswer() {
+        try {
+            admission.await();
+        } catch (InterruptedException closing) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void cancel(String taskId, String note) {
@@ -357,7 +376,8 @@ public final class DelegationWorker implements AutoCloseable {
     /**
      * Sends one frame. The payload is built and the frame is checked under the lock, and only a
      * frame that passed takes its number: the coordinator ends the stream at a gap, so a frame
-     * that is not sent must not leave one.
+     * that is not sent must not leave one. That is also why only the hello is sent before the
+     * worker is admitted: the coordinator drops what follows a hello that it refuses.
      *
      * @param payload builds the payload, with the event number that it carries, if any
      * @param numbered runs under the lock once the frame has passed, to take that event number
@@ -375,9 +395,14 @@ public final class DelegationWorker implements AutoCloseable {
                 throw new IllegalStateException(
                         "worker stream is terminated; start() again to reconnect");
             }
+            DelegateRequest.Builder built = payload.get();
+            if (!admitted && !built.hasHello()) {
+                throw new IllegalStateException(
+                        "worker is not admitted yet; wait for the answer to its hello");
+            }
             String scope = scope(taskId, attempt);
             long seq = sequences.getOrDefault(scope, 1L);
-            frame = payload.get()
+            frame = built
                     .setFrameId(UUID.randomUUID().toString())
                     .setTaskId(taskId)
                     .setSeq(seq)
