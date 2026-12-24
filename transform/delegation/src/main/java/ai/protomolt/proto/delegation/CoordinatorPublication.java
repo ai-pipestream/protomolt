@@ -117,22 +117,36 @@ final class CoordinatorPublication {
      */
     void emit(Session session, String taskId, int attempt,
             DelegateResponse.Builder payload, Runnable afterPersist) {
-        long seq = session.peekNextCoordinatorSeq(taskId, attempt);
+        DelegateResponse response = nextFrame(session, taskId, attempt, payload);
+        append(entry(session, response));
+        session.commitCoordinatorSeq(taskId, attempt, response.getSeq());
+        afterPersist.run();
+        deliver(session, response);
+    }
+
+    /**
+     * Builds and checks the next coordinator frame of one scope, for a caller that stores it
+     * together with another entry. The session does not count it yet. Callers hold the monitor.
+     */
+    DelegateResponse nextFrame(Session session, String taskId, int attempt,
+            DelegateResponse.Builder payload) {
         DelegateResponse response = payload
                 .setFrameId(UUID.randomUUID().toString())
                 .setTaskId(taskId)
-                .setSeq(seq)
+                .setSeq(session.peekNextCoordinatorSeq(taskId, attempt))
                 .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
                 .build();
         DelegationValidation.validate(response);
-        append(TranscriptEntry.newBuilder()
+        return response;
+    }
+
+    /** The transcript entry of one coordinator frame. */
+    static TranscriptEntry entry(Session session, DelegateResponse response) {
+        return TranscriptEntry.newBuilder()
                 .setWorkerId(session.workerId)
                 .setLane(Lane.LANE_COORDINATOR)
                 .setCoordinatorFrame(response)
-                .build());
-        session.commitCoordinatorSeq(taskId, attempt, seq);
-        afterPersist.run();
-        deliver(session, response);
+                .build();
     }
 
     /**

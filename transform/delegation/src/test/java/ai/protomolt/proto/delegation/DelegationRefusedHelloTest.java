@@ -27,6 +27,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -124,11 +125,14 @@ class DelegationRefusedHelloTest {
         }
     }
 
-    /** Another coordinator wrote first, so the hello is not stored and publication is fenced. */
-    @Test
-    void aHelloThatCannotBeSavedLeavesTheConnectedWorkerAloneAfterTheReload() {
-        boolean[] conflict = {false};
-        TranscriptRepository conflicting = new TranscriptRepository() {
+    enum FailedSave { ANY_OF_THE_HELLO, THE_ONE_WITH_THE_ANSWER, REPORTED_AS_FAILED_BUT_STORED }
+
+    /** The hello or the answer to it is not stored, or nobody knows, and publication is fenced. */
+    @ParameterizedTest
+    @EnumSource
+    void aHelloThatCannotBeSavedLeavesTheConnectedWorkerAloneAfterTheReload(FailedSave failedSave) {
+        boolean[] failing = {false};
+        TranscriptRepository unreliable = new TranscriptRepository() {
             @Override
             public Optional<Transcript> load() {
                 return repository.load();
@@ -136,27 +140,92 @@ class DelegationRefusedHelloTest {
 
             @Override
             public void save(Transcript transcript) {
-                if (conflict[0]) {
+                boolean answered = transcript.getEntries(transcript.getEntriesCount() - 1)
+                        .getCoordinatorFrame().hasAdmission();
+                boolean fails = failing[0] && (answered || failedSave == FailedSave.ANY_OF_THE_HELLO);
+                if (!fails || failedSave == FailedSave.REPORTED_AS_FAILED_BUT_STORED) {
+                    repository.save(transcript);
+                }
+                if (fails) {
                     throw new TranscriptConflictException("another revision is stored");
                 }
-                repository.save(transcript);
             }
         };
-        try (var coordinator = coordinator(CandidateReviewer.manual(), conflicting)) {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), unreliable)) {
             WorkerStream worker = new WorkerStream(coordinator).hello(WORKER, 1, ALLOWED);
             coordinator.offer(WORKER, TASK, SPEC, LEASE);
             worker.accept(1);
 
-            conflict[0] = true;
+            failing[0] = true;
             WorkerStream second = new WorkerStream(coordinator);
             second.requests.onNext(hello(2, ALLOWED));
             assertThat(second.error).isNotNull().hasMessageContaining("another revision is stored");
-            conflict[0] = false;
+            failing[0] = false;
             coordinator.reloadFromTranscript();
 
             worker.heartbeat(1);
             assertThat(worker.error).isNull();
             assertThat(worker.received.getLast().hasRenewal()).isTrue();
+        }
+    }
+
+    /** The refused stream stays open, but its worker id is free. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRefusedStreamDoesNotKeepTheWorkerOut(boolean ensured) {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            WorkerStream stray = new WorkerStream(coordinator).hello(WORKER, 1, REFUSED);
+            assertThat(stray.received).singleElement().matches(DelegateResponse::hasAdmission);
+
+            assertThat(register(bridge, ALLOWED, ensured).admitted()).isTrue();
+
+            coordinator.offer(WORKER, TASK, SPEC, LEASE);
+            bridge.accept(WORKER, TASK, 1);
+            assertThat(coordinator.state().tasks().get(TASK).phase()).isEqualTo(Phase.LEASED);
+            assertThat(stray.received).as("frames about the task").hasSize(1);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWorkerThatWasRefusedCanRegisterAgain(boolean ensured) {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThat(register(bridge, REFUSED, ensured).reason()).isEqualTo("the provider is not allowed");
+            }
+
+            assertThat(register(bridge, ALLOWED, ensured).admitted()).isTrue();
+
+            assertThat(coordinator.workers()).singleElement().matches(view -> view.admitted() && view.connected());
+            coordinator.offer(WORKER, TASK, SPEC, LEASE);
+            bridge.accept(WORKER, TASK, 1);
+            assertThatThrownBy(() -> bridge.registerWorker(helloOf(WORKER, ALLOWED)))
+                    .hasMessageContaining("already registered");
+        }
+    }
+
+    /** This coordinator does not know that the worker is connected to another one. */
+    @Test
+    void aWorkerThatAnotherCoordinatorRefusedConnectsAgainAndKeepsItsTask() {
+        try (var here = coordinator(CandidateReviewer.manual(), repository)) {
+            WorkerStream worker = new WorkerStream(here).hello(WORKER, 1, ALLOWED);
+            here.offer(WORKER, TASK, SPEC, LEASE);
+            worker.accept(1);
+            try (var elsewhere = coordinator(CandidateReviewer.manual(), repository)) {
+                assertThat(new WorkerStream(elsewhere).hello(WORKER, 2, REFUSED).received).hasSize(1);
+            }
+
+            here.reloadFromTranscript();
+
+            assertThat(Status.fromThrowable(worker.error).getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+            WorkerStream again = new WorkerStream(here).hello(WORKER, 3, ALLOWED);
+            again.sequences.putAll(worker.sequences);
+            again.heartbeat(1);
+            assertThat(again.error).isNull();
+            assertThat(again.received.getLast().hasRenewal()).isTrue();
+            assertLoads(here.transcript());
         }
     }
 
@@ -295,6 +364,12 @@ class DelegationRefusedHelloTest {
                     assertThat(event.entry().getCoordinatorFrame().hasAccepted()).isTrue());
             assertLoads(restarted.transcript());
         }
+    }
+
+    private static DelegationBridge.WorkerRegistration register(DelegationBridge bridge, String provider,
+                                                                boolean ensured) {
+        WorkerHello hello = helloOf(WORKER, provider);
+        return ensured ? bridge.ensureWorker(hello) : bridge.registerWorker(hello);
     }
 
     private WorkerStream leasedWithCheckpoint(InProcessDelegationCoordinator coordinator) {

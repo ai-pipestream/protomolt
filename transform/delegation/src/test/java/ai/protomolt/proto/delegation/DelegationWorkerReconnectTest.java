@@ -165,8 +165,9 @@ class DelegationWorkerReconnectTest {
             awaitStreamDown(worker);
             assertTrue(worker.streamFailure().isPresent());
             InProcessDelegationCoordinator restored = target.get();
+            // The hello and its admission are two entries of one save.
             assertEquals(entriesBefore + 2, restored.transcript().getEntriesCount());
-            assertEquals(writesAtFailure + 2, repository.writes);
+            assertEquals(writesAtFailure + 1, repository.writes);
             assertTrue(restored.transcript().getEntriesList().stream()
                     .noneMatch(entry -> entry.hasWorkerFrame()
                             && entry.getWorkerFrame().hasTaskMessage()));

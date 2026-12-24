@@ -35,7 +35,15 @@ for a hello with the wrong sequence, a hello that was already recorded, and a
 hello that the admission policy refuses. The refused stream ends with
 `INVALID_ARGUMENT` and the reason. When no admitted worker is connected under
 that identity, the refusal of the admission policy is recorded, and the worker
-gets no new work until it is admitted again.
+gets no new work until it is admitted again. It may say hello or register again
+at any time: a refused stream that is still open does not hold the identity.
+
+A hello and the answer to it are saved together. When that save fails, neither
+counts, and a worker that is already connected goes on after the reload.
+Coordinators that share a transcript know only their own connections. When one
+of them records a refusal of a worker that is connected to another one, that
+one ends the stream with `UNAVAILABLE` when it next reads the transcript, and
+the worker connects again and keeps its tasks.
 
 The current coordinator closes a worker stream when it rejects a worker frame,
 including a completion candidate that violates its deliverable contract. The
