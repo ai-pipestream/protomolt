@@ -18,6 +18,7 @@ runs:
       shell: bash
       env:
         BUILD_ROOT: ${{ inputs.build-root }}
+        CACHE_PLATFORM: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-
         # Keep the pinned published consumer and the changing candidate graph separate.
         CACHE_JOB: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
         CACHE_PREFIX: public-maven-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles(format('{0}**/*.gradle', inputs.build-root), format('{0}**/*.gradle.kts', inputs.build-root), format('{0}**/libs.versions.toml', inputs.build-root), format('{0}**/gradle-wrapper.properties', inputs.build-root), '.github/actions/public-maven-cache/**', 'gradle/public-maven.init.gradle') }}
@@ -33,7 +34,9 @@ runs:
         # changing, and actions/cache never re-saves an existing key. The ISO
         # week rotates the key so main saves new release transitives at least
         # weekly; the restore keys below start from the newest cache of the
-        # same build graph, then from the job's newest cache of any graph.
+        # same build graph, then from the job's newest cache of any graph, then
+        # from the newest cache of any job.
+        echo "PUBLIC_MAVEN_CACHE_PLATFORM=$CACHE_PLATFORM" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_JOB=$CACHE_JOB" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_PREFIX=$CACHE_PREFIX-" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_PREFIX-$(date -u +%G-W%V)" >> "$GITHUB_ENV"
@@ -42,9 +45,11 @@ runs:
     # saves one. Every run, that one included, then starts from the job's newest
     # cache: releases do not change once published, so only the new ones are
     # fetched. An empty mirror asks upstream for all of them, and the job fails
-    # when upstream still refuses one after Gradle's retries. start.sh carries
-    # over only what the build asks for, so main's next cache holds no releases
-    # that are no longer used.
+    # when upstream still refuses one after Gradle's retries. A job without a
+    # cache of its own, because it is new or Actions evicted it, starts from
+    # another job's: most releases are the same. start.sh carries over only what
+    # the build asks for, so main's next cache holds no releases that are no
+    # longer used.
     - name: Restore public releases (read only)
       id: read
       if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -58,6 +63,7 @@ runs:
         restore-keys: |
           ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
           ${{ env.PUBLIC_MAVEN_CACHE_JOB }}
+          ${{ env.PUBLIC_MAVEN_CACHE_PLATFORM }}
 
     - name: Restore and save public releases on main
       id: main
@@ -72,6 +78,7 @@ runs:
         restore-keys: |
           ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
           ${{ env.PUBLIC_MAVEN_CACHE_JOB }}
+          ${{ env.PUBLIC_MAVEN_CACHE_PLATFORM }}
 
     - name: Start loopback mirror
       shell: bash

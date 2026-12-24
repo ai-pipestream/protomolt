@@ -361,9 +361,7 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+      - uses: ./.github/actions/public-maven-cache
 
       - uses: actions/setup-node@v7
         with:
@@ -372,7 +370,9 @@ jobs:
           cache-dependency-path: tests/mcp-inspector/package-lock.json
 
       - name: Build the stdio and HTTP MCP servers
-        run: ./gradlew :protomolt-mcp:installDist :protomolt-serve:installDist --max-workers=2 --console=plain
+        run: >-
+          ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/mcp-inspector-m2"
+          :protomolt-mcp:installDist :protomolt-serve:installDist --max-workers=2 --console=plain
 
       - name: Install the pinned inspector
         working-directory: tests/mcp-inspector
@@ -391,6 +391,21 @@ jobs:
             --serve apps/serve/build/install/protomolt-serve/bin/protomolt-serve \
             2>&1 | tee mcp-inspector.log
           grep -qxF "${MCP_INSPECTOR_SUMMARY}" mcp-inspector.log
+
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
+
+      - name: Save MCP Inspector diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcp-inspector-diagnostics-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/public-maven/server.log
+            mcp-inspector.log
+          if-no-files-found: warn
+          retention-days: 3
 
   # Runs the live-registry integration suites (Apicurio native v3, Apicurio
   # ccompat, and a genuine Confluent Schema Registry backed by Redpanda) that
