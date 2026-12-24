@@ -164,7 +164,7 @@ final class SparqlOptimizer extends OptimizerStd {
         }
 
         private boolean accepts(int before, int after) {
-            int copies = Math.max(after - before, 0);
+            int copies = after - before;
             if (copies > left) {
                 return false;
             }
