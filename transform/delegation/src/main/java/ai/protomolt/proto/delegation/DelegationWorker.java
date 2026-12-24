@@ -428,7 +428,7 @@ public final class DelegationWorker implements AutoCloseable {
 
         /**
          * Gives the number of a hello without an answer back. The coordinator ends the stream with
-         * INVALID_ARGUMENT if it does not accept the number, so then the next hello needs another one.
+         * INVALID_ARGUMENT if the number was used before, so then the next hello needs another one.
          */
         private void terminated(Status.Code code) {
             lock.lock();

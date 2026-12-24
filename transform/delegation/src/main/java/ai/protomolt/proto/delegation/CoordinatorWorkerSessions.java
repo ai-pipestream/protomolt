@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Scope;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerResumption;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerView;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
@@ -117,6 +118,7 @@ final class CoordinatorWorkerSessions {
      * trying would fill the transcript with the others.
      *
      * @throws HelloRefusedException if the hello is refused and not stored
+     * @throws HelloAheadException if the hello is not stored because its number is too high
      */
     private DelegateResponse recordHello(Session session, DelegateRequest frame, boolean conditionalOpen) {
         DelegationCoordinatorState state = publication.state();
@@ -125,7 +127,7 @@ final class CoordinatorWorkerSessions {
         if (conditionalOpen && live) {
             throw new WorkerRegistrationConflictException();
         }
-        AdmissionPolicy.Decision decision = admissionPolicy.admit(session.hello);
+        AdmissionPolicy.Decision decision = decide(session.hello);
         DelegationReplay.restoreCoordinatorSequences(state, session);
         DelegateResponse answer = admissionFrame(session, decision);
         if (!decision.admitted() && live) {
@@ -145,12 +147,26 @@ final class CoordinatorWorkerSessions {
             throw new IllegalArgumentException(
                     "this hello was already recorded; a new stream needs a new hello");
         }
+        long expected = 1 + DelegationReplay.workerResumption(state.entries, session.workerId)
+                .lastSequence(new Scope("", 0));
+        if (frame.getSeq() > expected) {
+            throw new HelloAheadException(frame.getSeq(), expected);
+        }
         publication.appendAll(List.of(workerEntry(session.workerId, frame),
                 CoordinatorPublication.entry(session, answer)));
         state.workerFrames.put(frame.getFrameId(), bytes);
         session.commitCoordinatorSeq("", 0, answer.getSeq());
         session.answered(decision.admitted());
         return answer;
+    }
+
+    /** An argument that the policy cannot handle says nothing against the hello or its number. */
+    private AdmissionPolicy.Decision decide(WorkerHello hello) {
+        try {
+            return admissionPolicy.admit(hello);
+        } catch (IllegalArgumentException failure) {
+            throw new IllegalStateException("the admission policy failed: " + failure.getMessage(), failure);
+        }
     }
 
     private DelegateResponse admissionFrame(Session session, AdmissionPolicy.Decision decision) {
@@ -375,6 +391,10 @@ final class CoordinatorWorkerSessions {
             } catch (HelloRefusedException e) {
                 ended = true;
                 responseObserver.onError(Status.PERMISSION_DENIED
+                        .withDescription(e.getMessage()).asRuntimeException());
+            } catch (HelloAheadException e) {
+                ended = true;
+                responseObserver.onError(Status.FAILED_PRECONDITION
                         .withDescription(e.getMessage()).asRuntimeException());
             } catch (IllegalArgumentException e) {
                 ended = true;

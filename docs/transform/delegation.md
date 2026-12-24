@@ -49,8 +49,9 @@ The answer tells the worker what became of its hello:
 |---|---|---|
 | Admission decision | The hello and the decision are recorded | The next one |
 | `PERMISSION_DENIED` and the reason | Refused and not recorded: an admitted worker is connected under that identity, the last recorded answer is a refusal too, or the decision cannot be recorded | The same one |
-| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number is not the expected one, or it was already recorded | The expected one, which the error names if the number was wrong |
-| Any other error | The hello may or may not be recorded | Try the same one first |
+| `FAILED_PRECONDITION` | The number is higher than the one that this coordinator expects. If the worker counted right, the coordinator has not read the last hellos yet, which another coordinator recorded | The same one, until the coordinator has read them |
+| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before. `DelegationWorker` goes one further with each `start()` |
+| Any other error | The hello may or may not be recorded, for example because the admission policy failed or the save did | Try the same one first |
 
 `DelegationWorker` and the bridge follow this by themselves. A registration
 through the bridge gets a refusal as `admitted: false` with the reason, recorded

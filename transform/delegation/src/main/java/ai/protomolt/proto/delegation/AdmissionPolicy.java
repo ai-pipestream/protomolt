@@ -11,7 +11,8 @@ public interface AdmissionPolicy {
     /**
      * Reviews one worker hello. A refusal is recorded, except for two cases, in which it only ends
      * the new stream: an admitted worker is connected under the same id, or the last recorded
-     * answer to this worker is a refusal too.
+     * answer to this worker is a refusal too. A policy that throws has decided nothing: the stream
+     * ends with an error, and the worker may try again.
      *
      * @param hello validated worker metadata
      * @return the admission decision
