@@ -311,7 +311,8 @@ public final class SparqlDatasetAuthorizer {
      *
      * <p>In Jena 6.4.0 two places evaluate without the settings of the query, so without its function
      * tables: the {@code ORDER BY} of a {@code FOLD}, and what is below {@code DISTINCT(path)} or
-     * {@code MULTI(path)}. There this check is the only one.
+     * {@code MULTI(path)}. There this check is the only one. A listed property function inside a path
+     * also runs without them, which changes nothing, because these functions look up no names.
      */
     private abstract static class PatternVisitor extends OpVisitorBase {
         private final boolean runsHere;
