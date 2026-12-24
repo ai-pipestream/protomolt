@@ -440,29 +440,30 @@ public final class DelegationWorker implements AutoCloseable {
 
         @Override
         public void onError(Throwable throwable) {
-            terminated(Status.fromThrowable(throwable).getCode());
-            streamFailure = throwable;
-            admission.countDown();
+            terminated(Status.fromThrowable(throwable).getCode(), throwable);
         }
 
         @Override
         public void onCompleted() {
-            terminated(Status.Code.OK);
-            admission.countDown();
+            terminated(Status.Code.OK, null);
         }
 
         /**
          * Gives the number of a hello without an answer back. The coordinator ends the stream with
          * INVALID_ARGUMENT if the number was used before, so then the next hello needs another one.
+         * All of this is done before {@link #start} can go on, which would otherwise find the end
+         * of this stream in the answer to its own hello.
          */
-        private void terminated(Status.Code code) {
+        private void terminated(Status.Code code, Throwable failure) {
             lock.lock();
             try {
+                streamFailure = failure == null ? streamFailure : failure;
                 streamTerminated = true;
                 if (helloUnanswered && code != Status.Code.INVALID_ARGUMENT) {
                     sequences.computeIfPresent(scope("", 0), (hello, next) -> next - 1);
                 }
                 helloUnanswered = false;
+                admission.countDown();
             } finally {
                 lock.unlock();
             }
