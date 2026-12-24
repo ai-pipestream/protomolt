@@ -80,6 +80,7 @@ public final class ApicurioFederationPeer implements FederationPeer {
 
     @Override
     public List<String> subjects() {
+        String operation = "listing artifacts in group '" + groupId + "'";
         List<String> artifactIds = new ArrayList<>();
         int offset = 0;
         try {
@@ -91,23 +92,23 @@ public final class ApicurioFederationPeer implements FederationPeer {
                     cfg.queryParameters.offset = pageOffset;
                     cfg.queryParameters.limit = PAGE_LIMIT;
                 });
-                if (page == null || page.getArtifacts() == null || page.getArtifacts().isEmpty()) {
-                    break;
-                }
-                List<SearchedArtifact> items = page.getArtifacts();
+                List<SearchedArtifact> items = page == null ? null : page.getArtifacts();
+                Integer count = page == null ? null : page.getCount();
+                requireReadableList(operation, items, count, offset);
                 for (SearchedArtifact item : items) {
                     if (item.getArtifactId() != null && !item.getArtifactId().isBlank()) {
                         artifactIds.add(item.getArtifactId());
                     }
                 }
                 offset += PAGE_LIMIT;
-                Integer count = page.getCount();
                 if (count != null ? offset >= count : items.size() < PAGE_LIMIT) {
                     break;
                 }
             }
+        } catch (RegistryStoreException e) {
+            throw e;
         } catch (Exception e) {
-            throw classifyFailure("listing artifacts in group '" + groupId + "'", e);
+            throw classifyFailure(operation, e);
         }
         Collections.sort(artifactIds);
         return List.copyOf(artifactIds);
@@ -221,7 +222,9 @@ public final class ApicurioFederationPeer implements FederationPeer {
     private record VersionSnapshot(String version, Long globalId) {
     }
 
+    /** Every version of an artifact, or none when Apicurio answers 404: there is no artifact. */
     private List<SearchedVersion> listArtifactVersions(String artifactId) {
+        String operation = "listing versions of artifact '" + groupId + "/" + artifactId + "'";
         List<SearchedVersion> all = new ArrayList<>();
         int offset = 0;
         try {
@@ -233,24 +236,38 @@ public final class ApicurioFederationPeer implements FederationPeer {
                             cfg.queryParameters.offset = pageOffset;
                             cfg.queryParameters.limit = PAGE_LIMIT;
                         });
-                if (page == null || page.getVersions() == null || page.getVersions().isEmpty()) {
-                    break;
-                }
-                List<SearchedVersion> items = page.getVersions();
+                List<SearchedVersion> items = page == null ? null : page.getVersions();
+                Integer count = page == null ? null : page.getCount();
+                requireReadableList(operation, items, count, offset);
                 all.addAll(items);
                 offset += PAGE_LIMIT;
-                Integer count = page.getCount();
                 if (count != null ? offset >= count : items.size() < PAGE_LIMIT) {
                     break;
                 }
             }
             return all;
+        } catch (RegistryStoreException e) {
+            throw e;
         } catch (Exception e) {
             if (isNotFound(e)) {
                 return List.of();
             }
-            throw classifyFailure(
-                    "listing versions of artifact '" + groupId + "/" + artifactId + "'", e);
+            throw classifyFailure(operation, e);
+        }
+    }
+
+    /**
+     * Refuses a page of a listing that does not say what it lists. A page without a list fails the
+     * read, and so does an empty page unless its count says that nothing is missing. Read as "no
+     * entries", such an answer would let a mirror register over versions it never compared. A later
+     * page may be empty without a count: a listing without counts ends that way.
+     */
+    private void requireReadableList(String operation, List<?> items, Integer count, int offset) {
+        boolean nothingMissing = count == null ? offset > 0 : offset >= count;
+        if (items == null || items.isEmpty() && !nothingMissing) {
+            throw new RegistryStoreException(
+                    "Apicurio registry " + target + " gave an answer without a readable list while "
+                            + operation + " (count " + count + ", offset " + offset + ")");
         }
     }
 
