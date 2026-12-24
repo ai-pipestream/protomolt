@@ -127,9 +127,59 @@ class ApicurioBrokenAnswersTest {
         }
     }
 
-    /** The slash in the name of an artifact is not the one between two parts of a path. */
+    /** What a proxy may write in another way, and may add, without asking for something else. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+        "/versions?orderby=globalId&offset=0&limit=100",
+        "/versions?limit=100&offset=0&orderby=globalId&redirected=true&from",
+        "/versions?&limit=100&&offset=0&orderby=globalId&",
+        "/versions?limit=%31%30%30&%6Fffset=0&orderby=globalId&limit=100",
+        "/versions/?limit=100&offset=0&orderby=globalId",
+        "/versions?limit=100&offset=0&orderby=globalId#top"
+    })
+    void aRedirectThatAsksForTheSameInAnotherWayIsFollowed(String target) throws Exception {
+        try (StubApicurio moved = new StubApicurio()) {
+            registry.redirects(VERSIONS, moved.url() + StubApicurio.API + ARTIFACT + target);
+            moved.answers(ARTIFACT + target.substring(0, target.indexOf('?')), ONE_VERSION);
+
+            assertThat(registry.peer("fed-unit").history("orders")).hasSize(1);
+        }
+    }
+
+    /** In a query, unlike in a path, a plus is a blank. */
+    @Test
+    void aBlankInAQueryMayBecomeAPlus() throws Exception {
+        try (StubApicurio moved = new StubApicurio()) {
+            String search = "?artifactType=PROTOBUF&limit=100&offset=0&orderby=artifactId&groupId=";
+            moved.answers("/search/artifacts", "{\"count\":1,\"artifacts\":[{\"artifactId\":\"orders\"}]}");
+
+            registry.redirects("/search/artifacts", moved.url() + "/search/artifacts" + search + "my+group");
+            assertThat(registry.peer("my group").subjects()).containsExactly("orders");
+            assertThatThrownBy(() -> registry.peer("my+group").subjects()).hasMessageContaining("redirected");
+            registry.redirects("/search/artifacts", moved.url() + "/search/artifacts" + search + "my%2Bgroup");
+            assertThat(registry.peer("my+group").subjects()).containsExactly("orders");
+            assertThatThrownBy(() -> registry.peer("my group").subjects()).hasMessageContaining("redirected");
+        }
+    }
+
+    @Test
+    void theBasePathMayBeWrittenInCapitals() {
+        String capitals = "/APIS/REGISTRY/V3";
+        registry.redirects(capitals + VERSIONS,
+                StubApicurio.API + VERSIONS + "?limit=100&offset=0&orderby=globalId");
+        registry.answers(capitals + CONTENT, ORDER_V1);
+        registry.answers(capitals + REFERENCES, "[]");
+
+        assertThat(ApicurioFederationPeer.builder().registryUrl(registry.url() + capitals).groupId("fed-unit")
+                .outboundPolicy(StubApicurio.LOOPBACK).build().history("orders")).hasSize(1);
+    }
+
+    /**
+     * The slash in the name of an artifact is not the one between two parts of a path. Apicurio
+     * answers 404 for a path with two slashes, whatever it holds.
+     */
     @ParameterizedTest(name = "{0} is redirected to {1}")
-    @CsvSource({"a/b, a/b", "a+b, a%20b", "a b, a+b", "a%62, ab"})
+    @CsvSource({"a/b, a/b", "a+b, a%20b", "a b, a+b", "a%62, ab", "orders, orders/"})
     void aRedirectToAnotherNameIsNotFollowed(String artifact, String target) throws Exception {
         String versions = "/groups/fed-unit/artifacts/" + artifact + "/versions";
         try (StubApicurio moved = new StubApicurio()) {
@@ -152,13 +202,25 @@ class ApicurioBrokenAnswersTest {
         }
     }
 
-    @Test
-    void aRedirectToAnotherPageIsNotFollowed() {
-        registry.redirects(VERSIONS, StubApicurio.API + VERSIONS + "?offset=100&limit=100");
-        registry.answers(VERSIONS + "?offset=100", "{\"count\":0,\"versions\":[]}");
+    /** Also not when the page or its order is lost, or is there twice. */
+    @ParameterizedTest(name = "query {0}")
+    @ValueSource(strings = {
+        "?limit=100&offset=100&orderby=globalId",
+        "?limit=100&offset=0&orderby=globalId&offset=100",
+        "?limit=100&offset=100&orderby=globalId&offset=0",
+        "?limit=100&orderby=globalId",
+        "?limit=100&offset=0",
+        "?limit=100&offset&orderby=globalId",
+        ""
+    })
+    void aRedirectToAnotherPageIsNotFollowed(String query) throws Exception {
+        try (StubApicurio moved = new StubApicurio()) {
+            registry.redirects(VERSIONS, moved.url() + VERSIONS + query);
+            moved.lists(VERSIONS, offset -> "{\"count\":0,\"versions\":[]}");
 
-        assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
-                .isInstanceOf(RegistryStoreException.class).hasMessageContaining("redirected");
+            assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
+                    .isInstanceOf(RegistryStoreException.class).hasMessageContaining("redirected");
+        }
     }
 
     @ParameterizedTest(name = "[{index}] references answered with {0}")
@@ -252,13 +314,26 @@ class ApicurioBrokenAnswersTest {
     }
 
     /** Read as "holds nothing yet", it would announce a new version of the same text. */
-    @Test
-    void aLatestTextThatCannotBeReadEndsADryRun() {
-        registry.answers(LATEST + "/content", 500, "{\"status\":500}");
+    @ParameterizedTest(name = "HTTP {0}, {1}")
+    @CsvSource({"500, '{\"status\":500}'", "200, ''", "204, ''"})
+    void aLatestTextThatCannotBeReadEndsADryRun(int status, String body) {
+        registry.answers(LATEST + "/content", status, body);
 
         assertThatThrownBy(() -> publisher().publish(
                 ProtoSourceSet.builder().add("orders", ORDER_V1, "test").build(), PublishOptions.dryRunDefaults()))
                 .isInstanceOf(SchemaPublishException.class).hasMessageContaining("reading latest content");
+    }
+
+    @ParameterizedTest(name = "registration answered with {0}")
+    @ValueSource(strings = {"{}", "{\"version\":{}}", "{\"version\":{\"globalId\":2}}"})
+    void aRegistrationWithoutAVersionIsNotASuccess(String body) {
+        registry.registersWith(body);
+
+        assertThatThrownBy(() -> publisher().publish(
+                ProtoSourceSet.builder().add("orders", ORDER_V2, "test").build(), PublishOptions.defaults()))
+                .isInstanceOf(SchemaPublishException.class).hasMessageContaining("fed-unit/orders");
+        assertThatThrownBy(() -> registry.peer("fed-unit").registerTextVersion("orders", ORDER_V2, List.of()))
+                .isInstanceOf(RegistryStoreException.class).hasMessageContaining("fed-unit/orders");
     }
 
     /** Apicurio 3.4.1 refuses an empty text and stores this one. */

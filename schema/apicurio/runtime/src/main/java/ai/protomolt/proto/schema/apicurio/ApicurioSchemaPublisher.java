@@ -25,7 +25,6 @@ import io.apicurio.registry.rest.client.models.VersionMetaData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -366,15 +365,8 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
         @Override
         public String latestContent(String artifactId) throws Exception {
             try {
-                InputStream inputStream = client.groups().byGroupId(groupId)
-                        .artifacts().byArtifactId(artifactId)
-                        .versions().byVersionExpression(LATEST_VERSION_EXPRESSION).content().get();
-                if (inputStream == null) {
-                    return null;
-                }
-                try (inputStream) {
-                    return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
-                }
+                return new String(ApicurioListing.text(
+                        client, groupId, artifactId, LATEST_VERSION_EXPRESSION), StandardCharsets.UTF_8);
             } catch (ApiException e) {
                 if (ApicurioErrors.statusOf(e) == 404) {
                     return null;
@@ -410,7 +402,7 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
                     .post(createArtifact, config ->
                             config.queryParameters.ifExists = IfArtifactExists.FIND_OR_CREATE_VERSION);
             VersionMetaData meta = response == null ? null : response.getVersion();
-            if (meta == null) {
+            if (meta == null || meta.getVersion() == null) {
                 throw new IllegalStateException(
                         "Registry returned no version metadata for artifact " + groupId + "/" + artifactId);
             }

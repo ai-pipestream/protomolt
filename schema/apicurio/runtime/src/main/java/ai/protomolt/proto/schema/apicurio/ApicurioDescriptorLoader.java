@@ -14,7 +14,6 @@ import io.apicurio.registry.utils.protobuf.schema.ProtobufSchema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -246,19 +245,7 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
 
         @Override
         public byte[] content(String gid, String aid, String versionExpression) throws Exception {
-            InputStream inputStream = client.groups().byGroupId(gid).artifacts().byArtifactId(aid)
-                    .versions().byVersionExpression(versionExpression).content().get();
-            byte[] text = new byte[0];
-            if (inputStream != null) {
-                try (inputStream) {
-                    text = inputStream.readAllBytes();
-                }
-            }
-            if (text.length == 0) {
-                // Apicurio does not store an empty text.
-                throw new ApicurioAnswerException("it gave no text");
-            }
-            return text;
+            return ApicurioListing.text(client, gid, aid, versionExpression);
         }
 
         @Override

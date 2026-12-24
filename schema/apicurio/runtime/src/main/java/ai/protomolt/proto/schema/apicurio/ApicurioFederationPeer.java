@@ -29,7 +29,6 @@ import io.apicurio.registry.rest.client.models.VersionSearchResults;
 import io.apicurio.registry.rest.client.models.VersionSortBy;
 import io.apicurio.registry.rest.client.models.VersionState;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -240,20 +239,8 @@ public final class ApicurioFederationPeer implements FederationPeer {
 
     private FederatedVersion readSingleVersion(String artifactId, String versionLabel) {
         try {
-            InputStream stream = client.groups().byGroupId(groupId)
-                    .artifacts().byArtifactId(artifactId)
-                    .versions().byVersionExpression(versionLabel)
-                    .content().get();
-            String text = "";
-            if (stream != null) {
-                try (stream) {
-                    text = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-                }
-            }
-            if (text.isEmpty()) {
-                // Apicurio does not store an empty text.
-                throw new ApicurioAnswerException("it gave no text");
-            }
+            String text = new String(
+                    ApicurioListing.text(client, groupId, artifactId, versionLabel), StandardCharsets.UTF_8);
             List<FederatedReference> refs = new ArrayList<>();
             for (ArtifactReference ref :
                     ApicurioListing.references(client, groupId, artifactId, versionLabel)) {

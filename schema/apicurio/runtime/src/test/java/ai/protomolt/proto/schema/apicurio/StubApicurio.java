@@ -28,8 +28,6 @@ final class StubApicurio implements AutoCloseable {
     static final String API = "/apis/registry/v3";
 
     private static final Answer NOT_FOUND = new Answer(404, "{\"status\":404}", null);
-    private static final Answer REGISTERED =
-            new Answer(200, "{\"version\":{\"version\":\"2\",\"globalId\":2}}", null);
 
     private record Answer(int status, String body, String location) {
     }
@@ -42,6 +40,8 @@ final class StubApicurio implements AutoCloseable {
     private final Map<String, Deque<Answer>> answers = new ConcurrentHashMap<>();
     private final Map<String, IntFunction<String>> lists = new ConcurrentHashMap<>();
     private final HttpServer server;
+    private volatile Answer registered =
+            new Answer(200, "{\"version\":{\"version\":\"2\",\"globalId\":2}}", null);
 
     StubApicurio() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -57,7 +57,7 @@ final class StubApicurio implements AutoCloseable {
             String page = laterPage(exchange.getRequestURI());
             Answer answer;
             if ("POST".equals(exchange.getRequestMethod())) {
-                answer = REGISTERED;
+                answer = registered;
             } else if (lists.containsKey(path)) {
                 int offset = page.isEmpty() ? 0 : Integer.parseInt(page.substring("?offset=".length()));
                 answer = new Answer(200, lists.get(path).apply(offset), null);
@@ -111,6 +111,11 @@ final class StubApicurio implements AutoCloseable {
     /** Answers each page of a list with the body for its offset. */
     void lists(String path, IntFunction<String> page) {
         lists.put(path, page);
+    }
+
+    /** Answers every registration with this body. */
+    void registersWith(String body) {
+        registered = new Answer(200, body, null);
     }
 
     void answersNoMore(String path) {

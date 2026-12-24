@@ -6,6 +6,8 @@ import io.apicurio.registry.rest.client.models.ArtifactSearchResults;
 import io.apicurio.registry.rest.client.models.ArtifactSortBy;
 import io.apicurio.registry.rest.client.models.SearchedArtifact;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +81,24 @@ final class ApicurioListing {
         return references;
     }
 
+    /** The text of one version. Apicurio does not store an empty one. */
+    static byte[] text(RegistryClient client, String groupId, String artifactId, String versionExpression)
+            throws IOException {
+        byte[] text = new byte[0];
+        InputStream answer = client.groups().byGroupId(groupId)
+                .artifacts().byArtifactId(artifactId)
+                .versions().byVersionExpression(versionExpression).content().get();
+        if (answer != null) {
+            try (answer) {
+                text = answer.readAllBytes();
+            }
+        }
+        if (text.length == 0) {
+            throw new ApicurioAnswerException("it gave no text");
+        }
+        return text;
+    }
+
     /**
      * Every entry of a listing, in its order.
      *
@@ -103,6 +123,7 @@ final class ApicurioListing {
         Integer count = null;
         int leastCount = Integer.MAX_VALUE;
         int offset = 0;
+        int overlap = 0;
         while (true) {
             Page<T> page = source.read(offset, PAGE_LIMIT);
             boolean first = entries.isEmpty();
@@ -110,7 +131,7 @@ final class ApicurioListing {
             count = page.count();
             leastCount = count == null ? leastCount : Math.min(leastCount, count);
             int before = entries.size();
-            boolean joined = first;
+            boolean joined = overlap == 0;
             for (T entry : page.entries()) {
                 joined |= entries.putIfAbsent(requireName(name, entry), entry) != null;
             }
@@ -124,7 +145,9 @@ final class ApicurioListing {
             if (last || entries.size() == before) {
                 return new Reading<>(entries, problemOf(entries.size(), last, end, count, leastCount));
             }
-            offset = end - Math.max(1, size / 10);
+            // A server that gives one entry at a time would give the same one again.
+            overlap = size == 1 ? 0 : Math.max(1, size / 10);
+            offset = end - overlap;
         }
     }
 

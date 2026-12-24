@@ -36,12 +36,14 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.StringTokenizer;
 import java.util.UUID;
 
 /**
@@ -248,43 +250,58 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
 
     /**
      * Refuses the answer of a redirect to something else, also when that is an error: a "not found"
-     * from another group says nothing about this one. A redirect to the same thing under another
-     * scheme, host or base path is fine, and so is one that writes the same path in another way,
-     * such as {@code branch=latest} for {@code branch%3Dlatest}.
+     * from another group says nothing about this one. A redirect asks for the same thing when its
+     * path ends with the same names, and its query has the same values for what was asked. So the
+     * scheme, the host, the base path, the encoding, the order of the query and what a proxy adds
+     * to it may differ.
      */
     private static void requireSameResource(URI asked, URI answered) {
         if (asked.equals(answered)) {
             return;
         }
         String path = asked.getRawPath();
-        int api = path.lastIndexOf(V3_API_SUFFIX);
-        List<String> resource = decoded(api < 0 ? path : path.substring(api + V3_API_SUFFIX.length()), '/');
-        // Without the empty part in front of the first slash.
-        resource = resource.subList(1, resource.size());
-        List<String> target = decoded(answered.getRawPath(), '/');
-        int base = target.size() - resource.size();
-        if (base < 0 || !target.subList(base, target.size()).equals(resource)
-                || !decoded(asked.getRawQuery(), '&').equals(decoded(answered.getRawQuery(), '&'))) {
+        int api = path.toLowerCase(Locale.ROOT).lastIndexOf(V3_API_SUFFIX);
+        List<String> names = pathNames(api < 0 ? path : path.substring(api + V3_API_SUFFIX.length()));
+        List<String> target = pathNames(answered.getRawPath());
+        int base = target.size() - names.size();
+        Map<String, Set<String>> query = queryValues(asked);
+        Map<String, Set<String>> targetQuery = queryValues(answered);
+        targetQuery.keySet().retainAll(query.keySet());
+        if (base < 0 || !target.subList(base, target.size()).equals(names) || !targetQuery.equals(query)) {
             throw new ApicurioAnswerException("the request was redirected to something else, "
                     + OutboundHttpClient.sanitizeUriText(answered.toString()));
         }
     }
 
     /**
-     * The parts of a path or a query without percent encoding. Split first, so that an encoded
-     * slash in a name stays a part of the name.
+     * The names in a path, with or without a slash at its end. Decoded one by one, so a slash
+     * inside a name stays in it.
      */
-    private static List<String> decoded(String raw, char separator) {
-        String text = raw == null ? "" : raw;
-        List<String> parts = new ArrayList<>();
-        for (int start = 0, end; start <= text.length(); start = end + 1) {
-            end = text.indexOf(separator, start);
-            end = end < 0 ? text.length() : end;
-            // A plus is a plus here: the client writes a blank as %20, in a query too.
-            parts.add(URLDecoder.decode(
-                    text.substring(start, end).replace("+", "%2B"), StandardCharsets.UTF_8));
+    private static List<String> pathNames(String rawPath) {
+        List<String> names = new ArrayList<>();
+        int end = rawPath.endsWith("/") ? rawPath.length() - 1 : rawPath.length();
+        for (int start = 1, next; start <= end; start = next + 1) {
+            next = rawPath.indexOf('/', start);
+            next = next < 0 ? end : next;
+            // The decoder is for queries, where a plus is a blank. In a path it is a plus.
+            names.add(URLDecoder.decode(
+                    rawPath.substring(start, next).replace("+", "%2B"), StandardCharsets.UTF_8));
         }
-        return parts;
+        return names;
+    }
+
+    private static Map<String, Set<String>> queryValues(URI uri) {
+        Map<String, Set<String>> values = new HashMap<>();
+        String query = uri.getRawQuery() == null ? "" : uri.getRawQuery();
+        for (StringTokenizer raw = new StringTokenizer(query, "&"); raw.hasMoreTokens(); ) {
+            String parameter = raw.nextToken();
+            int equals = parameter.indexOf('=');
+            String name = equals < 0 ? parameter : parameter.substring(0, equals);
+            String value = equals < 0 ? "" : parameter.substring(equals + 1);
+            values.computeIfAbsent(URLDecoder.decode(name, StandardCharsets.UTF_8), key -> new HashSet<>())
+                    .add(URLDecoder.decode(value, StandardCharsets.UTF_8));
+        }
+        return values;
     }
 
     /**

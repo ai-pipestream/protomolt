@@ -136,7 +136,7 @@ class ApicurioListingTest {
      */
     @ParameterizedTest(name = "{0} added and {1} deleted before each page, {2} entries on it")
     @CsvSource({
-        "1, 0, 100, 0", "20, 0, 100, 0", "1, 0, 5, 0",
+        "0, 0, 1, 0", "1, 0, 100, 0", "20, 0, 100, 0", "1, 0, 5, 0",
         "0, 5, 100, 0", "0, 9, 100, 0",
         "1, 1, 100, 5", "3, 3, 100, 5", "9, 9, 100, 5", "2, 2, 40, 5"
     })
