@@ -103,6 +103,7 @@ class SparqlExternalReadTest {
         String base = directory.toUri().toString();
         requireDenied(route, new SparqlUpdateCall("LOAD <data.ttl>", base, List.of(), List.of()));
         requireDenied(route, SparqlUpdateCall.of("BASE <" + base + "> LOAD <data.ttl>"));
+        requireDenied(route, SparqlUpdateCall.of("LOAD <FILE:data.ttl>"));
         assertThat(routes.everyQuad()).isEmpty();
     }
 
@@ -125,6 +126,31 @@ class SparqlExternalReadTest {
         requireDenied(route, SparqlUpdateCall.of(
                 "INSERT { <urn:s> ?p ?o } WHERE { SERVICE <" + source("http:") + "> { ?s ?p ?o } }"));
         assertThat(requests).hasValue(1);
+    }
+
+    /** Jena resolves {@code file:x} against a base, but not {@code FILE:x}, and then opens it as {@code x}. */
+    @ParameterizedTest
+    @EnumSource
+    void aLoadNeverStartsInTheWorkingDirectory(Route route) throws Exception {
+        start(SparqlRoutes.capabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD));
+        Path here = Files.createTempDirectory(Files.createDirectories(Path.of("build")), "load");
+        Path file = Files.copy(directory.resolve("data.ttl"), here.resolve("data.ttl"));
+        try {
+            for (String update : List.of(
+                    "LOAD <FILE:%s/data.ttl>",
+                    "LOAD SILENT <File:%s/data.ttl> INTO GRAPH <urn:g>",
+                    "BASE <FILE:%s/> LOAD <data.ttl>",
+                    "LOAD <FILE:->")) {
+                requireRefused(Status.Code.INVALID_ARGUMENT, route,
+                        SparqlUpdateCall.of(update.replace("%s", here.toString())));
+                assertThat(routes.everyQuad()).as(update).isEmpty();
+            }
+            routes.update(route, SparqlUpdateCall.of("LOAD <FILE://" + file.toAbsolutePath() + ">"));
+            assertThat(routes.everyQuad()).extracting(RdfQuad::object).containsExactly(FROM_FILE);
+        } finally {
+            Files.delete(file);
+            Files.delete(here);
+        }
     }
 
     @ParameterizedTest
@@ -173,7 +199,11 @@ class SparqlExternalReadTest {
     }
 
     private void requireDenied(Route route, SparqlUpdateCall call) {
+        requireRefused(Status.Code.PERMISSION_DENIED, route, call);
+    }
+
+    private void requireRefused(Status.Code code, Route route, SparqlUpdateCall call) {
         assertThatThrownBy(() -> routes.update(route, call)).isInstanceOfSatisfying(GraphProviderException.class,
-                error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
+                error -> assertThat(error.code()).isEqualTo(code));
     }
 }
