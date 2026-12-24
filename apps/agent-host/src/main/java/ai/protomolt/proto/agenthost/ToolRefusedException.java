@@ -3,21 +3,35 @@ package ai.protomolt.proto.agenthost;
 import java.util.Set;
 
 /**
- * A tool answered a call with a failure, or the MCP server did not accept the body of the request.
+ * A tool answered a call with a failure, or the request was too large for the MCP server.
  * Every other failed call is a plain {@link AgentHostException}. A tool can also name a state that
  * passes, such as {@code delegation-unavailable}, so a caller that wants to try again asks
  * {@link #refusesContents()}.
  */
 final class ToolRefusedException extends AgentHostException {
 
+    /** The code for a body that the MCP server did not take because of its size. */
+    static final String BODY_TOO_LARGE = "http-413";
+
     /**
-     * The codes that a call gets for its contents alone, so the same call gets them each time.
-     * {@code internal-error} and {@code invalid-response} mean that the server does not get
-     * through these contents, or not to a valid answer; a failure that can pass has other codes.
+     * The codes that a frame gets for its contents alone, so the same frame gets them each time,
+     * with the place in the server that gives them:
+     * <ul>
+     *   <li>{@code invalid-input}: {@code CatalogContract} finds that the arguments do not fit the
+     *       tool's request message, for example because a field is missing or too long;</li>
+     *   <li>{@code delegation-rejected}: {@code DelegationValidation} refuses the frame that
+     *       {@code DelegationBridge} builds from the arguments, before it goes to the worker's
+     *       stream;</li>
+     *   <li>{@code idempotency-conflict}: {@code DelegationAction} finds the key in the transcript
+     *       with other contents;</li>
+     *   <li>{@code request-too-large}: {@code ActionCatalog} compares the size with the caller's
+     *       limit;</li>
+     *   <li>{@code http-413}: {@code McpHttpHandler}, or a proxy before it, stops reading the
+     *       body.</li>
+     * </ul>
      */
-    private static final Set<String> CONTENTS_REFUSALS = Set.of(
-            "invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large",
-            "internal-error", "invalid-response", "http-400", "http-413", "http-422");
+    private static final Set<String> CONTENTS_REFUSALS = Set.of("invalid-input", "delegation-rejected",
+            "idempotency-conflict", "request-too-large", BODY_TOO_LARGE);
 
     private final String code;
 
@@ -27,9 +41,8 @@ final class ToolRefusedException extends AgentHostException {
     }
 
     /**
-     * The tool's stable error code, such as {@code delegation-rejected}. For a call refused before
-     * it reached a tool this is {@code http-} and the status, and for a tool that names no code it
-     * is empty.
+     * The tool's stable error code, such as {@code delegation-rejected}, or
+     * {@link #BODY_TOO_LARGE}. It is empty for a tool that names no code.
      */
     String code() {
         return code;

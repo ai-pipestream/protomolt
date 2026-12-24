@@ -92,7 +92,7 @@ final class McpHttpClient implements AutoCloseable {
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
      * session gone forgets it, so the next call opens a new one.
      *
-     * @throws ToolRefusedException when the tool fails, or the server does not accept the body
+     * @throws ToolRefusedException when the tool fails, or the body is too large for the server
      * @throws ThrottledException when the caller has used up a limit
      * @throws AgentHostException when the call did not get through or the server failed on it
      */
@@ -106,13 +106,14 @@ final class McpHttpClient implements AutoCloseable {
         HttpResponse<String> response = send(request("tools/call", params), true);
         int status = response.statusCode();
         if (status != 200) {
-            // 403 is also the answer to a session that belongs to an earlier credential.
-            if (status == 403 || status == 404 || status == 410) {
+            // 400 is the answer to a protocol version that is not the one of the session, and 403
+            // also the one to a session that belongs to an earlier credential.
+            if (status == 400 || status == 403 || status == 404 || status == 410) {
                 forgetSession();
             }
-            if (status == 400 || status == 413 || status == 422) {
-                // These are about the body of the request, so about the arguments.
-                throw new ToolRefusedException("http-" + status, "MCP tool call returned HTTP " + status);
+            if (status == 413) {
+                throw new ToolRefusedException(
+                        ToolRefusedException.BODY_TOO_LARGE, "MCP tool call returned HTTP 413");
             }
             throw httpFailure("MCP tool call", status);
         }

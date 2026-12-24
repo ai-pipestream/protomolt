@@ -294,8 +294,18 @@ A sidecar turn always runs for exactly one task attempt:
 
   | Answer | What the host does |
   |---|---|
-  | The contents are refused: `invalid-input`, `delegation-rejected`, `idempotency-conflict`, `request-too-large`, `internal-error`, `invalid-response`, HTTP 400, 413 or 422 | The frame is tried once and reported at once. The later ones are sent, in order. A retry of the turn gets the same answer, unless an operator raises a size limit in between. |
+  | The contents are refused (see the next table) | The frame is tried once and reported at once. The later ones are sent, in order. A retry of the turn gets the same answer, unless an operator raises a size limit in between. |
   | Any other answer, or none | The frame is sent again. |
+
+  These answers are about the contents, and no others:
+
+  | Answer | Where it comes from |
+  |---|---|
+  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. |
+  | `delegation-rejected` | `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `idempotency-conflict` | `DelegationAction`: the transcript has the key with other contents. |
+  | `request-too-large` | `ActionCatalog`: the request is over the size limit of this worker. |
+  | HTTP 413 | `McpHttpHandler`, or a proxy before it: the body is over the size limit of the server. |
 
 - The pauses between two tries grow from 200 milliseconds to 5 seconds. A new checkpoint
   cuts the pause of the checkpoint it waits for down to 200 milliseconds, because the
@@ -320,9 +330,11 @@ A sidecar turn always runs for exactly one task attempt:
   more, checkpoints go ahead of notes, and the notes are sent 5 seconds apart, so
   that they do not use up the new budget as well.
 - When the turn ends, the frames that still wait are sent without pauses, and one
-  that fails twice is given up. The end of a turn never waits for a new budget; if
-  the budget is short, what is left goes to the checkpoints first. A turn with any
-  frame that was not recorded fails, and its retry sends the missing frames again.
+  that then fails twice is given up. What it lost before does not count, so an MCP
+  session that is gone by then costs one try and not the frame. The end of a turn
+  never waits for a new budget; if the budget is short, what is left goes to the
+  checkpoints first. A turn with any frame that was not recorded fails, and its retry
+  sends the missing frames again.
 - The provider never waits for this. About 8 million characters of checkpoints and as
   many of progress notes can wait. A frame that finds no room is not recorded and
   fails the turn, and after a checkpoint without room no later one is sent. A

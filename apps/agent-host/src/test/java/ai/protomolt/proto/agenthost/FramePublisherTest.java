@@ -5,9 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,8 +86,8 @@ class FramePublisherTest {
 
     /** No retry can record it, so the later ones do not have to wait for one. */
     @ParameterizedTest
-    @ValueSource(strings = {"invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large",
-            "internal-error", "invalid-response", "http-400", "http-413", "http-422"})
+    @ValueSource(strings = {
+            "invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large", "http-413"})
     void aCheckpointRefusedForItsContentsIsTriedOnceAndTheLaterOnesAreSentInOrder(String code) {
         sender.refuse("c2", code);
         FramePublisher publisher = publisher(SHORT, ROOM);
@@ -107,7 +104,8 @@ class FramePublisherTest {
     /** Nothing is wrong with the frame, so it can still be recorded, also by a retry of the turn. */
     @ParameterizedTest
     @ValueSource(strings = {"permission-denied", "unknown-action", "unknown-worker", "worker-stream-failed",
-            "delegation-unavailable", "task-not-assigned", "a-code-of-a-later-version", ""})
+            "delegation-unavailable", "task-not-assigned", "internal-error", "invalid-response",
+            "a-code-of-a-later-version", ""})
     void aFrameRefusedForAnyOtherReasonIsSentAgainInItsPlace(String code) {
         sender.refuse("c2", code, 2);
         sender.refuse("n1", code, 2);
@@ -152,23 +150,18 @@ class FramePublisherTest {
         sender.refuse("c1");
         sender.refuse("c2", "request-too-large");
         sender.lose("c4", Integer.MAX_VALUE);
-        ByteArrayOutputStream reported = new ByteArrayOutputStream();
-        PrintStream original = System.err;
-        System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
         FramePublisher publisher = publisher(SHORT, ROOM);
-        try {
+        HostReports.during(reported -> {
             offer(publisher, "c1", "c2", "c3", "c4", "n1");
             sender.awaitSent("c4");
             publisher.attemptClosed();
             sender.awaitRecorded("n1");
-        } finally {
-            System.setErr(original);
-        }
-        String prefix = "agent-host: delegation-checkpoint for task 7 attempt 1 was not recorded: ";
-        assertThat(reported.toString(StandardCharsets.UTF_8).lines())
-                .filteredOn(line -> !line.contains("did not get through"))
-                .containsExactly(prefix + "refused c1", prefix + "refused c2",
-                        prefix + "lost c4; no later checkpoint of the turn is sent");
+            String prefix = "agent-host: delegation-checkpoint for task 7 attempt 1 was not recorded: ";
+            assertThat(reported.get().lines())
+                    .filteredOn(line -> !line.contains("did not get through"))
+                    .containsExactly(prefix + "refused c1", prefix + "refused c2",
+                            prefix + "lost c4; no later checkpoint of the turn is sent");
+        });
         assertThatThrownBy(publisher::close).hasMessageContaining("3 checkpoint(s)");
     }
 
@@ -360,16 +353,30 @@ class FramePublisherTest {
         assertThat(sender.sent).containsExactly("c1", "c1", "c2");
     }
 
+    /** The first of them may only find out that the session is gone; the next one opens another. */
+    @ParameterizedTest
+    @ValueSource(strings = {"c", "n"})
+    void theTriesAfterTheTurnDoNotCountTheOnesBefore(String kind) {
+        String first = kind + "1";
+        String second = kind + "2";
+        sender.lose(first, 2);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offerAndAwaitLosses(publisher, 1, first, second);
+        publisher.close();
+        assertThat(sender.sent).containsExactly(first, first, first, second);
+        assertThat(sender.recorded).containsExactly(first, second);
+    }
+
     @Test
     void afterTheTurnAFrameIsGivenUpAtItsSecondLoss() {
         sender.lose("c1", Integer.MAX_VALUE);
         sender.lose("n1", Integer.MAX_VALUE);
         FramePublisher publisher = publisher(FAR_AWAY, ROOM);
-        offer(publisher, "n1", "c1", "c2", "n2");
-        sender.awaitSent("c1");
+        offerAndAwaitLosses(publisher, 2, "n1", "c1", "c2", "n2");
         assertThatThrownBy(publisher::close).hasMessageContaining("lost c1")
                 .hasMessageContaining("2 checkpoint(s) and 2 progress note(s)");
-        assertThat(sender.sent).containsExactlyInAnyOrder("n1", "c1", "n1", "c1");
+        // Once while the turn ran, and twice after it.
+        assertThat(sender.sent).containsExactlyInAnyOrder("n1", "c1", "n1", "c1", "n1", "c1");
         assertThat(sender.recorded).isEmpty();
     }
 
@@ -470,6 +477,15 @@ class FramePublisherTest {
 
     private FramePublisher publisher(FramePublisher.Pauses pauses, long room) {
         return new FramePublisher("task 7 attempt 1", sender, pauses, room);
+    }
+
+    /** Offers the frames, and waits until the publisher has dealt with {@code losses} losses. */
+    private static void offerAndAwaitLosses(FramePublisher publisher, int losses, String... names) {
+        HostReports.during(reported -> {
+            offer(publisher, names);
+            await(() -> reported.get().lines().filter(line -> line.contains("did not get through"))
+                    .count() == losses);
+        });
     }
 
     /** Ends with the test's time limit, which interrupts it. */

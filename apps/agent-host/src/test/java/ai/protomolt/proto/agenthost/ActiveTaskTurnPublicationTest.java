@@ -9,10 +9,7 @@ import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -20,8 +17,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,7 +62,7 @@ class ActiveTaskTurnPublicationTest {
         withTurnForAMissingTask((turn, rejoins, register) -> {
             AgentProvider.TurnContext context = turn.context(1L, false);
             // Said while the turn runs: the checkpoints do not go on waiting for its end.
-            whileReporting(reported -> {
+            HostReports.during(reported -> {
                 for (int seq = 1; seq <= 6; seq++) {
                     context.checkpointListener().accept(checkpoint(seq));
                     context.progressListener().accept(progress(seq));
@@ -128,7 +123,7 @@ class ActiveTaskTurnPublicationTest {
             register.set(() -> {
                 throw new ThrottledException("no budget");
             });
-            whileReporting(reported -> {
+            HostReports.during(reported -> {
                 turn.context(1L, false).checkpointListener().accept(checkpoint(1));
                 await(() -> reported.get().contains("trying again"));
                 assertThat(reported.get()).contains("did not get through: no budget; trying"
@@ -222,18 +217,6 @@ class ActiveTaskTurnPublicationTest {
     /** The coordinator closes the stream of a worker that sends for an attempt it does not have. */
     private static void closeStream(McpHttpClient coordinator, String taskId) {
         assertRefused(coordinator, checkpointOf(taskId, 7), "worker-stream-failed", false);
-    }
-
-    /** Runs {@code body} with a view of what the host reports meanwhile. */
-    private static void whileReporting(Consumer<Supplier<String>> body) {
-        ByteArrayOutputStream reported = new ByteArrayOutputStream();
-        PrintStream original = System.err;
-        System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
-        try {
-            body.accept(() -> reported.toString(StandardCharsets.UTF_8));
-        } finally {
-            System.setErr(original);
-        }
     }
 
     /** Ends with the test's time limit, which interrupts it. */

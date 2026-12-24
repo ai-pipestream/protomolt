@@ -213,7 +213,7 @@ class AgentHostTurnRetryIT {
     }
 
     @ParameterizedTest
-    @CsvSource({"503,4", "404,1", "403,1", "401,3", "500,2"})
+    @CsvSource({"503,4", "404,1", "403,1", "401,3", "500,2", "400,1", "422,1"})
     void aCheckpointIsSentAgainInItsPlaceUntilTheOutageIsOver(int status, int times) throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {
             List<String> expected = List.of("checkpoint:first", "progress:working", "checkpoint:second");
@@ -248,9 +248,9 @@ class AgentHostTurnRetryIT {
         });
     }
 
-    /** An operator can take a permission away and give it back while the server runs. */
+    /** A permission can come back while the server runs, and a fault of the server can pass. */
     @ParameterizedTest
-    @ValueSource(strings = {"permission-denied", "unknown-action"})
+    @ValueSource(strings = {"permission-denied", "unknown-action", "internal-error", "invalid-response"})
     void aRefusalThatIsNotAboutTheCheckpointIsWaitedFor(String code) throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {
             provider.turn = context -> {
@@ -349,6 +349,23 @@ class AgentHostTurnRetryIT {
             assertThat(link.calls("delegation-worker-list")).isEqualTo(listed + 1);
             assertThat(link.sent("\"initialize\"")).isEqualTo(opened);
             assertThat(host.pollOnce()).isTrue();
+        });
+    }
+
+    /** The coordinator was away while the turn ran, and no longer knows the session when it is back. */
+    @Test
+    void aSessionThatIsGoneWhenTheTurnEndsCostsATryAndNoCheckpoint() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> HostReports.during(reported -> {
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+                await("the first try is over", 60, () -> reported.get().contains("did not get through"));
+            });
+            link.lose(CHECKPOINT_FIRST, 503, 1);
+            link.lose(CHECKPOINT_FIRST, 404, 1);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(2);
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
         });
     }
 

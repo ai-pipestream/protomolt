@@ -81,12 +81,11 @@ class McpHttpClientTest {
         }
     }
 
-    /** Only the tool itself, or a status about the body of the request, refuses a call. */
+    /** Only the tool itself, or the status for a body that is too large, refuses a call. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
-            "400, ``, http-400",
             "413, ``, http-413",
-            "422, ``, http-422",
+            "400, ``,",
             "401, ``,",
             "403, ``,",
             "404, ``,",
@@ -100,6 +99,7 @@ class McpHttpClientTest {
             "414, ``,",
             "415, ``,",
             "421, ``,",
+            "422, ``,",
             "423, ``,",
             "425, ``,",
             "431, ``,",
@@ -148,7 +148,7 @@ class McpHttpClientTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"403, 2", "404, 2", "410, 2", "401, 1", "503, 1"})
+    @CsvSource({"400, 2", "403, 2", "404, 2", "410, 2", "401, 1", "413, 1", "422, 1", "503, 1"})
     void aCallOpensANewSessionOnlyWhenTheOldOneIsGone(int status, int sessions) throws Exception {
         try (CannedServer server = new CannedServer(status, "");
              McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {

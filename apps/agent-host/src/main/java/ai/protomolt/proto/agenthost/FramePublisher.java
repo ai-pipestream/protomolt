@@ -15,8 +15,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>A frame is given up at once only when it was refused for its own contents
  * ({@link ToolRefusedException#refusesContents()}); every other frame that was not recorded waits
  * and is sent again, with pauses that grow up to a limit, until the turn ends. After the turn there
- * are no more pauses, and a frame that fails for the second time is given up. Once the attempt is
- * closed, the first failure is enough.
+ * are no more pauses, and a frame that then fails twice is given up, because the first try may only
+ * find out that the session is gone. Once the attempt is closed, the first failure is enough.
  *
  * <p>A task that is offered again resumes from the checkpoint recorded last. So no checkpoint may
  * be recorded while an earlier one is missing that a retry of the turn can still record, because
@@ -222,6 +222,9 @@ final class FramePublisher implements AutoCloseable {
         lock.lock();
         try {
             turnEnded = true;
+            // Every frame has two more tries, however often it was lost before.
+            notes.losses = 0;
+            checkpoints.losses = 0;
             changed.signalAll();
         } finally {
             lock.unlock();
