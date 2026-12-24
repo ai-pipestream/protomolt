@@ -33,6 +33,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
@@ -213,6 +215,7 @@ abstract class CoordinatorLeaseFixture {
         final Logger logger = Logger.getLogger(InProcessDelegationCoordinator.class.getName());
         final List<String> messages = new CopyOnWriteArrayList<>();
         final BlockingQueue<Throwable> failure = new LinkedBlockingQueue<>();
+        volatile Consumer<String> onMessage = message -> { };
 
         CoordinatorWarnings() {
             logger.addHandler(this);
@@ -221,6 +224,7 @@ abstract class CoordinatorLeaseFixture {
         @Override
         public void publish(LogRecord record) {
             messages.add(record.getMessage());
+            onMessage.accept(record.getMessage());
             if (record.getThrown() != null) {
                 failure.add(record.getThrown());
             }
@@ -312,6 +316,8 @@ abstract class CoordinatorLeaseFixture {
     static final class MutableClock extends Clock {
         volatile Instant instant = START;
         final Set<Thread> timers = ConcurrentHashMap.newKeySet();
+        /** How often the timers asked for the time. */
+        final AtomicLong reads = new AtomicLong();
 
         @Override
         public ZoneId getZone() {
@@ -327,6 +333,7 @@ abstract class CoordinatorLeaseFixture {
         public Instant instant() {
             if (Thread.currentThread().isVirtual()) {
                 timers.add(Thread.currentThread());
+                reads.incrementAndGet();
             }
             return instant;
         }
@@ -334,6 +341,14 @@ abstract class CoordinatorLeaseFixture {
         /** Goes past a time that was rounded up to a millisecond {@code duration} ago. */
         void advance(Duration duration) {
             instant = instant.plus(duration).plusMillis(1);
+        }
+    }
+
+    static void awaitCount(AtomicInteger count, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + PATIENCE.toNanos();
+        while (count.get() < expected) {
+            assertThat(System.nanoTime()).as("load " + expected).isLessThan(deadline);
+            Thread.sleep(10);
         }
     }
 }

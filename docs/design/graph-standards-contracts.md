@@ -125,6 +125,7 @@ never by dropping data.
 | `graph-store-write` | Replace, append or clear one graph | `WriteRdf` |
 | `sparql-query` | SELECT, ASK, CONSTRUCT, DESCRIBE with a declared SPARQL version | `ExecuteQuery` |
 | `sparql-update` | SPARQL Update | `ExecuteUpdate` |
+| `sparql-load` (optional) | `LOAD` in an update, which fetches a URL or reads a file of the server; `PERMISSION_DENIED` when not declared | `ExecuteUpdate`; not declared by default |
 | `transactions` (optional) | Multi-request isolation | `Transaction` |
 | `patch-feed` (optional) | Committed change stream | `SubscribePatches`, `ApplyPatch`; not offered by the ProtoMolt Jena provider until #1308 |
 | `repository-publication` | See [Repository-aware publication](#repository-aware-publication) | Not provided; needs an adapter |
@@ -239,7 +240,12 @@ default graph can carry information out of graphs the caller cannot see.
   fields, which override the query text.
 - Queries naming a graph outside the set fail with `PERMISSION_DENIED` before
   execution. `SERVICE` (federated query) is refused unless a separate,
-  explicit capability allows it.
+  explicit capability allows it. So is `LOAD` in an update, which fetches a
+  URL or reads a file of the server; it has a capability of its own.
+- A query or update reads the dataset, not the server. Relative IRIs never
+  resolve against the working directory, and only functions that compute from
+  their arguments and the dataset can be called: the list is an allow list, so
+  a function that a later Jena version adds stays out until it is reviewed.
 - The default graph is never the union of all named graphs for a scoped
   caller.
 - Revocation applies from the next request. A running query keeps the dataset

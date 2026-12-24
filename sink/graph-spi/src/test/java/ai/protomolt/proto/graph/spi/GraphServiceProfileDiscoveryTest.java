@@ -111,5 +111,15 @@ class GraphServiceProfileDiscoveryTest {
                 .satisfies(error -> assertThat(((GraphProviderException) error).code())
                         .isEqualTo(Status.Code.UNIMPLEMENTED))
                 .hasMessageContaining("WriteRdf");
+
+        // LOAD is an update, so its capability needs the update RPC too.
+        assertThatThrownBy(() -> GraphServiceProfileDiscovery.verify(
+                        partialProfile, partialArtifact, "primary", capabilities.toBuilder()
+                                .clearCapabilities()
+                                .addCapabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD)
+                                .build()))
+                .isInstanceOfSatisfying(GraphProviderException.class,
+                        error -> assertThat(error.code()).isEqualTo(Status.Code.UNIMPLEMENTED))
+                .hasMessageContaining("ExecuteUpdate");
     }
 }

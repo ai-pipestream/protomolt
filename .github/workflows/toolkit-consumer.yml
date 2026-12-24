@@ -67,6 +67,10 @@ jobs:
         run: java tests/public-maven-cache/DiagnoseWarningsTest.java
       - name: Check that a stale mirror jar is replaced
         run: java tests/public-maven-cache/StaleMirrorJarTest.java
+      - name: Check that missing paths are remembered
+        run: java tests/public-maven-cache/MirrorFrontTest.java
+      - name: Check that an older cache is carried over
+        run: java tests/public-maven-cache/CarryOverTest.java
       - uses: ./.github/actions/public-maven-cache
       - name: Stage candidate Maven artifacts
         run: >-

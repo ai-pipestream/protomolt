@@ -336,6 +336,7 @@ final class CoordinatorTaskDispatch {
                         task.phase = DelegationReducer.Phase.CANCELLED;
                         task.leaseGeneration++;
                     });
+            leaseSchedule.wakeTimers();
         } finally {
             publication.lock().unlock();
         }
@@ -451,6 +452,7 @@ final class CoordinatorTaskDispatch {
                     publication.state().tasks.put(target.taskId(), task);
                 });
         leaseSchedule.scheduleExpiry(task);
+        leaseSchedule.wakeTimers();
         return offer;
     }
 

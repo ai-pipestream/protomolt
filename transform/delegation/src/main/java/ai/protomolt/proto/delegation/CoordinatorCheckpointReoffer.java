@@ -56,7 +56,7 @@ final class CoordinatorCheckpointReoffer {
      * Callers hold the coordinator monitor.
      */
     boolean reofferIfEligible(TaskRuntime task) {
-        if (!isEligibleForAutoReoffer(task)) {
+        if (!canAutoReoffer(task, publication.clock().instant())) {
             return false;
         }
         var recordedLease = task.offer.getLeaseDuration();
@@ -123,9 +123,12 @@ final class CoordinatorCheckpointReoffer {
                 policy.getResumeWindow().getSeconds(), policy.getResumeWindow().getNanos())));
     }
 
-    private boolean isEligibleForAutoReoffer(TaskRuntime task) {
-        return lastAutoReoffer(task)
-                .filter(last -> !publication.clock().instant().isAfter(last)).isPresent();
+    /**
+     * Whether any coordinator can still offer {@code task} again automatically at {@code now}. It
+     * says nothing about whether a worker for it is connected here.
+     */
+    static boolean canAutoReoffer(TaskRuntime task, Instant now) {
+        return lastAutoReoffer(task).filter(last -> !now.isAfter(last)).isPresent();
     }
 
     private Session selectEligibleWorker(TaskRuntime task, Duration leaseDuration,

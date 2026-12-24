@@ -30,6 +30,9 @@ enum GraphCapability {
   GRAPH_CAPABILITY_REPOSITORY_PUBLICATION = 7;
   // Explicit permission for SPARQL SERVICE federated query clauses.
   GRAPH_CAPABILITY_SPARQL_FEDERATION = 8;
+  // Explicit permission for LOAD in a SPARQL update. LOAD fetches a remote URL, or reads
+  // a file the server can read, into the dataset, so it is refused unless declared here.
+  GRAPH_CAPABILITY_SPARQL_LOAD = 9;
 }
 
 // Supported W3C RDF data model version for a graph provider.
