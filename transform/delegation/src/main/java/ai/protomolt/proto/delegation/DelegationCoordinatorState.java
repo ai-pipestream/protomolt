@@ -68,6 +68,13 @@ final class DelegationCoordinatorState {
      */
     long transcriptVersion;
 
+    /**
+     * The last reduction of {@link #entries} and the {@link #transcriptVersion} it belongs to. The
+     * entries only grow through {@link #record}, so with the same version it is still exact.
+     */
+    DelegationReducer.Result reduced;
+    long reducedVersion = -1;
+
     Transcript.Builder transcriptBuilder() {
         return Transcript.newBuilder().setUnknownFields(transcriptUnknownFields).addAllEntries(entries);
     }
