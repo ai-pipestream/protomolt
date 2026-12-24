@@ -27,10 +27,13 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -246,20 +249,42 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
     /**
      * Refuses the answer of a redirect to something else, also when that is an error: a "not found"
      * from another group says nothing about this one. A redirect to the same thing under another
-     * scheme, host or base path is fine.
+     * scheme, host or base path is fine, and so is one that writes the same path in another way,
+     * such as {@code branch=latest} for {@code branch%3Dlatest}.
      */
     private static void requireSameResource(URI asked, URI answered) {
-        if (!resourceOf(asked).equals(resourceOf(answered))) {
+        if (asked.equals(answered)) {
+            return;
+        }
+        String path = asked.getRawPath();
+        int api = path.lastIndexOf(V3_API_SUFFIX);
+        List<String> resource = decoded(api < 0 ? path : path.substring(api + V3_API_SUFFIX.length()), '/');
+        // Without the empty part in front of the first slash.
+        resource = resource.subList(1, resource.size());
+        List<String> target = decoded(answered.getRawPath(), '/');
+        int base = target.size() - resource.size();
+        if (base < 0 || !target.subList(base, target.size()).equals(resource)
+                || !decoded(asked.getRawQuery(), '&').equals(decoded(answered.getRawQuery(), '&'))) {
             throw new ApicurioAnswerException("the request was redirected to something else, "
                     + OutboundHttpClient.sanitizeUriText(answered.toString()));
         }
     }
 
-    /** What a URI asks for: its path after the base path of the API, and its query. */
-    private static String resourceOf(URI uri) {
-        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-        int api = path.lastIndexOf(V3_API_SUFFIX);
-        return (api < 0 ? path : path.substring(api + V3_API_SUFFIX.length())) + "?" + uri.getRawQuery();
+    /**
+     * The parts of a path or a query without percent encoding. Split first, so that an encoded
+     * slash in a name stays a part of the name.
+     */
+    private static List<String> decoded(String raw, char separator) {
+        String text = raw == null ? "" : raw;
+        List<String> parts = new ArrayList<>();
+        for (int start = 0, end; start <= text.length(); start = end + 1) {
+            end = text.indexOf(separator, start);
+            end = end < 0 ? text.length() : end;
+            // A plus is a plus here: the client writes a blank as %20, in a query too.
+            parts.add(URLDecoder.decode(
+                    text.substring(start, end).replace("+", "%2B"), StandardCharsets.UTF_8));
+        }
+        return parts;
     }
 
     /**

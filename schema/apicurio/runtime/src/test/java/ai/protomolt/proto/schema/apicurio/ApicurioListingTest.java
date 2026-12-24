@@ -9,7 +9,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -41,29 +47,26 @@ class ApicurioListingTest {
 
     @Test
     void aServerWithSmallerPagesLosesNothing() {
-        registry.answers(VERSIONS, versions(101, 1, 40));
-        registry.answers(VERSIONS + "?offset=40", versions(101, 41, 80));
-        registry.answers(VERSIONS + "?offset=80", versions(101, 81, 101));
-        registry.answers(ARTIFACTS, artifacts(101, 1, 60));
-        registry.answers(ARTIFACTS + "?offset=60", artifacts(101, 61, 101));
+        registry.lists(VERSIONS, offset -> versions(101, offset + 1, Math.min(offset + 40, 101)));
+        registry.lists(ARTIFACTS, offset -> artifacts(101, offset + 1, Math.min(offset + 60, 101)));
         ApicurioFederationPeer peer = registry.peer("fed-unit");
 
         assertThat(labels(peer)).isEqualTo(numbers(1, 101));
-        assertThat(listings()).as("no page is read twice").isEqualTo(3);
+        assertThat(listings()).as("each page begins with a tenth of the one before").isEqualTo(3);
         assertThat(peer.subjects()).hasSize(101).contains("a1", "a61", "a101");
     }
 
     @Test
     void aListShorterThanItsCountFailsWithBothNumbersWhenItStaysShort() {
         registry.answers(VERSIONS, versions(3, 1, 2));
-        registry.answers(VERSIONS + "?offset=2", versions(3, 1, 0));
+        registry.answers(VERSIONS + "?offset=1", versions(3, 2, 2));
 
         assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
                 .isInstanceOf(RegistryStoreException.class)
                 .hasMessageContaining("listing versions of artifact 'fed-unit/orders'")
                 .hasMessageContaining("3 entries")
                 .hasMessageContaining("gives 2");
-        assertThat(listings()).as("two pages, read twice").isEqualTo(4);
+        assertThat(listings()).as("two pages, read five times").isEqualTo(10);
         assertThat(registry.requests).as("no version is read from a short list")
                 .noneMatch(request -> request.endsWith("/content"));
     }
@@ -71,11 +74,11 @@ class ApicurioListingTest {
     @Test
     void aPageWithoutAListIsNamedWithItsPlace() {
         registry.answers(VERSIONS, versions(3, 1, 2));
-        registry.answers(VERSIONS + "?offset=2", "{\"count\":3}");
+        registry.answers(VERSIONS + "?offset=1", "{\"count\":3}");
 
         assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
                 .isInstanceOf(RegistryStoreException.class)
-                .hasMessageContaining("no readable list (count 3, offset 2)");
+                .hasMessageContaining("no readable list (count 3, offset 1)");
         assertThat(listings()).as("a broken page is not read again").isEqualTo(2);
     }
 
@@ -83,27 +86,27 @@ class ApicurioListingTest {
     @Test
     void repeatedEntriesDoNotMakeAListLonger() {
         registry.answers(VERSIONS, versions(3, 1, 2));
-        registry.answers(VERSIONS + "?offset=2", versions(3, 1, 2));
+        registry.answers(VERSIONS + "?offset=1", versions(3, 1, 2));
 
         assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
                 .hasMessageContaining("3 entries").hasMessageContaining("gives 2");
-        assertThat(listings()).isEqualTo(4);
+        assertThat(listings()).isEqualTo(10);
     }
 
     @Test
     void aServerWithoutCountsThatRepeatsItsPageDoesNotHoldTheMirror() {
         registry.answers(VERSIONS, versions(null, 1, 100));
-        registry.answers(VERSIONS + "?offset=100", versions(null, 1, 100));
+        registry.answers(VERSIONS + "?offset=90", versions(null, 1, 100));
 
         assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
                 .isInstanceOf(RegistryStoreException.class).hasMessageContaining("repeats");
-        assertThat(listings()).isEqualTo(4);
+        assertThat(listings()).isEqualTo(10);
     }
 
     @Test
     void aShortListIsReadOnceMore() {
         registry.answersInTurn(VERSIONS, versions(3, 1, 2), versions(3, 1, 3));
-        registry.answers(VERSIONS + "?offset=2", versions(3, 1, 0));
+        registry.answers(VERSIONS + "?offset=1", versions(3, 2, 2));
 
         assertThat(labels(registry.peer("fed-unit"))).isEqualTo(numbers(1, 3));
         assertThat(listings()).isEqualTo(3);
@@ -117,31 +120,91 @@ class ApicurioListingTest {
         assertThat(listings()).isEqualTo(2);
     }
 
-    /**
-     * Version 1 is deleted after the first page. Version 101 moves to the first page then, and the
-     * second page does not have it.
-     */
+    /** Entries move to the front by more places than two pages have in common. */
     @Test
-    void aListThatShrinksBetweenTwoPagesIsReadOnceMore() {
-        registry.answersInTurn(VERSIONS, versions(101, 1, 100), versions(100, 2, 101));
-        registry.answers(VERSIONS + "?offset=100", versions(100, 1, 0));
+    void aListThatLosesManyEntriesBetweenTwoPagesIsReadAgain() {
+        registry.answersInTurn(VERSIONS, versions(101, 1, 100), versions(90, 12, 101));
+        registry.answers(VERSIONS + "?offset=90", versions(90, 1, 0));
 
-        assertThat(labels(registry.peer("fed-unit"))).isEqualTo(numbers(2, 101));
+        assertThat(labels(registry.peer("fed-unit"))).isEqualTo(numbers(12, 101));
+        assertThat(listings()).isEqualTo(3);
     }
 
-    /** Version 0 is not sorted in: the new entry pushes the last one of the first page to the second. */
-    @Test
-    void aListThatGrowsBetweenTwoPagesIsReadOnceMore() {
-        registry.answersInTurn(ARTIFACTS, artifacts(100, 1, 60), artifacts(101, 0, 100));
-        registry.answers(ARTIFACTS + "?offset=60", artifacts(101, 60, 100));
+    /**
+     * Others add and delete entries before every page. What is there all the time must be found.
+     * Only a listing with both, added in front and deleted behind, may give up now and then.
+     */
+    @ParameterizedTest(name = "{0} added and {1} deleted before each page, {2} entries on it")
+    @CsvSource({
+        "1, 0, 100, 0", "20, 0, 100, 0", "1, 0, 5, 0",
+        "0, 5, 100, 0", "0, 9, 100, 0",
+        "1, 1, 100, 5", "3, 3, 100, 5", "9, 9, 100, 5", "2, 2, 40, 5"
+    })
+    void whatIsThereDuringTheWholeReadIsFound(int added, int deleted, int pageSize, int mostGivenUp) {
+        int givenUp = 0;
+        for (int seed = 0; seed < 200; seed++) {
+            Random random = new Random(seed);
+            TreeSet<String> held = new TreeSet<>(names(random, 400));
+            Set<String> always = new HashSet<>(held);
 
-        assertThat(registry.peer("fed-unit").subjects()).hasSize(101).contains("a0", "a60", "a100");
+            ApicurioListing.Source<String> changing = (offset, limit) -> {
+                held.addAll(names(random, added));
+                for (int entry = 0; entry < deleted; entry++) {
+                    String gone = List.copyOf(held).get(random.nextInt(held.size()));
+                    held.remove(gone);
+                    always.remove(gone);
+                }
+                return page(held, offset, Math.min(limit, pageSize));
+            };
+
+            try {
+                assertThat(ApicurioListing.read(Function.identity(), changing))
+                        .as("seed %d", seed).doesNotHaveDuplicates().containsAll(always);
+            } catch (ApicurioAnswerException e) {
+                givenUp++;
+            }
+        }
+        assertThat(givenUp).as("given up, of 200").isLessThanOrEqualTo(mostGivenUp);
+    }
+
+    /** The count was lower for a moment, so the entries alone would look like enough. */
+    @Test
+    void aListThatStopsBeforeItsEndIsNotWhole() {
+        assertThatThrownBy(() -> ApicurioListing.read(Function.identity(), (offset, limit) -> switch (offset) {
+            case 0 -> new ApicurioListing.Page<>(numbers(1, 100), 101);
+            case 90 -> new ApicurioListing.Page<>(numbers(100, 101), 95);
+            default -> new ApicurioListing.Page<>(numbers(101, 101), 200);
+        })).hasMessageContaining("200 entries").hasMessageContaining("gives 101");
+    }
+
+    @Test
+    void aListThatKeepsLosingEntriesFailsInTheEnd() {
+        TreeSet<String> held = new TreeSet<>(names(new Random(1), 5000));
+        AtomicInteger firstPages = new AtomicInteger();
+
+        assertThatThrownBy(() -> ApicurioListing.read(Function.identity(), (offset, limit) -> {
+            if (offset == 0) {
+                firstPages.incrementAndGet();
+            }
+            ApicurioListing.Page<String> page = page(held, offset, limit);
+            page.entries().forEach(held::remove);
+            return page;
+        })).isInstanceOf(ApicurioAnswerException.class).hasMessageContaining("entries disappear from the list");
+        assertThat(firstPages).hasValue(5);
+    }
+
+    private static List<String> names(Random random, int count) {
+        return random.ints(count, 0, 1_000_000_000).mapToObj(number -> "%09d".formatted(number)).toList();
+    }
+
+    private static ApicurioListing.Page<String> page(TreeSet<String> held, int offset, int limit) {
+        return new ApicurioListing.Page<>(held.stream().skip(offset).limit(limit).toList(), held.size());
     }
 
     @Test
     void aSubjectThatIsGoneAtTheSecondReadIsNotANewOne() {
         registry.answersInTurn(VERSIONS, versions(3, 1, 2), null);
-        registry.answers(VERSIONS + "?offset=2", versions(3, 1, 0));
+        registry.answers(VERSIONS + "?offset=1", versions(3, 2, 2));
 
         assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
                 .isInstanceOf(RegistryStoreException.class)
@@ -175,8 +238,7 @@ class ApicurioListingTest {
                     ORDER.replace("Order", artifact));
             registry.answers("/groups/fed-unit/artifacts/" + artifact + "/versions/branch=latest/references", "[]");
         }
-        registry.answers(ARTIFACTS, artifacts(3, 1, 2));
-        registry.answers(ARTIFACTS + "?offset=2", artifacts(3, 3, 3));
+        registry.lists(ARTIFACTS, offset -> artifacts(3, offset + 1, Math.min(offset + 2, 3)));
 
         assertThat(registry.loader("fed-unit").loadDescriptors()).hasSize(3);
     }

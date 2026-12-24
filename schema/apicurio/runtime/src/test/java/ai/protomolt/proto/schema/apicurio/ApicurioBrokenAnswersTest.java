@@ -23,7 +23,6 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Answers that a broken Apicurio, or a proxy in front of it, can give for a version, its references
@@ -86,9 +85,7 @@ class ApicurioBrokenAnswersTest {
     void onlyStatus200IsAnAnswer(String path, int status) throws Exception {
         registry.answers(path, status, bodyOf(path));
 
-        Throwable stopped = assertThatNothingIsRegistered();
-
-        assertThat(stopped).hasMessageContaining("HTTP " + status);
+        assertThat(assertThatNothingIsRegistered()).contains("HTTP " + status);
     }
 
     @ParameterizedTest(name = "GET {0}")
@@ -98,25 +95,60 @@ class ApicurioBrokenAnswersTest {
                 : path.replace("/fed-unit/", "/other/");
         registry.answers(other, bodyOf(path));
         registry.redirects(path, StubApicurio.API + other);
-        assertThat(assertThatNothingIsRegistered()).hasMessageContaining("redirected").hasMessageContaining(other);
+        assertThat(assertThatNothingIsRegistered()).contains("redirected").contains(other);
 
         // Nothing at the other place: that says nothing about the place that was asked for.
         registry.answersNoMore(other);
-        assertThat(assertThatNothingIsRegistered()).hasMessageContaining("redirected").hasMessageContaining(other);
+        assertThat(assertThatNothingIsRegistered()).contains("redirected").contains(other);
     }
 
-    @Test
-    void aRedirectToTheSameThingElsewhereIsFollowed() throws Exception {
+    /** A server that moves can write the same path with less percent encoding, and has any base path. */
+    @ParameterizedTest(name = "base path {0}")
+    @ValueSource(strings = {"/registry" + StubApicurio.API, StubApicurio.API, "/schemas", ""})
+    void aRedirectToTheSameThingElsewhereIsFollowed(String base) throws Exception {
         try (StubApicurio moved = new StubApicurio()) {
-            moved.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
-            for (String path : List.of(VERSIONS, CONTENT, REFERENCES)) {
-                registry.redirects(path, moved.url() + "/registry" + StubApicurio.API + path
-                        + (path.equals(VERSIONS) ? "?limit=100&offset=0" : ""));
+            // The stub leaves out the usual base path itself.
+            String held = base.endsWith(StubApicurio.API) ? "" : base;
+            for (String path : List.of(
+                    VERSIONS, CONTENT, REFERENCES, LATEST, LATEST + "/content", LATEST + "/references")) {
+                String query = path.equals(VERSIONS) ? "?limit=100&offset=0&orderby=%67lobalId" : "";
+                registry.redirects(path, moved.url() + base + path + query);
+                moved.answers(held + path, bodyOf(path));
             }
 
             assertThat(registry.peer("fed-unit").history("orders")).singleElement()
                     .extracting(FederatedVersion::schemaText).isEqualTo(ORDER_V1);
             assertThat(moved.requests).hasSize(3);
+            assertThat(registry.loader("fed-unit").loadDescriptor("orders").getMessageTypes()).hasSize(1);
+            assertThat(publisher().publish(
+                    ProtoSourceSet.builder().add("orders", ORDER_V1, "test").build(),
+                    PublishOptions.dryRunDefaults()).outcomes()).singleElement()
+                    .satisfies(outcome -> assertThat(outcome.action()).hasToString("UNCHANGED"));
+        }
+    }
+
+    /** The slash in the name of an artifact is not the one between two parts of a path. */
+    @ParameterizedTest(name = "{0} is redirected to {1}")
+    @CsvSource({"a/b, a/b", "a+b, a%20b", "a b, a+b", "a%62, ab"})
+    void aRedirectToAnotherNameIsNotFollowed(String artifact, String target) throws Exception {
+        String versions = "/groups/fed-unit/artifacts/" + artifact + "/versions";
+        try (StubApicurio moved = new StubApicurio()) {
+            registry.redirects(versions, moved.url() + StubApicurio.API + "/groups/fed-unit/artifacts/" + target
+                    + "/versions?limit=100&offset=0&orderby=globalId");
+
+            assertThatThrownBy(() -> registry.peer("fed-unit").history(artifact))
+                    .isInstanceOf(RegistryStoreException.class).hasMessageContaining("redirected to something else");
+        }
+    }
+
+    @Test
+    void aRedirectToALoginPageIsNotFollowed() throws Exception {
+        try (StubApicurio login = new StubApicurio()) {
+            registry.redirects(VERSIONS, login.url() + "/login");
+
+            assertThatThrownBy(() -> registry.peer("fed-unit").history("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("redirected to something else").hasMessageContaining("/login");
         }
     }
 
@@ -187,8 +219,46 @@ class ApicurioBrokenAnswersTest {
     void aLatestVersionThatCannotBeReadIsNotANewArtifact(String body) throws Exception {
         registry.answers(LATEST, body);
 
-        assertThat(assertThatNothingIsRegistered()).hasMessageContaining("reading latest version");
+        assertThat(assertThatNothingIsRegistered()).contains("reading latest version");
         assertThatNothingIsPublished();
+    }
+
+    @ParameterizedTest(name = "GET {0}")
+    @ValueSource(strings = {VERSIONS, CONTENT, REFERENCES, ARTIFACT_RULE, GROUP_RULE, GLOBAL_RULE, LATEST})
+    void aBrokenAnswerForOneSubjectLeavesTheOthersAlone(String path) throws Exception {
+        registry.holdsVersion("fed-unit", "after", ORDER_V1, "[]");
+        // The rule of an artifact comes first, so the broken one does not concern this subject.
+        registry.answers("/groups/fed-unit/artifacts/after/rules/COMPATIBILITY", FULL_RULE);
+        registry.answers(path, 403, "{\"status\":403}");
+        try (InMemorySchemaRegistryStore source = new InMemorySchemaRegistryStore()) {
+            for (String subject : List.of("orders", "after")) {
+                source.register(subject, ORDER_V1, List.of());
+                source.register(subject, ORDER_V2, List.of());
+            }
+
+            SyncReport push = SelectiveRegistryFederation.mirrorSelected(
+                    StoreFederationPeer.of(source), registry.peer("fed-unit"), List.of("orders", "after"));
+
+            assertThat(push.hasConflicts()).as("the run has failed").isTrue();
+            assertThat(push.subjects()).satisfiesExactlyInAnyOrder(
+                    orders -> {
+                        assertThat(orders.sourceSubject()).isEqualTo("orders");
+                        assertThat(orders.conflicts()).singleElement().asString()
+                                .contains("'orders'").contains("HTTP 403");
+                    },
+                    after -> assertThat(after.conflicts()).isEmpty());
+            assertThat(registry.registrations()).hasSize(1);
+        }
+    }
+
+    /** Read as "holds nothing yet", it would announce a new version of the same text. */
+    @Test
+    void aLatestTextThatCannotBeReadEndsADryRun() {
+        registry.answers(LATEST + "/content", 500, "{\"status\":500}");
+
+        assertThatThrownBy(() -> publisher().publish(
+                ProtoSourceSet.builder().add("orders", ORDER_V1, "test").build(), PublishOptions.dryRunDefaults()))
+                .isInstanceOf(SchemaPublishException.class).hasMessageContaining("reading latest content");
     }
 
     /** Apicurio 3.4.1 refuses an empty text and stores this one. */
@@ -233,38 +303,36 @@ class ApicurioBrokenAnswersTest {
     private static String bodyOf(String path) {
         return switch (path) {
             case VERSIONS -> ONE_VERSION;
-            case CONTENT -> ORDER_V1;
-            case REFERENCES -> "[]";
+            case CONTENT, LATEST + "/content" -> ORDER_V1;
+            case REFERENCES, LATEST + "/references" -> "[]";
             case LATEST -> "{\"version\":\"1\",\"globalId\":1}";
             default -> FULL_RULE;
         };
     }
 
-    /** Mirrors a compatible new version to the registry, and returns what stopped the mirror. */
-    private Throwable assertThatNothingIsRegistered() throws Exception {
+    /** Mirrors a compatible new version to the registry, and returns what stopped the subject. */
+    private String assertThatNothingIsRegistered() throws Exception {
         try (InMemorySchemaRegistryStore source = new InMemorySchemaRegistryStore()) {
             source.register("orders", ORDER_V1, List.of());
             source.register("orders", ORDER_V2, List.of());
-            Throwable[] stopped = new Throwable[1];
-            stopped[0] = catchThrowable(() -> {
-                SyncReport push = SelectiveRegistryFederation.mirror(
-                        StoreFederationPeer.of(source), registry.peer("fed-unit"),
-                        Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE"));
-                assertThat(push.subjects()).singleElement().satisfies(outcome ->
-                        assertThat(outcome.conflicts()).hasSize(1));
-                throw new RegistryStoreException(push.subjects().getFirst().conflicts().getFirst());
-            });
+
+            SyncReport push = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(source), registry.peer("fed-unit"),
+                    Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE"));
+
             assertThat(registry.registrations()).isEmpty();
-            assertThat(stopped[0]).isInstanceOf(RegistryStoreException.class);
-            return stopped[0];
+            assertThat(push.hasConflicts()).isTrue();
+            return push.subjects().getFirst().conflicts().getFirst();
         }
     }
 
-    private void assertThatNothingIsPublished() {
-        ApicurioSchemaPublisher publisher = ApicurioSchemaPublisher.builder()
+    private ApicurioSchemaPublisher publisher() {
+        return ApicurioSchemaPublisher.builder()
                 .registryUrl(registry.url()).groupId("fed-unit").outboundPolicy(StubApicurio.LOOPBACK).build();
+    }
 
-        assertThatThrownBy(() -> publisher.publish(
+    private void assertThatNothingIsPublished() {
+        assertThatThrownBy(() -> publisher().publish(
                 ProtoSourceSet.builder().add("orders", ORDER_V1, "test").build(), PublishOptions.defaults()))
                 .isInstanceOf(SchemaPublishException.class);
         assertThat(registry.registrations()).isEmpty();

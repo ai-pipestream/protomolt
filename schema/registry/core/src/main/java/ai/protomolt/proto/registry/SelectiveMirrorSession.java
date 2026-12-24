@@ -573,12 +573,19 @@ final class SelectiveMirrorSession {
             FederatedVersion candidate,
             CompiledIdentity identity,
             List<FederatedReference> mappedRefs) {
-        if (!state.destinationAccountedFor()) {
-            recordDivergenceOrIncompatibility(state, candidate, identity);
+        try {
+            if (!state.destinationAccountedFor()) {
+                recordDivergenceOrIncompatibility(state, candidate, identity);
+                return false;
+            }
+            return checkCompatibilityBeforeWrite(state, candidate, identity)
+                    && writeCandidateToDestination(state, candidate, identity, mappedRefs);
+        } catch (RegistryStoreException e) {
+            // Says nothing about the other subjects, and the report names what is written already.
+            state.stop("v" + candidate.versionLabel() + ": failed to write to target '"
+                    + state.targetSubject + "' in " + destination.target() + ": " + e.getMessage());
             return false;
         }
-        return checkCompatibilityBeforeWrite(state, candidate, identity)
-                && writeCandidateToDestination(state, candidate, identity, mappedRefs);
     }
 
     private void recordPresent(SubjectState state, FederatedVersion candidate, String label) {

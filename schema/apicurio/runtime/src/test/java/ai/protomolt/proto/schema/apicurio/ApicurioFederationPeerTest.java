@@ -29,7 +29,6 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Unit tests for {@link ApicurioFederationPeer}: shared outbound policy enforcement, URI
@@ -210,15 +209,16 @@ class ApicurioFederationPeerTest {
             local.register("orders", ORDER_V2, List.of());
             ApicurioFederationPeer peer = registry.peer("fed-unit");
 
-            Throwable stopped = catchThrowable(() -> SelectiveRegistryFederation.mirror(
+            SyncReport report = SelectiveRegistryFederation.mirror(
                     StoreFederationPeer.of(local), peer,
-                    Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE")));
+                    Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE"));
 
             assertThat(registry.registrations()).isEmpty();
-            assertThat(stopped).isInstanceOf(RegistryStoreException.class)
-                    .hasMessageContaining(scope)
-                    .hasMessageContaining("compatibility rule");
-            assertThatThrownBy(() -> peer.compatibilityMode("orders")).hasMessage(stopped.getMessage());
+            String conflict = report.subjects().getFirst().conflicts().getFirst();
+            assertThat(conflict).contains(scope).contains("compatibility rule");
+            assertThatThrownBy(() -> peer.compatibilityMode("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .satisfies(e -> assertThat(conflict).endsWith(e.getMessage()));
             assertThat(registry.requests).contains("GET " + ARTIFACT_RULE);
             if (!global) {
                 assertThat(registry.requests)
@@ -421,19 +421,42 @@ class ApicurioFederationPeerTest {
         }
     }
 
+    /** Without an order Apicurio takes the name or the creation time, which entries can share. */
+    @Test
+    void everyPageIsAskedForInAnOrderWithoutEqualEntries() throws Exception {
+        try (StubApicurio registry = new StubApicurio()) {
+            registry.lists(ARTIFACTS, offset -> json(
+                    "{'count':101,LIST:[" + entries(Math.min(100, 101 - offset)) + "]}",
+                    "'artifacts'", "{'artifactId':'N'}", offset + 1));
+            registry.lists(VERSIONS, offset -> json(
+                    "{'count':101,LIST:[" + entries(Math.min(100, 101 - offset)) + "]}",
+                    "'versions'", "{'version':'N'}", offset + 1));
+            for (int version = 1; version <= 101; version++) {
+                registry.answers(VERSIONS + "/" + version + "/content", ORDER_V1);
+                registry.answers(VERSIONS + "/" + version + "/references", "[]");
+            }
+
+            assertThat(registry.peer("fed-unit").subjects()).hasSize(101);
+            assertThat(registry.queries).hasSize(2).allMatch(query -> query.contains("orderby=artifactId"));
+            registry.queries.clear();
+            assertThat(registry.peer("fed-unit").history("orders")).hasSize(101);
+            assertThat(registry.queries).hasSize(2).allMatch(query -> query.contains("orderby=globalId"));
+        }
+    }
+
     /**
      * Listings of two pages: the count of the first one, the second one, and the number of entries
-     * that are read, or none if the read fails. The first page holds 100 entries, and each entry of
-     * both pages has its own name. The count may go down before the second one is read, but it
-     * may not get lost.
+     * that are read, or none if the read fails. The first page holds 100 entries. The second one is
+     * asked for from entry 91 on: SAME stands for the entries 91 to 100, and ENTRY for a new one.
+     * The count may go down before the second one is read, but it may not get lost.
      */
     static Stream<Arguments> laterPages() {
         return Stream.of(ARTIFACTS, VERSIONS).flatMap(path -> Stream.of(
-                Arguments.of(path, "101", "{'count':101,LIST:[ENTRY]}", 101),
-                Arguments.of(path, "101", "{'count':100,LIST:[]}", 100),
-                Arguments.of(path, "150", "{'count':90,LIST:[]}", 100),
-                Arguments.of(path, "null", "{LIST:[ENTRY]}", 101),
-                Arguments.of(path, "null", "{LIST:[]}", 100),
+                Arguments.of(path, "101", "{'count':101,LIST:[SAME,ENTRY]}", 101),
+                Arguments.of(path, "101", "{'count':100,LIST:[SAME]}", 100),
+                Arguments.of(path, "150", "{'count':100,LIST:[SAME]}", 100),
+                Arguments.of(path, "null", "{LIST:[SAME,ENTRY]}", 101),
+                Arguments.of(path, "null", "{LIST:[SAME]}", 100),
                 Arguments.of(path, "100", "{}", 100),
                 Arguments.of(path, "101", "", null),
                 Arguments.of(path, "101", NOT_FOUND, null),
@@ -441,21 +464,25 @@ class ApicurioFederationPeerTest {
                 Arguments.of(path, "101", "{}", null),
                 Arguments.of(path, "101", "{'count':101}", null),
                 Arguments.of(path, "101", "{'count':101,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':-1,LIST:[]}", null),
-                Arguments.of(path, "101", "{LIST:[]}", null),
-                Arguments.of(path, "101", "{LIST:[ENTRY]}", null),
-                Arguments.of(path, "101", "{'count':null,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':'101',LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':true,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':3000000000,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':100.5,LIST:[]}", null),
+                Arguments.of(path, "101", "{'count':101,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':101,LIST:[ENTRY]}", null),
+                Arguments.of(path, "150", "{'count':90,LIST:[]}", null),
+                Arguments.of(path, "null", "{LIST:[]}", null),
+                Arguments.of(path, "101", "{'count':-1,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':null,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':'101',LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':true,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':3000000000,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':100.5,LIST:[SAME]}", null),
                 Arguments.of(path, "0", "{'count':0,LIST:[]}", null),
-                Arguments.of(path, "99", "{'count':99,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':100,LIST:[ENTRY]}", null),
-                Arguments.of(path, "102", "{'count':102,LIST:[ENTRY]}", null),
-                Arguments.of(path, "'101'", "{LIST:[]}", null),
-                Arguments.of(path, "true", "{LIST:[]}", null),
-                Arguments.of(path, "3000000000", "{LIST:[]}", null)));
+                Arguments.of(path, "99", "{'count':99,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':100,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "102", "{'count':102,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "'101'", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "true", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "3000000000", "{LIST:[SAME,ENTRY]}", null)));
     }
 
     @ParameterizedTest(name = "{0}, count {1}, then {2}")
@@ -465,7 +492,7 @@ class ApicurioFederationPeerTest {
         boolean artifacts = path.equals(ARTIFACTS);
         String list = artifacts ? "'artifacts'" : "'versions'";
         String entry = artifacts ? "{'artifactId':'N'}" : "{'version':'N','globalId':N}";
-        String first = "{'count':" + count + ",LIST:[" + String.join(",", Collections.nCopies(100, "ENTRY")) + "]}";
+        String first = "{'count':" + count + ",LIST:[" + entries(100) + "]}";
         try (StubApicurio registry = new StubApicurio();
              InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
             registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
@@ -475,7 +502,8 @@ class ApicurioFederationPeerTest {
             }
             registry.answers(path, json(first, list, entry, 1));
             if (!second.equals(NOT_FOUND)) {
-                registry.answers(path + "?offset=100", json(second, list, entry, 101));
+                registry.answers(path + "?offset=90", json(
+                        second.replace("SAME", entries(10)), list, entry, second.contains("SAME") ? 91 : 101));
             }
             ApicurioFederationPeer peer = registry.peer("fed-unit");
 
@@ -498,6 +526,10 @@ class ApicurioFederationPeerTest {
                 assertThat(registry.registrations()).isEmpty();
             }
         }
+    }
+
+    private static String entries(int count) {
+        return String.join(",", Collections.nCopies(count, "ENTRY"));
     }
 
     /** Fills in the list and its entries, which are numbered from {@code number} on. */

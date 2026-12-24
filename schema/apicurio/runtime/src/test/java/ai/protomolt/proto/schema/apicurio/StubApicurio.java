@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.IntFunction;
 import java.util.stream.Stream;
 
 /**
@@ -39,6 +40,7 @@ final class StubApicurio implements AutoCloseable {
     final List<String> queries = new CopyOnWriteArrayList<>();
 
     private final Map<String, Deque<Answer>> answers = new ConcurrentHashMap<>();
+    private final Map<String, IntFunction<String>> lists = new ConcurrentHashMap<>();
     private final HttpServer server;
 
     StubApicurio() throws IOException {
@@ -52,8 +54,16 @@ final class StubApicurio implements AutoCloseable {
             if (exchange.getRequestURI().getQuery() != null) {
                 queries.add(path + "?" + exchange.getRequestURI().getQuery());
             }
-            Answer answer = "POST".equals(exchange.getRequestMethod())
-                    ? REGISTERED : next(path + laterPage(exchange.getRequestURI()));
+            String page = laterPage(exchange.getRequestURI());
+            Answer answer;
+            if ("POST".equals(exchange.getRequestMethod())) {
+                answer = REGISTERED;
+            } else if (lists.containsKey(path)) {
+                int offset = page.isEmpty() ? 0 : Integer.parseInt(page.substring("?offset=".length()));
+                answer = new Answer(200, lists.get(path).apply(offset), null);
+            } else {
+                answer = next(path + page);
+            }
             byte[] body = answer.body().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             if (answer.location() != null) {
@@ -96,6 +106,11 @@ final class StubApicurio implements AutoCloseable {
     void answersInTurn(String path, String... bodies) {
         answers.put(path, new ConcurrentLinkedDeque<>(
                 Stream.of(bodies).map(body -> body == null ? NOT_FOUND : new Answer(200, body, null)).toList()));
+    }
+
+    /** Answers each page of a list with the body for its offset. */
+    void lists(String path, IntFunction<String> page) {
+        lists.put(path, page);
     }
 
     void answersNoMore(String path) {

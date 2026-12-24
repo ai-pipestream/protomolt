@@ -26,6 +26,7 @@ import io.apicurio.registry.rest.client.models.SearchedVersion;
 import io.apicurio.registry.rest.client.models.VersionContent;
 import io.apicurio.registry.rest.client.models.VersionMetaData;
 import io.apicurio.registry.rest.client.models.VersionSearchResults;
+import io.apicurio.registry.rest.client.models.VersionSortBy;
 import io.apicurio.registry.rest.client.models.VersionState;
 
 import java.io.InputStream;
@@ -200,6 +201,8 @@ public final class ApicurioFederationPeer implements FederationPeer {
                 VersionSearchResults page = client.groups().byGroupId(groupId)
                         .artifacts().byArtifactId(artifactId)
                         .versions().get(cfg -> {
+                            // The default is the creation time, which two versions can share.
+                            cfg.queryParameters.orderby = VersionSortBy.GlobalId;
                             cfg.queryParameters.offset = offset;
                             cfg.queryParameters.limit = limit;
                         });
@@ -394,9 +397,11 @@ public final class ApicurioFederationPeer implements FederationPeer {
         if (policyEx != null) {
             return policyEx;
         }
-        String reason = error instanceof ApicurioAnswerException ? ": " + error.getMessage() : "";
+        // A mirror reports the message alone, so it names the reason.
+        ApiException api = ApicurioErrors.find(error);
+        String reason = api == null ? error.getMessage() : rejectionMessage(api);
         return new RegistryStoreException(
-                "Apicurio failure on " + target + " while " + operation + reason, error);
+                "Apicurio failure on " + target + " while " + operation + ": " + reason, error);
     }
 
     /** The exception name Apicurio reports in its problem document, or empty without one. */
