@@ -4,12 +4,14 @@ dependencies {
     api project(':protomolt-composer')
     // The session boundary and the scope vocabulary the secured console checks against.
     api project(':protomolt-authz')
+    implementation project(':protomolt-http-client')
     implementation project(':protomolt-search-proto')
     implementation libs.protobuf.java.util
     implementation libs.grpc.netty.shaded
     implementation libs.grpc.inprocess
     implementation libs.slf4j.api
 
+    testImplementation testFixtures(project(':protomolt-http-client'))
     testImplementation libs.grpc.inprocess
     testRuntimeOnly libs.slf4j.simple
 }

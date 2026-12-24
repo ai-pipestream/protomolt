@@ -1,6 +1,6 @@
 package ai.protomolt.proto.search.index.opensearch;
 
-import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;

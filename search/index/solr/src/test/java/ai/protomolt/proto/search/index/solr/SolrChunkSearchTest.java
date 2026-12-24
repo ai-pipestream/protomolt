@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import ai.protomolt.proto.repo.semantic.v1.EmbeddingSet;
 import ai.protomolt.proto.repo.semantic.v1.Lineage;
@@ -24,7 +25,6 @@ import ai.protomolt.proto.search.index.spi.ChunkProvenance;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
-import ai.protomolt.proto.search.index.spi.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import ai.protomolt.proto.search.v1.SearchHit;

@@ -1,7 +1,5 @@
 plugins {
     alias(libs.plugins.protobuf)
-    // The engine modules share the test server that closes an upgraded connection.
-    id 'java-test-fixtures'
 }
 
 description = 'Search-index SPI, indexing plans, and descriptor indexing hints'

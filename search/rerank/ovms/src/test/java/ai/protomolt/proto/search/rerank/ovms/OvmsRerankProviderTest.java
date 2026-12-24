@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.rerank.ovms;
 
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import ai.protomolt.proto.search.rerank.RerankProviders;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -101,6 +103,20 @@ class OvmsRerankProviderTest {
 
         assertThat(fake.requests).singleElement().satisfies(
                 request -> assertThat(request.path()).isEqualTo("/v3/rerank"));
+    }
+
+    @Test
+    void theScoresArriveWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var ovms = new UpgradeThenCloseServer(
+                        "{\"results\":[{\"index\":1,\"relevance_score\":0.5},{\"index\":0,\"relevance_score\":0.25}]}");
+                HttpClient shared = HttpClient.newHttpClient()) {
+            for (OvmsRerankProvider provider : List.of(
+                    new OvmsRerankProvider(ovms.baseUrl(), MODEL),
+                    new OvmsRerankProvider(ovms.baseUrl(), MODEL, shared))) {
+                assertThat(provider.score("bamboo", List.of("a", "bb"))).containsExactly(0.25, 0.5);
+            }
+            assertThat(ovms.requestLines()).containsExactly("POST /v3/rerank", "POST /v3/rerank");
+        }
     }
 
     @Test

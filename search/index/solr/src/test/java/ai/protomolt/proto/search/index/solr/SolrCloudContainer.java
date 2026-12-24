@@ -1,6 +1,6 @@
 package ai.protomolt.proto.search.index.solr;
 
-import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.solr.SolrContainer;
@@ -47,7 +47,7 @@ final class SolrCloudContainer extends SolrContainer {
                 + "&numShards=1&replicationFactor=1&wt=json");
         try (HttpClient http = HttpClient.newHttpClient()) {
             HttpResponse<String> response = http.send(
-                    EngineHttpRequests.newBuilder(create).timeout(Duration.ofMinutes(3)).build(),
+                    HttpRequests.newBuilder(create).timeout(Duration.ofMinutes(3)).build(),
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("creating collection " + collection + " returned "

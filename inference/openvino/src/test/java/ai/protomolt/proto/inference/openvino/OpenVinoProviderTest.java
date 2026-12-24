@@ -1,5 +1,6 @@
 package ai.protomolt.proto.inference.openvino;
 
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.inference.spi.ChunkObserver;
 import ai.protomolt.proto.inference.spi.CredentialResolutionException;
 import ai.protomolt.proto.inference.spi.InferenceException;
@@ -390,5 +391,77 @@ class OpenVinoProviderTest {
         }))
                 .isInstanceOf(InferenceException.class)
                 .hasMessageContaining("HTTP 503");
+    }
+
+    /** uvicorn, the server of vLLM, passes a request that asks for an upgrade on without its body. */
+    @Test
+    void aBackendThatDropsTheBodyOfAnUpgradeStillGetsTheMessages() {
+        List<String> bodies = new ArrayList<>();
+        server.createContext("/uvicorn/v3/chat/completions", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(exchange.getRequestHeaders().containsKey("Upgrade") ? "" : body);
+            byte[] answer = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, answer.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(answer);
+            }
+        });
+        ModelEntry vllm = ModelEntry.newBuilder(model()).setEndpoint(model().getEndpoint() + "/uvicorn").build();
+
+        provider.generate(vllm, request("judge"));
+        provider.generateStream(vllm, streamRequest(), new RecordedStream());
+
+        assertThat(bodies).hasSize(2).allSatisfy(body -> assertThat(body).contains("\"messages\":[{"));
+    }
+
+    @Test
+    void theGenerationArrivesWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var backend = new UpgradeThenCloseServer(
+                "{\"choices\":[{\"message\":{\"content\":\"VALID\"},\"finish_reason\":\"stop\"}]}")) {
+            ModelEntry model = ModelEntry.newBuilder(model()).setEndpoint(backend.baseUrl()).build();
+            assertThat(provider.generate(model, request("judge")).getText()).isEqualTo("VALID");
+        }
+    }
+
+    @Test
+    void theStreamArrivesWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var backend = new UpgradeThenCloseServer(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"VAL\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"ID\"}}]}\n\ndata: [DONE]\n\n")) {
+            ModelEntry model = ModelEntry.newBuilder(model()).setEndpoint(backend.baseUrl()).build();
+            RecordedStream stream = new RecordedStream();
+            provider.generateStream(model, streamRequest(), stream);
+            assertThat(stream.error).isNull();
+            assertThat(stream.completed).isTrue();
+            assertThat(stream.deltas).containsExactly("VAL", "ID");
+        }
+    }
+
+    private static GenerateStreamRequest streamRequest() {
+        return GenerateStreamRequest.newBuilder().setModel("judge")
+                .addMessages(ChatTurn.newBuilder().setRole(Role.ROLE_USER).setContent("go")).build();
+    }
+
+    private static final class RecordedStream implements ChunkObserver {
+        final List<String> deltas = new ArrayList<>();
+        InferenceException error;
+        boolean completed;
+
+        @Override
+        public void onNext(GenerateStreamResponse chunk) {
+            if (!chunk.getLast()) {
+                deltas.add(chunk.getTextDelta());
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            completed = true;
+        }
+
+        @Override
+        public void onError(InferenceException e) {
+            error = e;
+        }
     }
 }

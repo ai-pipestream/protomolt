@@ -3,14 +3,18 @@ package ai.protomolt.proto.intake.service.identity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -136,6 +140,19 @@ class OidcIntrospectionResolverTest {
         assertThatThrownBy(() -> resolver.resolve("boom"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("500");
+    }
+
+    @Test
+    void theClaimsArriveWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var keycloak = new UpgradeThenCloseServer("{\"active\": true, \"account_id\": \"acct-whole\"}");
+                HttpClient shared = HttpClient.newHttpClient()) {
+            URI introspect = URI.create(keycloak.baseUrl() + "/introspect");
+            for (OidcIntrospectionResolver resolver : List.of(
+                    new OidcIntrospectionResolver(introspect, "id", "secret"),
+                    new OidcIntrospectionResolver(introspect, "id", "secret", shared, Duration.ofSeconds(10)))) {
+                assertThat(resolver.resolve("key").orElseThrow().accountId()).isEqualTo("acct-whole");
+            }
+        }
     }
 
     @Test

@@ -324,6 +324,9 @@ project(':protomolt-grpc-validation').projectDir = file('surface/grpc/validation
 include 'protomolt-grpc-validation-micrometer'
 project(':protomolt-grpc-validation-micrometer').projectDir = file('surface/grpc/validation-micrometer')
 
+include 'protomolt-http-client'
+project(':protomolt-http-client').projectDir = file('surface/http/client')
+
 include 'protomolt-http-json'
 project(':protomolt-http-json').projectDir = file('surface/http/json')
 

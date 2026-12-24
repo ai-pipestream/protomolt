@@ -1,13 +1,13 @@
 package ai.protomolt.proto.search.index.opensearch;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.embedding.MappingEmbedder;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
-import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
@@ -117,7 +117,7 @@ class RerankedSearchLiveIntegrationTest {
     @AfterAll
     static void deleteIndex() throws Exception {
         if (index != null) {
-            HTTP.send(EngineHttpRequests.newBuilder(URI.create(base + "/" + index))
+            HTTP.send(HttpRequests.newBuilder(URI.create(base + "/" + index))
                     .DELETE().build(), HttpResponse.BodyHandlers.discarding());
         }
     }

@@ -15,8 +15,12 @@ dependencies {
     implementation project(':protomolt-protobuf-validation')
     // Metric CEL row-security filters are syntax- and structure-checked at policy load.
     implementation project(':protomolt-cel')
+    // The OIDC clients send their requests through it.
+    implementation project(':protomolt-http-client')
     // JSON policy files parse as canonical proto3 JSON.
     implementation libs.protobuf.java.util
     // The OIDC resolver logs misconfigured grants loudly before refusing them.
     implementation libs.slf4j.api
+
+    testImplementation testFixtures(project(':protomolt-http-client'))
 }

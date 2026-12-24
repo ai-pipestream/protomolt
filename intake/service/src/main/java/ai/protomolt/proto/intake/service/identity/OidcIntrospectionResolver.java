@@ -1,5 +1,6 @@
 package ai.protomolt.proto.intake.service.identity;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
@@ -166,7 +167,7 @@ public final class OidcIntrospectionResolver implements ApiKeyIdentityResolver {
     private Struct introspect(String credential) {
         String body = "token=" + URLEncoder.encode(credential, StandardCharsets.UTF_8);
         HttpRequest request =
-                HttpRequest.newBuilder(introspectionEndpoint)
+                HttpRequests.newBuilder(introspectionEndpoint)
                         .timeout(requestTimeout)
                         .header("Authorization", "Basic " + basicCredentials)
                         .header("Content-Type", "application/x-www-form-urlencoded")

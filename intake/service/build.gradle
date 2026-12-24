@@ -8,6 +8,7 @@ dependencies {
     // blocking stub, never repo container/service internals.
     implementation project(':protomolt-repo-proto')
     api project(':protomolt-descriptors')
+    implementation project(':protomolt-http-client')
     implementation libs.grpc.netty.shaded
     implementation libs.grpc.services
     implementation libs.grpc.inprocess
@@ -21,6 +22,7 @@ dependencies {
 
     runtimeOnly libs.slf4j.simple
 
+    testImplementation testFixtures(project(':protomolt-http-client'))
     testImplementation libs.testcontainers.postgresql
     testImplementation libs.testcontainers.localstack
     testImplementation libs.testcontainers.junit.jupiter

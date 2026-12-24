@@ -1,5 +1,6 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -84,7 +85,7 @@ final class ApiProxyHandler implements HttpHandler {
                 exchange.getResponseBody().write(body);
                 return;
             }
-            HttpRequest.Builder request = HttpRequest.newBuilder(target)
+            HttpRequest.Builder request = HttpRequests.newBuilder(target)
                     .timeout(Duration.ofSeconds(60))
                     .method(exchange.getRequestMethod(),
                             HttpRequest.BodyPublishers.ofByteArray(requestBody));

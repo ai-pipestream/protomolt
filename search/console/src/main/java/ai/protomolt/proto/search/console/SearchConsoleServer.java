@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.ScopeBudgets;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.authz.ConsoleSessions;
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.search.v1.ListSubjectsRequest;
 import ai.protomolt.proto.search.v1.SearchRequest;
 import ai.protomolt.proto.search.v1.SearchResponse;
@@ -346,7 +347,7 @@ public final class SearchConsoleServer implements AutoCloseable {
         String path = exchange.getRequestURI().getPath();
         try {
             if ("/actions".equals(path) && "GET".equals(exchange.getRequestMethod())) {
-                forward(exchange, HttpRequest.newBuilder(URI.create(base))
+                forward(exchange, HttpRequests.newBuilder(URI.create(base))
                         .timeout(PROXY_TIMEOUT)
                         .GET());
                 return;
@@ -357,7 +358,7 @@ public final class SearchConsoleServer implements AutoCloseable {
                 respond(exchange, 404, "text/plain; charset=utf-8", "not found");
                 return;
             }
-            forward(exchange, HttpRequest.newBuilder(URI.create(base + "/" + name))
+            forward(exchange, HttpRequests.newBuilder(URI.create(base + "/" + name))
                     .timeout(PROXY_TIMEOUT)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(

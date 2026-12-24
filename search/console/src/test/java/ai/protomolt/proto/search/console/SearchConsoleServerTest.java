@@ -4,6 +4,7 @@ import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.authz.CallerResolver;
 import ai.protomolt.proto.authz.ConsoleSessions;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.v1.ListSubjectsRequest;
 import ai.protomolt.proto.search.v1.ListSubjectsResponse;
 import ai.protomolt.proto.search.v1.SearchHit;
@@ -397,6 +398,20 @@ class SearchConsoleServerTest {
         HttpResponse<String> unknown = post(console, "/actions/never-heard-of-it", "{}");
         assertThat(unknown.statusCode()).isEqualTo(404);
         assertThat(get(console, "/actions/bad..name").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void theActionsAnswerArrivesWholeWhereAnUpgradedOneIsCutOff() throws Exception {
+        try (var registry = new UpgradeThenCloseServer("[{\"name\":\"list-jobs\"}]");
+                var proxy = new SearchConsoleServer(0, "inprocess:console-test-service",
+                        () -> registry.baseUrl() + "/protomolt/actions")) {
+            proxy.start();
+            for (HttpResponse<String> answer : java.util.List.of(
+                    get(proxy, "/actions"), post(proxy, "/actions/list-jobs", "{}"))) {
+                assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+                assertThat(answer.body()).isEqualTo("[{\"name\":\"list-jobs\"}]");
+            }
+        }
     }
 
     @Test

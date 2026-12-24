@@ -1,0 +1,6 @@
+plugins {
+    // The modules that send requests share the test servers that break off an answer.
+    id 'java-test-fixtures'
+}
+
+description = 'What every request with the JDK HttpClient needs: no cleartext HTTP/2 upgrade. No dependencies'

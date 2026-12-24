@@ -1,5 +1,6 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -17,7 +18,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
-/** Minimal streamable-HTTP MCP client with a pooled HTTP/2 connection. */
+/** Minimal streamable-HTTP MCP client with a pooled connection, which is HTTP/2 over TLS. */
 final class McpHttpClient implements AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -223,7 +224,7 @@ final class McpHttpClient implements AutoCloseable {
     }
 
     private HttpResponse<String> send(ObjectNode body, boolean includeSession) {
-        HttpRequest.Builder request = HttpRequest.newBuilder(endpoint)
+        HttpRequest.Builder request = HttpRequests.newBuilder(endpoint)
                 .timeout(REQUEST_TIMEOUT)
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")

@@ -5,13 +5,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -127,6 +130,20 @@ class OidcCallerResolverTest {
         assertThatThrownBy(() -> resolver.resolve("boom"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("HTTP 500");
+    }
+
+    @Test
+    void theClaimsArriveWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var keycloak = new UpgradeThenCloseServer(
+                        "{\"active\": true, \"username\": \"whole\", \"protomolt_scopes\": [\"search-query\"]}");
+                HttpClient shared = HttpClient.newHttpClient()) {
+            URI introspect = URI.create(keycloak.baseUrl() + "/introspect");
+            for (OidcCallerResolver resolver : List.of(
+                    new OidcCallerResolver(introspect, "id", "secret"),
+                    new OidcCallerResolver(introspect, "id", "secret", shared, Duration.ofSeconds(10)))) {
+                assertThat(resolver.resolve("token").orElseThrow().name()).isEqualTo("whole");
+            }
+        }
     }
 
     @Test

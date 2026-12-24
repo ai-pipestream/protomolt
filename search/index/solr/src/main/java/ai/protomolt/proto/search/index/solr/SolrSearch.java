@@ -1,7 +1,7 @@
 package ai.protomolt.proto.search.index.solr;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
-import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import ai.protomolt.proto.search.v1.SearchResponse;
@@ -329,7 +329,7 @@ public final class SolrSearch implements AutoCloseable {
     }
 
     private HttpResponse<String> send(String path, String body) throws IOException {
-        HttpRequest request = EngineHttpRequests.newBuilder(URI.create(baseUrl + path))
+        HttpRequest request = HttpRequests.newBuilder(URI.create(baseUrl + path))
                 .timeout(REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))

@@ -1,6 +1,7 @@
 package ai.protomolt.proto.authz;
 
 import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Struct;
@@ -159,7 +160,7 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
         URI document = URI.create(base.endsWith("/")
                 ? base.substring(0, base.length() - 1) + DISCOVERY_PATH
                 : base + DISCOVERY_PATH);
-        Struct claims = fetchJson(http, HttpRequest.newBuilder(document)
+        Struct claims = fetchJson(http, HttpRequests.newBuilder(document)
                 .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET().build(),
                 "OIDC discovery at " + document);
         String issuer = stringClaim(claims, "issuer");
@@ -389,7 +390,7 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
                 + "&redirect_uri=" + encode(settings.redirectUri().toString())
                 + "&client_id=" + encode(settings.clientId())
                 + "&code_verifier=" + encode(verifier);
-        HttpRequest request = HttpRequest.newBuilder(provider.tokenEndpoint())
+        HttpRequest request = HttpRequests.newBuilder(provider.tokenEndpoint())
                 .timeout(Duration.ofSeconds(10))
                 .header("Authorization", "Basic " + Base64.getEncoder().encodeToString(
                         (settings.clientId() + ":" + settings.clientSecret()).getBytes(StandardCharsets.UTF_8)))

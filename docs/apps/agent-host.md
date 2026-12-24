@@ -8,9 +8,10 @@ workspace, MCP cursor, and provider session. The `PROTOMOLT_AGENT_*`
 variables that seed the command-line flags are in the
 [environment-variable reference](../operations/environment-variables.md).
 
-The host long-polls `/mcp` over a pooled HTTP/2 client. A model receives only
-events relevant to its role and must return a JSON command batch. The host
-checks all of the following before calling a tool:
+The host long-polls `/mcp` over a pooled connection: HTTP/2 over TLS, HTTP/1.1
+for an `http` URL. A model receives only events relevant to its role and must
+return a JSON command batch. The host checks all of the following before calling
+a tool:
 
 - every relevant event cursor appears exactly once and in order;
 - the tool is allowed for the configured worker or coordinator role;

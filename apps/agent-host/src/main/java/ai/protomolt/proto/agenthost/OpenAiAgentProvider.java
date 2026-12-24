@@ -1,6 +1,7 @@
 package ai.protomolt.proto.agenthost;
 
 import ai.protomolt.proto.delegation.v1.ModelProfile;
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -143,7 +144,7 @@ final class OpenAiAgentProvider implements AgentProvider {
         body.set("messages", messages);
         body.put("stream", false);
         body.set("response_format", responseFormat.deepCopy());
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(chatCompletions)
+        HttpRequest.Builder requestBuilder = HttpRequests.newBuilder(chatCompletions)
                 .timeout(timeout)
                 .header("content-type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()));

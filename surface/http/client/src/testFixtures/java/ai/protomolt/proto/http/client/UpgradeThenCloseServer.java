@@ -1,4 +1,4 @@
-package ai.protomolt.proto.search.index.spi;
+package ai.protomolt.proto.http.client;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;

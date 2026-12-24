@@ -3,5 +3,8 @@ description = 'Rerank provider for OpenVINO Model Server over the REST rerank en
 dependencies {
     api project(':protomolt-search-rerank')
 
+    implementation project(':protomolt-http-client')
     implementation libs.jackson.databind
+
+    testImplementation testFixtures(project(':protomolt-http-client'))
 }

@@ -1,4 +1,4 @@
-package ai.protomolt.proto.search.index.spi;
+package ai.protomolt.proto.http.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-class EngineHttpRequestsTest {
+class HttpRequestsTest {
 
     private static final String ANSWER = "{\"fields\":[]}";
 
@@ -29,7 +29,7 @@ class EngineHttpRequestsTest {
                     .hasMessageContaining("EOF reached while reading");
 
             HttpResponse<String> response = client.send(
-                    EngineHttpRequests.newBuilder(fields).build(), HttpResponse.BodyHandlers.ofString());
+                    HttpRequests.newBuilder(fields).build(), HttpResponse.BodyHandlers.ofString());
             assertThat(response.body()).isEqualTo(ANSWER);
             assertThat(response.version()).isEqualTo(HttpClient.Version.HTTP_1_1);
         }
@@ -38,13 +38,13 @@ class EngineHttpRequestsTest {
     @ParameterizedTest
     @ValueSource(strings = {"http://localhost:8983/solr", "HTTP://localhost:9200"})
     void cleartextRequestsAreHttp11(String uri) {
-        assertThat(EngineHttpRequests.newBuilder(URI.create(uri)).build().version())
+        assertThat(HttpRequests.newBuilder(URI.create(uri)).build().version())
                 .contains(HttpClient.Version.HTTP_1_1);
     }
 
     @Test
     void tlsRequestsKeepTheVersionOfTheClient() {
-        assertThat(EngineHttpRequests.newBuilder(URI.create("https://localhost:9200")).build().version())
+        assertThat(HttpRequests.newBuilder(URI.create("https://localhost:9200")).build().version())
                 .isEmpty();
     }
 }

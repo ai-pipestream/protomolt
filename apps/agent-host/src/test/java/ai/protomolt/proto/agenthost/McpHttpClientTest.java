@@ -137,6 +137,17 @@ class McpHttpClientTest {
         }
     }
 
+    /** Java's client can lose a part of an answer that comes while it upgrades the connection. */
+    @Test
+    void noRequestAsksForAnUpgradeOfTheConnection() throws Exception {
+        try (CannedServer server = new CannedServer("no-such-tool", 200, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            client.callTool("some-tool", MAPPER.createObjectNode());
+            assertThat(server.requests).hasValue(3);
+            assertThat(server.upgrades).hasValue(0);
+        }
+    }
+
     @Test
     void anEndpointThatIsAwayHasNotRefusedAnything() throws Exception {
         URI endpoint;
@@ -275,6 +286,8 @@ class McpHttpClientTest {
     /** Answers every request of one method, or call of one tool, the same way, and grants the others. */
     private static final class CannedServer implements AutoCloseable {
         final AtomicInteger sessions = new AtomicInteger();
+        final AtomicInteger requests = new AtomicInteger();
+        final AtomicInteger upgrades = new AtomicInteger();
         /** The number of a session that belongs to another credential. */
         volatile int foreign;
         private final HttpServer server;
@@ -288,6 +301,10 @@ class McpHttpClientTest {
             server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             server.createContext("/mcp", exchange -> {
                 try (exchange) {
+                    requests.incrementAndGet();
+                    if (exchange.getRequestHeaders().containsKey("Upgrade")) {
+                        upgrades.incrementAndGet();
+                    }
                     JsonNode request = MAPPER.readTree(exchange.getRequestBody());
                     String method = request.path("method").asText();
                     if ("tools/call".equals(method) && ("session-" + foreign).equals(

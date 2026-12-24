@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.rerank.ovms;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -143,8 +144,7 @@ public final class OvmsRerankProvider implements RerankProvider {
             return List.of();
         }
         resolveConfiguration();
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/v3/rerank"))
+        HttpRequest request = HttpRequests.newBuilder(URI.create(baseUrl + "/v3/rerank"))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody(query, texts)))
