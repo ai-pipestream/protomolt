@@ -40,6 +40,7 @@ import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -128,6 +129,21 @@ abstract class CoordinatorLeaseFixture {
         } while (!event.entry().getCoordinatorFrame().hasExpired());
         assertThat(event.entry().getCoordinatorFrame().getExpired().getAttempt()).isEqualTo(attempt);
         assertThat(coordinator.state().clean()).isTrue();
+    }
+
+    /** Waits until exactly {@code expected} timers are left, and still are after a moment. */
+    Set<Thread> theWaitingTimers(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (alive().size() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(200);
+        assertThat(alive()).as("the timers that wait").hasSize(expected);
+        return alive();
+    }
+
+    private Set<Thread> alive() {
+        return clock.timers.stream().filter(Thread::isAlive).collect(Collectors.toSet());
     }
 
     static TaskSpec reoffering() {
