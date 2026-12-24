@@ -13,6 +13,7 @@ import ai.protomolt.proto.delegation.v1.TaskReject;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -37,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * What the timer of a lease does for every state of its task that it can find in the stored
  * transcript. Another coordinator has the worker, and brings the task into that state.
  */
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CoordinatorLeaseTimerTableTest {
 
     /**

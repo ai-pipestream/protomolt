@@ -49,6 +49,7 @@ final class CoordinatorPublication {
     private TranscriptRepository transcripts;
     private final Clock clock;
     private Runnable onCommit = () -> { };
+    private Runnable onFence = () -> { };
     /**
      * The keyed catalog request the current thread is executing, if any. Every entry that
      * thread appends while it is set carries the binding, in the same transcript commit as
@@ -68,6 +69,11 @@ final class CoordinatorPublication {
 
     void onCommit(Runnable hook) {
         this.onCommit = Objects.requireNonNull(hook, "hook");
+    }
+
+    /** Registers a callback run under the coordinator lock whenever publication is fenced. */
+    void onFence(Runnable hook) {
+        this.onFence = Objects.requireNonNull(hook, "hook");
     }
 
     /**
@@ -127,15 +133,18 @@ final class CoordinatorPublication {
 
     /**
      * Builds and checks the next coordinator frame of one scope, for a caller that stores it
-     * together with another entry. The session does not count it yet. Callers hold the monitor.
+     * together with another entry. The session does not count it yet. A payload that already has a
+     * time keeps it: the caller has decided something at that time. Callers hold the monitor.
      */
     DelegateResponse nextFrame(Session session, String taskId, int attempt,
             DelegateResponse.Builder payload) {
+        if (!payload.hasSentAt()) {
+            payload.setSentAt(DelegationTimes.toTimestamp(clock.instant()));
+        }
         DelegateResponse response = payload
                 .setFrameId(UUID.randomUUID().toString())
                 .setTaskId(taskId)
                 .setSeq(session.peekNextCoordinatorSeq(taskId, attempt))
-                .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
                 .build();
         InvalidContentsException.check(() -> DelegationValidation.validate(response));
         return response;
@@ -389,6 +398,7 @@ final class CoordinatorPublication {
     private void fencePublication(Throwable failure) {
         state.publicationFailure = failure;
         eventAvailable.signalAll();
+        onFence.run();
     }
 
     private static boolean isCasConflict(Throwable failure) {

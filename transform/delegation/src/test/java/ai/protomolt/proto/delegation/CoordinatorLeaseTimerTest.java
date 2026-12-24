@@ -5,6 +5,7 @@ import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.CancelledNotice;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Heartbeat;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
@@ -19,10 +20,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -74,6 +77,34 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
             }
 
             theWaitingTimers(1);
+        }
+    }
+
+    /** The clock jumps past the resume window after the timer has found the lease over. */
+    @Test
+    void theExpiryAndTheOfferAfterItAreDecidedAtOneTime() throws Exception {
+        try (var coordinator = coordinator(CandidateReviewer.manual())) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, reoffering(), LEASE);
+            worker.accept(TASK, 1);
+            worker.checkpoint(TASK);
+            var due = START.plus(LEASE).plusMillis(1);
+            AtomicReference<Thread> decided = new AtomicReference<>();
+            clock.beforeRead = () -> {
+                if (decided.get() == Thread.currentThread()) {
+                    clock.instant = due.plus(LONG_LEASE);
+                } else if (decided.get() == null && clock.instant.equals(due)
+                        && Arrays.stream(Thread.currentThread().getStackTrace())
+                                .anyMatch(frame -> frame.getMethodName().equals("awaitTurn"))) {
+                    decided.set(Thread.currentThread());
+                }
+            };
+            clock.instant = due;
+
+            assertThat(awaitSecondOffer(coordinator)).isEqualTo(WORKER);
+            assertThat(store.entries().map(TranscriptEntry::getCoordinatorFrame)
+                    .filter(DelegateResponse::hasExpired).map(DelegateResponse::getSentAt))
+                    .containsExactly(DelegationTimes.toTimestamp(due));
         }
     }
 

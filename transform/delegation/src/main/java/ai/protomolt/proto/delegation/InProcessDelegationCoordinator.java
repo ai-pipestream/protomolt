@@ -193,7 +193,8 @@ public final class InProcessDelegationCoordinator
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
                 transcripts.saveTimeout(), scheduleLeaseExpiries, scheduleReviewDeadlines,
                 runtimeTasks, frames, reviewRuntime);
-        this.reviewRuntime.onReviewEnded(leaseSchedule::wakeTimers);
+        this.reviewRuntime.wakeTimersWith(leaseSchedule::wakeTimers);
+        this.publication.onFence(leaseSchedule::endWaiting);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
