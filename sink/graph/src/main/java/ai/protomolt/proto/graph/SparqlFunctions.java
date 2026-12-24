@@ -12,6 +12,7 @@ import org.apache.jena.graph.Node;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.query.QueryBuildException;
 import org.apache.jena.sparql.ARQConstants;
+import org.apache.jena.sparql.algebra.optimize.Optimize;
 import org.apache.jena.sparql.algebra.optimize.RewriteFactory;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.engine.binding.Binding;
@@ -149,8 +150,8 @@ final class SparqlFunctions {
 
     /**
      * The settings that run one query or update over {@code dataset}: Jena's own, with these
-     * functions, with {@link SparqlOptimizer}, and with a {@code NOW()} in UTC instead of the time
-     * zone of the process.
+     * functions, with a {@code NOW()} in UTC instead of the time zone of the process, and with
+     * {@link SparqlOptimizer}, unless the program that runs the provider has set an optimizer.
      */
     static Context contextFor(DatasetGraph dataset) {
         Context context = Context.setupContextForDataset(ARQ.getContext(), dataset);
@@ -158,8 +159,11 @@ final class SparqlFunctions {
         PropertyFunctionRegistry.set(context, PROPERTY_FUNCTIONS);
         // Script functions are not looked up in the registry. An empty text would allow the empty name.
         context.unset(ARQ.symCustomFunctionScriptAllowList);
-        RewriteFactory optimizer = SparqlOptimizer::new;
-        context.set(ARQConstants.sysOptimizerFactory, optimizer);
+        if (context.isUndef(ARQConstants.sysOptimizerFactory)
+                && Optimize.getFactory() == Optimize.stdOptimizationFactory) {
+            RewriteFactory optimizer = SparqlOptimizer::new;
+            context.set(ARQConstants.sysOptimizerFactory, optimizer);
+        }
         context.set(ARQConstants.sysCurrentTime, NodeFactoryExtra.nowUTC());
         return context;
     }
