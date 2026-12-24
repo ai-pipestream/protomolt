@@ -10,6 +10,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
@@ -19,6 +20,7 @@ import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
+import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
@@ -65,6 +67,34 @@ class CoordinatorHelloLeaseTest extends CoordinatorLeaseFixture {
             theWaitingTimers(0);
             assertThat(coordinator.state().tasks().get(TASK).phase())
                     .isEqualTo(phase == Phase.LEASED ? Phase.EXPIRED : Phase.OFFERED);
+        }
+    }
+
+    /** Another worker may still be busy with its lease, so that one stays without a timer. */
+    @ParameterizedTest
+    @EnumSource(value = Hello.class, names = {"ADMITTED", "REFUSED", "REFUSED_AGAIN"})
+    void afterARestartAHelloArmsTheLeasesAndOpenOffersOfItsWorkerOnly(Hello hello) throws Exception {
+        try (var stopped = coordinatorWithPolicy("stopped", false)) {
+            String othersTask = uuid("task of the other worker");
+            Worker other = new Worker(stopped, HEALTHY_WORKER, 1);
+            stopped.offer(HEALTHY_WORKER, othersTask, DelegationFixtures.spec("tests"), LEASE);
+            other.accept(othersTask, 1);
+            Worker worker = new Worker(stopped, WORKER, 1);
+            stopped.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+            worker.accept(TASK, 1);
+            stopped.offer(WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LEASE);
+            worker.disconnect();
+            if (hello == Hello.REFUSED_AGAIN) {
+                assertThat(sayHello(stopped, WORKER, 2, NOT_ALLOWED).received).hasSize(1);
+            }
+        }
+        try (var restarted = coordinatorWithPolicy("restarted", true)) {
+            theWaitingTimers(0);
+
+            sayHello(restarted, WORKER, hello == Hello.REFUSED_AGAIN ? 3 : 2,
+                    hello == Hello.ADMITTED ? ALLOWED : NOT_ALLOWED);
+
+            theWaitingTimers(2);
         }
     }
 
