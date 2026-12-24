@@ -372,7 +372,9 @@ final class CoordinatorWorkerSessions {
                         "worker stream is superseded or not admitted");
             }
             if (recordWorkerFrame(session.workerId, frame)) {
-                return handleWorkerFrame(session, frame);
+                CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
+                leaseSchedule.wakeTimers();
+                return dispatch;
             }
             return null;
         }
