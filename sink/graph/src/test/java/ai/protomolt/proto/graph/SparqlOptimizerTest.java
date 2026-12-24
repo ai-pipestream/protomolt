@@ -231,6 +231,7 @@ class SparqlOptimizerTest {
         "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5",
         "SELECT * { { ?s ?p ?o FILTER (?o = 1 + 1) } UNFOLD (cdt:List(?s, EXISTS { ?s ?p 1 }) AS ?v) }",
         "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER NOT EXISTS { ?s ?p 1 FILTER EXISTS { ?s ?p 2 } } }",
+        "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER EXISTS { { ?s ?p 1 } UNION { ?s ?p 2 } FILTER EXISTS { ?s ?p 3 } } }",
         "SELECT * { ?s ?p ?o FILTER (?o IN ('a', 'b')) FILTER EXISTS { ?s ?q ?v FILTER (?v = 'a' || ?v = 'b') } }"
     })
     void theOptimizedQueryIsTheOneOfJena(String text) {
@@ -260,10 +261,14 @@ class SparqlOptimizerTest {
         assertThat(existsIn(optimized(text))).isEqualTo(500);
     }
 
-    @Test
-    void aLongQueryKeepsThePlacesOfItsFilters() {
-        String text = "SELECT * { " + repeated(500, " ",
-                "?s ?p# ?o# . ?o# ?q# ?v# FILTER (?o# != 'a') FILTER EXISTS { ?o# ?p ?v }") + " }";
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            500 | ?s ?p# ?o# . ?o# ?q# ?v# FILTER (?o# != 'a') FILTER EXISTS { ?o# ?p ?v } | %s
+            40  | FILTER EXISTS { ?s <urn:p#> ?o } | { ?s ?p ?o } UNION { ?o ?p ?s } %s
+            40  | { ?s <urn:p#> ?o } UNION | ?s ?p ?o . ?o ?q ?v FILTER EXISTS { %s { ?s ?p ?o } FILTER EXISTS { ?s <urn:q> ?o } }
+            """)
+    void aLongQueryKeepsThePlacesOfItsFilters(int times, String part, String pattern) {
+        String text = "SELECT * { " + pattern.replace("%s", repeated(times, " ", part)) + " }";
         assertThat(optimized(text)).isEqualTo(optimizedByJena(text));
     }
 
