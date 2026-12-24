@@ -30,6 +30,10 @@ public final class UpgradeThenCloseServer implements AutoCloseable {
     private static final int END_HEADERS = 4;
     /** {@code :status 200} in the static HPACK table. */
     private static final byte[] STATUS_200 = {(byte) 0x88};
+    /** Length of the {@code PRI * HTTP/2.0} preface, the first bytes of a client that has switched. */
+    private static final int PREFACE_LENGTH = 24;
+    /** A client that stays silent after the upgrade does not hold its connection longer than this. */
+    private static final int SILENT_CLIENT_MILLIS = 10_000;
 
     private final ServerSocket listener;
     private final byte[] answer;
@@ -38,7 +42,7 @@ public final class UpgradeThenCloseServer implements AutoCloseable {
     /**
      * Starts the server on a free loopback port.
      *
-     * @param answer JSON body of every answer
+     * @param answer JSON body of every answer, at most one HTTP/2 frame of 16 KB
      */
     public UpgradeThenCloseServer(String answer) throws IOException {
         this.answer = answer.getBytes(StandardCharsets.UTF_8);
@@ -83,7 +87,11 @@ public final class UpgradeThenCloseServer implements AutoCloseable {
                 requestLines.add(requestLine.substring(0, requestLine.lastIndexOf(' ')));
                 in.readNBytes(contentLength(head));
                 if (head.toLowerCase(Locale.ROOT).contains("\r\nupgrade: h2c\r\n")) {
+                    socket.setSoTimeout(SILENT_CLIENT_MILLIS);
                     out.write(upgradeAndHalfTheAnswer());
+                    // Java's client reports a closed channel, not the end of the stream, when the
+                    // stream ends before it has sent its preface.
+                    in.readNBytes(PREFACE_LENGTH);
                     socket.shutdownOutput();
                     // Read what the client still sends, so that it sees an orderly close, not a reset.
                     in.transferTo(OutputStream.nullOutputStream());

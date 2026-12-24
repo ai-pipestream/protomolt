@@ -4,6 +4,7 @@ import ai.protomolt.proto.descriptors.DescriptorRegistry;
 import ai.protomolt.proto.search.embedding.MappingEmbedder;
 import ai.protomolt.proto.search.index.opensearch.OpenSearchDocumentMapper;
 import ai.protomolt.proto.search.index.opensearch.OpenSearchSink;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
@@ -95,7 +96,7 @@ class SemanticSearchLiveIntegrationTest {
     @AfterAll
     static void deleteIndex() throws Exception {
         if (index != null) {
-            HTTP.send(HttpRequest.newBuilder(URI.create(base + "/" + index))
+            HTTP.send(EngineHttpRequests.newBuilder(URI.create(base + "/" + index))
                     .DELETE().build(), HttpResponse.BodyHandlers.discarding());
         }
     }
@@ -134,7 +135,7 @@ class SemanticSearchLiveIntegrationTest {
         for (float component : provider.embed(query)) {
             vector.add(component);
         }
-        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(
+        HttpResponse<String> response = HTTP.send(EngineHttpRequests.newBuilder(
                         URI.create(base + "/" + index + "/_search"))
                         .header("content-type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
