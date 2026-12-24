@@ -6,6 +6,7 @@ import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlDatasetRestriction;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
 import ai.protomolt.proto.graph.v1.GraphCapability;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -13,9 +14,11 @@ import java.util.Set;
 import java.util.function.Function;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
+import org.apache.jena.irix.IRIs;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
 import org.apache.jena.query.SortCondition;
+import org.apache.jena.riot.system.streammgr.LocatorFile;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
@@ -138,7 +141,8 @@ public final class SparqlDatasetAuthorizer {
 
         Query parsed;
         try {
-            parsed = SparqlText.parseQuery(call.query(), call.baseUri());
+            parsed = SparqlText.parseQuery(call.query(), call.baseUri(),
+                    runsHere ? IRIs.getBaseStr() : SparqlText.DEFAULT_BASE);
         } catch (QueryException ex) {
             throw GraphProviderException.invalidArgument("Malformed SPARQL query: " + ex.getMessage(), ex);
         }
@@ -274,10 +278,13 @@ public final class SparqlDatasetAuthorizer {
         boolean loadAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD);
         boolean federationAllowed = declared.contains(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION);
         for (Update operation : update.getOperations()) {
-            if (operation instanceof UpdateLoad && !loadAllowed) {
-                throw GraphProviderException.permissionDenied("SPARQL LOAD is refused: provider '"
-                        + capabilities.getProviderName() + "' does not declare "
-                        + GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD.name());
+            if (operation instanceof UpdateLoad load) {
+                if (!loadAllowed) {
+                    throw GraphProviderException.permissionDenied("SPARQL LOAD is refused: provider '"
+                            + capabilities.getProviderName() + "' does not declare "
+                            + GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD.name());
+                }
+                requireNoRelativeFile(load);
             }
             if (operation instanceof UpdateModify modify) {
                 walkEveryExpression(Algebra.compile(modify.getWherePattern()), new PatternVisitor(true) {
@@ -290,6 +297,18 @@ public final class SparqlDatasetAuthorizer {
                     }
                 });
             }
+        }
+    }
+
+    /**
+     * Refuses a file name that would start in the working directory. {@code file:x} has been
+     * resolved by now, but Jena leaves {@code FILE:x} as it is, and reads it as a file all the same.
+     */
+    private static void requireNoRelativeFile(UpdateLoad load) {
+        String file = new LocatorFile().toFileName(load.getSource());
+        if (file != null && !new File(file).isAbsolute()) {
+            throw GraphProviderException.invalidArgument(
+                    "SPARQL LOAD needs the full path of a file: " + load.getSource(), null);
         }
     }
 

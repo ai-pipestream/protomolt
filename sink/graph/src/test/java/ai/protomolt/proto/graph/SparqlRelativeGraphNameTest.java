@@ -11,10 +11,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.jena.query.Query;
+import org.apache.jena.query.QueryFactory;
+import org.apache.jena.query.Syntax;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Which graph a text means by a relative name. The client and the server both check the name
@@ -65,6 +69,16 @@ class SparqlRelativeGraphNameTest {
                 }
             }
         }
+    }
+
+    /** Jena then has a made-up base of its own. A call has such a base only if the host made Jena stricter. */
+    @ParameterizedTest
+    @ValueSource(strings = {":", "%", "a b/", "http://exa mple/", "http://[::1/"})
+    void aBaseThatJenaRefusesIsLeftToJena(String base) {
+        String text = "SELECT * FROM <g> { GRAPH <h> { ?s <p> <> } }";
+        assertThat(SparqlText.parseQuery(text, base, SparqlText.DEFAULT_BASE))
+                .isEqualTo(QueryFactory.create(text, base, Syntax.syntaxARQ))
+                .extracting(Query::getGraphURIs).isEqualTo(List.of("http://localhost/query/g"));
     }
 
     /** The client asks another process, so nothing here has replaced the default base of Jena. */
