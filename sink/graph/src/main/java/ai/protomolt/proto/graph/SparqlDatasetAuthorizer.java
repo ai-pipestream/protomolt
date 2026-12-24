@@ -297,7 +297,7 @@ public final class SparqlDatasetAuthorizer {
      * Visits every operator of {@code algebra}, including those of an {@code EXISTS} or
      * {@code NOT EXISTS} inside any expression.
      */
-    private static void walkEveryExpression(Op algebra, PatternVisitor visitor) {
+    static void walkEveryExpression(Op algebra, PatternVisitor visitor) {
         Walker.walk(algebra, visitor, visitor.expressions);
     }
 
@@ -311,7 +311,7 @@ public final class SparqlDatasetAuthorizer {
      * {@code MULTI(path)}. There this check is the only one. A listed property function inside a path
      * also runs without them, which changes nothing, because these functions look up no names.
      */
-    private abstract static class PatternVisitor extends OpVisitorBase {
+    abstract static class PatternVisitor extends OpVisitorBase {
         private final boolean runsHere;
         private final ExprVisitor expressions = new ExprVisitorBase() {
             @Override
@@ -319,6 +319,11 @@ public final class SparqlDatasetAuthorizer {
                 if (runsHere) {
                     SparqlFunctions.requireListed(function);
                 }
+            }
+
+            @Override
+            public void visit(ExprFunctionOp exists) {
+                visitExists();
             }
 
             @Override
@@ -344,9 +349,12 @@ public final class SparqlDatasetAuthorizer {
             }
         };
 
-        private PatternVisitor(boolean runsHere) {
+        PatternVisitor(boolean runsHere) {
             this.runsHere = runsHere;
         }
+
+        /** Called for each {@code EXISTS} and {@code NOT EXISTS}, after its pattern. */
+        void visitExists() {}
 
         private void visitArguments(Aggregator aggregator, ExprVisitor visitor) {
             if (runsHere) {
