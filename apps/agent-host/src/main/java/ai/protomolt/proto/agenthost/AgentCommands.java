@@ -33,6 +33,8 @@ final class AgentCommands {
     /** The command whose sender and recipient the host pins on both sides. */
     static final String MESSAGE = "delegation-message";
     static final String CANDIDATE = "delegation-candidate";
+    /** The coordinator command that gives a task to a worker. */
+    static final String OFFER = "delegation-offer";
 
     /** The delegation request message each tool carries, by tool name. */
     static final Map<String, Descriptor> REQUESTS = Map.of(
@@ -42,7 +44,7 @@ final class AgentCommands {
             "delegation-checkpoint", RecordCheckpointRequest.getDescriptor(),
             "delegation-candidate", SubmitCandidateRequest.getDescriptor(),
             MESSAGE, SendTaskMessageRequest.getDescriptor(),
-            "delegation-offer", OfferTaskRequest.getDescriptor(),
+            OFFER, OfferTaskRequest.getDescriptor(),
             "delegation-review", ReviewCandidateRequest.getDescriptor(),
             "delegation-cancel", CancelTaskRequest.getDescriptor());
 
@@ -50,7 +52,7 @@ final class AgentCommands {
             ACK, "delegation-accept", "delegation-reject", MESSAGE,
             "delegation-progress", "delegation-checkpoint", "delegation-candidate");
     private static final List<String> COORDINATOR_TOOLS = List.of(
-            ACK, "delegation-offer", MESSAGE,
+            ACK, OFFER, MESSAGE,
             "delegation-review", "delegation-cancel");
 
     /** The commands a role may issue, host-local acknowledgement first. */

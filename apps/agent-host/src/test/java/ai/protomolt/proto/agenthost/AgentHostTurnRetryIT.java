@@ -565,7 +565,7 @@ class AgentHostTurnRetryIT {
             provider.turn = context -> {
                 checkpoint(context, 1, "first");
                 awaitRecorded(coord, taskId, List.of("checkpoint:first"));
-                closeStream(coord, taskId);
+                closeStream(coord);
                 checkpoint(context, 2, "second");
                 checkpoint(context, 3, "third");
                 awaitRecorded(coord, taskId, List.of("checkpoint:second", "checkpoint:third"));
@@ -586,7 +586,7 @@ class AgentHostTurnRetryIT {
         withLeasedTurn((host, provider, coord, taskId) -> {
             long[] opened = {0};
             provider.turn = context -> {
-                closeStream(coord, taskId);
+                closeStream(coord);
                 opened[0] = link.sent("\"initialize\"");
                 if (answer.startsWith("permission")) {
                     link.failTool("\"delegation-worker-list\"", answer, 4);
@@ -607,7 +607,7 @@ class AgentHostTurnRetryIT {
     void twoFailedSavesInARowCostNoCheckpoint() throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {
             provider.turn = context -> {
-                closeStream(coord, taskId);
+                closeStream(coord);
                 checkpoint(context, 1, "first");
                 checkpoint(context, 2, "second");
             };
@@ -650,10 +650,12 @@ class AgentHostTurnRetryIT {
         });
     }
 
-    /** The coordinator closes a worker's stream when it refuses one of its frames. */
-    private static void closeStream(McpHttpClient coord, String taskId) {
+    /** The coordinator closes the stream of a worker that sends a checkpoint before its accept. */
+    private static void closeStream(McpHttpClient coord) {
+        String offered = UUID.randomUUID().toString();
+        offer(coord, offered, 60);
         assertThatThrownBy(() -> coord.callTool("delegation-checkpoint", MAPPER.createObjectNode()
-                .put("workerId", WORKER).put("taskId", taskId).put("attempt", 7)
+                .put("workerId", WORKER).put("taskId", offered).put("attempt", 1)
                 .put("resumeToken", "stray"))).isInstanceOf(AgentHostException.class);
         assertThat(connected(coord)).isFalse();
     }
@@ -707,16 +709,11 @@ class AgentHostTurnRetryIT {
             var states = new AgentHostStateStore(dir.resolve("state.json"));
             var initial = states.loadOrCreate(WORKER, AgentRole.WORKER, provider.name(), workspace);
             new AgentHost(config, mcp, provider, states, initial).connect();
-            ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
-            spec.putArray("allowedScope").add("src/main");
-            spec.putArray("requiredChecks").addObject().put("name", "tests").put("description", "pass");
-            spec.putObject("autoReoffer").put("maxAttempt", 2).put("resumeWindow", "60s");
-            coord.callTool("delegation-offer", MAPPER.createObjectNode().put("workerId", WORKER)
-                    .put("taskId", taskId).put("leaseSeconds", leaseSeconds).set("spec", spec));
+            offer(coord, taskId, leaseSeconds);
             coord.callTool("delegation-accept", MAPPER.createObjectNode().put("workerId", WORKER)
                     .put("taskId", taskId).put("attempt", 1));
             long accepted = end(coord);
-            states.save(initial.withCursor(accepted));
+            states.save(initial.withCursor(accepted, ""));
             note(coord, taskId, "keep going");
             provider.cursor = accepted + 1;
             try (var host = new AgentHost(config, mcp, provider, states,
@@ -738,6 +735,15 @@ class AgentHostTurnRetryIT {
                 """.formatted(WORKER, credential, payloadCap));
         return new ProtoMoltServe.Options("127.0.0.1", 0, 0, null, 0, TOKEN, false, null, null,
                 List.of(), null, null, null, null, null, null, file);
+    }
+
+    private static void offer(McpHttpClient coord, String taskId, int leaseSeconds) {
+        ObjectNode spec = MAPPER.createObjectNode().put("objective", "bounded work");
+        spec.putArray("allowedScope").add("src/main");
+        spec.putArray("requiredChecks").addObject().put("name", "tests").put("description", "pass");
+        spec.putObject("autoReoffer").put("maxAttempt", 2).put("resumeWindow", "60s");
+        coord.callTool("delegation-offer", MAPPER.createObjectNode().put("workerId", WORKER)
+                .put("taskId", taskId).put("leaseSeconds", leaseSeconds).set("spec", spec));
     }
 
     private static void note(McpHttpClient coord, String taskId, String text) {

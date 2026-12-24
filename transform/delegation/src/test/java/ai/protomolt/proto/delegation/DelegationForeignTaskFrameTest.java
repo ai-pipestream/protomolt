@@ -28,6 +28,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -116,7 +117,9 @@ class DelegationForeignTaskFrameTest {
             assertThat(coordinator.transcript()).isEqualTo(before);
             assertLoads(before);
             bridge.accept(OTHER, TASK, 2);
-            bridge.registerWorker(hello(WORKER));
+            String next = UUID.randomUUID().toString();
+            bridge.offer(WORKER, next, SPEC, Duration.ofMinutes(5), null);
+            bridge.accept(WORKER, next, 1);
             coordinator.reloadFromTranscript();
             assertThat(coordinator.state().tasks().get(TASK).phase()).isEqualTo(DelegationReducer.Phase.LEASED);
         }
@@ -170,7 +173,7 @@ class DelegationForeignTaskFrameTest {
     }
 
     static Stream<Arguments> messageDirections() {
-        return Stream.of(arguments(OTHER, "coordinator", "worker-stream-failed"),
+        return Stream.of(arguments(OTHER, "coordinator", "task-not-assigned"),
                 arguments("coordinator", OTHER, "task-not-assigned"));
     }
 

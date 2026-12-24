@@ -65,6 +65,9 @@ Working pattern — omit `taskId` until you have a live task of your own:
 {"afterCursor": "76", "maxEvents": 50, "timeoutMs": 30000}
 ```
 
+To wait only for the coordinator, add `"lane": "LANE_COORDINATOR"`. Without it, every
+frame that you send yourself ends the wait. It hides no offers.
+
 ## 3. `delegation-transcript` by `taskId` is ground truth
 
 When watch output and expectations disagree, stop polling and read the

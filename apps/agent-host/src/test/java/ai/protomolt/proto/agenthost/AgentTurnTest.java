@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,6 +37,37 @@ class AgentTurnTest {
                 List.of(4L), "kimi-worker"))
                 .isInstanceOf(AgentHostException.class)
                 .hasMessageContaining("exactly match");
+    }
+
+    /** An offer that is sent again after its answer was lost must name the same task. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\"taskId\": null,", "\"taskId\": \"\",", "\"task_id\": \"\","})
+    void anOfferOfANewTaskNamesIt(String leftOut) {
+        ObjectNode first = offerOf(leftOut);
+        assertThat(UUID.fromString(first.path("taskId").asText()))
+                .isNotEqualTo(UUID.fromString(offerOf(leftOut).path("taskId").asText()));
+        assertThat(first.has("task_id")).isFalse();
+    }
+
+    @Test
+    void anOfferKeepsTheTaskThatTheModelNames() {
+        String task = "11111111-1111-4111-8111-111111111111";
+        assertThat(offerOf("\"taskId\": \"" + task + "\",").path("taskId").asText()).isEqualTo(task);
+        ObjectNode declaredName = offerOf("\"task_id\": \"" + task + "\",");
+        assertThat(declaredName.path("task_id").asText()).isEqualTo(task);
+        assertThat(declaredName.has("taskId")).isFalse();
+        for (String wrong : List.of("7", "{}", "\"task one\"")) {
+            assertThatThrownBy(() -> offerOf("\"taskId\": " + wrong + ",")).as(wrong)
+                    .isInstanceOf(ModelReplyException.class);
+        }
+    }
+
+    private static ObjectNode offerOf(String task) {
+        return AgentTurn.parse("""
+                {"handledEventCursors": [], "commands": [{"tool": "delegation-offer", "arguments": {%s
+                 "workerId": "kimi-worker", "spec": {"objective": "do the work",
+                 "requiredChecks": [{"name": "unit-tests"}]}}}]}
+                """.formatted(task), AgentRole.COORDINATOR, List.of(), "lead").commands().getFirst().arguments();
     }
 
     @Test

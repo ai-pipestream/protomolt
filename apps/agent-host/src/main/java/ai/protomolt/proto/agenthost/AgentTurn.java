@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * A validated set of delegation commands acknowledging an exact event batch.
@@ -148,7 +149,17 @@ record AgentTurn(List<Long> handledEventCursors, List<Command> commands) {
         } else if (AgentCommands.MESSAGE.equals(tool)) {
             requireCompatible(arguments, "sender", "coordinator");
             arguments.put("sender", "coordinator");
+        } else if (AgentCommands.OFFER.equals(tool)
+                && isLeftOut(arguments, "taskId") && isLeftOut(arguments, "task_id")) {
+            // The coordinator would make an id each time, and so a second task when its answer is lost.
+            arguments.remove("task_id");
+            arguments.put("taskId", UUID.randomUUID().toString());
         }
+    }
+
+    private static boolean isLeftOut(ObjectNode arguments, String field) {
+        JsonNode value = arguments.path(field);
+        return value.isMissingNode() || value.isNull() || value.isTextual() && value.asText().isEmpty();
     }
 
     private static void requireCompatible(ObjectNode arguments, String field, String value) {

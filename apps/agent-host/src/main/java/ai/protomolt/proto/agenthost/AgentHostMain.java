@@ -22,8 +22,12 @@ public final class AgentHostMain {
             System.out.println(Options.usage());
             return;
         }
+        start(args, WorkerProviderRegistry.defaults());
+    }
+
+    /** Runs the program with these providers, and ends it with a status when it cannot go on. */
+    static void start(String[] args, WorkerProviderRegistry registry) {
         try {
-            WorkerProviderRegistry registry = WorkerProviderRegistry.defaults();
             Options options = Options.parse(args, registry);
             run(options, registry);
         } catch (IllegalArgumentException | AgentHostException e) {
@@ -51,32 +55,41 @@ public final class AgentHostMain {
                 options.maxBatchFailures());
         try (AgentHost host = new AgentHost(config, mcp, provider, store, state)
                 .withRouting(options.routing())) {
+            // Before the bootstrap, which can pause for minutes too.
+            Runtime.getRuntime().addShutdownHook(
+                    Thread.ofPlatform().unstarted(host::close));
             host.connect();
-            if (options.bootstrap() != null) {
-                final String objective;
-                try {
-                    objective = Files.readString(options.bootstrap());
-                } catch (java.io.IOException e) {
-                    throw new AgentHostException("could not read bootstrap objective", e);
-                }
-                host.bootstrap(objective);
-            }
+            String objective = options.bootstrap() == null ? null : objective(options.bootstrap());
             if (options.once()) {
-                host.pollOnce();
+                host.runOnce(objective);
                 return;
+            }
+            if (objective != null) {
+                host.bootstrap(objective);
+                exitIfGivenUp(host);
             }
             Thread runner = Thread.ofVirtual().name("protomolt-agent-host-")
                     .start(host::run);
-            Runtime.getRuntime().addShutdownHook(
-                    Thread.ofPlatform().unstarted(host::close));
             try {
                 runner.join();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            if (host.gaveUp()) {
-                System.exit(3);
-            }
+            exitIfGivenUp(host);
+        }
+    }
+
+    private static String objective(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (java.io.IOException e) {
+            throw new AgentHostException("could not read bootstrap objective", e);
+        }
+    }
+
+    private static void exitIfGivenUp(AgentHost host) {
+        if (host.gaveUp()) {
+            System.exit(3);
         }
     }
 

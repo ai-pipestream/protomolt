@@ -66,6 +66,11 @@ abstract class DelegationAction implements ProtoAction {
      * can confirm a matching commit, but the mutation is never attempted a third time.
      * While the authoritative transcript cannot be reached the request fails with
      * {@code delegation-unavailable}, and the same request can be sent again later.</p>
+     *
+     * <p>A request that is refused for what this coordinator knows of the task runs once more after
+     * a look at the stored transcript, see {@link InProcessDelegationCoordinator#confirmRefusal}.
+     * Another coordinator can have committed this very request, so the search runs again too. Both
+     * locks are free during the look.</p>
      */
     final <T extends Message> T executeIdempotent(String scope, String idempotencyKey,
                                                   Message request,
@@ -79,6 +84,18 @@ abstract class DelegationAction implements ProtoAction {
         RequestBinding binding = DelegationIdempotency.binding(caller, name(), scope,
                 idempotencyKey, request);
         InProcessDelegationCoordinator coordinator = bridge.coordinator();
+        try {
+            return coordinator.confirmRefusal(
+                    () -> executeKeyed(coordinator, binding, committedResponse, execution));
+        } catch (TranscriptUnreadException unread) {
+            throw failure(unread);
+        }
+    }
+
+    private <T extends Message> T executeKeyed(InProcessDelegationCoordinator coordinator,
+                                               RequestBinding binding,
+                                               CommittedResponse<T> committedResponse,
+                                               ActionExecution<T> execution) throws ActionException {
         ReentrantLock lock = bridge.mutationLock();
         ReentrantLock publicationLock = coordinator.publicationLock();
         lock.lock();
@@ -216,8 +233,20 @@ abstract class DelegationAction implements ProtoAction {
     /** Maps bridge and coordinator failures onto the stable delegation error codes. */
     static ActionException failure(String workerId, RuntimeException e) {
         String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-        if (e instanceof TaskNotAssignedException) {
-            return DelegationFailures.notAssigned(message);
+        if (e instanceof TaskNotAssignedException refusal) {
+            return DelegationFailures.notAssigned(message, refusal);
+        }
+        if (e instanceof TaskMovedOnException refusal) {
+            return DelegationFailures.movedOn(message, refusal);
+        }
+        if (e instanceof NotRecordedException refusal) {
+            return DelegationFailures.notRecorded(message, refusal);
+        }
+        if (e instanceof TranscriptUnreadException) {
+            return DelegationFailures.unavailable(message, e);
+        }
+        if (e instanceof InvalidContentsException) {
+            return DelegationFailures.invalidContents(message);
         }
         if (message.startsWith("worker is not registered")) {
             return DelegationFailures.unknownWorker(workerId);

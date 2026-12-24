@@ -199,7 +199,7 @@ class McpHttpClientTest {
 
     /** Only an answer of the tool shows that it works on the new session. */
     @ParameterizedTest
-    @ValueSource(strings = {"{\"error\":{\"code\":-32603,\"message\":\"m\"}}", "no JSON"})
+    @ValueSource(strings = {"{\"error\":{\"code\":-32603,\"message\":\"m\"}}", "no JSON", "{\"result\":{}}"})
     void anAnswerThatIsNotTheToolsDoesNotAllowAnotherSession(String body) throws Exception {
         try (CannedServer server = new CannedServer(200, body);
              McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
@@ -250,6 +250,24 @@ class McpHttpClientTest {
              McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
             for (int session = 1; session <= 3; session++) {
                 client.callTool("some-tool", MAPPER.createObjectNode());
+                assertThat(server.sessions).hasValue(session);
+                server.foreign = session;
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP 403");
+            }
+        }
+    }
+
+    /** A tool that refuses the call has answered as well. */
+    @ParameterizedTest
+    @ValueSource(strings = {"permission-denied", "resource-exhausted"})
+    void aNewSessionOnWhichTheToolHasFailedCanBeReplacedAgain(String code) throws Exception {
+        try (CannedServer server = new CannedServer(200,
+                "{\"result\":{\"isError\":true,\"structuredContent\":{\"error\":\"" + code + "\"}}}");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (int session = 1; session <= 3; session++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("MCP tool 'some-tool' failed");
                 assertThat(server.sessions).hasValue(session);
                 server.foreign = session;
                 assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))

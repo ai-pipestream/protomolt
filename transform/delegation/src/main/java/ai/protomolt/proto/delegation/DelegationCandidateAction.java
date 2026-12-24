@@ -51,11 +51,32 @@ final class DelegationCandidateAction extends DelegationAction {
         return SubmitCandidateResponse.getDescriptor();
     }
 
+    /**
+     * The types that the task's offer declares. Without the type of the result the request cannot be
+     * read, and that refusal is for good as well. So when the type is not among those that this
+     * coordinator knows, it looks for a newer offer first.
+     */
     @Override
-    public JsonFormat.TypeRegistry typeRegistry(ObjectNode input) {
-        return bridge.coordinator().deliverableContract(input.path("taskId").asText())
+    public JsonFormat.TypeRegistry typeRegistry(ObjectNode input) throws ActionException {
+        String taskId = input.path("taskId").asText();
+        String type = input.path("candidate").path("result").path("@type").asText();
+        try {
+            return bridge.coordinator().confirmRefusal(() -> declaredTypes(taskId, type));
+        } catch (NotRecordedException unknown) {
+            return declaredTypes(taskId, "");
+        } catch (TranscriptUnreadException unread) {
+            throw failure(unread);
+        }
+    }
+
+    private JsonFormat.TypeRegistry declaredTypes(String taskId, String type) {
+        JsonFormat.TypeRegistry declared = bridge.coordinator().deliverableContract(taskId)
                 .map(DeliverableContracts::typeRegistry)
                 .orElseGet(JsonFormat.TypeRegistry::getEmptyTypeRegistry);
+        if (!type.isEmpty() && declared.find(type.substring(type.lastIndexOf('/') + 1)) == null) {
+            throw new NotRecordedException("no offer of task " + taskId + " declares the type " + type);
+        }
+        return declared;
     }
 
     @Override
