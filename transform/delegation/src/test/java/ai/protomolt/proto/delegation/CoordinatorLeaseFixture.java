@@ -318,6 +318,7 @@ abstract class CoordinatorLeaseFixture {
         final Set<Thread> timers = ConcurrentHashMap.newKeySet();
         /** How often the timers asked for the time. */
         final AtomicLong reads = new AtomicLong();
+        volatile Runnable beforeRead = () -> { };
 
         @Override
         public ZoneId getZone() {
@@ -331,6 +332,7 @@ abstract class CoordinatorLeaseFixture {
 
         @Override
         public Instant instant() {
+            beforeRead.run();
             if (Thread.currentThread().isVirtual()) {
                 timers.add(Thread.currentThread());
                 reads.incrementAndGet();

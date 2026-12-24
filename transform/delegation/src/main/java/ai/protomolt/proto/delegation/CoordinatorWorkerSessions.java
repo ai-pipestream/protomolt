@@ -209,6 +209,7 @@ final class CoordinatorWorkerSessions {
         state.workerFrames.put(frame.getFrameId(), bytes);
         task.phase = DelegationReducer.Phase.CANDIDATE;
         task.candidate = frame.getCompletion();
+        leaseSchedule.scheduleReviewDeadline(task.taskId, started);
         publication.deliver(session, startFrame);
     }
 

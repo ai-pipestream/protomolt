@@ -188,9 +188,11 @@ public final class InProcessDelegationCoordinator
                 publication, ModelProfileStore.inMemory());
         this.publication.onCommit(routing::syncPersistedProfiles);
         this.reviewRuntime = new CoordinatorReviewRuntime(lock, projection, reviewer, clock,
-                reviewWindow, scheduleReviewDeadlines, runtimeTasks, reducer, frames);
+                reviewWindow, runtimeTasks, reducer, frames);
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
-                transcripts.saveTimeout(), scheduleLeaseExpiries, runtimeTasks, frames);
+                transcripts.saveTimeout(), scheduleLeaseExpiries, scheduleReviewDeadlines,
+                runtimeTasks, frames, reviewRuntime);
+        this.reviewRuntime.onReviewEnded(leaseSchedule::wakeTimers);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
@@ -644,16 +646,16 @@ public final class InProcessDelegationCoordinator
     }
 
     /**
-     * Like {@link #afterReload}, but leaves running reviews alone: the coordinator that wrote
-     * the newer entries may still be running them. An elapsed lease is left to its timer, which
-     * can take another conflict. The other coordinator can hand a candidate back with a new lease
-     * until the deadline of its review, so this one looks again then. Callers hold the coordinator
-     * monitor.
+     * Like {@link #afterReload}, but does not interrupt running reviews: the coordinator that wrote
+     * the newer entries may still be running them. They get a timer, in case it is gone. An elapsed
+     * lease is left to its timer, which can take another conflict. The other coordinator can hand a
+     * candidate back with a new lease until the deadline of its review, so this one looks again
+     * then. Callers hold the coordinator monitor.
      */
     private void afterCatchUp() {
         restoreProfiles();
         leaseSchedule.resumeReloadedTasks(List.of());
-        reviewRuntime.runningReviewDeadlines().forEach(leaseSchedule::lookAt);
+        leaseSchedule.scheduleAdoptedReviews();
     }
 
     private void restoreProfiles() {

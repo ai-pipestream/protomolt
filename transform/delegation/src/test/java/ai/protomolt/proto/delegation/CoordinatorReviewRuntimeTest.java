@@ -414,7 +414,7 @@ class CoordinatorReviewRuntimeTest {
                 java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
             CoordinatorReviewRuntime runtime = new CoordinatorReviewRuntime(lock, state,
-                    CandidateReviewer.manual(), new MutableClock(START), REVIEW_WINDOW, false,
+                    CandidateReviewer.manual(), new MutableClock(START), REVIEW_WINDOW,
                     executor, new DelegationReducer(), new NoopFrames());
             DelegationCoordinatorState.TaskRuntime task = state.tasks.get(TASK);
             lock.lock();
