@@ -184,11 +184,19 @@ class SparqlOptimizerTest {
     }
 
     private static String nested(String level) {
-        String pattern = "GRAPH <urn:g> { <urn:a> <urn:q> ?o }";
-        for (int i = 0; i < LEVELS; i++) {
+        return nested(level, LEVELS, "GRAPH <urn:g> { <urn:a> <urn:q> ?o }");
+    }
+
+    private static String nested(String level, int levels, String innermost) {
+        String pattern = innermost;
+        for (int i = 0; i < levels; i++) {
             pattern = level.replace("%s", pattern);
         }
         return pattern;
+    }
+
+    private static String repeated(int times, String separator, String text) {
+        return IntStream.range(0, times).mapToObj(i -> text.replace("#", "" + i)).collect(Collectors.joining(separator));
     }
 
     // Everything else that the optimizer does
@@ -212,12 +220,52 @@ class SparqlOptimizerTest {
         "SELECT * { ?s ?p ?o } ORDER BY (EXISTS { ?s ?q ?v FILTER (?v = 1 + 1) }) (?o + (1 + 1))",
         "SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (?v = 1 + 1) } MINUS { ?s ?p ?w FILTER (1 = 2) } }",
         "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5",
-        "SELECT * { ?s ?p ?o FILTER (EXISTS { ?s ?q 1 FILTER (EXISTS { ?s ?q 2 } IN (true, 1 = 2)) } IN (1, 2)) }",
+        "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER NOT EXISTS { ?s ?p 1 FILTER EXISTS { ?s ?p 2 } } }",
         "SELECT * { ?s ?p ?o FILTER (?o IN ('a', 'b')) FILTER EXISTS { ?s ?q ?v FILTER (?v = 'a' || ?v = 'b') } }"
     })
     void theOptimizedQueryIsTheOneOfJena(String text) {
         assertThat(optimized(text)).isEqualTo(
                 Algebra.optimize(compiled(text), ARQ.getContext().copy()));
+    }
+
+    /** Jena looks up each of the values, and has a copy of the EXISTS for each. Without that it reads the whole graph. */
+    @Test
+    void theLongestInKeepsItsLookups() {
+        String text = "SELECT * { { GRAPH ?g { ?s ?p ?o FILTER NOT EXISTS { ?s <urn:deleted> ?v } } } FILTER (?s IN ("
+                + repeated(249, ", ", "<urn:s#>") + ")) }";
+        assertThat(optimized(text)).isEqualTo(Algebra.optimize(compiled(text), ARQ.getContext().copy()));
+        assertThat(existsIn(optimized(text))).isEqualTo(249);
+    }
+
+    @Test
+    void aLongQueryKeepsThePlacesOfItsFilters() {
+        String text = "SELECT * { " + repeated(500, " ",
+                "?s ?p# ?o# . ?o# ?q# ?v# FILTER (?o# != 'a') FILTER EXISTS { ?o# ?p ?v }") + " }";
+        assertThat(optimized(text)).isEqualTo(Algebra.optimize(compiled(text), ARQ.getContext().copy()));
+    }
+
+    // A row pays for each EXISTS in the pattern of another one, so also for a copy.
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "?s ?p ?o FILTER (?o IN ('ab', 'b')) FILTER EXISTS { %s }",
+        "?s ?p ?o FILTER (?o = 'ab' || ?o = 'b') FILTER NOT EXISTS { %s }",
+        "{ ?s ?p ?o } UNION { ?o ?p ?s } FILTER EXISTS { %s }",
+        "GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b')"
+    })
+    void aStepCopiesFewExists(String level) {
+        for (int levels : new int[] {4, 8, 12, LEVELS}) {
+            assertThat(existsIn(optimized("SELECT * { " + nested(level, levels, "?s ?p ?o") + " }")))
+                    .as("%d levels", levels).isLessThan(levels + 20);
+        }
+    }
+
+    @Test
+    void onlyTheExistsStaysWhereItIsIfItHasTooManyCopies() {
+        String union = repeated(300, " UNION ", "{ ?s ?p# ?o . ?o ?q ?v }");
+        String filters = "FILTER (?o != 'a') FILTER EXISTS { ?s <urn:q> ?o }";
+        assertThat(optimized("SELECT * { { " + union + " } " + filters + " }").toString())
+                .containsOnlyOnce("exists").satisfies(it -> assertThat(it.split("!= ", -1)).hasSize(301));
     }
 
     /** Three copies of 99 values would be nearly a million EXISTS, made by the last filter alone. */
@@ -229,6 +277,37 @@ class SparqlOptimizerTest {
             pattern = "FILTER (EXISTS { " + pattern + " } IN (" + values + "))";
         }
         assertThat(optimized("SELECT * { " + pattern + " }").toString()).containsOnlyOnce("(triple ");
+    }
+
+    /** One EXISTS for each value would read the same data again. */
+    @Test
+    void anExistsInFrontOfInIsNotCopied() {
+        String exists = "EXISTS { ?s ?q 1 FILTER (EXISTS { ?s ?q 2 } NOT IN (1, 2, 3)) } IN (true, false)";
+        assertThat(optimized("SELECT * { ?s ?p ?o FILTER (" + exists + ") FILTER (?o IN ('a', 'b')) }"))
+                .isEqualTo(optimized("SELECT * { ?s ?p ?o FILTER (" + exists + ") FILTER (?o = 'a' || ?o = 'b') }"))
+                .satisfies(plan -> assertThat(existsIn(plan)).isEqualTo(2));
+        assertThat(existsIn(optimized("SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (" + exists + ") } }"))).isEqualTo(2);
+    }
+
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aShortQueryWithManyRowsEnds() {
+        routes.update(Route.LOCAL, update("INSERT DATA { GRAPH <urn:g> { "
+                + repeated(2999, " . ", "<urn:s#> <urn:q> 'ab'") + " } }"));
+        String pattern = nested("?s ?p ?o FILTER (?o IN ('ab', 'b')) FILTER EXISTS { %s }", 12, "?s ?p ?o");
+        assertThat(routes.select(Route.LOCAL, query("SELECT (COUNT(*) AS ?n) { GRAPH <urn:g> { "
+                + "?s ?p ?o LATERAL { ?s ?p ?v . " + pattern + " } } }")).rows())
+                .containsExactly(Map.of("n", RdfTerm.Literal.ofInteger(3000)));
+    }
+
+    /** With a copy for each value, the big pattern would run 9,600 times. */
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void anExistsWithABigPatternEnds() {
+        String pattern = "?s ?p ?o " + repeated(1000, " ", "OPTIONAL { ?s <urn:none> ?o }");
+        assertThat(routes.select(Route.LOCAL, rows("?s ?p ?v FILTER (EXISTS { FILTER (EXISTS { " + pattern + " } IN ("
+                + repeated(100, ", ", "#") + ")) } NOT IN (" + repeated(96, ", ", "#") + "))")).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string("ab")));
     }
 
     /** A host program can choose how Jena places its filters. */
@@ -274,6 +353,10 @@ class SparqlOptimizerTest {
                 "INSERT { <urn:s> <urn:p> ?v } WHERE { UNFOLD (cdt:List(1, 1 + 1) AS ?v) }"));
         assertThat(routes.everyQuad()).extracting(RdfQuad::object)
                 .contains(RdfTerm.Literal.ofInteger(1), RdfTerm.Literal.ofInteger(2));
+    }
+
+    private static int existsIn(Op plan) {
+        return plan.toString().split("exists", -1).length - 1;
     }
 
     private static Op optimized(String text) {
