@@ -53,6 +53,8 @@ class SparqlServerStateTest {
             PREFIX sparql: <http://www.w3.org/ns/sparql#>
             PREFIX cdt: <http://w3id.org/awslabs/neptune/SPARQL-CDTs/>
             PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
             """;
     private static final String PRINTED = "written by the caller";
 
@@ -232,7 +234,7 @@ class SparqlServerStateTest {
         });
     }
 
-    private static void inTokyo(Runnable check) {
+    static void inTokyo(Runnable check) {
         TimeZone standard = TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"));
         try {
@@ -261,6 +263,7 @@ class SparqlServerStateTest {
         "<java:no.such.Class>(1)",
         "afn:SystemVar()",
         "afn:leviathan.sin(1)",
+        "<http://www.dotnetrdf.org/leviathan#unknown>(1)",
         // The older name of the same library
         "<http://jena.hpl.hp.com/ARQ/function#print>('" + PRINTED + "')",
         // Scripts
@@ -270,7 +273,10 @@ class SparqlServerStateTest {
         "fn:apply(afn:print, '" + PRINTED + "')",
         "afn:eval(afn:print, '" + PRINTED + "')",
         "<http://jena.hpl.hp.com/ARQ/function#eval>(afn:print, '" + PRINTED + "')",
-        "CALL(<java:org.apache.jena.sparql.function.library.print>, '" + PRINTED + "')"
+        "CALL(<java:org.apache.jena.sparql.function.library.print>, '" + PRINTED + "')",
+        "CALL(fn:apply, afn:print, '" + PRINTED + "')",
+        "fn:apply(afn:eval, fn:apply, afn:print, '" + PRINTED + "')",
+        "afn:eval(afn:eval, <java:ai.protomolt.proto.graph.SparqlServerStateTest$NamedByAFunction>, 1)"
     })
     void aFunctionThatReachesTheServerIsRefused(String call) {
         for (Route route : Route.values()) {
@@ -467,15 +473,15 @@ class SparqlServerStateTest {
         assertThat(LOADED).hasValue(0);
     }
 
-    private static SparqlQueryCall query(String text) {
+    static SparqlQueryCall query(String text) {
         return SparqlQueryCall.of(PREFIXES + text, SCOPE);
     }
 
-    private static SparqlUpdateCall update(String text) {
+    static SparqlUpdateCall update(String text) {
         return SparqlUpdateCall.of(PREFIXES + text);
     }
 
-    private static void requireDenied(ThrowingCallable call) {
+    static void requireDenied(ThrowingCallable call) {
         assertThatThrownBy(call).isInstanceOfSatisfying(GraphProviderException.class,
                 error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
     }

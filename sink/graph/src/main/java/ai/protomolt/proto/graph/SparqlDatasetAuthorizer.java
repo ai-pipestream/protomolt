@@ -23,6 +23,7 @@ import org.apache.jena.sparql.algebra.op.OpDatasetNames;
 import org.apache.jena.sparql.algebra.op.OpGraph;
 import org.apache.jena.sparql.algebra.op.OpGroup;
 import org.apache.jena.sparql.algebra.op.OpOrder;
+import org.apache.jena.sparql.algebra.op.OpPath;
 import org.apache.jena.sparql.algebra.op.OpService;
 import org.apache.jena.sparql.algebra.walker.Walker;
 import org.apache.jena.sparql.core.DatasetGraph;
@@ -30,6 +31,8 @@ import org.apache.jena.sparql.core.DynamicDatasets;
 import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.expr.ExprAggregator;
 import org.apache.jena.sparql.expr.ExprFunctionN;
+import org.apache.jena.sparql.expr.ExprFunctionOp;
+import org.apache.jena.sparql.expr.ExprList;
 import org.apache.jena.sparql.expr.ExprVisitor;
 import org.apache.jena.sparql.expr.ExprVisitorBase;
 import org.apache.jena.sparql.expr.aggregate.AggFoldList;
@@ -37,6 +40,13 @@ import org.apache.jena.sparql.expr.aggregate.AggFoldMap;
 import org.apache.jena.sparql.expr.aggregate.Aggregator;
 import org.apache.jena.sparql.modify.request.UpdateLoad;
 import org.apache.jena.sparql.modify.request.UpdateModify;
+import org.apache.jena.sparql.path.P_Distinct;
+import org.apache.jena.sparql.path.P_Multi;
+import org.apache.jena.sparql.path.P_NegPropSet;
+import org.apache.jena.sparql.path.P_Path0;
+import org.apache.jena.sparql.path.P_Path1;
+import org.apache.jena.sparql.path.P_Path2;
+import org.apache.jena.sparql.path.PathVisitorByType;
 import org.apache.jena.sparql.syntax.ElementNamedGraph;
 import org.apache.jena.sparql.syntax.ElementService;
 import org.apache.jena.sparql.syntax.ElementVisitorBase;
@@ -276,38 +286,58 @@ public final class SparqlDatasetAuthorizer {
     }
 
     /**
-     * Operator visitor that also reaches sort conditions and aggregate arguments, which Jena's
-     * {@link Walker} leaves to the visitor. Refuses the functions outside {@link SparqlFunctions}.
+     * Operator visitor that also reaches sort conditions, aggregate arguments and paths, which
+     * Jena's {@link Walker} leaves to the visitor. Refuses the functions outside {@link SparqlFunctions}.
+     *
+     * <p>In Jena 6.4.0 two places evaluate without the settings of the query, so without its function
+     * tables: the {@code ORDER BY} of a {@code FOLD}, and what is below {@code DISTINCT(path)} or
+     * {@code MULTI(path)}. There this check is the only one.
      */
     private abstract static class PatternVisitor extends OpVisitorBase {
-        private final ExprVisitor expressions = new FunctionVisitor(true);
-        /** Jena evaluates the {@code ORDER BY} of a {@code FOLD} without the settings of the query. */
-        private final ExprVisitor sortedFoldExpressions = new FunctionVisitor(false);
-
-        private final class FunctionVisitor extends ExprVisitorBase {
-            private final boolean computedNames;
-
-            private FunctionVisitor(boolean computedNames) {
-                this.computedNames = computedNames;
-            }
-
+        private final ExprVisitor expressions = new ExprVisitorBase() {
             @Override
             public void visit(ExprFunctionN function) {
-                SparqlFunctions.requireListed(function, computedNames);
+                SparqlFunctions.requireListed(function);
             }
 
             @Override
             public void visit(ExprAggregator aggregate) {
-                Aggregator aggregator = aggregate.getAggregator();
-                SparqlFunctions.requireListed(aggregator);
-                Walker.walk(aggregator.getExprList(), PatternVisitor.this,
-                        sortsItsValues(aggregator) ? sortedFoldExpressions : this);
+                requireListed(aggregate.getAggregator(), this);
             }
+        };
+
+        private final ExprVisitor foldOrder = new ExprVisitorBase() {
+            @Override
+            public void visit(ExprFunctionN function) {
+                SparqlFunctions.requireListedWithoutSettings(function);
+            }
+
+            @Override
+            public void visit(ExprFunctionOp pattern) {
+                throw SparqlFunctions.refusedInFold("it has a graph pattern");
+            }
+
+            @Override
+            public void visit(ExprAggregator aggregate) {
+                requireListed(aggregate.getAggregator(), this);
+            }
+        };
+
+        private void requireListed(Aggregator aggregator, ExprVisitor visitor) {
+            SparqlFunctions.requireListed(aggregator);
+            ExprList arguments = aggregator.getExprList();
+            if (arguments == null) { // COUNT(*)
+                return;
+            }
+            int values = aggregator instanceof AggFoldList ? 1
+                    : aggregator instanceof AggFoldMap ? 2 : arguments.size();
+            Walker.walk(arguments.subList(0, values), this, visitor);
+            Walker.walk(arguments.tail(values), this, foldOrder);
         }
 
-        private static boolean sortsItsValues(Aggregator aggregator) {
-            return aggregator instanceof AggFoldList && aggregator.getExprList().size() > 1
-                    || aggregator instanceof AggFoldMap && aggregator.getExprList().size() > 2;
+        @Override
+        public final void visit(OpPath path) {
+            path.getTriplePath().getPath().visit(new PathPredicates(false));
         }
 
         @Override
@@ -323,6 +353,47 @@ public final class SparqlDatasetAuthorizer {
                 Walker.walk(aggregate, this, expressions);
             }
         }
+    }
+
+    /** Checks the predicates of a path that Jena evaluates without the settings of the query. */
+    private static final class PathPredicates extends PathVisitorByType {
+        private final boolean withoutSettings;
+
+        private PathPredicates(boolean withoutSettings) {
+            this.withoutSettings = withoutSettings;
+        }
+
+        @Override
+        public void visit(P_Distinct path) {
+            path.getSubPath().visit(new PathPredicates(true));
+        }
+
+        @Override
+        public void visit(P_Multi path) {
+            path.getSubPath().visit(new PathPredicates(true));
+        }
+
+        @Override
+        public void visit0(P_Path0 path) {
+            if (withoutSettings) {
+                SparqlFunctions.requireListedWithoutSettings(path.getNode());
+            }
+        }
+
+        @Override
+        public void visit1(P_Path1 path) {
+            path.getSubPath().visit(this);
+        }
+
+        @Override
+        public void visit2(P_Path2 path) {
+            path.getLeft().visit(this);
+            path.getRight().visit(this);
+        }
+
+        /** The predicates of a negated set are only compared with those in the data. */
+        @Override
+        public void visitNegPS(P_NegPropSet path) {}
     }
 
     private static void requireAuthorizedGraphReference(

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.apache.jena.graph.Node;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.sparql.ARQConstants;
 import org.apache.jena.sparql.core.DatasetGraph;
@@ -28,6 +29,7 @@ import org.apache.jena.sparql.function.scripting.ScriptFunction;
 import org.apache.jena.sparql.pfunction.PropertyFunctionFactory;
 import org.apache.jena.sparql.pfunction.PropertyFunctionRegistry;
 import org.apache.jena.sparql.util.Context;
+import org.apache.jena.sparql.util.MappedLoader;
 import org.apache.jena.sparql.util.NodeFactoryExtra;
 import org.apache.jena.sparql.vocabulary.ListPFunction;
 import org.apache.jena.vocabulary.RDFS;
@@ -41,16 +43,22 @@ import org.apache.jena.vocabulary.XSD;
  * read its time zone, and it runs any class on the class path that a {@code java:} IRI names. A
  * function that is not listed here does not exist for a query, even if the query computes its
  * name. A text that names such a function is refused before it runs.
+ *
+ * <p>That holds where Jena evaluates with the settings of the query. Where it does not, it uses its
+ * own functions, so a text is refused if it does more there than call a listed function by its name.
+ * {@link SparqlDatasetAuthorizer} knows these places.
  */
 final class SparqlFunctions {
     private static final String CDT = "http://w3id.org/awslabs/neptune/SPARQL-CDTs/";
     private static final String LEVIATHAN = "http://www.dotnetrdf.org/leviathan#";
+    /** Start of the namespaces of Jena before Jena 3. */
+    private static final String OLD_JENA = "http://jena.hpl.hp.com/ARQ/";
     /** The namespace of {@code afn:}, then its name before Jena 3. */
     private static final List<String> AFN =
-            List.of("http://jena.apache.org/ARQ/function#", "http://jena.hpl.hp.com/ARQ/function#");
+            List.of("http://jena.apache.org/ARQ/function#", OLD_JENA + "function#");
     /** The namespace of {@code apf:}, then its name before Jena 3. */
     private static final List<String> APF =
-            List.of("http://jena.apache.org/ARQ/property#", "http://jena.hpl.hp.com/ARQ/property#");
+            List.of("http://jena.apache.org/ARQ/property#", OLD_JENA + "property#");
 
     private static final ListedFunctions FUNCTIONS = new ListedFunctions();
     private static final ListedPropertyFunctions PROPERTY_FUNCTIONS = new ListedPropertyFunctions();
@@ -104,11 +112,11 @@ final class SparqlFunctions {
                 "now", "pi", "sha1sum", "sqrt", "strjoin", "strlen", "struuid", "substr", "substring",
                 "timezone", "uuid", "version");
         for (String namespace : AFN) {
-            FUNCTIONS.put(namespace + "sprintf", iri -> new SprintfWithDatesAsText());
+            FUNCTIONS.replace(namespace + "sprintf", iri -> new SprintfWithDatesAsText());
             CALLERS.add(namespace + "eval");
         }
         // Jena reads the clock for this one, in the time zone of the process. This is the time of NOW().
-        FUNCTIONS.put(ARQConstants.fnSparql + "now", FUNCTIONS.getFunctionFactory(AFN.getFirst() + "now"));
+        FUNCTIONS.replace(ARQConstants.fnSparql + "now", FUNCTIONS.getFunctionFactory(AFN.getFirst() + "now"));
         FUNCTIONS.allow(ARQConstants.ARQFunctionLibraryURI, "adjust-to-timezone", "collation");
         CALLERS.add(ARQConstants.fnPrefix + "apply");
         FUNCTIONS.allow(CDT,
@@ -150,27 +158,73 @@ final class SparqlFunctions {
 
     /**
      * Refuses {@code call} if it names a function that Jena has and that is not listed here. An
-     * unknown name stays what it is in SPARQL, an error while the expression is evaluated.
-     *
-     * @param computedNames whether the function table of {@link #contextFor} applies where
-     *     {@code call} is evaluated. If not, a call whose function is not a constant is refused too.
+     * unknown name stays what it is in SPARQL, an error while the expression is evaluated. So is
+     * a name that the query computes: the function table of {@link #contextFor} does not have it.
      */
-    static void requireListed(ExprFunctionN call, boolean computedNames) {
+    static void requireListed(ExprFunctionN call) {
         if (call instanceof E_Function function) {
             requireListed(function.getFunctionIRI());
         }
-        if (call.getArgs().isEmpty()
-                || !(call instanceof E_Call || CALLERS.contains(call.getFunctionIRI()))) {
-            return;
-        }
-        Expr name = call.getArgs().get(0);
-        if (!name.isConstant()) {
-            if (!computedNames) {
-                throw GraphProviderException.permissionDenied(
-                        "SPARQL FOLD with ORDER BY is refused: it calls a function whose name the query computes");
+        boolean caller = isCaller(call);
+        // The first argument of a caller is a name. If that names a caller too, so is the next one.
+        for (Expr name : call.getArgs()) {
+            if (!caller || !name.isConstant() || !name.getConstant().isIRI()) {
+                return;
             }
-        } else if (name.getConstant().isIRI()) {
-            requireListed(name.getConstant().asNode().getURI());
+            String iri = name.getConstant().asNode().getURI();
+            requireListed(iri);
+            caller = CALLERS.contains(iri);
+        }
+    }
+
+    /**
+     * Refuses {@code call} where Jena evaluates it without the settings of {@link #contextFor}, so
+     * with its own function table and in the time zone of the process. Only a function that is the
+     * same in both tables may be called there, and only if the text has its name.
+     */
+    static void requireListedWithoutSettings(ExprFunctionN call) {
+        if (call instanceof E_Function function) {
+            requireSameInBothTables(function.getFunctionIRI());
+        }
+        boolean caller = isCaller(call);
+        for (Expr name : call.getArgs()) {
+            if (!caller) {
+                return;
+            }
+            if (!name.isConstant() || !name.getConstant().isIRI()) {
+                throw refusedInFold("it calls a function whose name the query computes");
+            }
+            String iri = name.getConstant().asNode().getURI();
+            requireSameInBothTables(iri);
+            caller = CALLERS.contains(iri);
+        }
+    }
+
+    private static void requireSameInBothTables(String function) {
+        requireListed(function);
+        if (FUNCTIONS.replaced.contains(function)) {
+            throw refusedInFold("it calls <" + function + ">");
+        }
+    }
+
+    static GraphProviderException refusedInFold(String reason) {
+        return GraphProviderException.permissionDenied("SPARQL FOLD with this ORDER BY is refused: " + reason
+                + ", and Jena sorts the values of FOLD with its own functions");
+    }
+
+    private static boolean isCaller(ExprFunctionN call) {
+        return call instanceof E_Call || CALLERS.contains(call.getFunctionIRI());
+    }
+
+    /**
+     * Refuses {@code predicate} where Jena evaluates it without the settings of {@link #contextFor},
+     * if it names a class or a property function that is not listed here. Elsewhere it is data.
+     */
+    static void requireListedWithoutSettings(Node predicate) {
+        String iri = predicate.getURI();
+        if (!PROPERTY_FUNCTIONS.manages(iri)
+                && (namesAClass(iri) || PropertyFunctionRegistry.get().isRegistered(iri))) {
+            throw refused("property function", iri);
         }
     }
 
@@ -192,10 +246,9 @@ final class SparqlFunctions {
         }
     }
 
-    /** Whether Jena makes the name of a class of {@code function}. Asking Jena would log an older name. */
-    private static boolean namesAClass(String function) {
-        return function.startsWith(ARQConstants.javaClassURIScheme) || function.startsWith(LEVIATHAN)
-                || AFN.stream().anyMatch(function::startsWith);
+    /** Whether Jena makes the name of a class of {@code iri}. Asking Jena would log an older name. */
+    private static boolean namesAClass(String iri) {
+        return iri.startsWith(OLD_JENA) || MappedLoader.mapDynamicURI(iri) != null;
     }
 
     private static GraphProviderException refused(String kind, String iri) {
@@ -205,6 +258,14 @@ final class SparqlFunctions {
 
     /** Finds the listed functions only. Jena's own table loads a class for a name it does not have. */
     private static final class ListedFunctions extends FunctionRegistry {
+        /** The names under which Jena's own table has another function. */
+        private final Set<String> replaced = new HashSet<>();
+
+        private void replace(String iri, FunctionFactory factory) {
+            put(iri, factory);
+            replaced.add(iri);
+        }
+
         private void allow(String namespace, String... names) {
             allow(List.of(namespace), names);
         }

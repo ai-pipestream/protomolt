@@ -255,12 +255,22 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   thread), `afn:nowtz` and `afn:system-timezone` (read its time zone), script functions, and
   `java:` IRIs, which would load any class on the class path. Naming one of them, or a function
   that the host process added to Jena, fails with `PERMISSION_DENIED` before anything runs. A
-  function name that the query computes, as in `CALL(?f, 1)`, finds the listed functions only.
+  function name that the query computes, as in `CALL(?f, 1)`, finds the listed functions only, or
+  the text is refused where that cannot be ensured (see the next point).
+- Jena evaluates two places with its own functions instead of the listed ones. They have stricter
+  rules, and a text that breaks them fails with `PERMISSION_DENIED`. The `ORDER BY` of a `FOLD` may not compute the
+  name of a function, may not call `sparql:now` or `afn:sprintf`, and may not have an `EXISTS`.
+  A path below `DISTINCT(...)` or `MULTI(...)` may not have a `java:` predicate or a property
+  function that is not listed. Elsewhere such a predicate is data.
 - Time zone: `NOW()`, `afn:now()` and `sparql:now()` give the start of the query in UTC, whatever
   the time zone of the server is. `afn:sprintf` takes a date or time as its text, so `%s` works and
   `%tY` is an evaluation error; use `YEAR()` and the like. One trace of the server's zone is left:
   Jena subtracts two dates without a zone by the daylight saving rules of the server. Give such
   dates a zone.
+- Language: `UCASE` and `LCASE` follow the default language of the server's Java, which matters for
+  Turkish, Azeri and Lithuanian. A cast from one date type to another, such as `xsd:date(?dateTime)`
+  or `xsd:gYear(?date)`, writes the digits of that language, for example Arabic digits with
+  `ar-EG`. Run the server with a language that uses the digits 0 to 9.
 - Log: Jena writes a warning for some errors of a query, such as a bad IRI, an unknown function or a
   value that an `ORDER BY` cannot convert. The warning repeats the value from the query, line breaks
   included. Use a log format that escapes line breaks, or set the loggers `SPARQL` and

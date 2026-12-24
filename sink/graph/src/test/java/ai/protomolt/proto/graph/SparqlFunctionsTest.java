@@ -11,6 +11,7 @@ import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlDatasetRestriction;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryResult;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlUpdateCall;
+import io.grpc.Status;
 import java.lang.reflect.Modifier;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -158,6 +159,28 @@ class SparqlFunctionsTest {
         }
     }
 
+    /** Jena sorts the values of {@code FOLD} with its own table, so only the same function may be named there. */
+    @Test
+    void theOrderOfAFoldTakesTheFunctionsThatAreTheSameInBothTables() {
+        var refused = new TreeSet<String>();
+        try (var provider = JenaGraphProvider.createInMemory(SparqlRoutes.capabilities())) {
+            for (String iri : keys(listed)) {
+                String name = iri.replace("http://jena.hpl.hp.com/", "http://jena.apache.org/");
+                Class<?> jena = FunctionRegistry.get().getFunction(name).getClass();
+                boolean same = listed.getFunction(iri).getClass() == jena;
+                try {
+                    select(provider, "SELECT (FOLD(?s ORDER BY <" + iri + ">(?s)) AS ?v) { VALUES ?s {} }");
+                    assertThat(same).as(iri).isTrue();
+                } catch (GraphProviderException e) {
+                    assertThat(e.code()).as(iri).isEqualTo(Status.Code.PERMISSION_DENIED);
+                    refused.add(name);
+                }
+            }
+        }
+        assertThat(refused).containsExactly("http://jena.apache.org/ARQ/function#eval", AFN + "sprintf",
+                "http://www.w3.org/2005/xpath-functions#apply", ARQConstants.fnSparql + "now");
+    }
+
     @Test
     void everyAggregateOfJenaStaysAvailable() {
         try (var provider = JenaGraphProvider.createInMemory(SparqlRoutes.capabilities())) {
@@ -167,6 +190,18 @@ class SparqlFunctionsTest {
                             "SELECT (STR(<" + namespace + name + ">(?s)) AS ?v) { VALUES ?s { 1 3 } }"))
                             .as(name).isNotNull();
                 }
+            }
+            for (String aggregate : List.of(
+                    "COUNT(*)", "COUNT(DISTINCT *)", "COUNT(?s)", "COUNT(DISTINCT ?s)", "SUM(?s)", "SUM(DISTINCT ?s)",
+                    "MIN(?s)", "MIN(DISTINCT ?s)", "MAX(?s)", "MAX(DISTINCT ?s)", "AVG(?s)",
+                    "AVG(DISTINCT ?s)", "SAMPLE(?s)", "SAMPLE(DISTINCT ?s)", "GROUP_CONCAT(?s)",
+                    "GROUP_CONCAT(DISTINCT ?s; separator=',')", "MEDIAN(?s)", "MEDIAN(DISTINCT ?s)", "MODE(?s)",
+                    "FOLD(?s)", "FOLD(DISTINCT ?s)", "FOLD(?s, ?s)", "FOLD(?s ORDER BY ?s)",
+                    "FOLD(?s, ?s ORDER BY ?s)")) {
+                assertThat(select(provider, "SELECT (STR(" + aggregate + ") AS ?v) { VALUES ?s { 1 3 3 } }"))
+                        .as(aggregate).isNotNull();
+                provider.update(SparqlUpdateCall.of("INSERT { <s> <p> ?v } WHERE { SELECT (STR(" + aggregate
+                        + ") AS ?v) { VALUES ?s { 1 3 3 } } }"), Cancellation.NONE);
             }
         }
     }
