@@ -391,9 +391,10 @@ class CoordinatorReofferPolicyAndLogTest {
             bridge.offer(WORKER, TASK, reoffering(), TIMED_LEASE, null);
             bridge.accept(WORKER, TASK, 1, "enforced");
             bridge.checkpoint(WORKER, TASK, 1, "resume-token", "saved", null);
-            clock.advance(TIMED_LEASE.multipliedBy(2));
+            clock.advance(TIMED_LEASE);
             log.awaitFirst(Duration.ofSeconds(20));
 
+            clock.advance(TIMED_LEASE);
             Thread.sleep(TIMED_LEASE.toMillis()); // The other task's timer fires in here.
 
             assertThat(coordinator.isPublicationFenced()).isTrue();
