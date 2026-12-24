@@ -142,9 +142,14 @@ final class RegistryHttpSupport {
             // The payload size is the declared body length; a chunked request without one skips
             // the payload cap while still spending against the call rate.
             long declared = declaredContentLength(exchange);
-            Optional<String> refusal = budgets.refuse(caller, requiredScope, declared);
-            if (refusal.isPresent()) {
-                writeError(exchange, 429, 429, refusal.get());
+            Optional<String> oversize = budgets.refuseOversize(caller, requiredScope, declared);
+            if (oversize.isPresent()) {
+                writeError(exchange, 413, 413, oversize.get());
+                return false;
+            }
+            Optional<String> exhausted = budgets.refuse(caller, requiredScope, declared);
+            if (exhausted.isPresent()) {
+                writeError(exchange, 429, 429, exhausted.get());
                 return false;
             }
         }

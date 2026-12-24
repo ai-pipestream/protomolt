@@ -63,6 +63,23 @@ class ScopeBudgetsTest {
     }
 
     @Test
+    void theCapCanBeAskedOnItsOwnWhateverTheRateAndSpendsNothing() {
+        ScopeBudgets budgets = new ScopeBudgets(() -> 0);
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SCHEMA_READ, 101))
+                .isEqualTo(budgets.refuse(BUDGETED, Scopes.SCHEMA_READ, 101)).isPresent();
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SCHEMA_READ, 100)).isEmpty();
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SCHEMA_READ, -1)).isEmpty();
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SEARCH_QUERY, 1_000_000)).isEmpty();
+        assertThat(budgets.refuseOversize(Caller.operator(), Scopes.SCHEMA_READ, 1_000_000)).isEmpty();
+        // Both admissions are still there, and once they are used up the cap answers as before.
+        assertThat(budgets.refuse(BUDGETED, Scopes.SCHEMA_READ, 100)).isEmpty();
+        assertThat(budgets.refuse(BUDGETED, Scopes.SCHEMA_READ, 100)).isEmpty();
+        assertThat(budgets.refuse(BUDGETED, Scopes.SCHEMA_READ, 100)).isPresent();
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SCHEMA_READ, 100)).isEmpty();
+        assertThat(budgets.refuseOversize(BUDGETED, Scopes.SCHEMA_READ, 101)).isPresent();
+    }
+
+    @Test
     void aPayloadKnownOnlyToPassTheCapRefusesWithoutSpendingTheRate() {
         ScopeBudgets budgets = new ScopeBudgets(() -> 0);
         assertThat(budgets.refuseOverCap(BUDGETED, Scopes.SCHEMA_READ).orElseThrow())

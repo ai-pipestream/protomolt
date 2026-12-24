@@ -1,5 +1,6 @@
 package ai.protomolt.proto.repo.stack;
 
+import ai.protomolt.proto.repo.blob.s3.RustFsReadiness;
 import java.net.URI;
 import org.junit.jupiter.api.BeforeAll;
 import org.testcontainers.containers.GenericContainer;
@@ -42,13 +43,20 @@ class RustFsStackContractIT extends AbstractStackContractIT {
         return "http://" + RUSTFS.getHost() + ":" + RUSTFS.getMappedPort(9000);
     }
 
-    @BeforeAll static void createBucket() {
-        client = S3Client.builder().endpointOverride(URI.create(endpointUrl()))
+    @BeforeAll static void createBucket() throws InterruptedException {
+        client = clientWithBucket(endpointUrl());
+    }
+
+    /** A client of the store at {@code endpoint}, once the store serves S3 and holds the bucket. */
+    static S3Client clientWithBucket(String endpoint) throws InterruptedException {
+        S3Client opened = S3Client.builder().endpointOverride(URI.create(endpoint))
                 .region(Region.of("us-east-1")).forcePathStyle(true)
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create(ACCESS_KEY, SECRET_KEY)))
                 .httpClient(UrlConnectionHttpClient.create()).build();
-        client.createBucket(CreateBucketRequest.builder().bucket(BUCKET).build());
+        RustFsReadiness.awaitServing(opened);
+        opened.createBucket(CreateBucketRequest.builder().bucket(BUCKET).build());
+        return opened;
     }
 
     @Override S3Client client() { return client; }
