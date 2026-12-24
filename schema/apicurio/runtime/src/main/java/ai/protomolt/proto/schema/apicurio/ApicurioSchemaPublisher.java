@@ -220,7 +220,7 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
                 throw new SchemaPublishException(
                         "Interrupted while publishing artifact " + groupId + "/" + artifactId, e);
             } catch (Exception e) {
-                ApiException api = findApiException(e);
+                ApiException api = ApicurioErrors.find(e);
                 if (api != null && isPerArtifactRejection(api)) {
                     failedPaths.add(path);
                     return new FileOutcome(path, artifactId, Action.FAILED, rejectionMessage(api));
@@ -304,7 +304,7 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
         if (e instanceof RuleViolationProblemDetails) {
             return true;
         }
-        int status = statusOf(e);
+        int status = ApicurioErrors.statusOf(e);
         return status == 409 || status == 422;
     }
 
@@ -319,7 +319,7 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
             detail = problem.getDetail();
         }
         StringBuilder message = new StringBuilder("registry rejected content (HTTP ")
-                .append(statusOf(e)).append(")");
+                .append(ApicurioErrors.statusOf(e)).append(")");
         if (title != null && !title.isBlank()) {
             message.append(": ").append(title);
         }
@@ -330,29 +330,6 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
             message.append(": ").append(e.getMessage());
         }
         return message.toString();
-    }
-
-    /**
-     * HTTP status of an SDK failure: the problem document's {@code status} field when present
-     * (settable in tests), otherwise the transport-level response status.
-     */
-    private static int statusOf(ApiException e) {
-        Integer status = null;
-        if (e instanceof RuleViolationProblemDetails problem) {
-            status = problem.getStatus();
-        } else if (e instanceof ProblemDetails problem) {
-            status = problem.getStatus();
-        }
-        return status != null && status != 0 ? status : e.getResponseStatusCode();
-    }
-
-    private static ApiException findApiException(Throwable t) {
-        for (Throwable current = t; current != null; current = current.getCause()) {
-            if (current instanceof ApiException apiException) {
-                return apiException;
-            }
-        }
-        return null;
     }
 
     // ---------------------------------------------------------------- SDK-backed store
@@ -374,9 +351,12 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
                 VersionMetaData meta = client.groups().byGroupId(groupId)
                         .artifacts().byArtifactId(artifactId)
                         .versions().byVersionExpression(LATEST_VERSION_EXPRESSION).get();
-                return meta == null ? null : new VersionInfo(meta.getVersion(), meta.getGlobalId());
+                if (meta == null || meta.getVersion() == null) {
+                    throw new ApicurioAnswerException("the registry named no latest version");
+                }
+                return new VersionInfo(meta.getVersion(), meta.getGlobalId());
             } catch (ApiException e) {
-                if (statusOf(e) == 404) {
+                if (ApicurioErrors.statusOf(e) == 404) {
                     return null;
                 }
                 throw e;
@@ -396,7 +376,7 @@ public class ApicurioSchemaPublisher implements SchemaPublisher {
                     return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
                 }
             } catch (ApiException e) {
-                if (statusOf(e) == 404) {
+                if (ApicurioErrors.statusOf(e) == 404) {
                     return null;
                 }
                 throw e;

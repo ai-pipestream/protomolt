@@ -8,8 +8,6 @@ import com.google.protobuf.Descriptors.FileDescriptor;
 import com.microsoft.kiota.ApiException;
 import io.apicurio.registry.resolver.SchemaParser;
 import io.apicurio.registry.rest.client.RegistryClient;
-import io.apicurio.registry.rest.client.models.ArtifactReference;
-import io.apicurio.registry.rest.client.models.ArtifactSearchResults;
 import io.apicurio.registry.rest.client.models.SearchedArtifact;
 import io.apicurio.registry.serde.protobuf.ProtobufSchemaParser;
 import io.apicurio.registry.utils.protobuf.schema.ProtobufSchema;
@@ -78,58 +76,36 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
             throw new DescriptorLoadException("Apicurio registry client is not available");
         }
         List<FileDescriptor> results = new ArrayList<>();
-        int offset = 0;
-        int limit = 100;
-
-        try {
-            while (true) {
-                int currentOffset = offset;
-                ArtifactSearchResults searchResults = client.search().artifacts().get(config -> {
-                    config.queryParameters.groupId = groupId;
-                    config.queryParameters.artifactType = "PROTOBUF";
-                    config.queryParameters.offset = currentOffset;
-                    config.queryParameters.limit = limit;
-                });
-
-                if (searchResults == null || searchResults.getArtifacts() == null) {
-                    break;
+        for (SearchedArtifact artifact : listArtifacts()) {
+            String artifactId = artifact.getArtifactId();
+            String artifactGroup = artifact.getGroupId() != null ? artifact.getGroupId() : groupId;
+            try {
+                FileDescriptor fd = fetchAndParse(artifactGroup, artifactId);
+                if (fd != null) {
+                    results.add(fd);
+                    cache.put(artifactId, fd);
                 }
-
-                List<SearchedArtifact> artifacts = searchResults.getArtifacts();
-                for (SearchedArtifact artifact : artifacts) {
-                    String artifactId = artifact.getArtifactId();
-                    String artifactGroup = artifact.getGroupId() != null ? artifact.getGroupId() : groupId;
-                    try {
-                        FileDescriptor fd = fetchAndParse(artifactGroup, artifactId);
-                        if (fd != null) {
-                            results.add(fd);
-                            cache.put(artifactId, fd);
-                        }
-                    } catch (Exception e) {
-                        OutboundChannelPolicyException policyEx =
-                                PolicyKiotaRequestAdapter.findPolicyCause(e);
-                        if (policyEx != null) {
-                            throw new DescriptorLoadException(
-                                    "Outbound policy refused Apicurio artifact request for "
-                                            + artifactGroup + "/" + artifactId + ": "
-                                            + policyEx.getMessage(),
-                                    policyEx);
-                        }
-                        LOG.warn("Failed to load descriptor for artifact {}/{}: {}",
-                                artifactGroup, artifactId, e.getMessage());
-                    }
+            } catch (Exception e) {
+                OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
+                if (policyEx != null) {
+                    throw new DescriptorLoadException(
+                            "Outbound policy refused Apicurio artifact request for "
+                                    + artifactGroup + "/" + artifactId + ": "
+                                    + policyEx.getMessage(),
+                            policyEx);
                 }
-
-                offset += limit;
-                // getCount() is a nullable Integer; when absent, fall back to page-size
-                // detection so a missing total cannot NPE or loop forever.
-                Integer total = searchResults.getCount();
-                if (total != null ? offset >= total : artifacts.size() < limit) {
-                    break;
-                }
+                LOG.warn("Failed to load descriptor for artifact {}/{}: {}",
+                        artifactGroup, artifactId, e.getMessage());
             }
-        } catch (DescriptorLoadException e) {
-            throw e;
+        }
+
+        LOG.info("Loaded {} protobuf descriptors from Apicurio group '{}'", results.size(), groupId);
+        return results;
+    }
+
+    private List<SearchedArtifact> listArtifacts() throws DescriptorLoadException {
+        try {
+            return ApicurioListing.protobufArtifacts(client, groupId);
         } catch (Exception e) {
             OutboundChannelPolicyException policyEx = PolicyKiotaRequestAdapter.findPolicyCause(e);
             if (policyEx != null) {
@@ -139,9 +115,6 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
             }
             throw new DescriptorLoadException("Failed to search Apicurio for PROTOBUF artifacts", e);
         }
-
-        LOG.info("Loaded {} protobuf descriptors from Apicurio group '{}'", results.size(), groupId);
-        return results;
     }
 
     /**
@@ -228,10 +201,14 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
                                 + gid + "/" + aid + ": " + policyEx.getMessage(),
                         policyEx);
             }
-            // Reference resolution failed on an existing artifact. A registry outage while
-            // fetching a reference must still surface; a genuinely missing reference degrades
-            // to "cannot provide this descriptor".
-            ApiException api = findApiException(e);
+            // Reference resolution failed on an existing artifact. A registry outage or a broken
+            // answer while fetching a reference must still surface; a genuinely missing reference
+            // degrades to "cannot provide this descriptor".
+            if (ApicurioErrors.isUnreadableAnswer(e)) {
+                throw new DescriptorLoadException("Apicurio gave a broken answer while resolving "
+                        + "references of artifact " + gid + "/" + aid, e);
+            }
+            ApiException api = ApicurioErrors.find(e);
             if (api != null && api.getResponseStatusCode() != 404) {
                 throw new DescriptorLoadException("Apicurio registry request failed while resolving "
                         + "references of artifact " + gid + "/" + aid
@@ -258,15 +235,6 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
         }
     }
 
-    private static ApiException findApiException(Throwable t) {
-        for (Throwable current = t; current != null; current = current.getCause()) {
-            if (current instanceof ApiException apiException) {
-                return apiException;
-            }
-        }
-        return null;
-    }
-
     private FileDescriptor fetchAndParse(String gid, String aid) throws Exception {
         ProtobufSchema parsed = referenceResolver.resolveAndParse(
                 gid, aid, ApicurioReferenceResolver.LATEST_VERSION_EXPRESSION);
@@ -280,24 +248,23 @@ public class ApicurioDescriptorLoader implements DescriptorLoader {
         public byte[] content(String gid, String aid, String versionExpression) throws Exception {
             InputStream inputStream = client.groups().byGroupId(gid).artifacts().byArtifactId(aid)
                     .versions().byVersionExpression(versionExpression).content().get();
-            if (inputStream == null) {
-                return null;
+            byte[] text = new byte[0];
+            if (inputStream != null) {
+                try (inputStream) {
+                    text = inputStream.readAllBytes();
+                }
             }
-            try (inputStream) {
-                return inputStream.readAllBytes();
+            if (text.length == 0) {
+                // Apicurio does not store an empty text.
+                throw new ApicurioAnswerException("it gave no text");
             }
+            return text;
         }
 
         @Override
         public List<ApicurioReferenceResolver.Reference> references(
                 String gid, String aid, String versionExpression) {
-            List<ArtifactReference> references = client.groups().byGroupId(gid)
-                    .artifacts().byArtifactId(aid)
-                    .versions().byVersionExpression(versionExpression).references().get();
-            if (references == null) {
-                return List.of();
-            }
-            return references.stream()
+            return ApicurioListing.references(client, gid, aid, versionExpression).stream()
                     .map(ref -> new ApicurioReferenceResolver.Reference(
                             ref.getName(), ref.getGroupId(), ref.getArtifactId(), ref.getVersion()))
                     .toList();

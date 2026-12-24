@@ -18,10 +18,13 @@ import com.microsoft.kiota.serialization.ValuedEnumParser;
 import com.microsoft.kiota.store.BackingStoreFactory;
 import com.microsoft.kiota.store.BackingStoreFactorySingleton;
 import io.apicurio.registry.rest.client.RegistryClient;
+import io.apicurio.registry.rest.client.models.ArtifactSearchResults;
+import io.apicurio.registry.rest.client.models.VersionSearchResults;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -131,7 +134,12 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
         if (factory == null || isEmptyPayload(response)) {
             return null;
         }
-        return rootParseNode(response).getObjectValue(factory);
+        ParseNode root = rootParseNode(response);
+        ModelType answer = root.getObjectValue(factory);
+        if (answer instanceof ArtifactSearchResults || answer instanceof VersionSearchResults) {
+            requireReadableCount(root);
+        }
+        return answer;
     }
 
     @Override
@@ -224,10 +232,55 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
                             + OutboundHttpClient.sanitizeUriText(outbound.uri().toString()),
                     e);
         }
+        requireSameResource(outbound.uri(), response.uri());
         if (response.statusCode() >= 400) {
             throw toApiException(response, errorMappings);
         }
+        if (response.statusCode() != 200 && response.statusCode() != 204) {
+            // Apicurio has no other successful status for what is asked here, so a proxy gave this one.
+            throw new ApicurioAnswerException("it answered with HTTP " + response.statusCode());
+        }
         return response;
+    }
+
+    /**
+     * Refuses the answer of a redirect to something else, also when that is an error: a "not found"
+     * from another group says nothing about this one. A redirect to the same thing under another
+     * scheme, host or base path is fine.
+     */
+    private static void requireSameResource(URI asked, URI answered) {
+        if (!resourceOf(asked).equals(resourceOf(answered))) {
+            throw new ApicurioAnswerException("the request was redirected to something else, "
+                    + OutboundHttpClient.sanitizeUriText(answered.toString()));
+        }
+    }
+
+    /** What a URI asks for: its path after the base path of the API, and its query. */
+    private static String resourceOf(URI uri) {
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        int api = path.lastIndexOf(V3_API_SUFFIX);
+        return (api < 0 ? path : path.substring(api + V3_API_SUFFIX.length())) + "?" + uri.getRawQuery();
+    }
+
+    /**
+     * Refuses a count that is not a whole number. The SDK cuts a fraction off, and reads anything
+     * else that is not a number as no count at all.
+     */
+    private static void requireReadableCount(ParseNode listing) {
+        ParseNode count = listing.getChildNode("count");
+        if (count == null) {
+            return;
+        }
+        BigDecimal value = count.getBigDecimalValue();
+        try {
+            if (value != null) {
+                value.intValueExact();
+                return;
+            }
+        } catch (ArithmeticException e) {
+            throw new ApicurioAnswerException("the count of its list is " + value);
+        }
+        throw new ApicurioAnswerException("the count of its list is not a number");
     }
 
     private OutboundHttpClient.Request toOutboundRequest(RequestInformation requestInfo) {
