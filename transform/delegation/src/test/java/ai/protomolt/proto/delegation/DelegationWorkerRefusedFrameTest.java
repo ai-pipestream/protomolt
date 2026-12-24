@@ -9,6 +9,7 @@ import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
@@ -110,19 +111,19 @@ class DelegationWorkerRefusedFrameTest {
 
     @ParameterizedTest
     @MethodSource("refusedAndSentEvents")
-    void anEventWhileTheStreamIsDownDoesNotStopTheNextOne(
+    void anEventWhileTheStreamIsDownIsSentOnceTheWorkerIsBack(
             Consumer<WorkerEvents> refused, Consumer<WorkerEvents> sent) throws Exception {
         CountDownLatch running = new CountDownLatch(1);
         CountDownLatch down = new CountDownLatch(1);
-        CountDownLatch missed = new CountDownLatch(1);
+        CountDownLatch reported = new CountDownLatch(1);
         CountDownLatch back = new CountDownLatch(1);
         start(events -> {
             sent.accept(events);
             running.countDown();
             await(down);
-            assertThatThrownBy(() -> sent.accept(events)).isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("terminated");
-            missed.countDown();
+            assertThatThrownBy(() -> refused.accept(events)).isInstanceOf(IllegalArgumentException.class);
+            sent.accept(events);
+            reported.countDown();
             await(back);
             sent.accept(events);
         });
@@ -131,13 +132,15 @@ class DelegationWorkerRefusedFrameTest {
         coordinator.close();
         assertThat(worker.streamOpen()).isFalse();
         down.countDown();
-        await(missed);
+        await(reported);
         coordinator = coordinator();
         worker.start();
         assertThat(worker.awaitAdmission(PATIENCE)).isTrue();
         back.countDown();
 
         awaitCandidate();
+        assertThat(coordinator.transcript().getEntriesList().stream().map(TranscriptEntry::getWorkerFrame)
+                .filter(frame -> frame.hasProgress() || frame.hasCheckpoint() || frame.hasHeartbeat())).hasSize(3);
     }
 
     private void start(Consumer<WorkerEvents> work) throws Exception {

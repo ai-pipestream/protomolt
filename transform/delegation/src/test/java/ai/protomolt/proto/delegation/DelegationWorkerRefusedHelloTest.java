@@ -273,21 +273,19 @@ class DelegationWorkerRefusedHelloTest {
         refusal = "not today";
         endArrives = new CompletableFuture<>();
         worker.start();
-        assertThat(worker.streamOpen()).as("the end has not arrived yet").isTrue();
+        assertThat(worker.awaitAdmission(PATIENCE)).isFalse();
+        assertThat(worker.streamOpen()).as("also before the coordinator knows of the end").isFalse();
 
-        assertThatThrownBy(() -> events.progress("two"))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("terminated");
+        events.progress("two");
+        assertThat(progress()).containsExactly("one");
 
         endArrives.complete(null);
-        assertThat(worker.awaitAdmission(PATIENCE)).isFalse();
         refusal = "";
         assertThat(admitted(worker)).isTrue();
         events.progress("three");
         finish.countDown();
         awaitCandidate();
-        assertThat(coordinator.transcript().getEntriesList().stream()
-                .filter(entry -> entry.getWorkerFrame().hasProgress())
-                .map(entry -> entry.getWorkerFrame().getProgress().getMessage())).containsExactly("one", "three");
+        assertThat(progress()).containsExactly("one", "two", "three");
     }
 
     /** With a real network, the answer arrives some time after the hello has been sent. */
@@ -307,11 +305,16 @@ class DelegationWorkerRefusedHelloTest {
         worker.start();
         assertThat(hellos()).containsExactly(1L, 2L);
 
-        List<Runnable> frames = List.of(() -> events.progress("lost"), () -> events.checkpoint(checkpoint()),
-                () -> events.heartbeat("lost"), () -> worker.sendMessage(
-                        TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "lost", "", List.of()));
-        assertThat(frames).allSatisfy(frame -> assertThatThrownBy(frame::run)
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("not admitted"));
+        events.progress("not the last one");
+        events.progress("while waiting");
+        events.checkpoint(checkpoint());
+        events.heartbeat("while waiting");
+        assertThatThrownBy(() -> worker.sendMessage(
+                TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "lost", "", List.of()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("not admitted");
+        assertThat(coordinator.transcript().getEntriesList().getLast().getCoordinatorFrame().hasAdmission())
+                .as("nothing after the answer to the hello").isTrue();
+        assertThat(progress()).containsExactly("one");
 
         answerArrives.countDown();
         assertThat(worker.awaitAdmission(PATIENCE)).isEqualTo(!refused);
@@ -325,9 +328,7 @@ class DelegationWorkerRefusedHelloTest {
         worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "two", "", List.of());
         finish.countDown();
         awaitCandidate();
-        assertThat(coordinator.transcript().getEntriesList().stream()
-                .filter(entry -> entry.getWorkerFrame().hasProgress())
-                .map(entry -> entry.getWorkerFrame().getProgress().getMessage())).containsExactly("one", "two");
+        assertThat(progress()).containsExactly("one", "while waiting", "two");
     }
 
     /** Nobody could send the result of a task again, so it waits for the answer to the hello. */
@@ -395,6 +396,12 @@ class DelegationWorkerRefusedHelloTest {
         return coordinator.transcript().getEntriesList().stream()
                 .filter(entry -> entry.getWorkerFrame().hasHello())
                 .map(entry -> entry.getWorkerFrame().getSeq()).toList();
+    }
+
+    private List<String> progress() {
+        return coordinator.transcript().getEntriesList().stream()
+                .filter(entry -> entry.getWorkerFrame().hasProgress())
+                .map(entry -> entry.getWorkerFrame().getProgress().getMessage()).toList();
     }
 
     private void awaitCandidate() throws InterruptedException {
