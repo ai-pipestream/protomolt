@@ -75,6 +75,11 @@ class SparqlOptimizerTest {
             LOCAL | FILTER (1 = 1 && EXISTS { %s }) | SELECT ?v { VALUES ?v { 'row' } %s }
             LOCAL | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
             GRPC  | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
+            LOCAL | UNFOLD (!EXISTS { FILTER EXISTS { %s } } AS ?u) | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
+            LOCAL | UNFOLD (EXISTS { FILTER EXISTS { %s } } = 1 AS ?u) \
+                  | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
+            LOCAL | UNFOLD (IF(EXISTS { FILTER EXISTS { %s } }, 1, 2) AS ?u) \
+                  | SELECT ?v { VALUES ?v { 'row' } OPTIONAL { %s } }
             LOCAL | UNFOLD (EXISTS { FILTER EXISTS { %s } } AS ?u) \
                   | SELECT ?v { VALUES ?v { 'row' } UNFOLD (cdt:List(1 + 1) AS ?two) OPTIONAL { %s } }
             LOCAL | UNFOLD (cdt:List(EXISTS { GRAPH <urn:g> { ?s ?p ?w FILTER EXISTS { %s } } }) AS ?u) \
@@ -222,7 +227,9 @@ class SparqlOptimizerTest {
         "SELECT (SUM(IF(EXISTS { ?s ?q 2 FILTER (1 = 2) }, 1 + 1, 0)) AS ?v) { ?s ?p ?o } GROUP BY (1 + 1)",
         "SELECT * { ?s ?p ?o } ORDER BY (EXISTS { ?s ?q ?v FILTER (?v = 1 + 1) }) (?o + (1 + 1))",
         "SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (?v = 1 + 1) } MINUS { ?s ?p ?w FILTER (1 = 2) } }",
+        "SELECT * { { ?s ?p ?o FILTER (?o IN (1, 2)) } OPTIONAL { ?s ?q ?v FILTER EXISTS { ?s ?q ?w FILTER EXISTS { ?s ?q 1 } } } }",
         "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5",
+        "SELECT * { { ?s ?p ?o FILTER (?o = 1 + 1) } UNFOLD (cdt:List(?s, EXISTS { ?s ?p 1 }) AS ?v) }",
         "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER NOT EXISTS { ?s ?p 1 FILTER EXISTS { ?s ?p 2 } } }",
         "SELECT * { ?s ?p ?o FILTER (?o IN ('a', 'b')) FILTER EXISTS { ?s ?q ?v FILTER (?v = 'a' || ?v = 'b') } }"
     })
@@ -271,6 +278,13 @@ class SparqlOptimizerTest {
                 .containsOnlyOnce("exists").satisfies(it -> assertThat(it.split("!= ", -1)).hasSize(301));
     }
 
+    @Test
+    void theCopiesForAllFiltersCountTogether() {
+        String filters = "FILTER (?o IN (" + repeated(90, ", ", "'#'") + ")) FILTER EXISTS { ?s <urn:q> ?o }";
+        assertThat(existsIn(optimized("SELECT * { " + repeated(4, " UNION ", "{ ?s ?p# ?o " + filters + " }") + " }")))
+                .isBetween(180, 254);
+    }
+
     /** A row also pays for the size of a copy. */
     @ParameterizedTest
     @ValueSource(strings = {
@@ -282,7 +296,7 @@ class SparqlOptimizerTest {
     void aBigExistsIsNotCopiedForManyValues(String part) {
         String pattern = "?s ?p ?o . " + repeated(30, " ", part) + " { ?s ?p ?o }";
         Op query = compiled("SELECT * { ?s ?p ?o FILTER (?o IN (" + repeated(98, ", ", "'#'") + ")) FILTER EXISTS { "
-                + pattern + " } }");
+                + "SELECT * { " + pattern + " } LIMIT 5 } }");
         for (Op form : List.of(query, Algebra.toQuadForm(query))) {
             Op plan = Algebra.optimize(form, SparqlFunctions.contextFor(DatasetGraphFactory.empty()));
             assertThat(plan.toString().split("<urn:q29>", -1)).hasSize(2);
@@ -310,13 +324,16 @@ class SparqlOptimizerTest {
     }
 
     /** One EXISTS for each value would read the same data again. */
-    @Test
-    void anExistsInFrontOfInIsNotCopied() {
-        String exists = "EXISTS { ?s ?q 1 FILTER (EXISTS { ?s ?q 2 } NOT IN (1, 2, 3)) } IN (true, false)";
-        assertThat(optimized("SELECT * { ?s ?p ?o FILTER (" + exists + ") FILTER (?o IN ('a', 'b')) }"))
-                .isEqualTo(optimized("SELECT * { ?s ?p ?o FILTER (" + exists + ") FILTER (?o = 'a' || ?o = 'b') }"))
-                .satisfies(plan -> assertThat(existsIn(plan)).isEqualTo(2));
-        assertThat(existsIn(optimized("SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (" + exists + ") } }"))).isEqualTo(2);
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "?s ?p ?o FILTER (?o IN ('a', 'b')) "
+                + "FILTER (EXISTS { ?s ?q 1 FILTER (EXISTS { ?s ?q 2 } NOT IN (1, 2, 3)) } IN (true, false))",
+        "{ ?s ?p ?o FILTER (?o IN ('a', 'b')) } OPTIONAL { ?s ?q ?v FILTER (EXISTS { ?s ?q 1 } IN (true, false)) }"
+    })
+    void anExistsInFrontOfInIsNotCopied(String pattern) {
+        String text = "SELECT * { " + pattern + " }";
+        assertThat(optimized(text)).isEqualTo(optimized(text.replace("?o IN ('a', 'b')", "?o = 'a' || ?o = 'b'")));
+        assertThat(existsIn(optimized(text))).isEqualTo(existsIn(compiled(text)));
     }
 
     @Test
