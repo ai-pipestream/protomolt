@@ -1,5 +1,6 @@
 package ai.protomolt.proto.delegation;
 
+import ai.protomolt.proto.delegation.KeptFrames.Sent;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 
 import ai.protomolt.proto.delegation.v1.AgentDelegationServiceGrpc;
@@ -24,11 +25,8 @@ import io.grpc.stub.StreamObserver;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -70,7 +68,7 @@ public final class DelegationWorker implements AutoCloseable {
 
     /**
      * How many frames are kept to be sent again. Far fewer are under way at a time, so when there are
-     * more, the oldest heartbeat or progress event counts as recorded, or else the oldest frame.
+     * more, the oldest frame counts as recorded.
      */
     private static final int MAX_KEPT_FRAMES = 1_000;
 
@@ -82,8 +80,7 @@ public final class DelegationWorker implements AutoCloseable {
     private final ExecutorService tasks = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, ActiveTask> active = new HashMap<>();
     private final Map<String, Long> sequences = new HashMap<>();
-    /** What the coordinator may not have recorded, in the order in which the last stream got it. */
-    private final Deque<Sent> kept = new ArrayDeque<>();
+    private final KeptFrames kept = new KeptFrames();
     private final java.util.concurrent.ConcurrentLinkedQueue<TaskMessage> messages =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
     /** The stream of the last {@link #start}, or null before the first one. Set under the lock. */
@@ -319,7 +316,7 @@ public final class DelegationWorker implements AutoCloseable {
         Instant now = DelegationTimes.toInstant(frame.getSentAt());
         List.copyOf(active.values()).stream().filter(task -> task.leaseHasEnded(now)).forEach(this::giveUp);
         kept.removeIf(sent -> sent.sender instanceof ActiveTask task && task.leaseHasEnded(now));
-        sendAgain();
+        kept.sendAgain(stream::send);
         for (ActiveTask task : active.values()) {
             List<Report> waiting = List.copyOf(task.waiting.values());
             task.waiting.clear();
@@ -327,33 +324,13 @@ public final class DelegationWorker implements AutoCloseable {
         }
     }
 
-    /**
-     * Sends the kept frames once more, those of one sender after those of another. The senders that
-     * may have ended an earlier stream come last.
-     */
-    private void sendAgain() {
-        Map<Object, List<Sent>> bySender = kept.stream()
-                .collect(Collectors.groupingBy(sent -> sent.sender, LinkedHashMap::new, Collectors.toList()));
-        kept.clear();
-        bySender.values().stream()
-                .sorted(Comparator.comparing(frames -> frames.stream().anyMatch(sent -> sent.suspect)))
-                .forEach(frames -> frames.forEach(stream::send));
-    }
-
     /** The first review of a result starts when the coordinator records the result. Called with the lock. */
     private void resultArrived(ActiveTask task) {
         task.inReview = true;
-        kept.stream().filter(sent -> sent.sender == task).reduce((earlier, last) -> last).ifPresent(result -> {
-            forgetBefore(result);
-            kept.removeFirst();
+        kept.of(task).stream().reduce((earlier, last) -> last).ifPresent(result -> {
+            kept.removeBefore(result);
+            kept.remove(result);
         });
-    }
-
-    /** The coordinator has read a frame of this stream, so it has recorded everything before it. */
-    private void forgetBefore(Sent read) {
-        while (kept.getFirst() != read) {
-            kept.removeFirst();
-        }
     }
 
     /**
@@ -364,11 +341,10 @@ public final class DelegationWorker implements AutoCloseable {
      */
     private void endedBy(Status.Code code, Throwable error) {
         Optional<String> name = RefusedFrameException.frameId(error);
-        Optional<Sent> refused = kept.stream()
-                .filter(sent -> name.isPresent() && sent.frame.getFrameId().equals(name.get())).findFirst();
+        Optional<Sent> refused = name.flatMap(kept::withId);
         if (refused.isPresent()) {
             Sent sent = refused.get();
-            forgetBefore(sent);
+            kept.removeBefore(sent);
             refuse(sent.sender, error);
             if (sent.frame.hasTaskMessage()) {
                 sequences.put(scope(sent.frame.getTaskId(), 0), sent.frame.getSeq());
@@ -395,8 +371,8 @@ public final class DelegationWorker implements AutoCloseable {
             refuse(last.sender, error);
         }
         List<Sent> dropped = new ArrayList<>();
-        for (Sent sent : kept) {
-            if (sent.sender.equals(last.sender) && sent.frame.getSeq() <= last.frame.getSeq()) {
+        for (Sent sent : kept.of(last.sender)) {
+            if (sent.frame.getSeq() <= last.frame.getSeq()) {
                 if (refused || sent.suspect) {
                     dropped.add(sent);
                 }
@@ -446,7 +422,7 @@ public final class DelegationWorker implements AutoCloseable {
      * otherwise only once for each stream.
      */
     private void dropOldest() {
-        Sent oldest = kept.getFirst();
+        Sent oldest = kept.oldest();
         boolean result = oldest.frame.hasCompletion() || oldest.frame.hasFailed();
         if (result || !stream.overTheLimit) {
             LOG.log(result ? System.Logger.Level.WARNING : System.Logger.Level.INFO, "the "
@@ -515,8 +491,7 @@ public final class DelegationWorker implements AutoCloseable {
 
     /** Nothing of this sender is sent again. The coordinator can still refuse what is under way. */
     private void forget(Object sender) {
-        kept.stream().filter(sent -> sent.sender.equals(sender))
-                .forEach(sent -> stream.forgotten.add(sent.frame.getFrameId()));
+        kept.of(sender).forEach(sent -> stream.forgotten.add(sent.frame.getFrameId()));
         kept.removeIf(sent -> sent.sender.equals(sender));
     }
 
@@ -674,23 +649,6 @@ public final class DelegationWorker implements AutoCloseable {
 
         private NotSentException(String message) {
             super(message);
-        }
-    }
-
-    /** One frame that the coordinator may not have recorded. Guarded by the lock of the worker. */
-    private static final class Sent {
-        /**
-         * The {@link ActiveTask}, or the id of the task for a message about it. The coordinator counts
-         * the frames of each sender on their own.
-         */
-        private final Object sender;
-        private final DelegateRequest frame;
-        /** Whether it came first on a stream that ended with an error about nobody in particular. */
-        private boolean suspect;
-
-        private Sent(Object sender, DelegateRequest frame) {
-            this.sender = sender;
-            this.frame = frame;
         }
     }
 
