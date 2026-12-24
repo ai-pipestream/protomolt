@@ -121,10 +121,10 @@ class DelegationWorkerRefusedHelloTest {
     void stop() {
         finish.countDown();
         workers.forEach(DelegationWorker::close);
-        network.shutdownNow();
         channel.shutdownNow();
         server.shutdownNow();
         coordinator.close();
+        network.shutdownNow();
     }
 
     /**
