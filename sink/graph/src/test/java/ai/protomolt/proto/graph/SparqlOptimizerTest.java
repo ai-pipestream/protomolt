@@ -8,16 +8,22 @@ import ai.protomolt.proto.graph.SparqlRoutes.Route;
 import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.query.QueryFactory;
 import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.core.DatasetGraphFactory;
+import org.apache.jena.sparql.util.Context;
+import org.apache.jena.sparql.util.Symbol;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -96,6 +102,7 @@ class SparqlOptimizerTest {
             GRPC  | ?s ?p ?o FILTER (?o = 'ab' OR ?o = 'b') FILTER EXISTS { %s }
             LOCAL | ?s ?p ?o FILTER (?o IN ('ab', 'b', 'c', 'd', 'e')) FILTER EXISTS { %s }
             LOCAL | { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' OR ?o = 'b')
+            LOCAL | { SELECT * { ?s ?p ?o FILTER EXISTS { %s } } LIMIT 5 } FILTER (?o = 'ab' OR ?o = 'b')
             """)
     @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
     void aQueryEndsWhoseExistsJenaWouldCopy(Route route, String level) {
@@ -145,6 +152,23 @@ class SparqlOptimizerTest {
                 .containsExactly(Map.of("v", RdfTerm.Literal.string("ab")));
     }
 
+    /** Jena evaluates the right side of MINUS without the row, so the EXISTS needs its values. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            LOCAL | EXISTS     | FILTER EXISTS { %s } | none
+            GRPC  | EXISTS     | FILTER EXISTS { %s } | none
+            LOCAL | NOT EXISTS | FILTER EXISTS { %s } | ab
+            GRPC  | NOT EXISTS | FILTER EXISTS { %s } | ab
+            LOCAL | EXISTS     | LATERAL { %s }       | none
+            LOCAL | NOT EXISTS | LATERAL { %s }       | ab
+            """)
+    void anExistsAnswersForItsOwnRow(Route route, String exists, String text, String found) {
+        String pattern = "GRAPH <urn:g> { ?s ?p ?o MINUS { ?s ?p ?o FILTER " + exists + " { ?x ?y ?v } } }";
+        assertThat(routes.select(route, query("SELECT ?v { VALUES ?v { 'ab' 'none' } "
+                + text.replace("%s", pattern) + " }")).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string(found)));
+    }
+
     private static SparqlQueryCall rows(String pattern) {
         return query("SELECT ?v { GRAPH <urn:g> { " + pattern + " } }");
     }
@@ -184,6 +208,36 @@ class SparqlOptimizerTest {
     void theOptimizedQueryIsTheOneOfJena(String text) {
         assertThat(optimized(text)).isEqualTo(
                 Algebra.optimize(compiled(text), ARQ.getContext().copy()));
+    }
+
+    /** Three copies of 99 values would be nearly a million EXISTS, made by the last filter alone. */
+    @Test
+    void theLastFilterDoesNotCopyTooOftenEither() {
+        String values = IntStream.range(0, 99).mapToObj(Integer::toString).collect(Collectors.joining(", "));
+        String pattern = "?s ?p ?o";
+        for (int i = 0; i < 3; i++) {
+            pattern = "FILTER (EXISTS { " + pattern + " } IN (" + values + "))";
+        }
+        assertThat(optimized("SELECT * { " + pattern + " }").toString()).containsOnlyOnce("(triple ");
+    }
+
+    /** A host program can choose how Jena places its filters. */
+    @Test
+    void theFiltersArePlacedAsTheHostWantsIt() {
+        String text = "SELECT * { { ?s ?p ?o . ?o ?q ?v FILTER (?o != 'a') }"
+                + " UNION { ?s ?p ?o BIND (?o AS ?v) FILTER (?o != 'a') } }";
+        var plans = new ArrayList<Op>();
+        for (Symbol setting : List.of(ARQ.optFilterPlacement, ARQ.optFilterPlacementBGP,
+                ARQ.optFilterPlacementConservative)) {
+            for (boolean on : new boolean[] {true, false}) {
+                Context host = ARQ.getContext().copy().set(setting, on);
+                Op plan = Algebra.optimize(compiled(text), host);
+                assertThat(Algebra.optimize(compiled(text), SparqlFunctions.contextFor(DatasetGraphFactory.empty())
+                        .set(setting, on))).as("%s = %s", setting, on).isEqualTo(plan);
+                plans.add(plan);
+            }
+        }
+        assertThat(new HashSet<>(plans)).hasSize(4);
     }
 
     // A constant expression in UNFOLD
