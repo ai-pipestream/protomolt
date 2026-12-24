@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Automatic re-offer of expired task attempts from their latest valid worker checkpoint.
@@ -100,7 +101,11 @@ final class CoordinatorCheckpointReoffer {
         return reoffered;
     }
 
-    private boolean isEligibleForAutoReoffer(TaskRuntime task) {
+    /**
+     * The last moment at which any coordinator can offer {@code task} again automatically, or
+     * empty when none can.
+     */
+    static Optional<Instant> lastAutoReoffer(TaskRuntime task) {
         if (task == null
                 || task.phase != DelegationReducer.Phase.EXPIRED
                 || task.offer == null
@@ -108,15 +113,19 @@ final class CoordinatorCheckpointReoffer {
                 || task.latestCheckpoint == null
                 || task.latestCheckpoint.getAttempt() != task.attempt
                 || task.expiry == null) {
-            return false;
+            return Optional.empty();
         }
         AutoReofferPolicy policy = task.offer.getSpec().getAutoReoffer();
         if (task.attempt + 1 > policy.getMaxAttempt()) {
-            return false;
+            return Optional.empty();
         }
-        Instant lastResume = task.expiry.plus(Duration.ofSeconds(
-                policy.getResumeWindow().getSeconds(), policy.getResumeWindow().getNanos()));
-        return !publication.clock().instant().isAfter(lastResume);
+        return Optional.of(task.expiry.plus(Duration.ofSeconds(
+                policy.getResumeWindow().getSeconds(), policy.getResumeWindow().getNanos())));
+    }
+
+    private boolean isEligibleForAutoReoffer(TaskRuntime task) {
+        return lastAutoReoffer(task)
+                .filter(last -> !publication.clock().instant().isAfter(last)).isPresent();
     }
 
     private Session selectEligibleWorker(TaskRuntime task, Duration leaseDuration,

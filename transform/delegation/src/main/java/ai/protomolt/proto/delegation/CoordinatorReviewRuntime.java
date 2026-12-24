@@ -14,6 +14,8 @@ import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -201,6 +203,15 @@ final class CoordinatorReviewRuntime {
             recordReviewFailure(task, snapshot.review().started(),
                     ReviewFailureCode.REVIEW_FAILURE_CODE_INTERRUPTED);
         }
+    }
+
+    /** The deadlines of all running reviews. Callers hold the coordinator monitor. */
+    List<Instant> runningReviewDeadlines() {
+        return reduction().tasks().values().stream()
+                .filter(task -> task.phase() == DelegationReducer.Phase.CANDIDATE
+                        && task.review().status() == DelegationReducer.ReviewStatus.RUNNING)
+                .map(task -> DelegationTimes.toInstant(task.review().started().getDeadline()))
+                .toList();
     }
 
     /**

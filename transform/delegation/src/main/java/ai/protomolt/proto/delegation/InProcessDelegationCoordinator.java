@@ -190,7 +190,7 @@ public final class InProcessDelegationCoordinator
         this.reviewRuntime = new CoordinatorReviewRuntime(lock, projection, reviewer, clock,
                 reviewWindow, scheduleReviewDeadlines, runtimeTasks, reducer, frames);
         this.leaseSchedule = new CoordinatorLeaseSchedule(lock, projection, clock,
-                scheduleLeaseExpiries, runtimeTasks, frames);
+                transcripts.saveTimeout(), scheduleLeaseExpiries, runtimeTasks, frames);
         this.reviewSettlement = new CoordinatorReviewSettlement(
                 publication, reviewRuntime, leaseSchedule);
         this.taskDispatch = new CoordinatorTaskDispatch(publication, leaseSchedule, routing);
@@ -198,6 +198,7 @@ public final class InProcessDelegationCoordinator
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
         this.leaseSchedule.onConflict(this::catchUp);
+        this.leaseSchedule.onLook(this::look);
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -592,44 +593,67 @@ public final class InProcessDelegationCoordinator
 
     /**
      * Re-derives what a reload replaced: routing profiles of admitted workers, interrupted
-     * reviews, and the timers of every live lease, whether or not its worker is connected.
-     * Callers hold the coordinator monitor.
+     * reviews, and the timer of every task that waits for one, whether or not its worker is
+     * connected. Callers hold the coordinator monitor.
      */
     private void afterReload(List<Session> carried) {
         restoreProfiles();
         reviewRuntime.recordInterruptedReviews();
-        leaseSchedule.resumeReloadedLeases(carried);
+        leaseSchedule.resumeReloadedTasks(carried);
     }
 
     /**
      * Takes over what another coordinator wrote when that made the save of a lease timer fail.
      * A refusal that taking over cannot cure is thrown again, and publication stays fenced with
      * it: the repository reports a stale revision as {@code ABORTED}, and uses
-     * {@code FAILED_PRECONDITION} for a missing writer grant and the like. Without new entries
-     * there was no other writer either. Callers hold the coordinator monitor.
+     * {@code FAILED_PRECONDITION} for a missing writer grant and the like. Another coordinator
+     * only adds entries, so a stored transcript that does not continue this one was not written
+     * by one. Callers hold the coordinator monitor.
      */
     private void catchUp(TranscriptConflictException conflict) {
         if (conflict.getCause() instanceof StatusRuntimeException refused
                 && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION) {
             throw conflict;
         }
-        int known = projection.events.size();
-        publication.recoverFromTranscript(carried -> {
-            if (projection.events.size() == known) {
-                throw conflict;
+        try {
+            publication.recoverFromTranscript(
+                    loaded -> requireContinuation(loaded, conflict), carried -> afterCatchUp());
+        } catch (RuntimeException | Error failure) {
+            if (failure != conflict) {
+                failure.addSuppressed(conflict);
             }
-            afterCatchUp();
-        });
+            throw failure;
+        }
+    }
+
+    /**
+     * Takes over what another coordinator wrote without a refused save. Callers do not hold the
+     * coordinator monitor, because the load can take long.
+     */
+    private void look() {
+        publication.lookForNewEntries(loaded -> requireContinuation(loaded, new TranscriptConflictException(
+                "the stored transcript does not continue the one that this coordinator saved")),
+                carried -> afterCatchUp());
+    }
+
+    private void requireContinuation(List<TranscriptEntry> loaded, TranscriptConflictException refusal) {
+        List<TranscriptEntry> known = projection.entries;
+        if (loaded.size() <= known.size() || !loaded.subList(0, known.size()).equals(known)) {
+            throw refusal;
+        }
     }
 
     /**
      * Like {@link #afterReload}, but leaves running reviews alone: the coordinator that wrote
      * the newer entries may still be running them. An elapsed lease is left to its timer, which
-     * can take another conflict. Callers hold the coordinator monitor.
+     * can take another conflict. The other coordinator can hand a candidate back with a new lease
+     * until the deadline of its review, so this one looks again then. Callers hold the coordinator
+     * monitor.
      */
     private void afterCatchUp() {
         restoreProfiles();
-        leaseSchedule.resumeReloadedLeases(List.of());
+        leaseSchedule.resumeReloadedTasks(List.of());
+        reviewRuntime.runningReviewDeadlines().forEach(leaseSchedule::lookAt);
     }
 
     private void restoreProfiles() {
