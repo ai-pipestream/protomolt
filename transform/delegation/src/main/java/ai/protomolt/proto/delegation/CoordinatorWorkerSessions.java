@@ -387,10 +387,12 @@ final class CoordinatorWorkerSessions {
             if (ended) {
                 return;
             }
+            boolean unread = false;
             try {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch;
                 publication.lock().lock();
                 try {
+                    unread = publication.state().publicationFenced();
                     dispatch = acceptFrame(frame);
                 } finally {
                     publication.lock().unlock();
@@ -430,7 +432,8 @@ final class CoordinatorWorkerSessions {
                         e);
                 responseObserver.onError(Status.INTERNAL
                         .withDescription("delegation coordinator failed: " + cause)
-                        .withCause(e).asRuntimeException(e instanceof TranscriptConflictException
+                        .withCause(e).asRuntimeException(unread || e instanceof TranscriptConflictException conflict
+                                && !CoordinatorPublication.isRefusedForGood(conflict)
                                 ? RefusedFrameException.noFrameToBlame() : null));
             }
         }
