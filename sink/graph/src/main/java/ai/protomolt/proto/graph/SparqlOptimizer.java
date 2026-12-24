@@ -1,10 +1,18 @@
 package ai.protomolt.proto.graph;
 
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpLib;
+import org.apache.jena.sparql.algebra.OpVisitor;
+import org.apache.jena.sparql.algebra.OpVisitorBase;
+import org.apache.jena.sparql.algebra.OpWalker;
 import org.apache.jena.sparql.algebra.Transform;
 import org.apache.jena.sparql.algebra.TransformCopy;
 import org.apache.jena.sparql.algebra.TransformWrapper;
@@ -42,6 +50,9 @@ final class SparqlOptimizer extends OptimizerStd {
     /** A step may copy a filter with so many {@code EXISTS}, also if the query itself has fewer. */
     private static final int FEW = 30;
 
+    /** Outside of every {@code EXISTS}, a step may also copy copies, up to so many for one filter. */
+    private static final int MANY = 10_000;
+
     private final Context context;
     private int existsInQuery;
 
@@ -69,13 +80,13 @@ final class SparqlOptimizer extends OptimizerStd {
     /** A copy for each value of an {@code IN} saves nothing. It only runs the {@code EXISTS} again. */
     @Override
     protected Op transformFilterExpandOneOf(Op op) {
-        return withFewCopies(new TransformExpandOneOf(), 0, op);
+        return withFewCopies(new TransformExpandOneOf(), 0, 0, op);
     }
 
     /** Copies the pattern of a filter for each value that it can look up. */
     @Override
     protected Op transformFilterDisjunction(Op op) {
-        return withFewCopies(new TransformFilterDisjunction(), Math.max(FEW, existsInQuery), op);
+        return withFewCopies(new TransformFilterDisjunction(), Math.max(FEW, existsInQuery), MANY, op);
     }
 
     /** Copies a filter into each branch of a {@code UNION} and to both sides of a join. */
@@ -84,11 +95,11 @@ final class SparqlOptimizer extends OptimizerStd {
         return withFewCopies(context.isTrue(ARQ.optFilterPlacementConservative)
                 ? new TransformFilterPlacementConservative()
                 : new TransformFilterPlacement(context.isTrueOrUndef(ARQ.optFilterPlacementBGP)),
-                Math.max(FEW, existsInQuery), op);
+                Math.max(FEW, existsInQuery), MANY, op);
     }
 
-    private Op withFewCopies(Transform step, int most, Op op) {
-        return apply(existsInQuery == 0 ? step : new FewCopies(step, most), op);
+    private Op withFewCopies(Transform step, int few, int many, Op op) {
+        return existsInQuery == 0 ? apply(step, op) : new FewCopies(step, few, many).rewrite(op);
     }
 
     private static int existsIn(Op op) {
@@ -103,32 +114,58 @@ final class SparqlOptimizer extends OptimizerStd {
 
     /**
      * Applies a step to one filter after the other, but copies no {@code EXISTS} of a filter that has
-     * more than {@code most} of them, with those inside others. A filter can only have more than the
+     * more than {@code few} of them, with those inside others. A filter can only have more than the
      * query itself if they are copies. Copying these again multiplies: with two of each, 30
      * {@code EXISTS} inside each other would become a thousand million. The first copies stay. They
      * let Jena look up each value of a list, where it would else read the whole graph.
+     *
+     * <p>A filter that is in no {@code EXISTS} is the last one that multiplies, and its list saves
+     * the most. So it may have up to {@code many} after the step.
      */
     private static final class FewCopies extends TransformWrapper {
-        private final int most;
+        private final int few;
+        private final int many;
+        private final Set<OpFilter> insideExists = Collections.newSetFromMap(new IdentityHashMap<>());
 
-        private FewCopies(Transform step, int most) {
+        /** The filters whose pattern is just worked on, as they are in the query. */
+        private final Deque<OpFilter> filters = new ArrayDeque<>();
+
+        private FewCopies(Transform step, int few, int many) {
             super(step);
-            this.most = most;
+            this.few = few;
+            this.many = many;
+        }
+
+        private Op rewrite(Op query) {
+            SparqlDatasetAuthorizer.forEachExists(
+                    query, pattern -> OpWalker.walk(pattern, forEachFilter(insideExists::add)));
+            return Transformer.transformSkipService(this, null, query, forEachFilter(filters::push), null);
+        }
+
+        private static OpVisitor forEachFilter(Consumer<OpFilter> action) {
+            return new OpVisitorBase() {
+                @Override
+                public void visit(OpFilter filter) {
+                    action.accept(filter);
+                }
+            };
         }
 
         @Override
         public Op transform(OpFilter filter, Op pattern) {
+            boolean inside = insideExists.contains(filters.pop());
             int before = existsIn(filter);
-            if (before <= most) {
+            if (before <= few) {
                 return super.transform(filter, pattern);
             }
+            int most = inside ? before : Math.max(before, many);
             // A step may write into the filters that it is given, so it gets a new one.
             OpFilter whole = OpFilter.tidy(filter);
             Op result = super.transform(whole, whole.getSubOp());
             if (result == whole) {
                 return filter;
             }
-            if (existsIn(result) <= before) {
+            if (existsIn(result) <= most) {
                 return result;
             }
             var withExists = new ExprList();
@@ -138,14 +175,14 @@ final class SparqlOptimizer extends OptimizerStd {
             }
             result = super.transform(OpFilter.filterDirect(others, whole.getSubOp()), whole.getSubOp());
             result = OpFilter.filterBy(withExists, result);
-            return existsIn(result) <= before ? result : filter;
+            return existsIn(result) <= most ? result : filter;
         }
 
         @Override
         public Op transform(OpLeftJoin join, Op left, Op right) {
             int before = existsIn(join.getExprs());
             Op result = super.transform(join, left, right);
-            return before <= most || existsIn(((OpLeftJoin) result).getExprs()) <= before
+            return before <= few || existsIn(((OpLeftJoin) result).getExprs()) <= before
                     ? result : OpLeftJoin.create(left, right, join.getExprs());
         }
     }

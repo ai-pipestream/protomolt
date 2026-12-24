@@ -231,7 +231,8 @@ class SparqlOptimizerTest {
         "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5",
         "SELECT * { { ?s ?p ?o FILTER (?o = 1 + 1) } UNFOLD (cdt:List(?s, EXISTS { ?s ?p 1 }) AS ?v) }",
         "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER NOT EXISTS { ?s ?p 1 FILTER EXISTS { ?s ?p 2 } } }",
-        "SELECT * { { ?s ?p ?o } UNION { ?o ?p ?s } FILTER EXISTS { { ?s ?p 1 } UNION { ?s ?p 2 } FILTER EXISTS { ?s ?p 3 } } }",
+        "SELECT * { ?a ?b ?c FILTER EXISTS { { ?s ?p ?o } UNION { ?o ?p ?s } "
+                + "FILTER EXISTS { { ?s ?p 1 } UNION { ?s ?p 2 } UNION { ?s ?p 3 } FILTER EXISTS { ?s ?p 4 } } } }",
         "SELECT * { ?s ?p ?o FILTER (?o IN ('a', 'b')) FILTER EXISTS { ?s ?q ?v FILTER (?v = 'a' || ?v = 'b') } }"
     })
     void theOptimizedQueryIsTheOneOfJena(String text) {
@@ -244,7 +245,7 @@ class SparqlOptimizerTest {
             249 | 1  | ?s <urn:deleted> ?v
             25  | 1  | ?s <urn:replacedBy> ?r FILTER NOT EXISTS { ?r <urn:withdrawn> true }
             249 | 1  | ?s <urn:replacedBy> ?r FILTER NOT EXISTS { ?r <urn:withdrawn> true }
-            249 | 40 | ?s <urn:p#> ?v
+            249 | 41 | ?s <urn:p#> ?v
             """)
     void aListKeepsItsLookups(int values, int times, String pattern) {
         String text = "SELECT * { { GRAPH ?g { ?s ?p ?o " + repeated(times, " ", "FILTER NOT EXISTS { " + pattern + " }")
@@ -264,8 +265,9 @@ class SparqlOptimizerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             500 | ?s ?p# ?o# . ?o# ?q# ?v# FILTER (?o# != 'a') FILTER EXISTS { ?o# ?p ?v } | %s
-            40  | FILTER EXISTS { ?s <urn:p#> ?o } | { ?s ?p ?o } UNION { ?o ?p ?s } %s
-            40  | { ?s <urn:p#> ?o } UNION | ?s ?p ?o . ?o ?q ?v FILTER EXISTS { %s { ?s ?p ?o } FILTER EXISTS { ?s <urn:q> ?o } }
+            40  | FILTER EXISTS { ?s <urn:p#> ?o } | ?a ?b ?c FILTER EXISTS { { ?s ?p ?o } UNION { ?o ?p ?s } %s }
+            40  | { ?s <urn:p#> ?o } UNION | { ?s ?p ?o } UNION { ?s ?q ?o BIND (EXISTS { ?s ?q 1 FILTER (?q != 1) } AS ?b) } FILTER EXISTS { %s { ?s ?p ?o } FILTER EXISTS { ?s <urn:q> ?o } }
+            40  | { ?s <urn:p#> ?o } UNION | ?a ?b ?c FILTER EXISTS { ?s ?p ?o . ?o ?q ?v FILTER EXISTS { %s { ?s ?p ?o } FILTER EXISTS { ?s <urn:q> ?o } } }
             """)
     void aLongQueryKeepsThePlacesOfItsFilters(int times, String part, String pattern) {
         String text = "SELECT * { " + pattern.replace("%s", repeated(times, " ", part)) + " }";
@@ -283,20 +285,26 @@ class SparqlOptimizerTest {
     })
     void aStepCopiesFewExists(String level) {
         for (int levels : new int[] {4, 8, 12, LEVELS}) {
-            assertThat(existsIn(optimized("SELECT * { " + nested(level, levels, "?s ?p ?o") + " }")))
+            String text = "SELECT * { ?s ?p ?o FILTER EXISTS { " + nested(level, levels, "?s ?p ?o") + " } }";
+            assertThat(existsIn(optimized(text)))
                     .as("%d levels", levels).isLessThan(levels + 70);
         }
     }
 
-    /** The list in front has made copies. If there are few of them, the list behind may copy them again. */
+    /** The inner list has made copies. Outside of every EXISTS the outer list may copy many of them, inside only few. */
     @ParameterizedTest
-    @CsvSource({"29, 150", "30, 31"})
-    void copiesAreOnlyCopiedAgainIfTheyAreFew(int values, int copies) {
-        String text = "SELECT * { { GRAPH ?g { ?s ?p ?o FILTER NOT EXISTS { { GRAPH ?h { ?s ?q ?r FILTER NOT EXISTS { "
-                + "?r <urn:withdrawn> true } } } FILTER (?r IN (" + repeated(values, ", ", "<urn:r#>") + ")) } } } "
-                + "FILTER (?s IN (" + repeated(5, ", ", "<urn:s#>") + ")) }";
+    @CsvSource(delimiter = '|', textBlock = """
+            100 | 99  | %s | 10000 | 10000
+            73  | 136 | %s | 137   | 10001
+            5   | 29  | ?a ?b ?c FILTER EXISTS { %s } | 151 | 151
+            5   | 30  | ?a ?b ?c FILTER EXISTS { %s } | 32  | 156
+            """)
+    void aListMayCopyTheCopiesOfAnother(int outer, int inner, String pattern, int copies, int copiesOfJena) {
+        String text = "SELECT * { " + pattern.replace("%s", "{ GRAPH ?g { ?s ?p ?o FILTER NOT EXISTS { { GRAPH ?h { ?s ?q ?r "
+                + "FILTER NOT EXISTS { ?r <urn:withdrawn> true } } } FILTER (?r IN (" + repeated(inner, ", ", "<urn:r#>")
+                + ")) } } } FILTER (?s IN (" + repeated(outer, ", ", "<urn:s#>") + "))") + " }";
         assertThat(existsIn(optimized(text))).isEqualTo(copies);
-        assertThat(existsIn(optimizedByJena(text))).isEqualTo(5 * (1 + values));
+        assertThat(existsIn(optimizedByJena(text))).isEqualTo(copiesOfJena);
     }
 
     @Test
@@ -311,10 +319,11 @@ class SparqlOptimizerTest {
     /** Jena takes the condition that it cannot place out of the filter that it was given. */
     @Test
     void aFilterThatStaysKeepsItsConditions() {
-        String pattern = "SELECT ?v { GRAPH <urn:g> { ?s ?p ?v } FILTER (?v IN ('ab', 'b', 'c', 1)) FILTER EXISTS { "
+        String pattern = "SELECT ?x { VALUES ?x { 'row' } FILTER EXISTS { "
+                + "GRAPH <urn:g> { ?s ?p ?v } FILTER (?v IN ('ab', 'b', 'c', 1)) FILTER EXISTS { "
                 + "?s ?p ?v FILTER (?v IN ('ab', " + repeated(40, ", ", "'#'") + ")) FILTER EXISTS { ?s ?p ?v } }";
-        assertThat(routes.select(Route.LOCAL, query(pattern + " }")).rows()).hasSize(1);
-        assertThat(routes.select(Route.LOCAL, query(pattern + " FILTER (BOUND(?none)) }")).rows()).isEmpty();
+        assertThat(routes.select(Route.LOCAL, query(pattern + " } }")).rows()).hasSize(1);
+        assertThat(routes.select(Route.LOCAL, query(pattern + " FILTER (BOUND(?none)) } }")).rows()).isEmpty();
     }
 
     /** Three copies of 99 values would be nearly a million EXISTS, made by the last filter alone. */
