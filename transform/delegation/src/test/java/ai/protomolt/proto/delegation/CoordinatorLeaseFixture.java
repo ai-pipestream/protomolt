@@ -33,6 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -340,6 +341,14 @@ abstract class CoordinatorLeaseFixture {
         /** Goes past a time that was rounded up to a millisecond {@code duration} ago. */
         void advance(Duration duration) {
             instant = instant.plus(duration).plusMillis(1);
+        }
+    }
+
+    static void awaitCount(AtomicInteger count, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + PATIENCE.toNanos();
+        while (count.get() < expected) {
+            assertThat(System.nanoTime()).as("load " + expected).isLessThan(deadline);
+            Thread.sleep(10);
         }
     }
 }
