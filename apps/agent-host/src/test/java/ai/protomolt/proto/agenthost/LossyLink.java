@@ -102,6 +102,12 @@ final class LossyLink implements AutoCloseable {
         rules.add(new Rule(text, toolFailure(code), new AtomicInteger(times)));
     }
 
+    /** Answers the next {@code times} requests whose body holds {@code text} with this JSON-RPC error. */
+    void failRequest(String text, int code, int times) {
+        rules.add(new Rule(text, new Answer(200, "{\"error\":{\"code\":" + code
+                + ",\"message\":\"MCP session is closed\"}}"), new AtomicInteger(times)));
+    }
+
     /** Answers the next {@code times} tool calls whose body holds {@code text} with this content. */
     void answerTool(String text, String structuredContent, int times) {
         rules.add(new Rule(text, new Answer(200, "{\"result\":{\"structuredContent\":"

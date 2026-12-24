@@ -14,7 +14,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -57,28 +56,53 @@ class McpHttpClientTest {
         }
     }
 
-    /** Only an answer about the request itself is a refusal; every other failure can pass. */
+    /** The requests that open a session can meet the limit as well. */
+    @ParameterizedTest
+    @ValueSource(strings = {"initialize", "notifications/initialized"})
+    void aLimitThatIsUsedUpWhileASessionIsOpenedIsNoOtherFailure(String method) throws Exception {
+        try (CannedServer server = new CannedServer(method, 429, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            // The second call opens a session of its own, because the first one was not finished.
+            for (int call = 0; call < 2; call++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .isExactlyInstanceOf(ThrottledException.class).hasMessageContaining("HTTP 429");
+            }
+        }
+    }
+
+    /** What is wrong with these requests is not about the call that was waiting for them. */
+    @ParameterizedTest
+    @CsvSource({"initialize, 400", "initialize, 413", "notifications/initialized, 400", "initialize, 503"})
+    void aSessionThatIsNotOpenedDoesNotRefuseTheCall(String method, int status) throws Exception {
+        try (CannedServer server = new CannedServer(method, status, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                    .isExactlyInstanceOf(AgentHostException.class).hasMessageContaining("HTTP " + status);
+        }
+    }
+
+    /** Only the tool itself, or a status about the body of the request, refuses a call. */
     @ParameterizedTest
     @CsvSource(quoteCharacter = '`', value = {
             "400, ``, http-400",
-            "405, ``, http-405",
-            "406, ``, http-406",
             "413, ``, http-413",
-            "415, ``, http-415",
-            "411, ``, http-411",
-            "414, ``, http-414",
             "422, ``, http-422",
-            "431, ``, http-431",
             "401, ``,",
             "403, ``,",
             "404, ``,",
+            "405, ``,",
+            "406, ``,",
             "407, ``,",
             "408, ``,",
             "409, ``,",
             "410, ``,",
+            "411, ``,",
+            "414, ``,",
+            "415, ``,",
             "421, ``,",
             "423, ``,",
             "425, ``,",
+            "431, ``,",
             "302, ``,",
             "500, ``,",
             "502, ``,",
@@ -86,10 +110,10 @@ class McpHttpClientTest {
             "504, ``,",
             "200, `not json`,",
             "200, `{\"result\":{}}`,",
-            "200, `{\"error\":{\"code\":-32700,\"message\":\"m\"}}`, -32700",
-            "200, `{\"error\":{\"code\":-32600,\"message\":\"m\"}}`, -32600",
-            "200, `{\"error\":{\"code\":-32601,\"message\":\"m\"}}`, -32601",
-            "200, `{\"error\":{\"code\":-32602,\"message\":\"m\"}}`, -32602",
+            "200, `{\"error\":{\"code\":-32700,\"message\":\"m\"}}`,",
+            "200, `{\"error\":{\"code\":-32600,\"message\":\"m\"}}`,",
+            "200, `{\"error\":{\"code\":-32601,\"message\":\"m\"}}`,",
+            "200, `{\"error\":{\"code\":-32602,\"message\":\"m\"}}`,",
             "200, `{\"error\":{\"code\":-32603,\"message\":\"m\"}}`,",
             "200, `{\"error\":{\"code\":-32000,\"message\":\"m\"}}`,",
             "200, `{\"result\":{\"isError\":true,\"structuredContent\":{\"error\":\"some-code\"}}}`, some-code",
@@ -136,34 +160,40 @@ class McpHttpClientTest {
         }
     }
 
-    /**
-     * The server gives the same codes for a session it closes under a call and for a wrong request.
-     * Only a session that was opened for the call cannot be the reason.
-     */
+    /** The server can also close a session that was opened for this very call. */
     @ParameterizedTest
-    @ValueSource(ints = {-32600, -32602})
-    void anAnswerOfAClosedSessionIsARefusalOnlyOnANewOne(int code) throws Exception {
+    @CsvSource({"-32600, 3", "-32602, 3", "-32603, 1", "-32000, 1"})
+    void anAnswerOfAClosedSessionIsNeverARefusal(int code, int sessions) throws Exception {
         try (CannedServer server = new CannedServer(200, "{\"error\":{\"code\":" + code + ",\"message\":\"m\"}}");
              McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
-            for (Class<?> expected : List.of(
-                    ToolRefusedException.class, AgentHostException.class, ToolRefusedException.class)) {
+            for (int call = 0; call < 3; call++) {
                 assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
-                        .isExactlyInstanceOf(expected);
+                        .isExactlyInstanceOf(AgentHostException.class);
             }
-            assertThat(server.sessions).hasValue(2);
+            assertThat(server.sessions).hasValue(sessions);
         }
     }
 
-    /** Opens every session it is asked for, and gives each tool call the same answer. */
+    /** Answers every request of one method the same way, and opens a session otherwise. */
     private static final class CannedServer implements AutoCloseable {
         final AtomicInteger sessions = new AtomicInteger();
         private final HttpServer server;
 
+        /** Answers the tool calls. */
         CannedServer(int status, String body) throws IOException {
+            this("tools/call", status, body);
+        }
+
+        CannedServer(String canned, int status, String body) throws IOException {
             server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             server.createContext("/mcp", exchange -> {
                 try (exchange) {
                     String method = MAPPER.readTree(exchange.getRequestBody()).path("method").asText();
+                    if (method.equals(canned)) {
+                        exchange.getResponseHeaders().set("Mcp-Session-Id", "canned");
+                        answer(exchange, status, body);
+                        return;
+                    }
                     switch (method) {
                         case "initialize" -> {
                             exchange.getResponseHeaders().set("Mcp-Session-Id",
@@ -171,7 +201,7 @@ class McpHttpClientTest {
                             answer(exchange, 200, "{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
                         }
                         case "notifications/initialized" -> answer(exchange, 202, "");
-                        default -> answer(exchange, status, body);
+                        default -> throw new IOException("no answer for " + method);
                     }
                 }
             });

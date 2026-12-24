@@ -12,26 +12,21 @@ import java.util.concurrent.locks.ReentrantLock;
  * Sends the progress notes and checkpoints of one turn to the coordinator, in order, on a thread
  * of its own. {@link #offer} never waits for the coordinator.
  *
- * <p>A frame that does not get through is sent again, with pauses that grow up to a limit, until it
- * is recorded, the coordinator refuses it ({@link ToolRefusedException}), or the turn is over.
- * Once the turn has ended there are no more pauses, and a frame that fails for the second time is
- * given up. Once the coordinator has closed the attempt, the first failure is enough.
+ * <p>A frame is given up at once only when it was refused for its own contents
+ * ({@link ToolRefusedException#refusesContents()}); every other frame that was not recorded waits
+ * and is sent again, with pauses that grow up to a limit, until the turn ends. After the turn there
+ * are no more pauses, and a frame that fails for the second time is given up. Once the attempt is
+ * closed, the first failure is enough.
  *
  * <p>A task that is offered again resumes from the checkpoint recorded last. So no checkpoint may
  * be recorded while an earlier one is missing that a retry of the turn can still record, because
- * the retry would then record the earlier one last:
- * <ul>
- *   <li>every later frame waits behind a checkpoint that did not get through;</li>
- *   <li>after a checkpoint that was given up, no later checkpoint is sent;</li>
- *   <li>after a checkpoint that was refused because of its contents, the later ones are sent,
- *       because a retry cannot record it either;</li>
- *   <li>after a checkpoint that was refused because of its attempt
- *       ({@link ToolRefusedException#refusesAttempt()}), no later checkpoint is sent, because it
- *       would be refused too.</li>
- * </ul>
+ * the retry would then record the earlier one last. Every later frame therefore waits behind a
+ * checkpoint, and after one that was given up no later checkpoint is sent. One that was refused for
+ * its contents holds back nothing, because a retry gets the same answer, unless an operator raises
+ * a size limit in between.
  *
- * <p>A progress note does not decide where a task resumes. One that did not get through holds back
- * later notes only, and one that was refused holds back nothing.
+ * <p>A progress note does not decide where a task resumes, so one that waits holds back later notes
+ * only.
  *
  * <p>A request budget that is used up ({@link ThrottledException}) is renewed within a minute, and
  * every request until then is one too many. So the pause is the longest at once, and checkpoints go
@@ -76,10 +71,8 @@ final class FramePublisher implements AutoCloseable {
     interface Sender {
 
         /**
-         * Sends {@code frame}. The same frame can come again, with the same idempotency key.
-         *
-         * @throws ToolRefusedException when the coordinator refuses the frame for good; any other
-         *     exception means that it did not get through
+         * Sends {@code frame}, or throws when it was not recorded. The same frame can come again,
+         * with the same idempotency key.
          */
         void send(AgentTurn.Command frame);
     }
@@ -189,12 +182,15 @@ final class FramePublisher implements AutoCloseable {
                 lane.unrecorded++;
                 return;
             }
-            if (!lane.waiting.isEmpty() && lane.waitingChars + chars > maxWaitingChars) {
+            if (lane.waitingChars + chars > maxWaitingChars) {
+                boolean fitsAlone = chars <= maxWaitingChars;
                 lane.unrecorded++;
-                // A later checkpoint must not be recorded without this one.
-                lane.closed = lane == checkpoints;
-                fail(lane, command, new AgentHostException(lane.waiting.size() + " " + lane.kind
-                        + "(s) already wait to be sent, and there is no room for more"));
+                // A retry can have room for this one, so no later checkpoint may be recorded without it.
+                lane.closed = lane == checkpoints && fitsAlone;
+                fail(lane, command, new AgentHostException(fitsAlone
+                        ? lane.waiting.size() + " " + lane.kind
+                                + "(s) already wait to be sent, and there is no room for more"
+                        : "it is longer than the " + maxWaitingChars + " characters that can wait"));
                 return;
             }
             lane.waiting.addLast(new Frame(offered++, command, chars));
@@ -206,7 +202,7 @@ final class FramePublisher implements AutoCloseable {
         }
     }
 
-    /** The coordinator closed the attempt, so waiting for a better moment is over. */
+    /** The coordinator takes no frame of the attempt any more, so waiting is over. */
     void attemptClosed() {
         lock.lock();
         try {
@@ -245,10 +241,12 @@ final class FramePublisher implements AutoCloseable {
                 try {
                     sender.send(frame.command());
                     recorded(lane);
-                } catch (ToolRefusedException refused) {
-                    refused(lane, frame.command(), refused);
-                } catch (RuntimeException lost) {
-                    lost(lane, frame.command(), lost);
+                } catch (RuntimeException failure) {
+                    if (failure instanceof ToolRefusedException refused && refused.refusesContents()) {
+                        refused(lane, frame.command(), refused);
+                    } else {
+                        lost(lane, frame.command(), failure);
+                    }
                 }
             }
         } catch (InterruptedException interrupted) {
@@ -323,7 +321,7 @@ final class FramePublisher implements AutoCloseable {
     private void removeFirst(Lane lane) {
         lane.removeFirst();
         throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
-        if (throttled && lane == notes) {
+        if (throttled && lane == notes && !notes.waiting.isEmpty()) {
             lane.pause(pauses.betweenNotes());
         }
     }
@@ -333,7 +331,7 @@ final class FramePublisher implements AutoCloseable {
         try {
             removeFirst(lane);
             lane.unrecorded++;
-            if (attemptClosed || (lane == checkpoints && refused.refusesAttempt())) {
+            if (attemptClosed) {
                 lane.dropWaiting();
             }
             fail(lane, command, refused);

@@ -230,6 +230,42 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    /** The server closes the old session, and then also the one that was opened for the checkpoint. */
+    @ParameterizedTest
+    @ValueSource(ints = {-32600, -32602})
+    void aCheckpointIsSentAgainWhenItsNewSessionIsClosedToo(int code) throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+                awaitRecorded(coord, taskId, List.of("checkpoint:second"));
+            };
+            link.lose(CHECKPOINT_FIRST, 404, 1);
+            link.failRequest(CHECKPOINT_FIRST, code, 1);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(2);
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
+        });
+    }
+
+    /** An operator can take a permission away and give it back while the server runs. */
+    @ParameterizedTest
+    @ValueSource(strings = {"permission-denied", "unknown-action"})
+    void aRefusalThatIsNotAboutTheCheckpointIsWaitedFor(String code) throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                checkpoint(context, 1, "first");
+                progress(context, 1, "working");
+                checkpoint(context, 2, "second");
+            };
+            link.failTool(CHECKPOINT_FIRST, code, 1);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(1);
+            assertThat(frames(coord, taskId))
+                    .containsExactly("checkpoint:first", "progress:working", "checkpoint:second");
+        });
+    }
+
     @Test
     void aCheckpointIsSentAgainWhileTheCoordinatorCannotReachItsTranscript() throws Exception {
         withLeasedTurn((host, provider, coord, taskId) -> {
@@ -299,6 +335,20 @@ class AgentHostTurnRetryIT {
                     .containsExactly("checkpoint:early", "checkpoint:middle", "checkpoint:late");
             assertThat(recorded).filteredOn(frame -> frame.startsWith("progress:"))
                     .containsExactlyElementsOf(notes.stream().map(note -> "progress:" + note).toList());
+        });
+    }
+
+    @Test
+    void aReadThatMeetsAUsedUpBudgetIsNotSentAgainAtOnce() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> { };
+            long listed = link.calls("delegation-worker-list");
+            long opened = link.sent("\"initialize\"");
+            link.failTool("\"delegation-worker-list\"", "resource-exhausted", 1);
+            assertThatThrownBy(host::pollOnce).isInstanceOf(ThrottledException.class);
+            assertThat(link.calls("delegation-worker-list")).isEqualTo(listed + 1);
+            assertThat(link.sent("\"initialize\"")).isEqualTo(opened);
+            assertThat(host.pollOnce()).isTrue();
         });
     }
 
@@ -463,11 +513,7 @@ class AgentHostTurnRetryIT {
             provider.turn = context -> {
                 checkpoint(context, 1, "first");
                 awaitRecorded(coord, taskId, List.of("checkpoint:first"));
-                // The coordinator closes a worker's stream when it refuses one of its frames.
-                assertThatThrownBy(() -> coord.callTool("delegation-checkpoint", MAPPER.createObjectNode()
-                        .put("workerId", WORKER).put("taskId", taskId).put("attempt", 7)
-                        .put("resumeToken", "stray"))).isInstanceOf(AgentHostException.class);
-                assertThat(connected(coord)).isFalse();
+                closeStream(coord, taskId);
                 checkpoint(context, 2, "second");
                 checkpoint(context, 3, "third");
                 awaitRecorded(coord, taskId, List.of("checkpoint:second", "checkpoint:third"));
@@ -476,6 +522,62 @@ class AgentHostTurnRetryIT {
             assertThat(frames(coord, taskId))
                     .containsExactly("checkpoint:first", "checkpoint:second", "checkpoint:third");
         });
+    }
+
+    /** The coordinator closes the stream when it cannot save a frame, and here that hits the next one too. */
+    @Test
+    void twoFailedSavesInARowCostNoCheckpoint() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                closeStream(coord, taskId);
+                checkpoint(context, 1, "first");
+                checkpoint(context, 2, "second");
+            };
+            long registered = link.calls("delegation-worker-register");
+            link.failTool(CHECKPOINT_FIRST, "worker-stream-failed", 2);
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(2);
+            assertThat(link.calls("delegation-worker-register")).isEqualTo(registered + 1);
+            assertThat(frames(coord, taskId)).containsExactly("checkpoint:first", "checkpoint:second");
+        });
+    }
+
+    @Test
+    void aCancellationAfterAnOutageStillReachesTheProvider() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            provider.turn = context -> {
+                link.lose("\"method\"");
+                await("the watch has failed twice", 60, () -> link.lost() > 1);
+                link.restore();
+                coord.callTool("delegation-cancel", MAPPER.createObjectNode()
+                        .put("taskId", taskId).put("reason", "no longer needed"));
+                await("the cancellation arrives", 30, () -> taskId.equals(provider.cancelled));
+            };
+            assertThat(host.pollOnce()).isTrue();
+        });
+    }
+
+    @Test
+    void theWatchForACancellationWaitsForAUsedUpBudgetToo() throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            Duration[] waited = {null};
+            provider.turn = context -> {
+                long start = System.nanoTime();
+                link.failTool("\"delegation-watch\"", "resource-exhausted", 2);
+                await("the watch has asked twice", 60, () -> link.lost() > 1);
+                waited[0] = Duration.ofNanos(System.nanoTime() - start);
+            };
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(waited[0]).isGreaterThanOrEqualTo(FramePublisher.Pauses.DEFAULT.longest());
+        });
+    }
+
+    /** The coordinator closes a worker's stream when it refuses one of its frames. */
+    private static void closeStream(McpHttpClient coord, String taskId) {
+        assertThatThrownBy(() -> coord.callTool("delegation-checkpoint", MAPPER.createObjectNode()
+                .put("workerId", WORKER).put("taskId", taskId).put("attempt", 7)
+                .put("resumeToken", "stray"))).isInstanceOf(AgentHostException.class);
+        assertThat(connected(coord)).isFalse();
     }
 
     /** The provider streams on the first prompt, then fails it and the repair. */
@@ -661,6 +763,7 @@ class AgentHostTurnRetryIT {
     private static final class ScriptedProvider implements AgentProvider {
         Consumer<TurnContext> turn;
         long cursor;
+        volatile String cancelled;
         private TurnContext context;
 
         @Override
@@ -681,6 +784,12 @@ class AgentHostTurnRetryIT {
         @Override
         public void prepareTurn(TurnContext context) {
             this.context = context;
+        }
+
+        @Override
+        public boolean cancelTurn(String taskId, int attempt, String reason) {
+            cancelled = taskId;
+            return true;
         }
 
         @Override

@@ -48,8 +48,11 @@ final class ActiveTaskTurn implements AutoCloseable {
     private static final Duration WATCH_RETRY = Duration.ofSeconds(1);
     private static final int WATCH_MAX_EVENTS = 64;
 
-    /** The coordinator's error codes that can pass; see {@code DelegationFailures}. */
-    private static final String UNAVAILABLE = "delegation-unavailable";
+    /** How many new streams in a row may be closed before the attempt counts as closed. */
+    private static final int MAX_LOST_STREAMS = 5;
+
+    /** The coordinator's error codes for a stream that it has closed, and for one it has forgotten. */
+    private static final String WORKER_STREAM_FAILED = "worker-stream-failed";
     private static final String UNKNOWN_WORKER = "unknown-worker";
 
     private final String workerId;
@@ -63,6 +66,8 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
     private volatile String closingReason = "";
+    /** How many streams were opened for a frame and closed by it since the last recorded frame. */
+    private int lostStreams;
 
     /** Opens the worker's coordinator stream again after it was closed or forgotten. */
     @FunctionalInterface
@@ -256,42 +261,44 @@ final class ActiveTaskTurn implements AutoCloseable {
     }
 
     /**
-     * Records one frame, as {@link FramePublisher.Sender} asks for it. The coordinator closes a
-     * worker's stream when it refuses one of its frames, and also when it fails, and a restart
-     * forgets the stream. A frame is therefore refused for good only when it is refused by the
-     * tool itself, or on a stream that was opened for it.
+     * Records one frame, as {@link FramePublisher.Sender} asks for it, on a new stream when the
+     * worker's stream is gone. The coordinator closes the stream when it takes no frame of the
+     * attempt any more, and also when it cannot save a frame, and its answer is the same for both.
+     * So the frame waits like any other, but once {@link #MAX_LOST_STREAMS} new streams in a row
+     * were closed by the frame they were opened for, the attempt counts as closed. The
+     * coordinator writes every stream into its transcript, which has a limited number of entries,
+     * so the turn must not go on opening them.
      */
     private void record(AgentTurn.Command command) {
         try {
             mcp.callTool(command.tool(), command.arguments());
-            return;
         } catch (ToolRefusedException refused) {
-            if (!failedOnTheCoordinator(refused)) {
+            boolean streamGone = WORKER_STREAM_FAILED.equals(refused.code())
+                    || UNKNOWN_WORKER.equals(refused.code());
+            if (!streamGone || !reopened(refused)) {
                 throw refused;
             }
-            if (UNAVAILABLE.equals(refused.code()) || closedByCoordinator.get() || !reopened(refused)) {
-                throw new AgentHostException(refused.getMessage(), refused);
-            }
+            recordOnNewStream(command);
         }
+        lostStreams = 0;
+    }
+
+    private void recordOnNewStream(AgentTurn.Command command) {
         try {
             mcp.callTool(command.tool(), command.arguments());
-        } catch (ToolRefusedException again) {
-            if (failedOnTheCoordinator(again) && !ToolRefusedException.WORKER_STREAM_FAILED.equals(again.code())) {
-                throw new AgentHostException(again.getMessage(), again);
+        } catch (ToolRefusedException refused) {
+            if (WORKER_STREAM_FAILED.equals(refused.code()) && ++lostStreams == MAX_LOST_STREAMS) {
+                publisher.attemptClosed();
             }
-            throw again;
+            throw refused;
         }
     }
 
-    /** Whether the refusal is about the coordinator or the worker's stream, not about the frame. */
-    private static boolean failedOnTheCoordinator(ToolRefusedException refused) {
-        return switch (refused.code()) {
-            case UNAVAILABLE, UNKNOWN_WORKER, ToolRefusedException.WORKER_STREAM_FAILED -> true;
-            default -> false;
-        };
-    }
-
+    /** Opens a new stream, unless there is one already or the attempt is over. */
     private boolean reopened(ToolRefusedException refused) {
+        if (closedByCoordinator.get() || lostStreams == MAX_LOST_STREAMS) {
+            return false;
+        }
         try {
             return rejoin.open();
         } catch (ThrottledException throttled) {
@@ -317,10 +324,11 @@ final class ActiveTaskTurn implements AutoCloseable {
                     }
                     System.err.println("agent-host: the cancellation watch for task "
                             + attempt.taskId() + " failed: " + e.getMessage() + "; retrying");
-                    if (stopped.await(WATCH_RETRY.toMillis(), TimeUnit.MILLISECONDS)) {
+                    Duration pause = e instanceof ThrottledException
+                            ? FramePublisher.Pauses.DEFAULT.longest() : WATCH_RETRY;
+                    if (stopped.await(pause.toMillis(), TimeUnit.MILLISECONDS)) {
                         return;
                     }
-                    watcher.reconnect();
                 }
             }
             if (closedByCoordinator.get()) {

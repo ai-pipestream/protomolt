@@ -288,30 +288,31 @@ A sidecar turn always runs for exactly one task attempt:
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
   turn does not accept, the turn fails.
-- A frame that does not get through is sent again while the turn runs, with pauses
-  that grow from 200 milliseconds to 5 seconds. A new checkpoint cuts the pause of the
-  checkpoint it waits for down to 200 milliseconds, because the lease can end during a
-  pause. The key of a frame stays the same, so it is recorded once. When the MCP session is gone the host opens a new one, and when
-  the coordinator has closed or forgotten the worker's stream it registers the
-  worker again. Every later frame waits behind a checkpoint that did not get
-  through, so checkpoints are recorded in the order in which they were streamed,
-  and a re-offer resumes from the latest of them. A progress note that did not
-  get through holds back later notes only.
-- A frame that was not recorded falls into one of three groups. The host goes by the
-  HTTP status and the error code, never by the message:
+- A frame is given up at once only when its own contents were refused. Everything else
+  waits and is tried again until the turn ends. The host goes by the HTTP status and
+  the error code, never by the message:
 
-  | Group | Answers | What happens to a checkpoint |
-  |---|---|---|
-  | Send again | no connection, HTTP 5xx, an HTTP 4xx that can pass (401, 403, 404, 407, 408, 409, 410, 421, 423, 425, 429), a JSON-RPC internal or server error, `resource-exhausted`, `delegation-unavailable`, `unknown-worker`, `worker-stream-failed` | It is sent again, and every later frame waits behind it. |
-  | This frame only | `invalid-input`, `delegation-rejected`, `idempotency-conflict`, `request-too-large`, `internal-error`, `invalid-response`, every other tool failure, every other HTTP 4xx, the JSON-RPC codes for an invalid request | It is tried once and reported at once. The later checkpoints are sent, in order, because this one would get the same answer in a retry of the turn. |
-  | The whole attempt | `worker-stream-failed` on a stream that was opened for the frame, `permission-denied`, `unknown-action` | It is reported at once, and no later checkpoint of the turn is sent, because it would be refused too. |
+  | Answer | What the host does |
+  |---|---|
+  | The contents are refused: `invalid-input`, `delegation-rejected`, `idempotency-conflict`, `request-too-large`, `internal-error`, `invalid-response`, HTTP 400, 413 or 422 | The frame is tried once and reported at once. The later ones are sent, in order. A retry of the turn gets the same answer, unless an operator raises a size limit in between. |
+  | Any other answer, or none | The frame is sent again. |
 
-  The coordinator answers a checkpoint with `delegation-rejected` only because of its
-  contents, such as a resume token of spaces or an artifact over the size limit. When
-  the attempt is over, it closes the worker's stream instead, and closes a new one
-  again. The JSON-RPC codes -32600 and -32602 can also mean that the MCP session was
-  closed at that moment, so the frame is first sent once more on a new session.
-- A refused progress note holds back nothing.
+- The pauses between two tries grow from 200 milliseconds to 5 seconds. A new checkpoint
+  cuts the pause of the checkpoint it waits for down to 200 milliseconds, because the
+  lease can end during a pause. The key of a frame stays the same, so it is recorded
+  once. When the MCP session is gone the host opens a new one, and when the coordinator
+  has closed or forgotten the worker's stream it registers the worker again.
+- Every later frame waits behind a checkpoint that waits, so checkpoints are recorded in
+  the order in which they were streamed, and a re-offer resumes from the latest of them.
+  A progress note that waits holds back later notes only.
+- There is one exception. When a frame comes for an attempt that is over, the answer does
+  not say so. The coordinator closes the worker's stream, with `worker-stream-failed`,
+  and it does the same when it cannot save a frame. When five new streams in a row are
+  closed by the frame they were opened for, the host therefore treats the attempt like
+  one that was cancelled: it opens no further stream, and a frame that fails is given up
+  together with the later ones of its kind. The coordinator writes every stream into its
+  transcript, which has a limited number of entries, so a turn must not go on opening
+  them.
 - `resource-exhausted` and HTTP 429 mean that the request budget of this worker is
   used up (see [scopes and budgets](../design/authorization-scopes.md)). The next
   try then comes after 5 seconds, or earlier when a new checkpoint arrives, but
@@ -324,7 +325,8 @@ A sidecar turn always runs for exactly one task attempt:
   frame that was not recorded fails, and its retry sends the missing frames again.
 - The provider never waits for this. About 8 million characters of checkpoints and as
   many of progress notes can wait. A frame that finds no room is not recorded and
-  fails the turn, and after a checkpoint without room no later one is sent.
+  fails the turn, and after a checkpoint without room no later one is sent. A
+  checkpoint that is longer than that on its own holds back nothing.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the

@@ -3,18 +3,21 @@ package ai.protomolt.proto.agenthost;
 import java.util.Set;
 
 /**
- * The MCP server received a tool call and answered that it refuses it. Every other failed call is
- * a plain {@link AgentHostException}: it may not have arrived, or the server could not work on
- * it, so the same call can still succeed later. A tool can also name a state that passes, such as
- * {@code delegation-unavailable}, so a caller that wants to try again looks at the {@link #code()}.
+ * A tool answered a call with a failure, or the MCP server did not accept the body of the request.
+ * Every other failed call is a plain {@link AgentHostException}. A tool can also name a state that
+ * passes, such as {@code delegation-unavailable}, so a caller that wants to try again asks
+ * {@link #refusesContents()}.
  */
 final class ToolRefusedException extends AgentHostException {
 
-    /** The coordinator's code for a worker stream that it has closed. */
-    static final String WORKER_STREAM_FAILED = "worker-stream-failed";
-
-    private static final Set<String> ATTEMPT_REFUSALS =
-            Set.of(WORKER_STREAM_FAILED, "permission-denied", "unknown-action");
+    /**
+     * The codes that a call gets for its contents alone, so the same call gets them each time.
+     * {@code internal-error} and {@code invalid-response} mean that the server does not get
+     * through these contents, or not to a valid answer; a failure that can pass has other codes.
+     */
+    private static final Set<String> CONTENTS_REFUSALS = Set.of(
+            "invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large",
+            "internal-error", "invalid-response", "http-400", "http-413", "http-422");
 
     private final String code;
 
@@ -25,21 +28,22 @@ final class ToolRefusedException extends AgentHostException {
 
     /**
      * The tool's stable error code, such as {@code delegation-rejected}. For a call refused before
-     * it reached a tool this is the JSON-RPC error code or {@code http-} and the status, and for
-     * a tool that names no code it is empty.
+     * it reached a tool this is {@code http-} and the status, and for a tool that names no code it
+     * is empty.
      */
     String code() {
         return code;
     }
 
     /**
-     * Whether a refused frame says something about its whole task attempt: the coordinator takes no
-     * frame of the attempt any more, or none from this worker. Every other refusal is about the
-     * contents of the one frame, which stay the same in a retry of the turn. This includes
-     * {@code delegation-rejected}: when an attempt is over, the coordinator does not answer a frame
-     * with it, but closes the worker's stream.
+     * Whether the call was refused for its own contents, so that sending it again cannot help. Any
+     * other code, also one that this version does not know, is about something that can change
+     * without the call: the worker's stream or its permission, or the coordinator itself.
+     *
+     * <p>{@code delegation-rejected} is about the contents: when a task attempt is over, the
+     * coordinator does not answer a frame with it, but closes the worker's stream.
      */
-    boolean refusesAttempt() {
-        return ATTEMPT_REFUSALS.contains(code);
+    boolean refusesContents() {
+        return CONTENTS_REFUSALS.contains(code);
     }
 }

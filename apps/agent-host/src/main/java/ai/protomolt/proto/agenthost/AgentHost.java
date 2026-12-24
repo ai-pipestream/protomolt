@@ -677,6 +677,8 @@ final class AgentHost implements AutoCloseable {
     private ObjectNode readTool(String tool, ObjectNode arguments) {
         try {
             return mcp.callTool(tool, arguments);
+        } catch (ThrottledException usedUp) {
+            throw usedUp;
         } catch (AgentHostException first) {
             mcp.reconnect();
             return mcp.callTool(tool, arguments);

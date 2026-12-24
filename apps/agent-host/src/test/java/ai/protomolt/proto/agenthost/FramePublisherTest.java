@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -86,26 +87,10 @@ class FramePublisherTest {
                 .containsSubsequence("n1", "n2").containsSubsequence("c1", "c2");
     }
 
-    /** The later ones would be refused too, and each try can cost a new registration. */
-    @ParameterizedTest
-    @ValueSource(strings = {"worker-stream-failed", "permission-denied", "unknown-action"})
-    void afterARefusalOfTheAttemptNoLaterCheckpointIsSentButNotesAre(String code) {
-        sender.refuse("c2", code);
-        FramePublisher publisher = publisher(SHORT, ROOM);
-        offer(publisher, "c1", "c2", "c3", "n1");
-        sender.awaitRecorded("n1");
-        offer(publisher, "c4", "n2");
-        assertThatThrownBy(publisher::close).isExactlyInstanceOf(AgentHostException.class)
-                .hasMessageContaining("delegation-checkpoint for task 7 attempt 1 was not recorded: refused c2")
-                .hasMessageContaining("3 checkpoint(s) and 0 progress note(s)")
-                .hasCauseInstanceOf(ToolRefusedException.class);
-        assertThat(sender.sent).containsExactly("c1", "c2", "n1", "n2");
-    }
-
     /** No retry can record it, so the later ones do not have to wait for one. */
     @ParameterizedTest
     @ValueSource(strings = {"invalid-input", "delegation-rejected", "idempotency-conflict", "request-too-large",
-            "internal-error", "invalid-response", "http-400", "http-413", "http-422", "-32700", "-32602", ""})
+            "internal-error", "invalid-response", "http-400", "http-413", "http-422"})
     void aCheckpointRefusedForItsContentsIsTriedOnceAndTheLaterOnesAreSentInOrder(String code) {
         sender.refuse("c2", code);
         FramePublisher publisher = publisher(SHORT, ROOM);
@@ -114,19 +99,51 @@ class FramePublisherTest {
         offer(publisher, "c5");
         assertThatThrownBy(publisher::close).isExactlyInstanceOf(AgentHostException.class)
                 .hasMessageContaining("delegation-checkpoint for task 7 attempt 1 was not recorded: refused c2")
-                .hasMessageContaining("1 checkpoint(s) and 0 progress note(s)");
+                .hasMessageContaining("1 checkpoint(s) and 0 progress note(s)")
+                .hasCauseInstanceOf(ToolRefusedException.class);
         assertThat(sender.sent).containsExactly("c1", "c2", "c3", "n1", "c4", "c5");
     }
 
+    /** Nothing is wrong with the frame, so it can still be recorded, also by a retry of the turn. */
+    @ParameterizedTest
+    @ValueSource(strings = {"permission-denied", "unknown-action", "unknown-worker", "worker-stream-failed",
+            "delegation-unavailable", "task-not-assigned", "a-code-of-a-later-version", ""})
+    void aFrameRefusedForAnyOtherReasonIsSentAgainInItsPlace(String code) {
+        sender.refuse("c2", code, 2);
+        sender.refuse("n1", code, 2);
+        try (FramePublisher publisher = publisher(SHORT, ROOM)) {
+            offer(publisher, "c1", "c2", "c3", "n1", "n2");
+            sender.awaitRecorded("n2");
+        }
+        assertThat(sender.sent).containsExactly("c1", "c2", "c2", "c2", "c3", "n1", "n1", "n1", "n2");
+    }
+
     @Test
-    void aRefusalOfTheAttemptAfterOneOfTheContentsStillEndsTheCheckpoints() {
-        sender.refuse("c1");
-        sender.refuse("c3", "worker-stream-failed");
+    void whenTheRefusalLastsUntilTheTurnEndsNothingOvertakesTheCheckpoint() {
+        sender.refuse("c2", "permission-denied", Integer.MAX_VALUE);
         FramePublisher publisher = publisher(SHORT, ROOM);
-        offer(publisher, "c1", "c2", "c3", "c4");
+        offer(publisher, "c1", "c2", "c3", "n1");
+        await(() -> sender.tries("c2") >= 5);
+        assertThatThrownBy(publisher::close)
+                .hasMessageContaining("delegation-checkpoint for task 7 attempt 1 was not recorded: refused c2")
+                .hasMessageContaining("2 checkpoint(s) and 0 progress note(s)")
+                .hasCauseInstanceOf(ToolRefusedException.class);
+        assertThat(sender.recorded).containsExactly("c1", "n1");
+    }
+
+    @Test
+    void afterARefusalOfTheContentsTheEndOfTheAttemptStillEndsTheCheckpoints() {
+        sender.refuse("c1");
+        sender.lose("c3", Integer.MAX_VALUE);
+        FramePublisher publisher = publisher(FAR_AWAY, ROOM);
+        offer(publisher, "c1", "c2", "c3", "c4", "n1");
+        sender.awaitSent("c3");
+        publisher.attemptClosed();
+        sender.awaitRecorded("n1");
         assertThatThrownBy(publisher::close).hasMessageContaining("refused c1")
                 .hasMessageContaining("3 checkpoint(s) and 0 progress note(s)");
-        assertThat(sender.sent).containsExactly("c1", "c2", "c3");
+        assertThat(sender.recorded).containsExactly("c2", "n1");
+        assertThat(sender.sent).doesNotContain("c4");
     }
 
     /** The turn may run for long after that, so its end is too late to hear of them. */
@@ -134,20 +151,24 @@ class FramePublisherTest {
     void everyCheckpointThatIsNotRecordedIsReportedWhileTheTurnRuns() {
         sender.refuse("c1");
         sender.refuse("c2", "request-too-large");
-        sender.refuse("c4", "worker-stream-failed");
+        sender.lose("c4", Integer.MAX_VALUE);
         ByteArrayOutputStream reported = new ByteArrayOutputStream();
         PrintStream original = System.err;
         System.setErr(new PrintStream(reported, true, StandardCharsets.UTF_8));
         FramePublisher publisher = publisher(SHORT, ROOM);
         try {
             offer(publisher, "c1", "c2", "c3", "c4", "n1");
+            sender.awaitSent("c4");
+            publisher.attemptClosed();
             sender.awaitRecorded("n1");
         } finally {
             System.setErr(original);
         }
-        String prefix = "agent-host: delegation-checkpoint for task 7 attempt 1 was not recorded: refused ";
-        assertThat(reported.toString(StandardCharsets.UTF_8).lines()).containsExactly(prefix + "c1", prefix + "c2",
-                prefix + "c4; no later checkpoint of the turn is sent");
+        String prefix = "agent-host: delegation-checkpoint for task 7 attempt 1 was not recorded: ";
+        assertThat(reported.toString(StandardCharsets.UTF_8).lines())
+                .filteredOn(line -> !line.contains("did not get through"))
+                .containsExactly(prefix + "refused c1", prefix + "refused c2",
+                        prefix + "lost c4; no later checkpoint of the turn is sent");
         assertThatThrownBy(publisher::close).hasMessageContaining("3 checkpoint(s)");
     }
 
@@ -222,9 +243,7 @@ class FramePublisherTest {
             sender.lose(first, losses);
             FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM);
             offer(publisher, note, first);
-            while (sender.tries(first) < losses) {
-                Thread.onSpinWait();
-            }
+            await(() -> sender.tries(first) >= losses);
             offer(publisher, first + "b");
             sender.awaitRecorded(first + "b");
             int tries = sender.tries(note);
@@ -264,6 +283,29 @@ class FramePublisherTest {
         assertThat(sender.recorded).containsExactly("n1", "c1", "c2");
         publisher.close();
         assertThat(sender.recorded).containsExactly("n1", "c1", "c2", "n2", "n3");
+    }
+
+    /** The last note of the shortage is sent while a checkpoint waits, so the shortage is not over yet. */
+    @Test
+    void aShortageThatIsOverHoldsNoLaterFrameBack() {
+        sender.throttle("n1", 1);
+        FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, SHORT, FAR_AWAY), ROOM);
+        CountDownLatch firstTry = new CountDownLatch(1);
+        CountDownLatch secondTry = new CountDownLatch(1);
+        sender.blocked = firstTry;
+        offer(publisher, "n1");
+        sender.awaitStarted("n1", 1);
+        sender.blocked = secondTry;
+        firstTry.countDown();
+        sender.awaitStarted("n1", 2);
+        offer(publisher, "c1");
+        secondTry.countDown();
+        sender.awaitRecorded("c1");
+        offer(publisher, "n2", "c2", "c3");
+        sender.awaitRecorded("c3");
+        sender.awaitRecorded("n2");
+        publisher.close();
+        assertThat(sender.recorded).startsWith("n1", "c1").containsSubsequence("c2", "c3").hasSize(5);
     }
 
     @Test
@@ -376,6 +418,21 @@ class FramePublisherTest {
         assertThat(sender.recorded).containsExactly("c1", "c2", "c3", "n1");
     }
 
+    /** A retry of the turn has no room for it either, so the later ones do not have to wait. */
+    @Test
+    void aCheckpointThatIsTooLongOnItsOwnHoldsBackNothing() {
+        CountDownLatch blocked = new CountDownLatch(1);
+        sender.blocked = blocked;
+        FramePublisher publisher = publisher(SHORT, 3 * size("c1"));
+        offer(publisher, "c1", "c".repeat(3 * size("c1")), "c2");
+        blocked.countDown();
+        sender.awaitRecorded("c2");
+        offer(publisher, "c3");
+        assertThatThrownBy(publisher::close).hasMessageContaining("characters that can wait")
+                .hasMessageContaining("1 checkpoint(s) and 0 progress note(s)");
+        assertThat(sender.recorded).containsExactly("c1", "c2", "c3");
+    }
+
     @Test
     void notesAreTakenAgainOnceThereIsRoom() {
         CountDownLatch blocked = new CountDownLatch(1);
@@ -415,6 +472,17 @@ class FramePublisherTest {
         return new FramePublisher("task 7 attempt 1", sender, pauses, room);
     }
 
+    /** Ends with the test's time limit, which interrupts it. */
+    private static void await(BooleanSupplier reached) {
+        while (!reached.getAsBoolean()) {
+            try {
+                TimeUnit.MILLISECONDS.sleep(1);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
     /** Offers the frames in order; a name that starts with {@code c} is a checkpoint. */
     private static void offer(FramePublisher publisher, String... names) {
         for (String name : names) {
@@ -437,6 +505,7 @@ class FramePublisherTest {
 
     /** Loses, throttles or refuses frames by name, and remembers what was sent and what was recorded. */
     private static final class ScriptedSender implements FramePublisher.Sender {
+        final List<String> started = Collections.synchronizedList(new ArrayList<>());
         final List<String> sent = Collections.synchronizedList(new ArrayList<>());
         final List<String> recorded = Collections.synchronizedList(new ArrayList<>());
         final Map<String, RuntimeException> failures = new ConcurrentHashMap<>();
@@ -459,14 +528,20 @@ class FramePublisherTest {
         }
 
         void refuse(String name, String code) {
+            refuse(name, code, Integer.MAX_VALUE);
+        }
+
+        void refuse(String name, String code, int times) {
             failures.put(name, new ToolRefusedException(code, "refused " + name));
-            losses.put(name, Integer.MAX_VALUE);
+            losses.put(name, times);
         }
 
         @Override
         public void send(AgentTurn.Command frame) {
+            CountDownLatch gate = blocked;
+            started.add(frame.arguments().path("name").asText());
             try {
-                blocked.await();
+                gate.await();
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             }
@@ -486,22 +561,17 @@ class FramePublisherTest {
             return Collections.frequency(List.copyOf(sent), name);
         }
 
+        void awaitStarted(String name, int times) {
+            await(() -> Collections.frequency(List.copyOf(started), name) >= times);
+        }
+
         void awaitRecorded(String name) {
-            await(recorded, name);
+            await(() -> recorded.contains(name));
         }
 
         void awaitSent(String name) {
-            await(sent, name);
+            await(() -> sent.contains(name));
         }
 
-        private static void await(List<String> names, String name) {
-            while (!names.contains(name)) {
-                try {
-                    TimeUnit.MILLISECONDS.sleep(1);
-                } catch (InterruptedException e) {
-                    throw new AssertionError(e);
-                }
-            }
-        }
     }
 }

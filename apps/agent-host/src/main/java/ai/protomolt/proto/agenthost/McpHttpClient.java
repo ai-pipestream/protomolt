@@ -21,9 +21,7 @@ final class McpHttpClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String PROTOCOL_VERSION = "2025-06-18";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(40);
-    /** JSON-RPC: parse error, invalid request, unknown method, invalid parameters. */
-    private static final Set<Integer> REFUSAL_CODES = Set.of(-32700, -32600, -32601, -32602);
-    /** The refusals that the server also gives when it closes the session under a call. */
+    /** JSON-RPC: invalid request, invalid parameters. The server gives them for a closed session. */
     private static final Set<Integer> CLOSED_SESSION_CODES = Set.of(-32600, -32602);
     /** The tool error code of a used-up rate; the same limit is HTTP 429 on other surfaces. */
     private static final String RESOURCE_EXHAUSTED = "resource-exhausted";
@@ -92,17 +90,15 @@ final class McpHttpClient implements AutoCloseable {
 
     /**
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
-     * session gone forgets it, so the next call opens a new one. An answer that can mean either a
-     * closed session or a wrong request is a refusal only on a session opened for the call.
+     * session gone forgets it, so the next call opens a new one.
      *
-     * @throws ToolRefusedException when the server refuses the call
+     * @throws ToolRefusedException when the tool fails, or the server does not accept the body
      * @throws ThrottledException when the caller has used up a limit
      * @throws AgentHostException when the call did not get through or the server failed on it
      */
     synchronized ObjectNode callTool(String name, ObjectNode arguments) {
         Objects.requireNonNull(name, "tool name");
         Objects.requireNonNull(arguments, "tool arguments");
-        boolean sessionInUse = sessionId != null;
         ensureSession();
         ObjectNode params = MAPPER.createObjectNode();
         params.put("name", name);
@@ -114,26 +110,20 @@ final class McpHttpClient implements AutoCloseable {
             if (status == 403 || status == 404 || status == 410) {
                 forgetSession();
             }
-            String failure = "MCP tool call returned HTTP " + status;
-            if (status == 429) {
-                throw new ThrottledException(failure);
+            if (status == 400 || status == 413 || status == 422) {
+                // These are about the body of the request, so about the arguments.
+                throw new ToolRefusedException("http-" + status, "MCP tool call returned HTTP " + status);
             }
-            throw refusesRequest(status)
-                    ? new ToolRefusedException("http-" + status, failure)
-                    : new AgentHostException(failure);
+            throw httpFailure("MCP tool call", status);
         }
         JsonNode envelope = read(response.body());
         if (envelope.has("error")) {
             JsonNode error = envelope.path("error");
-            String failure = "MCP tool call failed: " + error.path("message").asText("unknown error");
-            int code = error.path("code").asInt();
-            if (sessionInUse && CLOSED_SESSION_CODES.contains(code)) {
+            if (CLOSED_SESSION_CODES.contains(error.path("code").asInt())) {
                 forgetSession();
-                throw new AgentHostException(failure);
             }
-            throw REFUSAL_CODES.contains(code)
-                    ? new ToolRefusedException(error.path("code").asText(), failure)
-                    : new AgentHostException(failure);
+            throw new AgentHostException("MCP tool call failed: "
+                    + error.path("message").asText("unknown error"));
         }
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
@@ -153,16 +143,9 @@ final class McpHttpClient implements AutoCloseable {
         return (ObjectNode) structured;
     }
 
-    /**
-     * Whether the status says that the request itself is wrong, so sending it again cannot help.
-     * An unknown session, a credential to renew, a conflict, a timeout and a server error can all
-     * pass.
-     */
-    private static boolean refusesRequest(int status) {
-        return switch (status) {
-            case 401, 403, 404, 407, 408, 409, 410, 421, 423, 425 -> false;
-            default -> status >= 400 && status < 500;
-        };
+    private static AgentHostException httpFailure(String request, int status) {
+        String failure = request + " returned HTTP " + status;
+        return status == 429 ? new ThrottledException(failure) : new AgentHostException(failure);
     }
 
     synchronized void reconnect() {
@@ -181,8 +164,7 @@ final class McpHttpClient implements AutoCloseable {
                 .put("version", "1");
         HttpResponse<String> initialized = send(request("initialize", params), false);
         if (initialized.statusCode() != 200) {
-            throw new AgentHostException("MCP initialize returned HTTP "
-                    + initialized.statusCode());
+            throw httpFailure("MCP initialize", initialized.statusCode());
         }
         String nextSession = initialized.headers().firstValue("Mcp-Session-Id")
                 .orElseThrow(() -> new AgentHostException(
@@ -204,8 +186,7 @@ final class McpHttpClient implements AutoCloseable {
         HttpResponse<String> ready = send(notification, true);
         if (ready.statusCode() != 202) {
             forgetSession();
-            throw new AgentHostException("MCP initialized notification returned HTTP "
-                    + ready.statusCode());
+            throw httpFailure("MCP initialized notification", ready.statusCode());
         }
     }
 
