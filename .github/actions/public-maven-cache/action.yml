@@ -32,13 +32,21 @@ runs:
         # A snapshot dependency can be republished without any Gradle file
         # changing, and actions/cache never re-saves an existing key. The ISO
         # week rotates the key so main saves new release transitives at least
-        # weekly; the first restore key below starts from the newest cache of
-        # the same build graph.
+        # weekly; the restore keys below start from the newest cache of the
+        # same build graph, then from the job's newest cache of any graph.
         echo "PUBLIC_MAVEN_CACHE_JOB=$CACHE_JOB" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_PREFIX=$CACHE_PREFIX-" >> "$GITHUB_ENV"
         echo "PUBLIC_MAVEN_CACHE_KEY=$CACHE_PREFIX-$(date -u +%G-W%V)" >> "$GITHUB_ENV"
 
+    # After a Gradle file changes, no cache has the new key until main's own run
+    # saves one. Every run, that one included, then starts from the job's newest
+    # cache: releases do not change once published, so only the new ones are
+    # fetched. An empty mirror asks upstream for all of them, and the job fails
+    # when upstream still refuses one after Gradle's retries. start.sh carries
+    # over only what the build asks for, so main's next cache holds no releases
+    # that are no longer used.
     - name: Restore public releases (read only)
+      id: read
       if: github.event_name != 'push' || github.ref != 'refs/heads/main'
       uses: actions/cache/restore@v5
       with:
@@ -47,18 +55,12 @@ runs:
           ${{ runner.temp }}/public-maven/reposilite.jar
           ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
         key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
-        # After a Gradle file changes, no cache has the new key until main's own
-        # run saves one. Until then start from this job's newest cache: releases
-        # do not change once published, so only the new ones are fetched. An
-        # empty mirror asks upstream for all of them, and the job fails when
-        # upstream still refuses one after Gradle's retries. The step below
-        # saves, so it does not use this fallback: after such a change main
-        # starts clean and drops releases no longer used.
         restore-keys: |
           ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
           ${{ env.PUBLIC_MAVEN_CACHE_JOB }}
 
     - name: Restore and save public releases on main
+      id: main
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       uses: actions/cache@v5
       with:
@@ -67,8 +69,13 @@ runs:
           ${{ runner.temp }}/public-maven/reposilite.jar
           ${{ runner.temp }}/toolkit-gradle-home/wrapper/dists
         key: ${{ env.PUBLIC_MAVEN_CACHE_KEY }}
-        restore-keys: ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
+        restore-keys: |
+          ${{ env.PUBLIC_MAVEN_CACHE_PREFIX }}
+          ${{ env.PUBLIC_MAVEN_CACHE_JOB }}
 
     - name: Start loopback mirror
       shell: bash
+      env:
+        # 'true' only when the exact key was restored.
+        PUBLIC_MAVEN_CACHE_HIT: ${{ steps.main.outputs.cache-hit || steps.read.outputs.cache-hit }}
       run: bash "$GITHUB_ACTION_PATH/start.sh"
