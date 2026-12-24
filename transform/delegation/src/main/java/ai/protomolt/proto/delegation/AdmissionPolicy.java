@@ -14,7 +14,7 @@ public interface AdmissionPolicy {
      * answer to this worker is a refusal too. A policy that throws has decided nothing: the stream
      * ends with an error, and the worker may try again.
      *
-     * @param hello validated worker metadata
+     * @param hello validated worker metadata, of a hello whose frame id and number are right
      * @return the admission decision
      */
     Decision admit(WorkerHello hello);

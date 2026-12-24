@@ -53,9 +53,13 @@ The answer tells the worker what became of its hello:
 | `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before. `DelegationWorker` goes one further with each `start()` |
 | Any other error | The hello may or may not be recorded, for example because the admission policy failed or the save did | Try the same one first |
 
+The frame id and the number are checked before the admission policy is asked. A
+number that this coordinator knows to be wrong therefore never gets
+`PERMISSION_DENIED`, which would tell the worker to keep it.
+
 `DelegationWorker` and the bridge follow this by themselves. A registration
 through the bridge gets a refusal as `admitted: false` with the reason, recorded
-or not.
+or not, and its stream is closed.
 
 A hello and the answer to it are saved together. When that save fails, neither
 counts, and a worker that is already connected goes on after the reload.
@@ -385,9 +389,15 @@ encrypted envelope and is restored with the rest of the task.
 
 Every accepted frame is durable before it enters the event feed or reaches a
 worker. A failed write does not consume a coordinator sequence, mutate task
-state, or expose a memory-only event. On restart, elapsed active leases expire
-when their worker reconnects; unexpired leases and open offers resume their
-expiry timer; a candidate awaiting review is not affected by either.
+state, or expose a memory-only event. After a restart, the leases and open
+offers of a worker get their expiry timers back with its next hello, unless that
+has a wrong number or frame id. It does not matter whether the worker is
+admitted, and a lease that has elapsed expires then. A candidate awaiting review
+is not affected.
+
+Every hello also wakes the timers of all leases whose time has passed on the
+clock. So a lease that ended while the machine slept, or before the clock was
+set forward, expires as soon as any worker connects.
 
 Both `TranscriptRepository` implementations validate every candidate snapshot
 against `DelegationValidation` and `DelegationReducer` before mutating durable
@@ -476,6 +486,11 @@ same number again. If the earlier hello was recorded after all, the coordinator
 refuses that number with `INVALID_ARGUMENT`, and the `start()` after it uses the
 next one. A `DelegationWorker` that was refused can call `start()` again as soon
 as `awaitAdmission` has returned.
+
+Until the coordinator has admitted the worker, `DelegationWorker` sends nothing
+but the hello. A message, progress event, checkpoint, or heartbeat of a task that
+still runs throws, as it does while the stream is down, and takes no number. The
+result of a task waits for the answer to the hello.
 
 A fresh worker process that takes over an existing worker id does not know the
 number that its hello must carry. It begins at 1 and is refused with
