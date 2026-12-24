@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import org.apache.jena.atlas.AtlasException;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.irix.IRIs;
@@ -306,7 +307,13 @@ public final class SparqlDatasetAuthorizer {
      * resolved by now, but Jena leaves {@code FILE:x} as it is, and reads it as a file all the same.
      */
     private static void requireNoRelativeFile(UpdateLoad load) {
-        String file = new LocatorFile().toFileName(load.getSource());
+        String file;
+        try {
+            file = new LocatorFile().toFileName(load.getSource());
+        } catch (AtlasException badEscape) {
+            throw GraphProviderException.invalidArgument("SPARQL LOAD cannot decode the name of a file: "
+                    + load.getSource() + ": " + badEscape.getMessage(), badEscape);
+        }
         if (file != null && !new File(file).isAbsolute()) {
             throw GraphProviderException.invalidArgument(
                     "SPARQL LOAD needs the full path of a file: " + load.getSource(), null);
