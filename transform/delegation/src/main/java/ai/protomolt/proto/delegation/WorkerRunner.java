@@ -42,8 +42,9 @@ public interface WorkerRunner {
 
     /**
      * Runtime callbacks available to a provider adapter. While the worker has no connection, or is
-     * not admitted yet, a report throws {@link IllegalStateException} and is not sent. A later one
-     * goes through once the worker is back.
+     * not admitted yet, the last report of each kind waits and is sent as soon as the worker is
+     * admitted. A report that breaks the contract throws {@link IllegalArgumentException}. Once the
+     * result of the run has been sent, or the attempt has ended, a report does nothing.
      */
     interface WorkerEvents {
 
@@ -56,7 +57,10 @@ public interface WorkerRunner {
         /** Sends a lease heartbeat. */
         void heartbeat(String note);
 
-        /** Returns whether the coordinator cancelled this attempt. */
+        /**
+         * Returns whether this attempt has ended, for example because the coordinator cancelled it
+         * or its lease ran out. Nothing is sent for it any more then, and its result neither.
+         */
         boolean cancelled();
     }
 }

@@ -7,6 +7,7 @@ import ai.protomolt.proto.delegation.v1.CancelledNotice;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateRequest.PayloadCase;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Heartbeat;
@@ -18,30 +19,45 @@ import ai.protomolt.proto.delegation.v1.TaskOffer;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
 import io.grpc.Status;
+import io.grpc.SynchronizationContext;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Connects a provider-neutral {@link WorkerRunner} to the delegation bidi stream. */
+/**
+ * Connects a provider-neutral {@link WorkerRunner} to the delegation bidi stream.
+ *
+ * <p>What happens is decided under one lock. The calls to the stream that follow from it are queued
+ * under the lock, so that they keep their order, and made without it: the other side may answer on
+ * the same thread, and hold a lock of its own. The runner is never called with the lock either.
+ *
+ * <p>Until the worker is admitted, only its hello is sent. The result of a task waits, and so does
+ * its last report of each kind, over as many calls of {@link #start} as it takes.
+ */
 public final class DelegationWorker implements AutoCloseable {
+
+    private static final System.Logger LOG = System.getLogger(DelegationWorker.class.getName());
 
     /** Maximum coordinator task messages buffered for the runner's host to drain. */
     private static final int MAX_BUFFERED_MESSAGES = 256;
 
     private final ReentrantLock lock = new ReentrantLock();
+    /** Signalled when a stream is admitted or ends, when an attempt ends, and by close(). */
+    private final Condition changed = lock.newCondition();
     private final AgentDelegationServiceGrpc.AgentDelegationServiceStub stub;
     private final WorkerRunner runner;
     private final ExecutorService tasks = Executors.newVirtualThreadPerTaskExecutor();
@@ -49,15 +65,9 @@ public final class DelegationWorker implements AutoCloseable {
     private final Map<String, Long> sequences = new HashMap<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<TaskMessage> messages =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private volatile CountDownLatch admission = new CountDownLatch(1);
-    private volatile StreamObserver<DelegateRequest> requests;
-    private volatile boolean admitted;
-    private volatile Throwable streamFailure;
-    private volatile boolean streamTerminated;
-    /** Whether this side has ended the current stream. Guarded by the lock. */
-    private boolean ended;
-    /** Whether the hello of the current stream is sent and has no answer. Guarded by the lock. */
-    private boolean helloUnanswered;
+    /** The stream of the last {@link #start}, or null before the first one. Set under the lock. */
+    private volatile Stream stream;
+    /** Set under the lock. No attempt is active any more then, and the stream has ended. */
     private volatile boolean closed;
 
     /** Creates a worker bridge for one async delegation stub. */
@@ -85,45 +95,58 @@ public final class DelegationWorker implements AutoCloseable {
      * coordinator refuses that with {@code INVALID_ARGUMENT}, because the earlier hello is
      * recorded, the one after it uses the next number.</p>
      *
-     * <p>Until the coordinator has admitted the worker again, nothing else is sent: a message or an
-     * event of a task that still runs fails as it does while the stream is down. The result of
-     * a task waits for the answer to the hello.</p>
+     * <p>Until the coordinator has admitted the worker, nothing else is sent. A message fails then.
+     * The results and reports of the tasks wait. An attempt whose lease ends in the meantime is
+     * given up, as if the coordinator had declared that: it would refuse everything about the
+     * attempt from then on, and end the new stream.</p>
+     *
+     * <p>A stream that cannot be opened ends at once, which {@link #streamFailure} explains. If the
+     * runner has no valid hello, this method throws and nothing has changed.</p>
      */
     public void start() {
+        DelegateRequest.Builder hello = DelegateRequest.newBuilder().setHello(runner.hello());
+        Stream next;
         lock.lock();
         try {
             if (closed) {
                 throw new IllegalStateException("worker is closed");
             }
-            if (requests != null && !streamTerminated) {
+            if (streamOpen()) {
                 throw new IllegalStateException("worker is already started");
             }
-            requests = stub.delegate(new CoordinatorObserver());
-            streamTerminated = false;
-            ended = false;
-            helloUnanswered = false;
-            streamFailure = null;
-            admitted = false;
-            admission = new CountDownLatch(1);
+            next = new Stream(nextFrame("", 0, hello));
+            next.calls.executeLater(next::open);
+            stream = next;
         } finally {
             lock.unlock();
         }
-        send("", 0, () -> DelegateRequest.newBuilder().setHello(runner.hello()), () -> helloUnanswered = true);
+        next.calls.drain();
     }
 
     /**
-     * Waits for the coordinator's admission decision. After a refusal it also waits for the end of
-     * the stream.
+     * Waits for the coordinator's admission decision. The wait also ends when the stream ends
+     * without one, and when the worker is closed.
      */
     public boolean awaitAdmission(Duration timeout) throws InterruptedException {
         Objects.requireNonNull(timeout, "timeout");
-        admission.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
-        return admitted;
+        long remaining = timeout.toNanos();
+        lock.lockInterruptibly();
+        try {
+            Stream awaited = stream;
+            while (!closed && remaining > 0 && (awaited == null || awaited.state == State.HELLO_SENT)) {
+                remaining = changed.awaitNanos(remaining);
+                awaited = awaited == null ? stream : awaited;
+            }
+            return awaited != null && awaited.admitted;
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** Returns the terminal stream failure, when one occurred. */
     public Optional<Throwable> streamFailure() {
-        return Optional.ofNullable(streamFailure);
+        Stream last = stream;
+        return Optional.ofNullable(last == null ? null : last.failure);
     }
 
     /**
@@ -132,7 +155,8 @@ public final class DelegationWorker implements AutoCloseable {
      * calling {@link #start()} again.
      */
     public boolean streamOpen() {
-        return requests != null && !streamTerminated;
+        Stream last = stream;
+        return last != null && last.state != State.ENDED;
     }
 
     /**
@@ -151,10 +175,13 @@ public final class DelegationWorker implements AutoCloseable {
 
     /**
      * Sends a non-transitioning task message to the coordinator. The message is
-     * recorded and sequenced like any other frame but never moves the lifecycle.
+     * recorded and sequenced like any other frame but never moves the lifecycle. After
+     * {@link #close} it is not sent.
      *
      * @return the emitted message, with its generated id and timestamp
-     * @throws IllegalStateException if the worker is not admitted; the message was not sent then
+     * @throws IllegalStateException if the worker is not admitted; the message was not sent then. If
+     *         a runner fails with this exception, also as a cause, its attempt ends without a result,
+     *         and the coordinator can offer the task again when the lease ends
      */
     public TaskMessage sendMessage(String taskId,
                                    ai.protomolt.proto.delegation.v1.TaskMessageKind kind,
@@ -175,8 +202,18 @@ public final class DelegationWorker implements AutoCloseable {
                 .addAllArtifacts(artifacts)
                 .setSentAt(nowTimestamp())
                 .build();
-        // Messages sequence in the task's attempt-0 scope on both lanes.
-        send(taskId, 0, DelegateRequest.newBuilder().setTaskMessage(message));
+        Stream target;
+        lock.lock();
+        try {
+            if (closed) {
+                return message;
+            }
+            // Messages sequence in the task's attempt-0 scope on both lanes.
+            target = queue(taskId, 0, DelegateRequest.newBuilder().setTaskMessage(message));
+        } finally {
+            lock.unlock();
+        }
+        target.calls.drain();
         return message;
     }
 
@@ -188,39 +225,47 @@ public final class DelegationWorker implements AutoCloseable {
                 return;
             }
             closed = true;
-            active.values().forEach(task -> task.cancelled.set(true));
-            if (requests != null && !ended) {
-                ended = true;
-                requests.onCompleted();
+            List.copyOf(active.values()).forEach(this::giveUp);
+            if (stream != null) {
+                stream.end();
             }
+            changed.signalAll();
         } finally {
             lock.unlock();
+        }
+        if (stream != null) {
+            stream.calls.drain();
         }
         tasks.shutdownNow();
     }
 
+    /** Acts on one frame of the current stream. Called with the lock. */
     private void handle(DelegateResponse frame) {
-        DelegationValidation.validate(frame);
+        ActiveTask task = active.get(frame.getTaskId());
         switch (frame.getPayloadCase()) {
-            case ADMISSION -> admission(frame.getAdmission().getAdmitted());
-            case OFFER -> acceptAndRun(frame.getTaskId(), frame.getOffer());
+            case ADMISSION -> admission(frame);
+            case OFFER -> accept(frame, task);
             case RENEWAL -> {
                 // The active runner continues under the advanced expiry.
+                if (task != null) {
+                    task.leaseLastsUntil(DelegationTimes.toInstant(frame.getRenewal().getExpiresAt()));
+                }
             }
             case REVIEW_STARTED, REVIEW_FAILED, REVIEW_DEFERRED -> {
                 // Durable review status does not start, revise or cancel work.
                 // The coordinator decides separately through a bound verdict.
             }
-            case EXPIRED -> stop(frame.getTaskId());
-            case CANCELLATION -> cancel(frame.getTaskId(), frame.getCancellation().getReason());
-            case REVISION_REQUESTED -> revise(frame.getTaskId(), frame.getRevisionRequested());
-            case ACCEPTED -> {
-                lock.lock();
-                try {
-                    active.remove(frame.getTaskId());
-                } finally {
-                    lock.unlock();
+            case EXPIRED, ACCEPTED -> giveUp(task);
+            case CANCELLATION -> cancel(task, frame.getCancellation().getReason());
+            case REVISION_REQUESTED -> {
+                RevisionRequested revision = frame.getRevisionRequested();
+                if (task == null || task.offer.getAttempt() != revision.getAttempt()) {
+                    throw new IllegalStateException("revision names no active task");
                 }
+                // The renewal that follows says the same, unless the lease lasts longer already.
+                task.inReview = false;
+                task.leaseLastsUntil(DelegationTimes.toInstant(frame.getSentAt()).plus(task.leaseLength()));
+                execute(task, Optional.of(revision));
             }
             case TASK_MESSAGE -> {
                 // Non-transitioning guidance for the runner's host; buffered, never
@@ -235,187 +280,192 @@ public final class DelegationWorker implements AutoCloseable {
     }
 
     /** A refused stream is of no use. The coordinator leaves it open, so this side ends it. */
-    private void admission(boolean decision) {
-        boolean end;
-        lock.lock();
-        try {
-            helloUnanswered = false;
-            admitted = decision;
-            end = !decision && !ended;
-            ended |= end;
-        } finally {
-            lock.unlock();
+    private void admission(DelegateResponse frame) {
+        stream.helloUnanswered = false;
+        stream.admitted = frame.getAdmission().getAdmitted();
+        if (!stream.admitted) {
+            stream.end();
+            return;
         }
-        if (end) {
-            requests.onCompleted();
-        }
-        if (decision) {
-            admission.countDown();
+        stream.state = State.ADMITTED;
+        changed.signalAll();
+        for (ActiveTask task : List.copyOf(active.values())) {
+            if (task.leaseHasEnded(DelegationTimes.toInstant(frame.getSentAt()))) {
+                giveUp(task);
+            } else {
+                List<Report> waiting = List.copyOf(task.waiting.values());
+                task.waiting.clear();
+                waiting.forEach(report -> send(task, report));
+            }
         }
     }
 
-    private void acceptAndRun(String taskId, TaskOffer offer) {
-        ActiveTask task = new ActiveTask(taskId, offer);
-        lock.lock();
-        try {
-            if (active.putIfAbsent(taskId, task) != null) {
-                throw new IllegalStateException("worker already has task " + taskId);
-            }
-        } finally {
-            lock.unlock();
+    /** The offer of a later attempt also says that the earlier one has ended. */
+    private void accept(DelegateResponse frame, ActiveTask earlier) {
+        TaskOffer offer = frame.getOffer();
+        if (earlier != null && earlier.offer.getAttempt() >= offer.getAttempt()) {
+            throw new IllegalStateException("worker already has task " + frame.getTaskId());
         }
-        send(taskId, offer.getAttempt(), DelegateRequest.newBuilder()
+        queue(frame.getTaskId(), offer.getAttempt(), DelegateRequest.newBuilder()
                 .setAccept(TaskAccept.newBuilder().setAttempt(offer.getAttempt())));
+        giveUp(earlier);
+        ActiveTask task = new ActiveTask(frame.getTaskId(), offer);
+        active.put(task.taskId, task);
         execute(task, Optional.empty());
     }
 
-    private void revise(String taskId, RevisionRequested revision) {
-        ActiveTask task;
-        lock.lock();
-        try {
-            task = active.get(taskId);
-            if (task == null || task.offer.getAttempt() != revision.getAttempt()) {
-                throw new IllegalStateException("revision names no active task");
-            }
-        } finally {
-            lock.unlock();
+    private void cancel(ActiveTask task, String note) {
+        if (task == null) {
+            return;
         }
-        execute(task, Optional.of(revision));
-    }
-
-    private void execute(ActiveTask task, Optional<RevisionRequested> revision) {
-        tasks.submit(() -> {
-            try {
-                WorkerRunner.WorkerTask invocation = new WorkerRunner.WorkerTask(
-                        task.taskId, task.offer, revision);
-                CompletionCandidate candidate = runner.run(invocation,
-                        new EventSink(task));
-                awaitAnswer();
-                if (task.cancelled.get()) {
-                    return;
-                }
-                if (candidate.getAttempt() != task.offer.getAttempt()
-                        || candidate.getRevision() != invocation.expectedRevision()) {
-                    throw new IllegalArgumentException(
-                            "runner returned the wrong attempt or revision");
-                }
-                DelegationValidation.validate(candidate);
-                send(task.taskId, task.offer.getAttempt(),
-                        DelegateRequest.newBuilder().setCompletion(candidate));
-            } catch (Exception e) {
-                awaitAnswer();
-                if (!task.cancelled.get()) {
-                    String message = e.getMessage() == null
-                            ? e.getClass().getSimpleName() : e.getMessage();
-                    if (message.length() > 8_192) {
-                        message = message.substring(0, 8_192);
-                    }
-                    lock.lock();
-                    try {
-                        active.remove(task.taskId, task);
-                    } finally {
-                        lock.unlock();
-                    }
-                    send(task.taskId, task.offer.getAttempt(),
-                            DelegateRequest.newBuilder().setFailed(
-                                    FailureReport.newBuilder()
-                                            .setAttempt(task.offer.getAttempt())
-                                            .setError(message)));
-                }
-            }
-        });
-    }
-
-    /**
-     * Waits while the hello of the current stream has no answer. Nobody could send the result of a
-     * task again if it came too early.
-     */
-    private void awaitAnswer() {
-        try {
-            admission.await();
-        } catch (InterruptedException closing) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private void cancel(String taskId, String note) {
-        ActiveTask task;
-        lock.lock();
-        try {
-            task = active.remove(taskId);
-            if (task == null) {
-                return;
-            }
-            task.cancelled.set(true);
-        } finally {
-            lock.unlock();
-        }
-        send(taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
+        giveUp(task);
+        queue(task.taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
                 .setCancelled(CancelledNotice.newBuilder()
                         .setAttempt(task.offer.getAttempt())
                         .setNote(note.length() <= 1_024
                                 ? note : note.substring(0, 1_024))));
     }
 
-    private void stop(String taskId) {
-        lock.lock();
-        try {
-            ActiveTask task = active.remove(taskId);
-            if (task != null) {
-                task.cancelled.set(true);
-            }
-        } finally {
-            lock.unlock();
+    /** Ends an attempt, if there is one: nothing is sent for it any more. Called with the lock. */
+    private void giveUp(ActiveTask task) {
+        if (task != null) {
+            task.ended = true;
+            active.remove(task.taskId, task);
+            changed.signalAll();
         }
     }
 
-    private void send(String taskId, int attempt, DelegateRequest.Builder payload) {
-        send(taskId, attempt, () -> payload, () -> { });
+    private void execute(ActiveTask task, Optional<RevisionRequested> revision) {
+        tasks.execute(() -> {
+            DelegateRequest.Builder result;
+            try {
+                WorkerRunner.WorkerTask invocation = new WorkerRunner.WorkerTask(
+                        task.taskId, task.offer, revision);
+                CompletionCandidate candidate = runner.run(invocation,
+                        new EventSink(task));
+                if (candidate.getAttempt() != task.offer.getAttempt()
+                        || candidate.getRevision() != invocation.expectedRevision()) {
+                    throw new IllegalArgumentException(
+                            "runner returned the wrong attempt or revision");
+                }
+                result = DelegateRequest.newBuilder().setCompletion(candidate);
+            } catch (Exception e) {
+                if (isBecauseOfAMessageNotSent(e)) {
+                    abandon(task, e);
+                    return;
+                }
+                result = failure(task, e);
+            }
+            deliver(task, result);
+        });
     }
 
     /**
-     * Sends one frame. The payload is built and the frame is checked under the lock, and only a
-     * frame that passed takes its number: the coordinator ends the stream at a gap, so a frame
-     * that is not sent must not leave one. That is also why only the hello is sent before the
-     * worker is admitted: the coordinator drops what follows a hello that it refuses.
-     *
-     * @param payload builds the payload, with the event number that it carries, if any
-     * @param numbered runs under the lock once the frame has passed, to take that event number
+     * Sends the result of a task as soon as the worker is admitted, unless the attempt ends before
+     * that. Nobody could send it again if it came too early.
      */
-    private void send(String taskId, int attempt, Supplier<DelegateRequest.Builder> payload,
-                      Runnable numbered) {
-        DelegateRequest frame;
-        StreamObserver<DelegateRequest> target;
+    private void deliver(ActiveTask task, DelegateRequest.Builder result) {
+        Stream target;
         lock.lock();
         try {
-            if (closed) {
+            while (!task.ended && stream.state != State.ADMITTED) {
+                changed.awaitUninterruptibly();
+            }
+            if (task.ended) {
                 return;
             }
-            if (streamTerminated || ended) {
-                throw new IllegalStateException(
-                        "worker stream is terminated; start() again to reconnect");
+            try {
+                target = queue(task.taskId, task.offer.getAttempt(), result);
+            } catch (IllegalArgumentException invalid) {
+                result = failure(task, invalid);
+                target = queue(task.taskId, task.offer.getAttempt(), result);
             }
-            DelegateRequest.Builder built = payload.get();
-            if (!admitted && !built.hasHello()) {
-                throw new IllegalStateException(
-                        "worker is not admitted yet; wait for the answer to its hello");
+            if (result.hasFailed()) {
+                giveUp(task);
+            } else {
+                task.inReview = true;
             }
-            String scope = scope(taskId, attempt);
-            long seq = sequences.getOrDefault(scope, 1L);
-            frame = built
-                    .setFrameId(UUID.randomUUID().toString())
-                    .setTaskId(taskId)
-                    .setSeq(seq)
-                    .setSentAt(nowTimestamp())
-                    .build();
-            DelegationValidation.validate(frame);
-            sequences.put(scope, seq + 1);
-            numbered.run();
-            target = requests;
         } finally {
             lock.unlock();
         }
-        target.onNext(frame);
+        target.calls.drain();
+    }
+
+    /**
+     * Ends an attempt whose runner failed because of a message that this client did not send. That
+     * says nothing about the task, and a failure would be final. So the coordinator hears nothing,
+     * and can offer the task again when the lease ends.
+     */
+    private void abandon(ActiveTask task, Exception notSent) {
+        LOG.log(System.Logger.Level.WARNING, "attempt " + task.offer.getAttempt() + " of task "
+                + task.taskId + " ended without a result, because its runner sent a message while the"
+                + " worker was not admitted", notSent);
+        lock.lock();
+        try {
+            giveUp(task);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static boolean isBecauseOfAMessageNotSent(Throwable failure) {
+        while (failure != null && !(failure instanceof NotSentException)) {
+            failure = failure.getCause();
+        }
+        return failure != null;
+    }
+
+    private static DelegateRequest.Builder failure(ActiveTask task, Exception e) {
+        String message = e.getMessage() == null || e.getMessage().isBlank()
+                ? e.getClass().getSimpleName() : e.getMessage();
+        if (message.length() > 8_192) {
+            message = message.substring(0, 8_192);
+        }
+        return DelegateRequest.newBuilder().setFailed(FailureReport.newBuilder()
+                .setAttempt(task.offer.getAttempt())
+                .setError(message));
+    }
+
+    private void send(ActiveTask task, Report report) {
+        queue(task.taskId, task.offer.getAttempt(), report.payload().get());
+        report.sent().run();
+    }
+
+    /**
+     * Queues one frame for the stream. Called with the lock. Only a frame that passes the checks
+     * takes its number: the coordinator ends the stream at a gap, so a frame that is not sent must
+     * not leave one. That is also why nothing follows the hello before the worker is admitted: the
+     * coordinator drops what follows a hello that it refuses.
+     *
+     * @return the stream, whose calls have to be drained without the lock
+     */
+    private Stream queue(String taskId, int attempt, DelegateRequest.Builder payload) {
+        Stream target = stream;
+        if (target == null) {
+            throw new NotSentException("worker is not started");
+        }
+        if (target.state == State.ENDED) {
+            throw new NotSentException("worker stream is terminated; start() again to reconnect");
+        }
+        if (target.state == State.HELLO_SENT) {
+            throw new NotSentException("worker is not admitted yet; wait for the answer to its hello");
+        }
+        DelegateRequest frame = nextFrame(taskId, attempt, payload);
+        sequences.put(scope(taskId, attempt), frame.getSeq() + 1);
+        target.call(observer -> observer.onNext(frame));
+        return target;
+    }
+
+    /** Builds and checks the next frame of its scope. Its number is not taken yet. */
+    private DelegateRequest nextFrame(String taskId, int attempt, DelegateRequest.Builder payload) {
+        DelegateRequest frame = payload
+                .setFrameId(UUID.randomUUID().toString())
+                .setTaskId(taskId)
+                .setSeq(sequences.getOrDefault(scope(taskId, attempt), 1L))
+                .setSentAt(nowTimestamp())
+                .build();
+        DelegationValidation.validate(frame);
+        return frame;
     }
 
     private static String scope(String taskId, int attempt) {
@@ -426,48 +476,144 @@ public final class DelegationWorker implements AutoCloseable {
         return Timestamps.fromMillis(Instant.now().toEpochMilli());
     }
 
-    private final class CoordinatorObserver implements StreamObserver<DelegateResponse> {
-        @Override
-        public void onNext(DelegateResponse frame) {
+    /** A frame other than the hello that came while the worker was not admitted. */
+    private static final class NotSentException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        private NotSentException(String message) {
+            super(message);
+        }
+    }
+
+    private enum State {
+        /** The stream is being opened, or its hello has no answer yet. */
+        HELLO_SENT,
+        ADMITTED,
+        /** One of the two sides has ended the stream. This side does so after a refusal. */
+        ENDED
+    }
+
+    /** One stream, from its hello to its end. The fields are guarded by the lock of the worker. */
+    private final class Stream implements StreamObserver<DelegateResponse> {
+        private final DelegateRequest hello;
+        /** Makes the calls to {@link #requests}, one at a time and in the order they were queued. */
+        private final SynchronizationContext calls = new SynchronizationContext((thread, failure) -> {
+            LOG.log(System.Logger.Level.WARNING, "a call to the stream of the coordinator failed", failure);
+            fail(failure);
+        });
+        /** Null until the stream is open. Only used by {@link #calls}. */
+        private StreamObserver<DelegateRequest> requests;
+        private volatile State state = State.HELLO_SENT;
+        private volatile Throwable failure;
+        /** The answer to the hello, also after the stream has ended. */
+        private boolean admitted;
+        private boolean helloUnanswered;
+
+        private Stream(DelegateRequest hello) {
+            this.hello = hello;
+        }
+
+        private void open() {
+            requests = stub.delegate(this);
+            lock.lock();
             try {
-                handle(frame);
-            } catch (RuntimeException e) {
-                streamFailure = e;
-                admission.countDown();
-                requests.onError(e);
+                // The stream can have ended already, for example because there is no server.
+                if (state == State.HELLO_SENT) {
+                    helloUnanswered = true;
+                    sequences.put(scope("", 0), hello.getSeq() + 1);
+                    call(observer -> observer.onNext(hello));
+                }
+            } finally {
+                lock.unlock();
             }
         }
 
-        @Override
-        public void onError(Throwable throwable) {
-            terminated(Status.fromThrowable(throwable).getCode(), throwable);
+        private void call(Consumer<StreamObserver<DelegateRequest>> call) {
+            calls.executeLater(() -> {
+                if (requests != null) {
+                    call.accept(requests);
+                }
+            });
         }
 
-        @Override
-        public void onCompleted() {
-            terminated(Status.Code.OK, null);
+        /** Ends the stream from this side, if it has not ended. Called with the lock. */
+        private void end() {
+            if (state != State.ENDED) {
+                state = State.ENDED;
+                changed.signalAll();
+                call(StreamObserver::onCompleted);
+            }
+        }
+
+        /** Ends the stream from this side because of an error. */
+        private void fail(Throwable cause) {
+            lock.lock();
+            try {
+                if (state != State.ENDED) {
+                    ended(Status.Code.CANCELLED, cause);
+                    call(observer -> observer.onError(cause));
+                }
+            } finally {
+                lock.unlock();
+            }
+            calls.drain();
         }
 
         /**
          * Gives the number of a hello without an answer back. The coordinator ends the stream with
          * INVALID_ARGUMENT if the number was used before, so then the next hello needs another one.
-         * All of this is done before {@link #start} can go on, which would otherwise find the end
-         * of this stream in the answer to its own hello.
          */
-        private void terminated(Status.Code code, Throwable failure) {
+        private void ended(Status.Code code, Throwable cause) {
             lock.lock();
             try {
-                streamFailure = failure == null ? streamFailure : failure;
-                streamTerminated = true;
+                failure = failure == null ? cause : failure;
                 if (helloUnanswered && code != Status.Code.INVALID_ARGUMENT) {
-                    sequences.computeIfPresent(scope("", 0), (hello, next) -> next - 1);
+                    sequences.put(scope("", 0), hello.getSeq());
                 }
                 helloUnanswered = false;
-                admission.countDown();
+                state = State.ENDED;
+                changed.signalAll();
             } finally {
                 lock.unlock();
             }
         }
+
+        @Override
+        public void onNext(DelegateResponse frame) {
+            try {
+                DelegationValidation.validate(frame);
+                lock.lock();
+                try {
+                    if (state != State.ENDED) {
+                        handle(frame);
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            } catch (RuntimeException e) {
+                fail(e);
+            }
+            calls.drain();
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            ended(Status.fromThrowable(throwable).getCode(), throwable);
+        }
+
+        @Override
+        public void onCompleted() {
+            ended(Status.Code.OK, null);
+        }
+    }
+
+    /**
+     * A report of a running task.
+     *
+     * @param payload builds the payload, with the event number that it carries, if any
+     * @param sent runs once the report has passed the checks, to take that event number
+     */
+    private record Report(Supplier<DelegateRequest.Builder> payload, Runnable sent) {
     }
 
     private final class EventSink implements WorkerRunner.WorkerEvents {
@@ -479,48 +625,93 @@ public final class DelegationWorker implements AutoCloseable {
 
         @Override
         public void progress(String message) {
-            send(task.taskId, task.offer.getAttempt(), () -> DelegateRequest.newBuilder()
+            report(PayloadCase.PROGRESS, new Report(() -> DelegateRequest.newBuilder()
                     .setProgress(ProgressEvent.newBuilder()
                             .setAttempt(task.offer.getAttempt())
                             .setProgressSeq(task.progress + 1)
-                            .setMessage(message)), () -> task.progress++);
+                            .setMessage(message)), () -> task.progress++));
         }
 
         @Override
         public void checkpoint(Checkpoint checkpoint) {
             Objects.requireNonNull(checkpoint, "checkpoint");
-            send(task.taskId, task.offer.getAttempt(), () -> DelegateRequest.newBuilder()
+            report(PayloadCase.CHECKPOINT, new Report(() -> DelegateRequest.newBuilder()
                     .setCheckpoint(checkpoint.toBuilder()
                             .setAttempt(task.offer.getAttempt())
-                            .setCheckpointSeq(task.checkpoints + 1)), () -> task.checkpoints++);
+                            .setCheckpointSeq(task.checkpoints + 1)), () -> task.checkpoints++));
         }
 
         @Override
         public void heartbeat(String note) {
-            send(task.taskId, task.offer.getAttempt(), DelegateRequest.newBuilder()
+            report(PayloadCase.HEARTBEAT, new Report(() -> DelegateRequest.newBuilder()
                     .setHeartbeat(Heartbeat.newBuilder()
                             .setAttempt(task.offer.getAttempt())
-                            .setNote(note)));
+                            .setNote(note)), () -> task.leaseEnd = task.leaseEnd.plus(task.leaseLength())));
+        }
+
+        private void report(PayloadCase kind, Report report) {
+            Stream target;
+            lock.lock();
+            try {
+                if (task.ended || task.inReview) {
+                    return;
+                }
+                target = stream;
+                if (target.state == State.ADMITTED) {
+                    send(task, report);
+                } else {
+                    // An invalid report fails here, also if it has to wait.
+                    nextFrame(task.taskId, task.offer.getAttempt(), report.payload().get());
+                    task.waiting.put(kind, report);
+                }
+            } finally {
+                lock.unlock();
+            }
+            target.calls.drain();
         }
 
         @Override
         public boolean cancelled() {
-            return task.cancelled.get();
+            return task.ended;
         }
     }
 
+    /** One attempt that the coordinator has given to this worker. Guarded by the worker's lock. */
     private static final class ActiveTask {
         private final String taskId;
         private final TaskOffer offer;
-        private final AtomicBoolean cancelled = new AtomicBoolean();
-        /** Number of the last progress event sent. Guarded by the worker's lock. */
+        /** Whether the attempt is over, for the coordinator or because the worker was closed. */
+        private volatile boolean ended;
+        /** The last report of each kind that could not be sent yet. */
+        private final Map<PayloadCase, Report> waiting = new EnumMap<>(PayloadCase.class);
+        /** Number of the last progress event sent. */
         private int progress;
-        /** Number of the last checkpoint sent. Guarded by the worker's lock. */
+        /** Number of the last checkpoint sent. */
         private int checkpoints;
+        /** The end of the lease, if the coordinator gets every heartbeat that was sent. */
+        private Instant leaseEnd;
+        /** Whether the attempt has sent a result and waits for its review, which has no deadline. */
+        private boolean inReview;
 
         private ActiveTask(String taskId, TaskOffer offer) {
             this.taskId = taskId;
             this.offer = offer;
+            leaseEnd = DelegationTimes.toInstant(offer.getExpiresAt());
+        }
+
+        /** How long a lease is at first, and how much each heartbeat adds to it. */
+        private Duration leaseLength() {
+            return Duration.ofSeconds(offer.getLeaseDuration().getSeconds(), offer.getLeaseDuration().getNanos());
+        }
+
+        /** The answer to a heartbeat can be under way, so a lease never gets shorter here. */
+        private void leaseLastsUntil(Instant end) {
+            leaseEnd = end.isAfter(leaseEnd) ? end : leaseEnd;
+        }
+
+        /** Whether the lease has ended for certain at a time on the clock of the coordinator. */
+        private boolean leaseHasEnded(Instant now) {
+            return !inReview && !leaseEnd.isAfter(now);
         }
     }
 }

@@ -471,12 +471,15 @@ worker instance, so the re-hello and every later frame continue the recorded
 scopes while the coordinator still holds the transcript. Only a frame that
 passes the contract checks takes its numbers. A message, progress event,
 checkpoint, or heartbeat that the client refuses throws to its caller, and the
-next one is sent as if it had never been asked for. Two boundaries stay loud
-rather than silently repaired:
+next one is sent as if it had never been asked for. Several threads may send at
+the same time. Three boundaries stay loud rather than silently repaired:
 
 - a frame other than the hello that is lost with its stream before the
   coordinator recorded it leaves a gap, and the coordinator ends the replacement
-  stream at the next frame of the same scope; and
+  stream at the next frame of the same scope;
+- a cancellation that is recorded while the worker is away is not sent to it
+  later. The task goes on, and the coordinator ends the stream whenever the
+  worker sends something about it, the last time for its result; and
 - a coordinator that lost the transcript entirely (the in-memory store across
   a restart) rejects the continued hello as a sequence gap. Run the durable
   store, or restart the workers when the server restarts.
@@ -488,9 +491,16 @@ next one. A `DelegationWorker` that was refused can call `start()` again as soon
 as `awaitAdmission` has returned.
 
 Until the coordinator has admitted the worker, `DelegationWorker` sends nothing
-but the hello. A message, progress event, checkpoint, or heartbeat of a task that
-still runs throws, as it does while the stream is down, and takes no number. The
-result of a task waits for the answer to the hello.
+but the hello, however many calls of `start()` that takes. Meanwhile the tasks go
+on:
+
+| While the worker is not admitted | What `DelegationWorker` does |
+|---|---|
+| A task ends, well or badly | The result waits, and is sent as soon as the worker is admitted |
+| A task reports progress, a checkpoint, or a heartbeat | The last report of each kind waits, and is sent before the result |
+| Somebody calls `sendMessage` | It throws, and the message is not sent. If a runner fails because of that, its attempt ends without a result. A failure would be final, while a lease that ends lets the coordinator offer the task again |
+| The lease of an attempt ends | The attempt is given up, because the coordinator would refuse everything about it and end the new stream. The task can come back as a new attempt |
+| Somebody calls `close()` | Nothing waits any more, and nothing is sent |
 
 A fresh worker process that takes over an existing worker id does not know the
 number that its hello must carry. It begins at 1 and is refused with
