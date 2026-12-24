@@ -209,6 +209,7 @@ final class CoordinatorWorkerSessions {
         state.workerFrames.put(frame.getFrameId(), bytes);
         task.phase = DelegationReducer.Phase.CANDIDATE;
         task.candidate = frame.getCompletion();
+        leaseSchedule.scheduleReviewDeadline(task.taskId, started);
         publication.deliver(session, startFrame);
     }
 
@@ -374,8 +375,8 @@ final class CoordinatorWorkerSessions {
             if (recordWorkerFrame(session.workerId, frame)) {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
                 switch (frame.getPayloadCase()) {
-                    case PROGRESS, CHECKPOINT, TASK_MESSAGE, CANCELLED -> {
-                        // These change neither the phase nor the expiry of a task.
+                    case ACCEPT, PROGRESS, CHECKPOINT, TASK_MESSAGE, CANCELLED -> {
+                        // These end no lease and change no expiry. The timer of an offer also serves its lease.
                     }
                     default -> leaseSchedule.wakeTimers();
                 }
