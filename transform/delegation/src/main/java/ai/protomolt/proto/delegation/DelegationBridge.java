@@ -198,7 +198,7 @@ public final class DelegationBridge implements AutoCloseable {
 
     /** Caller holds the bridge lock through the admission decision. */
     private WorkerRegistration openWorker(WorkerHello hello, boolean conditional) {
-        WorkerStream stream = new WorkerStream(hello);
+        WorkerStream stream = new WorkerStream(hello, coordinator.publicationLock());
         stream.seed(coordinator.workerResumption(hello.getWorkerId()));
         CountDownLatch admission = new CountDownLatch(1);
         stream.responses = new StreamObserver<>() {
@@ -508,7 +508,11 @@ public final class DelegationBridge implements AutoCloseable {
 
     /** One open worker stream plus its per-scope sequence counters. */
     private final class WorkerStream {
-        private final ReentrantLock streamLock = new ReentrantLock();
+        /**
+         * The coordinator's publication lock. A keyed request already holds it when it sends, so
+         * a lock of the stream's own would be taken in the opposite order by an unkeyed one.
+         */
+        private final ReentrantLock streamLock;
         private final String workerId;
         private final WorkerHello hello;
         private final Map<String, Long> sequences = new HashMap<>();
@@ -524,7 +528,8 @@ public final class DelegationBridge implements AutoCloseable {
         /** The keyed registration request that opened this stream, if any. */
         private volatile RequestBinding registrationBinding;
 
-        private WorkerStream(WorkerHello hello) {
+        private WorkerStream(WorkerHello hello, ReentrantLock publicationLock) {
+            this.streamLock = publicationLock;
             this.workerId = hello.getWorkerId();
             this.hello = hello;
         }

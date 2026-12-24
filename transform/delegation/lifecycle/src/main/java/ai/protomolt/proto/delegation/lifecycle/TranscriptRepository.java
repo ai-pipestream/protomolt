@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation.lifecycle;
 
 import ai.protomolt.proto.delegation.v1.Transcript;
 
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -60,5 +61,18 @@ public interface TranscriptRepository {
      */
     default TranscriptRepository freshForRecovery() {
         return this;
+    }
+
+    /**
+     * Returns how long a {@link #save(Transcript)} can be under way before it is stored or has
+     * failed. A coordinator that loads this long after a deadline finds what another coordinator
+     * began to save before the deadline. The value must not be too short. A longer one only makes
+     * the coordinator find it later. A repository that hands its saves to another one returns the
+     * value of that one.
+     *
+     * @return the longest duration of a save, from 0 to 24 hours; 30 seconds unless overridden
+     */
+    default Duration saveTimeout() {
+        return Duration.ofSeconds(30);
     }
 }

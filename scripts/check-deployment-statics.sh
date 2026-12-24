@@ -27,6 +27,9 @@ else
   echo "SKIP: shellcheck not installed"
 fi
 
+say "CI image list: covers the integration stack and the test fixtures"
+scripts/ci-images.sh check
+
 say "yaml parses: compose files and workflows"
 python3 - <<'PYEOF'
 import sys
