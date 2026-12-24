@@ -186,6 +186,27 @@ class FramePublisherTest {
         assertThatThrownBy(publisher::close).hasMessageContaining("3 checkpoint(s)");
     }
 
+    /** One line for the note that was refused does not say that all later ones are dropped. */
+    @Test
+    void theEndOfTheNotesIsReportedAlsoAfterANoteThatWasRefused() {
+        sender.refuse("n1");
+        sender.refuse("n2", "worker-stream-failed");
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        HostReports.during(reported -> {
+            offer(publisher, "n1", "n2", "n3");
+            await(() -> reported.get().contains("of the turn is sent"));
+            offer(publisher, "n4", "c1");
+            sender.awaitRecorded("c1");
+            String prefix = "agent-host: delegation-progress for task 7 attempt 1 was not recorded: ";
+            assertThat(reported.get().lines())
+                    .filteredOn(line -> !line.contains("did not get through"))
+                    .containsExactly(prefix + "refused n1",
+                            prefix + "refused n2; no later progress note of the turn is sent");
+        });
+        assertThatThrownBy(publisher::close).hasMessageContaining("refused n1")
+                .hasMessageContaining("0 checkpoint(s) and 4 progress note(s)");
+    }
+
     @Test
     void aRefusedNoteHoldsBackNothingAndFailsTheTurn() {
         sender.refuse("n1");
@@ -242,6 +263,22 @@ class FramePublisherTest {
             sender.awaitRecorded("c2");
         }
         assertThat(sender.recorded).containsExactly("c1", "c2");
+    }
+
+    @Test
+    void theReportNamesThePauseThatANewCheckpointHasCutShort() {
+        sender.throttle("c1", 1);
+        sender.blocked = new CountDownLatch(1);
+        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM)) {
+            HostReports.during(reported -> {
+                offer(publisher, "c1");
+                sender.awaitStarted("c1", 1);
+                offer(publisher, "c2");
+                sender.blocked.countDown();
+                sender.awaitRecorded("c2");
+                assertThat(reported.get().lines()).singleElement().asString().endsWith("trying again in 1 ms");
+            });
+        }
     }
 
     /** The note is due first, but only the pause of the checkpoint is cut short. */
@@ -407,6 +444,26 @@ class FramePublisherTest {
         sender.awaitRecorded("n2");
         publisher.close();
         assertThat(sender.recorded).startsWith("n1", "c1").containsSubsequence("c2", "c3").hasSize(5);
+    }
+
+    /** The checkpoints were the last frames that waited for it. */
+    @Test
+    void aShortageThatEndsWithTheCheckpointsHoldsNoNoteBack() {
+        List<RuntimeException> answers = new ArrayList<>(List.of(new ThrottledException("throttled c1")));
+        answers.addAll(Collections.nCopies(5, new ToolRefusedException("worker-stream-failed", "stream closed")));
+        sender.scripted.put("c1", new ArrayDeque<>(answers));
+        FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, SHORT, FAR_AWAY), ROOM);
+        HostReports.during(reported -> {
+            offer(publisher, "c1");
+            await(() -> reported.get().contains("no later checkpoint of the turn is sent"));
+        });
+        sender.blocked = new CountDownLatch(1);
+        offer(publisher, "n1");
+        sender.awaitStarted("n1", 1);
+        offer(publisher, "n2");
+        sender.blocked.countDown();
+        sender.awaitRecorded("n2");
+        assertThatThrownBy(publisher::close).hasMessageContaining("1 checkpoint(s) and 0 progress note(s)");
     }
 
     @Test

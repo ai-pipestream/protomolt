@@ -338,10 +338,20 @@ final class FramePublisher implements AutoCloseable {
 
     private void removeFirst(Lane lane) {
         lane.removeFirst();
-        throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
+        endShortageWhenNothingWaits();
         if (throttled && lane == notes && !notes.waiting.isEmpty()) {
             lane.pause(pauses.betweenNotes(), pauses.betweenNotes());
         }
+    }
+
+    /** Gives up what waits in the lane and everything that comes later. */
+    private void end(Lane lane) {
+        lane.dropWaiting();
+        endShortageWhenNothingWaits();
+    }
+
+    private void endShortageWhenNothingWaits() {
+        throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
     }
 
     private void refused(Lane lane, AgentTurn.Command command, ToolRefusedException refused) {
@@ -350,7 +360,7 @@ final class FramePublisher implements AutoCloseable {
             removeFirst(lane);
             lane.unrecorded++;
             if (attemptClosed) {
-                lane.dropWaiting();
+                end(lane);
             }
             fail(lane, command, refused);
         } finally {
@@ -374,7 +384,7 @@ final class FramePublisher implements AutoCloseable {
                 lane.lossesAfterTurn++;
             }
             if (attemptClosed || lane.closedStreams == MAX_CLOSED_STREAMS || lane.lossesAfterTurn > 1) {
-                lane.dropWaiting();
+                end(lane);
                 fail(lane, command, lost);
                 return;
             }
@@ -386,7 +396,7 @@ final class FramePublisher implements AutoCloseable {
             lane.pause(pause, whenJoined);
             System.err.println("agent-host: " + command.tool() + " for " + attempt
                     + " did not get through: " + lost.getMessage() + "; trying again"
-                    + (turnEnded ? "" : " in " + pause.toMillis() + " ms"));
+                    + (turnEnded ? "" : " in " + (lane.joined ? whenJoined : pause).toMillis() + " ms"));
         } finally {
             lock.unlock();
         }
@@ -394,10 +404,10 @@ final class FramePublisher implements AutoCloseable {
 
     /**
      * Keeps the first failure of a kind. Reports it now, because the turn may run for long, and
-     * also every later checkpoint that is not recorded.
+     * also every later checkpoint that is not recorded, and the note after which no later one is sent.
      */
     private void fail(Lane lane, AgentTurn.Command command, RuntimeException cause) {
-        if (lane.failure != null && lane != checkpoints) {
+        if (lane.failure != null && lane != checkpoints && !lane.closed) {
             return;
         }
         AgentHostException failure = new AgentHostException(command.tool() + " for " + attempt
