@@ -266,6 +266,12 @@ watch the engine refuse a term search on it, decrypt with the key.
 vectorField, vector, k)` POSTs `/{index}/_search` with a `knn` query clause
 and parses the hits into `OpenSearchHit` records (id, score, source map).
 
+The OpenSearch and Solr sinks and searches send requests to an `http` URL as
+HTTP/1.1, also through a client you supply. Java's client would otherwise ask
+for an upgrade to HTTP/2 and can lose part of the answer during the switch,
+which leaves the caller waiting until the engine closes the idle connection.
+Requests to an `https` URL keep the client's HTTP version.
+
 `RerankedSemanticSearch` builds the full pipeline on top of it, given an
 `EmbeddingProvider` and a `RerankProvider`:
 

@@ -7,6 +7,7 @@ import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
+import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
@@ -28,7 +29,6 @@ import org.testcontainers.utility.DockerImageName;
 
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -117,7 +117,7 @@ class RerankedSearchLiveIntegrationTest {
     @AfterAll
     static void deleteIndex() throws Exception {
         if (index != null) {
-            HTTP.send(HttpRequest.newBuilder(URI.create(base + "/" + index))
+            HTTP.send(EngineHttpRequests.newBuilder(URI.create(base + "/" + index))
                     .DELETE().build(), HttpResponse.BodyHandlers.discarding());
         }
     }
