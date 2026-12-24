@@ -25,11 +25,12 @@ import io.grpc.stub.StreamObserver;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,7 +70,7 @@ public final class DelegationWorker implements AutoCloseable {
 
     /**
      * How many frames are kept to be sent again. Far fewer are under way at a time, so when there are
-     * more, the oldest one counts as recorded.
+     * more, the oldest heartbeat or progress event counts as recorded, or else the oldest frame.
      */
     private static final int MAX_KEPT_FRAMES = 1_000;
 
@@ -273,7 +274,7 @@ public final class DelegationWorker implements AutoCloseable {
                 }
             }
             case REVIEW_STARTED -> {
-                if (frame.getReviewStarted().getPreviousInvocationId().isEmpty()) {
+                if (task != null && frame.getReviewStarted().getPreviousInvocationId().isEmpty()) {
                     resultArrived(task);
                 }
             }
@@ -340,6 +341,7 @@ public final class DelegationWorker implements AutoCloseable {
 
     /** The first review of a result starts when the coordinator records the result. Called with the lock. */
     private void resultArrived(ActiveTask task) {
+        task.inReview = true;
         kept.stream().filter(sent -> sent.sender == task).reduce((earlier, last) -> last).ifPresent(result -> {
             forgetBefore(result);
             kept.removeFirst();
@@ -357,21 +359,22 @@ public final class DelegationWorker implements AutoCloseable {
      * Deals with an error that ended the current stream while the worker was admitted. If the
      * coordinator names the frame that it refused, the attempt of that frame is over for the
      * coordinator, or misses a frame for good. A refused message ends no attempt, and its number is
-     * free again. Called with the lock.
+     * free again. A name that this client never sent says as little as none. Called with the lock.
      */
     private void endedBy(Status.Code code, Throwable error) {
-        Optional<String> named = RefusedFrameException.frameId(error);
-        if (named.isEmpty()) {
-            endedBySomebody(code == Status.Code.INVALID_ARGUMENT, error);
-            return;
-        }
-        kept.stream().filter(sent -> sent.frame.getFrameId().equals(named.get())).findFirst().ifPresent(sent -> {
+        Optional<String> name = RefusedFrameException.frameId(error);
+        Optional<Sent> refused = kept.stream()
+                .filter(sent -> name.isPresent() && sent.frame.getFrameId().equals(name.get())).findFirst();
+        if (refused.isPresent()) {
+            Sent sent = refused.get();
             forgetBefore(sent);
             refuse(sent.sender, error);
             if (sent.frame.hasTaskMessage()) {
                 sequences.put(scope(sent.frame.getTaskId(), 0), sent.frame.getSeq());
             }
-        });
+        } else if (name.isEmpty() || !name.get().isEmpty() && !stream.forgotten.contains(name.get())) {
+            endedBySomebody(code == Status.Code.INVALID_ARGUMENT, error);
+        }
     }
 
     /**
@@ -380,19 +383,65 @@ public final class DelegationWorker implements AutoCloseable {
      * used the stream, a refusal is about that one. Otherwise nobody can know. But the frames that
      * came first were read, or one of them is the bad one. After a refusal they are not sent again.
      * After any other error they get a second chance behind the others. So a bad frame holds the
-     * others up for some connections at most, and none of those gets lost.
+     * others up for some connections at most, and none of those gets lost. Called with the lock.
      */
     private void endedBySomebody(boolean refused, Throwable error) {
-        if (refused && stream.senders.size() == 1) {
-            refuse(stream.senders.iterator().next(), error);
-        }
         Sent last = stream.lastOfTheFirstSender;
-        kept.removeIf(sent -> {
-            boolean suspect = sent.sender.equals(last.sender) && sent.frame.getSeq() <= last.frame.getSeq();
-            boolean done = suspect && (refused || sent.suspect);
-            sent.suspect |= suspect;
-            return done;
-        });
+        if (last == null) {
+            return;
+        }
+        if (refused && !stream.severalSenders) {
+            refuse(last.sender, error);
+        }
+        List<Sent> dropped = new ArrayList<>();
+        for (Sent sent : kept) {
+            if (sent.sender.equals(last.sender) && sent.frame.getSeq() <= last.frame.getSeq()) {
+                if (refused || sent.suspect) {
+                    dropped.add(sent);
+                }
+                sent.suspect = true;
+            }
+        }
+        if (!dropped.isEmpty()) {
+            LOG.log(System.Logger.Level.WARNING, dropped.size() + " frame(s) about task "
+                    + last.frame.getTaskId() + " are not sent again, because the stream ended with an error that"
+                    + " does not name the frame to blame; what is not recorded is lost: " + dropped.stream()
+                            .map(sent -> sent.frame.getPayloadCase().name()).distinct()
+                            .collect(Collectors.joining(", ")), error);
+            dropped.forEach(this::drop);
+        }
+    }
+
+    /**
+     * Does not send a frame again, although nobody has said that it is recorded. If it was a result,
+     * its attempt is not known to be under review any more. So it ends with its lease, and until then
+     * the coordinator can still review the result, if it has it.
+     */
+    private void drop(Sent sent) {
+        kept.remove(sent);
+        if (sent.sender instanceof ActiveTask task && sent.frame.hasCompletion()) {
+            task.inReview = false;
+        }
+    }
+
+    /**
+     * Makes room among the kept frames. Heartbeats and progress go first. On a good connection the
+     * frame has arrived long ago, so the log tells about every result, and otherwise only once for
+     * each stream.
+     */
+    private void dropOldest() {
+        Sent oldest = kept.stream().filter(sent -> sent.frame.hasHeartbeat() || sent.frame.hasProgress())
+                .findFirst().orElseGet(kept::getFirst);
+        boolean result = oldest.frame.hasCompletion() || oldest.frame.hasFailed();
+        if (result || !stream.overTheLimit) {
+            LOG.log(result ? System.Logger.Level.WARNING : System.Logger.Level.INFO, "the "
+                    + oldest.frame.getPayloadCase() + " frame about task " + oldest.frame.getTaskId()
+                    + " is not kept any longer, because more than " + MAX_KEPT_FRAMES
+                    + " frames wait for a sign that they are recorded; if the connection is dead already, it is lost");
+        }
+        stream.overTheLimit = true;
+        stream.forgotten.add(oldest.frame.getFrameId());
+        drop(oldest);
     }
 
     private void refuse(Object sender, Throwable error) {
@@ -449,8 +498,10 @@ public final class DelegationWorker implements AutoCloseable {
         changed.signalAll();
     }
 
-    /** Nothing of this sender is sent again. */
+    /** Nothing of this sender is sent again. The coordinator can still refuse what is under way. */
     private void forget(Object sender) {
+        kept.stream().filter(sent -> sent.sender.equals(sender))
+                .forEach(sent -> stream.forgotten.add(sent.frame.getFrameId()));
         kept.removeIf(sent -> sent.sender.equals(sender));
     }
 
@@ -577,7 +628,7 @@ public final class DelegationWorker implements AutoCloseable {
         sequences.put(scope(taskId, attempt), frame.getSeq() + 1);
         target.send(new Sent(sender, frame));
         if (kept.size() > MAX_KEPT_FRAMES) {
-            kept.removeFirst();
+            dropOldest();
         }
         return target;
     }
@@ -642,7 +693,8 @@ public final class DelegationWorker implements AutoCloseable {
         /** Makes the calls to {@link #requests}, one at a time and in the order they were queued. */
         private final SynchronizationContext calls = new SynchronizationContext((thread, failure) -> {
             LOG.log(System.Logger.Level.WARNING, "a call to the stream of the coordinator failed", failure);
-            fail(failure);
+            // One of the frames can be to blame, and nobody says which one.
+            fail(failure, true);
         });
         /** Null until the stream is open. Only used by {@link #calls}. */
         private StreamObserver<DelegateRequest> requests;
@@ -651,10 +703,20 @@ public final class DelegationWorker implements AutoCloseable {
         /** The answer to the hello, also after the stream has ended. */
         private boolean admitted;
         private boolean helloUnanswered;
-        /** Who has sent something on this stream. */
-        private final Set<Object> senders = new HashSet<>();
-        /** The last frame before the second sender began. */
+        /** The last frame before the second sender began. Null until something is sent. */
         private Sent lastOfTheFirstSender;
+        private boolean severalSenders;
+        /** Whether more frames than {@link #MAX_KEPT_FRAMES} were kept at a time. */
+        private boolean overTheLimit;
+        /** The ids of frames that were sent here and are not kept any more. The coordinator may refuse them. */
+        private final Set<String> forgotten = Collections.newSetFromMap(new LinkedHashMap<>() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > MAX_KEPT_FRAMES;
+            }
+        });
 
         private Stream(DelegateRequest hello) {
             this.hello = hello;
@@ -685,8 +747,8 @@ public final class DelegationWorker implements AutoCloseable {
 
         /** Sends a frame, and keeps it. Called with the lock. */
         private void send(Sent sent) {
-            senders.add(sent.sender);
-            if (senders.size() == 1) {
+            severalSenders |= lastOfTheFirstSender != null && !lastOfTheFirstSender.sender.equals(sent.sender);
+            if (!severalSenders) {
                 lastOfTheFirstSender = sent;
             }
             kept.add(sent);
@@ -702,12 +764,20 @@ public final class DelegationWorker implements AutoCloseable {
             }
         }
 
-        /** Ends the stream from this side because of an error. */
-        private void fail(Throwable cause) {
+        /**
+         * Ends the stream from this side because of an error.
+         *
+         * @param sending whether it came from something that this side has sent
+         */
+        private void fail(Throwable cause, boolean sending) {
             lock.lock();
             try {
                 if (state != State.ENDED) {
+                    boolean wasAdmitted = state == State.ADMITTED;
                     ended(Status.Code.CANCELLED, cause);
+                    if (sending && wasAdmitted) {
+                        endedBySomebody(false, cause);
+                    }
                     call(observer -> observer.onError(cause));
                 }
             } finally {
@@ -748,7 +818,7 @@ public final class DelegationWorker implements AutoCloseable {
                     lock.unlock();
                 }
             } catch (RuntimeException e) {
-                fail(e);
+                fail(e, false);
             }
             calls.drain();
         }

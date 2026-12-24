@@ -31,6 +31,23 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** What a lease timer does when another coordinator writes to the same transcript. */
 class CoordinatorLeaseConflictTest extends CoordinatorLeaseFixture {
 
+    /** The worker must not take one of its frames for a bad one. */
+    @Test
+    void aWorkerHearsThatNoFrameIsToBlameForAConflict() {
+        try (var coordinator = coordinatorWithoutTimers("coordinator");
+             var other = coordinatorWithoutTimers("other")) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
+            writeInBetween(other, "first");
+
+            assertThatThrownBy(() -> worker.accept(TASK, 1)).isInstanceOf(AssertionError.class);
+
+            assertThat(Status.fromThrowable(worker.failure).getCode()).isEqualTo(Status.Code.INTERNAL);
+            assertThat(RefusedFrameException.frameId(worker.failure)).contains("");
+        }
+    }
+
+
     @ParameterizedTest
     @ValueSource(strings = {"busy", "idle"})
     void twoCoordinatorsThatExpireTheSameLeaseTogetherBothStayUsable(String loser) throws Exception {

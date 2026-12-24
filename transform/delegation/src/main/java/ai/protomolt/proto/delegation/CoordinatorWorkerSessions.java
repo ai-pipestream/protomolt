@@ -8,6 +8,7 @@ import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerView;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReviewBindings;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -429,7 +430,8 @@ final class CoordinatorWorkerSessions {
                         e);
                 responseObserver.onError(Status.INTERNAL
                         .withDescription("delegation coordinator failed: " + cause)
-                        .withCause(e).asRuntimeException());
+                        .withCause(e).asRuntimeException(e instanceof TranscriptConflictException
+                                ? RefusedFrameException.noFrameToBlame() : null));
             }
         }
 

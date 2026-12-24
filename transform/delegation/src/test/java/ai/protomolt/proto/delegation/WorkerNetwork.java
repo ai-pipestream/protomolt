@@ -54,6 +54,10 @@ final class WorkerNetwork implements AutoCloseable {
     volatile boolean unreachable;
     /** Whether the coordinator is one that ends a stream without a word about the frame it refused. */
     volatile boolean olderCoordinator;
+    /** Whether something on the way replaces the name of the refused frame with another one. */
+    volatile boolean renamesRefusedFrames;
+    /** Which frames the client's own side of the connection fails to send. */
+    volatile Predicate<DelegateRequest> unsendable = frame -> false;
     /** Which frames the server cannot take. It ends the connection without a word to the coordinator. */
     volatile Predicate<DelegateRequest> tooLarge = frame -> false;
     private final ManagedChannel channel;
@@ -187,7 +191,9 @@ final class WorkerNetwork implements AutoCloseable {
 
                 @Override
                 public void onClose(Status status, Metadata trailers) {
-                    down.execute(() -> end(status, olderCoordinator ? new Metadata() : trailers));
+                    Metadata renamed = renamesRefusedFrames && !trailers.keys().isEmpty()
+                            ? new RefusedFrameException("another", "", null).trailers() : trailers;
+                    down.execute(() -> end(status, olderCoordinator ? new Metadata() : renamed));
                 }
             }, headers));
             connections.add(this);
@@ -202,6 +208,9 @@ final class WorkerNetwork implements AutoCloseable {
 
         @Override
         public void sendMessage(DelegateRequest frame) {
+            if (unsendable.test(frame)) {
+                throw new IllegalStateException("this frame cannot be sent");
+            }
             up.execute(() -> {
                 handedOver.add(frame);
                 trace.add(frame.getPayloadCase().name());
