@@ -321,11 +321,14 @@ public final class ActionCatalog {
         // that, not whether the request they sent would have been accepted.
         requireAdmission(action, caller);
         ObjectNode envelope = Inputs.requireEnvelope(input);
+        // Before the types are asked for: an action may read its store to find them.
+        requireRate(action, caller);
         com.google.protobuf.util.JsonFormat.TypeRegistry registry =
                 action.typeRegistry(envelope);
         Message request = CatalogContract.toRequest(
                 envelope, action.requestType(), name, registry);
-        return action.renderJsonReply(dispatch(action, name, request, caller), registry);
+        requirePayload(action, caller, request);
+        return action.renderJsonReply(run(action, name, request, caller), registry);
     }
 
     /** Dispatches a typed request to the named action with process authority. */
@@ -343,14 +346,16 @@ public final class ActionCatalog {
      * request from being refused on one surface and accepted on another.
      */
     public Message execute(String name, Message request, Caller caller) throws ActionException {
-        return dispatch(get(name), name, request, caller);
+        ProtoAction action = get(name);
+        requireAdmission(action, caller);
+        requirePayload(action, caller, request);
+        requireRate(action, caller);
+        return run(action, name, request, caller);
     }
 
-    private Message dispatch(ProtoAction action, String name, Message request, Caller caller)
+    /** Runs an action for a caller that is admitted and has spent its budget. */
+    private Message run(ProtoAction action, String name, Message request, Caller caller)
             throws ActionException {
-        // Idempotent when the JSON edge already refused: the check is by caller, not by call.
-        requireAdmission(action, caller);
-        requireBudget(action, caller, request);
         request = CatalogContract.checkedRequest(request, action.requestType(), name);
         return CatalogContract.checkedResponse(action.execute(request, context, caller), action.responseType(), name);
     }
@@ -370,7 +375,14 @@ public final class ActionCatalog {
             StreamEmitter emitter) throws ActionException {
         ProtoAction action = get(name);
         requireAdmission(action, caller);
-        requireBudget(action, caller, request);
+        requirePayload(action, caller, request);
+        requireRate(action, caller);
+        stream(action, name, request, caller, emitter);
+    }
+
+    /** Streams an action for a caller that is admitted and has spent its budget. */
+    private void stream(ProtoAction action, String name, Message request, Caller caller,
+            StreamEmitter emitter) throws ActionException {
         request = CatalogContract.checkedRequest(request, action.requestType(), name);
         var checked = new ContractStreamEmitter(emitter, action.responseType(), name);
         try {
@@ -400,39 +412,42 @@ public final class ActionCatalog {
         ProtoAction action = get(name);
         requireAdmission(action, caller);
         ObjectNode envelope = Inputs.requireEnvelope(input);
+        requireRate(action, caller);
         com.google.protobuf.util.JsonFormat.TypeRegistry registry =
                 action.typeRegistry(envelope);
         Message request = CatalogContract.toRequest(
                 envelope, action.requestType(), name, registry);
-        executeStreaming(name, request, caller,
+        requirePayload(action, caller, request);
+        stream(action, name, request, caller,
                 message -> emitter.emit(action.renderJsonReply(message, registry)));
     }
 
     /**
-     * Spends the caller's budget on the action's scope. A used-up rate is
-     * {@code resource-exhausted}, and the same request passes once the rate is renewed. A
-     * request over the payload cap is {@code request-too-large}, and never passes.
+     * Refuses a request over the caller's payload cap with {@code request-too-large}: it never
+     * passes. A typed request is checked before it spends anything. The size of a JSON request is
+     * known only once it has been read, so there the refusal has cost one request of the rate.
      */
-    private void requireBudget(ProtoAction action, Caller caller, Message request)
+    private void requirePayload(ProtoAction action, Caller caller, Message request)
             throws ActionException {
-        if (caller.unrestricted() || caller.budgets().isEmpty()) {
+        Caller.Budget budget = caller.budgets().get(action.requiredScope());
+        if (budget == null || budget.maxPayloadBytes() <= 0 || request == null) {
             return;
         }
-        String scope = action.requiredScope();
-        Caller.Budget budget = caller.budgets().get(scope);
-        if (budget == null) {
-            return;
-        }
-        long payloadBytes = budget.maxPayloadBytes() > 0 && request != null
-                ? request.getSerializedSize()
-                : -1;
-        Optional<String> oversize = budgets.refuseOversize(caller, scope, payloadBytes);
+        Optional<String> oversize = budgets.refuseOversize(
+                caller, action.requiredScope(), request.getSerializedSize());
         if (oversize.isPresent()) {
             throw new ActionException("request-too-large", oversize.get(),
                     budgetDetails(action, caller)
                             .put("maxPayloadBytes", budget.maxPayloadBytes()));
         }
-        Optional<String> exhausted = budgets.refuse(caller, scope, payloadBytes);
+    }
+
+    /**
+     * Spends one request of the caller's rate for the action's scope, once for each call. A used-up
+     * rate is {@code resource-exhausted}, and the same request passes once the rate is renewed.
+     */
+    private void requireRate(ProtoAction action, Caller caller) throws ActionException {
+        Optional<String> exhausted = budgets.refuse(caller, action.requiredScope(), -1);
         if (exhausted.isPresent()) {
             throw new ActionException("resource-exhausted", exhausted.get(),
                     budgetDetails(action, caller));

@@ -14,8 +14,10 @@ import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
@@ -45,7 +47,7 @@ final class CoordinatorReviewRuntime {
     private final DelegationReducer reducer;
     private final CoordinatorFrames frames;
 
-    private Runnable onReviewEnded = () -> { };
+    private Runnable wakeTimers = () -> { };
 
     CoordinatorReviewRuntime(ReentrantLock lock, DelegationCoordinatorState state,
             CandidateReviewer reviewer, Clock clock, java.time.Duration reviewWindow,
@@ -60,9 +62,12 @@ final class CoordinatorReviewRuntime {
         this.frames = Objects.requireNonNull(frames, "frames");
     }
 
-    /** Registers a callback run under the coordinator lock when a review has failed or was deferred. */
-    void onReviewEnded(Runnable listener) {
-        this.onReviewEnded = Objects.requireNonNull(listener, "listener");
+    /**
+     * Registers a callback run under the coordinator lock when a review has failed or was deferred,
+     * and when its reviewer comes back after the deadline.
+     */
+    void wakeTimersWith(Runnable wakeTimers) {
+        this.wakeTimers = Objects.requireNonNull(wakeTimers, "wakeTimers");
     }
 
     /** One pending reviewer invocation: the task under review and its recorded start. */
@@ -173,22 +178,35 @@ final class CoordinatorReviewRuntime {
      * reports whether the review was settled that way. Callers hold the monitor.
      */
     boolean settleExpiredReview(TaskRuntime task) {
+        return settleExpiredReview(task, clock.instant());
+    }
+
+    /**
+     * Like {@link #settleExpiredReview(TaskRuntime)}, for a caller that has read the clock already.
+     * The failure carries {@code now}: with a second read, a clock that is set back in between
+     * would give it a time at which the review was not over.
+     */
+    boolean settleExpiredReview(TaskRuntime task, Instant now) {
         DelegationReducer.ReviewState review = currentReview(task);
         if (review.status() != DelegationReducer.ReviewStatus.RUNNING
-                || DelegationTimes.toInstant(review.started().getDeadline())
-                        .isAfter(clock.instant())) return false;
+                || !isOver(review.started(), now)) return false;
         recordReviewFailure(task, review.started(),
-                ReviewFailureCode.REVIEW_FAILURE_CODE_DEADLINE);
+                ReviewFailureCode.REVIEW_FAILURE_CODE_DEADLINE, now);
         return true;
     }
 
+    private static boolean isOver(ReviewStarted started, Instant now) {
+        return !DelegationTimes.toInstant(started.getDeadline()).isAfter(now);
+    }
+
     /** Emits the review-failed frame for one started invocation. Callers hold the monitor. */
-    void recordReviewFailure(TaskRuntime task, ReviewStarted started, ReviewFailureCode code) {
-        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId, task.attempt,
-                DelegateResponse.newBuilder().setReviewFailed(
+    private void recordReviewFailure(TaskRuntime task, ReviewStarted started, ReviewFailureCode code,
+            Instant now) {
+        frames.emit(state.workerOf(task), task.taskId, task.attempt,
+                DelegateResponse.newBuilder().setSentAt(DelegationTimes.toTimestamp(now)).setReviewFailed(
                         ReviewFailed.newBuilder().setIdentity(started.getIdentity())
                                 .setCode(code)));
-        onReviewEnded.run();
+        wakeTimers.run();
     }
 
     /**
@@ -203,7 +221,7 @@ final class CoordinatorReviewRuntime {
                 continue;
             TaskRuntime task = state.tasks.get(snapshot.taskId());
             recordReviewFailure(task, snapshot.review().started(),
-                    ReviewFailureCode.REVIEW_FAILURE_CODE_INTERRUPTED);
+                    ReviewFailureCode.REVIEW_FAILURE_CODE_INTERRUPTED, clock.instant());
         }
     }
 
@@ -217,10 +235,32 @@ final class CoordinatorReviewRuntime {
     }
 
     /**
+     * The time by the clock if the reviewer can still end this review, or empty. After the deadline
+     * only the timer does that, because it takes over the stored transcript when its save is refused.
+     * The timer is woken, in case the clock was set forward. Callers hold the coordinator monitor.
+     */
+    private Optional<Instant> timeBeforeDeadline(TaskRuntime task, ReviewStarted started) {
+        if (!isCurrentReview(task, started)) return Optional.empty();
+        Instant now = clock.instant();
+        if (!isOver(started, now)) return Optional.of(now);
+        wakeTimers.run();
+        return Optional.empty();
+    }
+
+    /**
+     * Fails a review whose reviewer gave no usable answer, unless that came too late. The failure
+     * carries the time that was checked. Callers hold the coordinator monitor.
+     */
+    private void failInTime(TaskRuntime task, ReviewStarted started) {
+        timeBeforeDeadline(task, started).ifPresent(now -> recordReviewFailure(task, started,
+                ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE, now));
+    }
+
+    /**
      * Dispatches one started review to the configured reviewer on a runtime task. Its deadline
      * timer is armed already. Callers need not hold the coordinator monitor; every projection
      * access inside takes it. A reviewer callback that arrives after its invocation stopped
-     * being current — deadline settled, manual verdict applied, or coordinator closed —
+     * being current — deadline over, manual verdict applied, or coordinator closed —
      * changes nothing.
      */
     void dispatchReview(ReviewDispatch dispatch) {
@@ -230,8 +270,7 @@ final class CoordinatorReviewRuntime {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(dispatch.taskId());
-                    if (!isCurrentReview(task, dispatch.started())) return;
-                    if (settleExpiredReview(task)) return;
+                    if (timeBeforeDeadline(task, dispatch.started()).isEmpty()) return;
                     context = new ReviewContext(task.taskId, task.workerId,
                             task.offer.getSpec(), task.candidate);
                 } finally {
@@ -243,13 +282,7 @@ final class CoordinatorReviewRuntime {
                 } catch (Exception failure) {
                     lock.lock();
                     try {
-                        TaskRuntime task = state.tasks.get(dispatch.taskId());
-                        if (isCurrentReview(task, dispatch.started())) {
-                            if (!settleExpiredReview(task)) {
-                                recordReviewFailure(task, dispatch.started(),
-                                        ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
-                            }
-                        }
+                        failInTime(state.tasks.get(dispatch.taskId()), dispatch.started());
                     } finally {
                         lock.unlock();
                     }
@@ -258,28 +291,25 @@ final class CoordinatorReviewRuntime {
                 lock.lock();
                 try {
                     TaskRuntime task = state.tasks.get(dispatch.taskId());
-                    if (!isCurrentReview(task, dispatch.started())) return;
-                    if (settleExpiredReview(task)) return;
                     if (decision == null) {
-                        recordReviewFailure(task, dispatch.started(),
-                                ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
-                    } else if (decision instanceof ReviewDecision.Pending) {
-                        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId,
-                                task.attempt,
-                                DelegateResponse.newBuilder().setReviewDeferred(
-                                        ReviewDeferred.newBuilder()
-                                                .setIdentity(dispatch.started().getIdentity())));
-                        onReviewEnded.run();
-                    } else {
-                        try {
+                        failInTime(task, dispatch.started());
+                        return;
+                    }
+                    if (timeBeforeDeadline(task, dispatch.started()).isEmpty()) return;
+                    try {
+                        if (decision instanceof ReviewDecision.Pending) {
+                            frames.emit(state.workerOf(task), task.taskId, task.attempt,
+                                    DelegateResponse.newBuilder().setReviewDeferred(
+                                            ReviewDeferred.newBuilder()
+                                                    .setIdentity(dispatch.started().getIdentity())));
+                            wakeTimers.run();
+                        } else {
                             frames.applyReview(task, decision,
                                     dispatch.started().getIdentity().getInvocationId());
-                        } catch (IllegalArgumentException invalidDecision) {
-                            if (isCurrentReview(task, dispatch.started())) {
-                                recordReviewFailure(task, dispatch.started(),
-                                        ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
-                            }
                         }
+                    } catch (IllegalArgumentException invalidDecision) {
+                        // Also refused when the deadline has passed just now.
+                        failInTime(task, dispatch.started());
                     }
                 } finally {
                     lock.unlock();
@@ -291,7 +321,7 @@ final class CoordinatorReviewRuntime {
                 TaskRuntime task = state.tasks.get(dispatch.taskId());
                 if (isCurrentReview(task, dispatch.started())) {
                     recordReviewFailure(task, dispatch.started(),
-                            ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
+                            ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE, clock.instant());
                 }
             } finally {
                 lock.unlock();

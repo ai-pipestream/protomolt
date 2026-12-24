@@ -14,28 +14,22 @@ option java_multiple_files = true;
 option java_package = "ai.protomolt.proto.delegation.v1";
 
 // ============================================================================
-// DELEGATION ACTION CONTRACTS - the request and response messages of the
-// delegation catalog verbs.
+// DELEGATION ACTION CONTRACTS - requests and responses of the catalog verbs.
 //
-// A catalog verb is invoked with one JSON document, and that document is the
-// canonical proto3 JSON of the request message declared here: there is no
-// wrapper member and no second encoding. The verb derives its published input
-// schema from the request descriptor, so the bounds a caller reads in the tool
-// manifest are the bounds the validator enforces.
+// A verb is invoked with one JSON document: the canonical proto3 JSON of the
+// request message declared here, with no wrapper and no second encoding. The
+// published input schema comes from the request descriptor, so the bounds in the
+// tool manifest are the bounds the validator enforces.
 //
-// The payload types the verbs carry (TaskSpec, CompletionCandidate,
-// CheckpointReference, TaskOffer, TaskMessage, WorkerCapability,
-// TranscriptEntry) are the stream contract's own types from delegation.proto.
-// A verb envelope adds only what the catalog surface needs on top of them:
-// which worker and task the call concerns, and the call-shaping bounds
-// (lease length, batch sizes, poll timeouts) that the bidirectional stream
-// expresses in other ways.
+// The payload types (TaskSpec, CompletionCandidate, CheckpointReference,
+// TaskOffer, TaskMessage, WorkerCapability, TranscriptEntry) are the stream
+// contract's own types from delegation.proto. A verb envelope adds which worker
+// and task the call concerns, and the call-shaping bounds (lease length, batch
+// sizes, poll timeouts) that the stream expresses in other ways.
 //
-// Absence is meaningful in several envelopes: proto3 cannot tell an omitted
-// scalar from its zero value, so every field whose omission selects a
-// coordinator-chosen default says so in its comment, and the one field whose
-// zero is itself a legal request (the watch timeout) carries explicit
-// presence.
+// proto3 cannot tell an omitted scalar from its zero value, so every field whose
+// omission selects a default of the coordinator says so in its comment, and the
+// watch timeout, whose zero is a legal request, carries explicit presence.
 // ============================================================================
 
 // Which way a completion candidate's review went.
@@ -1007,6 +1001,12 @@ message WatchEventsRequest {
       ignore: IGNORE_IF_ZERO_VALUE
       int32: {gte: 1, lte: 256}
     }
+  ];
+  // Watches the frames of one side only, both when omitted. A worker asks for
+  // LANE_COORDINATOR, so that its own frames do not end the wait.
+  Lane lane = 5 [
+    (ai.protomolt.proto.validate.v1.field).enum = {defined_only: true},
+    (buf.validate.field).enum = {defined_only: true}
   ];
 }
 

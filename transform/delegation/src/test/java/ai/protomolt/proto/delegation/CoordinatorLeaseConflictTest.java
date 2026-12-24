@@ -17,6 +17,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +32,39 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** What a lease timer does when another coordinator writes to the same transcript. */
 class CoordinatorLeaseConflictTest extends CoordinatorLeaseFixture {
+
+    /**
+     * A worker must not take one of its frames for a bad one because another coordinator has written.
+     * A refusal for good can be about the frame that was to be saved, and says nothing about others.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWorkerHearsWhenNoFrameIsToBlame(boolean forGood) {
+        try (var coordinator = coordinatorWithoutTimers("coordinator");
+             var other = coordinatorWithoutTimers("other")) {
+            Worker first = new Worker(coordinator, WORKER, 1);
+            Worker second = new Worker(coordinator, HEALTHY_WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
+            coordinator.offer(HEALTHY_WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
+            if (forGood) {
+                store.beforeSave = (view, last) -> {
+                    throw Status.FAILED_PRECONDITION.asRuntimeException();
+                };
+            } else {
+                writeInBetween(other, "first");
+            }
+
+            assertThatThrownBy(() -> first.accept(TASK, 1)).isInstanceOf(AssertionError.class);
+            assertThat(coordinator.isPublicationFenced()).isTrue();
+            assertThatThrownBy(() -> second.accept(REVIEWED_TASK, 1)).isInstanceOf(AssertionError.class);
+
+            assertThat(List.of(first.failure, second.failure))
+                    .allMatch(failure -> Status.fromThrowable(failure).getCode() == Status.Code.INTERNAL);
+            assertThat(RefusedFrameException.frameId(first.failure))
+                    .isEqualTo(forGood ? Optional.empty() : Optional.of(""));
+            assertThat(RefusedFrameException.frameId(second.failure)).as("nobody has read this one").contains("");
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"busy", "idle"})

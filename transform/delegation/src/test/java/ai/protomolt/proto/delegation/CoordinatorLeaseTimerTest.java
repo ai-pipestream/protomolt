@@ -5,6 +5,7 @@ import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.CancelledNotice;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Heartbeat;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
@@ -19,13 +20,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
@@ -75,6 +77,34 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
             }
 
             theWaitingTimers(1);
+        }
+    }
+
+    /** The clock jumps past the resume window after the timer has found the lease over. */
+    @Test
+    void theExpiryAndTheOfferAfterItAreDecidedAtOneTime() throws Exception {
+        try (var coordinator = coordinator(CandidateReviewer.manual())) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, reoffering(), LEASE);
+            worker.accept(TASK, 1);
+            worker.checkpoint(TASK);
+            var due = START.plus(LEASE).plusMillis(1);
+            AtomicReference<Thread> decided = new AtomicReference<>();
+            clock.beforeRead = () -> {
+                if (decided.get() == Thread.currentThread()) {
+                    clock.instant = due.plus(LONG_LEASE);
+                } else if (decided.get() == null && clock.instant.equals(due)
+                        && Arrays.stream(Thread.currentThread().getStackTrace())
+                                .anyMatch(frame -> frame.getMethodName().equals("awaitTurn"))) {
+                    decided.set(Thread.currentThread());
+                }
+            };
+            clock.instant = due;
+
+            assertThat(awaitSecondOffer(coordinator)).isEqualTo(WORKER);
+            assertThat(store.entries().map(TranscriptEntry::getCoordinatorFrame)
+                    .filter(DelegateResponse::hasExpired).map(DelegateResponse::getSentAt))
+                    .containsExactly(DelegationTimes.toTimestamp(due));
         }
     }
 
@@ -398,21 +428,6 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
 
     private static void renew(Worker worker) {
         worker.send(TASK, 1, DelegateRequest.newBuilder().setHeartbeat(Heartbeat.newBuilder().setAttempt(1)));
-    }
-
-    /** Waits until exactly {@code expected} timers are left, and still are after a moment. */
-    private Set<Thread> theWaitingTimers(int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (alive().size() != expected && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        Thread.sleep(200);
-        assertThat(alive()).as("the timers that wait").hasSize(expected);
-        return alive();
-    }
-
-    private Set<Thread> alive() {
-        return clock.timers.stream().filter(Thread::isAlive).collect(Collectors.toSet());
     }
 
     private static void assertEnd(Set<Thread> timers) throws InterruptedException {

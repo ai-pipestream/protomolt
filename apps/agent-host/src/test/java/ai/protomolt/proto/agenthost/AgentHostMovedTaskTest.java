@@ -262,6 +262,9 @@ class AgentHostMovedTaskTest {
                             .put("kind", "TASK_MESSAGE_KIND_GUIDANCE").put("text", GUIDANCE);
                 }
             }
+            if (commands.isEmpty()) {
+                commands.addObject().put("tool", "host-ack").putObject("arguments").put("reason", "nothing to answer");
+            }
             return turn.toString();
         }
 

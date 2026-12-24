@@ -7,6 +7,7 @@ import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.CancelledNotice;
 import ai.protomolt.proto.delegation.v1.Cancellation;
+import ai.protomolt.proto.delegation.v1.CandidateReviewIdentity;
 import ai.protomolt.proto.delegation.v1.CheckEvidence;
 import ai.protomolt.proto.delegation.v1.CheckVerdict;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
@@ -22,6 +23,7 @@ import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.LeaseExpired;
 import ai.protomolt.proto.delegation.v1.LeaseRenewal;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
+import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
@@ -36,6 +38,8 @@ import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.Duration;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Durations;
+import com.google.protobuf.util.Timestamps;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -108,6 +112,17 @@ final class DelegationFixtures {
                 .setRepository("git.rokkon.com/ai-pipestream/protomolt")
                 .setCommit(fingerprint(seed).substring(0, 40))
                 .setSubject("delegation: " + seed)
+                .build();
+    }
+
+    /** The start of a review of the first candidate, as the worker gets it. */
+    static ReviewStarted reviewStarted(String task, Timestamp at, boolean again) {
+        return ReviewStarted.newBuilder().setIdentity(CandidateReviewIdentity.newBuilder()
+                        .setTaskId(task).setWorkerId(WORKER).setAttempt(1).setRevision(1)
+                        .setInvocationId(uuid("review " + again))
+                        .setOfferEntrySha256("a".repeat(64)).setCandidateEntrySha256("b".repeat(64)))
+                .setStartedAt(at).setDeadline(Timestamps.add(at, Durations.fromMinutes(5)))
+                .setPreviousInvocationId(again ? uuid("review false") : "").setRetryId(again ? uuid("retry") : "")
                 .build();
     }
 

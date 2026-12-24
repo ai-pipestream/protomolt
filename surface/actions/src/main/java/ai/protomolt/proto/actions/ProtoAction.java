@@ -105,8 +105,13 @@ public interface ProtoAction {
         return com.google.protobuf.util.JsonFormat.TypeRegistry.getEmptyTypeRegistry();
     }
 
-    /** Resolves caller-owned Any types for this JSON request after scope authorization. */
-    default com.google.protobuf.util.JsonFormat.TypeRegistry typeRegistry(ObjectNode input) {
+    /**
+     * Resolves caller-owned Any types for this JSON request after scope authorization.
+     *
+     * @throws ActionException when it cannot tell the types now, so the request is not judged either
+     */
+    default com.google.protobuf.util.JsonFormat.TypeRegistry typeRegistry(ObjectNode input)
+            throws ActionException {
         return typeRegistry();
     }
 
