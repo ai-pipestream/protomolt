@@ -19,8 +19,11 @@ import java.util.stream.IntStream;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.query.QueryFactory;
 import org.apache.jena.query.Syntax;
+import org.apache.jena.sparql.ARQConstants;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.algebra.optimize.Optimize;
+import org.apache.jena.sparql.algebra.optimize.RewriteFactory;
 import org.apache.jena.sparql.core.DatasetGraphFactory;
 import org.apache.jena.sparql.util.Context;
 import org.apache.jena.sparql.util.Symbol;
@@ -327,6 +330,34 @@ class SparqlOptimizerTest {
             }
         }
         assertThat(new HashSet<>(plans)).hasSize(4);
+    }
+
+    /** A host program can also have an optimizer of its own, in the settings of Jena or for the whole process. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theOptimizerOfTheHostIsUsed(boolean inTheSettings) {
+        var optimized = new ArrayList<Op>();
+        RewriteFactory ofTheHost = context -> op -> {
+            optimized.add(op);
+            return op;
+        };
+        RewriteFactory ofJena = Optimize.getFactory();
+        try {
+            if (inTheSettings) {
+                ARQ.getContext().set(ARQConstants.sysOptimizerFactory, ofTheHost);
+            } else {
+                Optimize.setFactory(ofTheHost);
+            }
+            assertThat(routes.select(Route.LOCAL, rows("?s ?p ?v")).rows()).hasSize(1);
+            assertThat(optimized).hasSize(1);
+            routes.update(Route.LOCAL, update("INSERT { ?s ?p 'done' } WHERE { GRAPH <urn:g> { ?s ?p ?o } }"));
+            assertThat(optimized).hasSize(2);
+        } finally {
+            ARQ.getContext().unset(ARQConstants.sysOptimizerFactory);
+            Optimize.setFactory(ofJena);
+        }
+        assertThat(routes.select(Route.LOCAL, rows("?s ?p ?v")).rows()).hasSize(1);
+        assertThat(optimized).hasSize(2);
     }
 
     // A constant expression in UNFOLD
