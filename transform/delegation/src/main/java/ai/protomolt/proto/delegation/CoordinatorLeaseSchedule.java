@@ -222,6 +222,20 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
+     * Gives the leases and open offers of one worker their timers back. A lease that has elapsed is
+     * left to its timer, which fires at once: a save by the caller would fence publication when
+     * another coordinator has written, and the timer can take that. Callers hold the coordinator
+     * monitor.
+     */
+    void armRestoredLeases(String workerId) {
+        for (TaskRuntime task : state.tasks.values()) {
+            if (task.workerId.equals(workerId) && isLeasedOrOffered(task)) {
+                scheduleExpiry(task);
+            }
+        }
+    }
+
+    /**
      * Arms every task that waits for a timer after a transcript reload. The workers whose streams
      * were {@code carried} across resume as after a hello. A lease of any other worker only gets
      * its timer back, which fires at once when the lease has elapsed: that worker may never

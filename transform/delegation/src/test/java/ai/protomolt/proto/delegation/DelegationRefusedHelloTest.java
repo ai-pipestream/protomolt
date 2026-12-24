@@ -352,7 +352,7 @@ class DelegationRefusedHelloTest {
     }
 
     @Test
-    void aLeaseThatEndedDuringARestartMovesOnWhenItsWorkerIsRefused() {
+    void aLeaseThatEndedDuringARestartMovesOnWhenItsWorkerIsRefused() throws Exception {
         try (var first = coordinator(CandidateReviewer.manual(), repository)) {
             leasedWithCheckpoint(first);
         }
@@ -363,6 +363,7 @@ class DelegationRefusedHelloTest {
 
             assertThat(returned.error).isNull();
             assertThat(returned.received).hasSize(1);
+            awaitOffer(restarted, 2);
             assertThat(other.received.getLast().getOffer().getAttempt()).isEqualTo(2);
             assertThat(restarted.state().clean()).isTrue();
         }

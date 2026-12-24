@@ -108,14 +108,17 @@ final class CoordinatorWorkerSessions {
     }
 
     /**
-     * Asks the admission policy about one hello and stores the hello with the answer, in one save.
-     * Nothing else changes before that, so a refused hello, or one that cannot be saved, leaves
-     * the worker's current session as it is. That includes a hello that the policy refuses while
-     * an admitted worker is connected under the same id: storing the refusal would shut that
-     * worker out. A stream that was refused earlier and is still open does not hold the id.
+     * Checks one hello, asks the admission policy about it, and stores it with the answer, in one
+     * save. Nothing else is stored before that, so a refused hello, or one that cannot be saved,
+     * leaves the worker's current session as it is. That includes a hello that the policy refuses
+     * while an admitted worker is connected under the same id: storing the refusal would shut
+     * that worker out. A stream that was refused earlier and is still open does not hold the id.
      *
      * <p>Only the first refusal of a worker after an admission is stored. A worker that keeps
      * trying would fill the transcript with the others.
+     *
+     * <p>A frame id or a number that is wrong counts before the policy does, because a refusal
+     * tells the worker that its number is still free.
      *
      * @throws HelloRefusedException if the hello is refused and not stored
      * @throws HelloAheadException if the hello is not stored because its number is too high
@@ -127,6 +130,14 @@ final class CoordinatorWorkerSessions {
         if (conditionalOpen && live) {
             throw new WorkerRegistrationConflictException();
         }
+        ByteString bytes = frame.toByteString();
+        if (isRecorded(frame, bytes)) {
+            throw new IllegalArgumentException(
+                    "this hello was already recorded; a new stream needs a new hello");
+        }
+        requireNextNumber(session.workerId, frame.getSeq());
+        // After a restart, the leases of a worker have no timer until its next hello.
+        leaseSchedule.armRestoredLeases(session.workerId);
         AdmissionPolicy.Decision decision = decide(session.hello);
         DelegationReplay.restoreCoordinatorSequences(state, session);
         DelegateResponse answer = admissionFrame(session, decision);
@@ -138,19 +149,7 @@ final class CoordinatorWorkerSessions {
         if (!decision.admitted() && current != null && current.refused) {
             LOG.log(System.Logger.Level.INFO, "refused worker " + session.workerId
                     + " again: " + decision.reason());
-            // After a restart, the leases of a worker have no timer until its next hello.
-            leaseSchedule.resumeRestoredLeases(current);
             throw new HelloRefusedException(decision.reason());
-        }
-        ByteString bytes = frame.toByteString();
-        if (isRecorded(frame, bytes)) {
-            throw new IllegalArgumentException(
-                    "this hello was already recorded; a new stream needs a new hello");
-        }
-        long expected = 1 + DelegationReplay.workerResumption(state.entries, session.workerId)
-                .lastSequence(new Scope("", 0));
-        if (frame.getSeq() > expected) {
-            throw new HelloAheadException(frame.getSeq(), expected);
         }
         publication.appendAll(List.of(workerEntry(session.workerId, frame),
                 CoordinatorPublication.entry(session, answer)));
@@ -158,6 +157,19 @@ final class CoordinatorWorkerSessions {
         session.commitCoordinatorSeq("", 0, answer.getSeq());
         session.answered(decision.admitted());
         return answer;
+    }
+
+    private void requireNextNumber(String workerId, long number) {
+        long expected = 1 + DelegationReplay.workerResumption(publication.state().entries, workerId)
+                .lastSequence(new Scope("", 0));
+        if (number > expected) {
+            throw new HelloAheadException(number, expected);
+        }
+        if (number < expected) {
+            throw new IllegalArgumentException("frame seq " + number
+                    + " rewinds the scope's next expected seq " + expected
+                    + "; a hello with this number was already recorded");
+        }
     }
 
     /** An argument that the policy cannot handle says nothing against the hello or its number. */
@@ -186,7 +198,8 @@ final class CoordinatorWorkerSessions {
 
     /**
      * Makes {@code session}, whose hello and answer are stored, the current session of its worker,
-     * sends the answer, and resumes the tasks that waited for the worker.
+     * sends the answer, and resumes the tasks that waited for the worker. A refused worker may never
+     * return, so its leases are left to their timers.
      */
     private void openSession(Session session, DelegateResponse answer) {
         Session previous = publication.state().sessions.put(session.workerId, session);
@@ -197,8 +210,8 @@ final class CoordinatorWorkerSessions {
             routing.recordWorkerProfiles(session.hello);
         }
         publication.deliver(session, answer);
-        leaseSchedule.resumeRestoredLeases(session);
         if (session.admitted) {
+            leaseSchedule.resumeRestoredLeases(session);
             checkpointReoffer.reofferPendingForConnectedWorker(session);
         }
     }
@@ -430,9 +443,13 @@ final class CoordinatorWorkerSessions {
                 }
                 workerId = frame.getHello().getWorkerId();
                 Session opened = new Session(frame.getHello(), responseObserver);
-                DelegateResponse answer = recordHello(opened, frame, conditionalOpen);
-                session = opened;
-                openSession(session, answer);
+                try {
+                    DelegateResponse answer = recordHello(opened, frame, conditionalOpen);
+                    session = opened;
+                    openSession(session, answer);
+                } finally {
+                    leaseSchedule.wakeTimers();
+                }
                 return null;
             }
             if (frame.hasHello()) {
