@@ -156,7 +156,8 @@ production code. Reuse these mature modules and keep expanding their test suites
   test them. `develop` reaches main only through the approval gate.
 - Reviews stay on each pull request, not on the `develop` branch.
 - This repository has neither a `develop` branch nor an automated approval gate yet.
-  Until both exist, each pull request goes to main on its own.
+  Until both exist, pull requests reach main as before: the remote, CI and Renovate
+  rules in this file apply. This section is not approval to merge.
 
 ## CI layout (deliberate, 2026-08-02)
 
