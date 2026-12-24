@@ -474,18 +474,26 @@ class CoordinatorReviewDeadlineTest extends CoordinatorReviewFixture {
     }
 
     /** All of them wait an hour in real time: the timers of a lease and a review, and the looking. */
-    @Test
-    void aFenceEndsEverythingThatWaits() throws Exception {
+    @ParameterizedTest
+    @ValueSource(classes = {TranscriptConflictException.class, IllegalStateException.class})
+    void aFenceEndsEverythingThatWaits(Class<? extends Exception> refusal) throws Exception {
         try (var runner = new Coordinator("runner", LONG_LEASE); var adopter = new Coordinator("adopter")) {
             String other = uuid("other task");
             adoptReview(runner, adopter);
             runner.offerAndAccept(other, LONG_LEASE);
             adopter.api.catchUpWithReaderOf(store.entries().count());
             awaitWaiting(adopter, 3);
-            message(runner);
-            assertThatThrownBy(() -> message(adopter)).isInstanceOf(TranscriptConflictException.class);
+            if (refusal == TranscriptConflictException.class) {
+                message(runner);
+            } else {
+                store.beforeSave = (view, last) -> {
+                    throw new IllegalStateException("storage went away");
+                };
+            }
+            assertThatThrownBy(() -> message(adopter)).isInstanceOf(refusal);
             awaitWaiting(adopter, 0);
 
+            store.beforeSave = (view, last) -> { };
             adopter.api.reloadFromTranscript();
             awaitFailures(REVIEW_FAILURE_CODE_INTERRUPTED);
             awaitWaiting(adopter, 1); // The lease of the other task.
@@ -505,6 +513,8 @@ class CoordinatorReviewDeadlineTest extends CoordinatorReviewFixture {
             runner.clock.advance(LEASE);
 
             awaitWaiting(runner, 0);
+            assertThat(log.failure.poll(PATIENCE.toSeconds(), TimeUnit.SECONDS))
+                    .as("the logged failure").isNotNull();
             assertThat(log.messages).singleElement().asString().contains("lease expiry timer failed", TASK);
         }
     }

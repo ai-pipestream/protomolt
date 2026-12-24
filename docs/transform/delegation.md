@@ -256,9 +256,11 @@ A task whose attempt expired after recording a checkpoint is offered again
 automatically only when its `TaskSpec.auto_reoffer` policy says so. The policy
 caps the attempt number (`max_attempt`), limits how long after the expiry a
 re-offer may start (`resume_window`), and says whether a worker other than the
-original one may take it (`allow_other_workers`). A task without the policy,
-including every task recorded before the field existed, waits for an explicit
-offer with `resume_from`.
+original one may take it (`allow_other_workers`). The coordinator that expires
+the lease checks the window at the time of the expiry, so when saving the expiry
+takes longer than the window, the re-offer still goes out, after the window has
+ended. A task without the policy, including every task recorded before the field
+existed, waits for an explicit offer with `resume_from`.
 
 The re-offer is routed for the new attempt under the policy recorded on the
 expired offer, or under the coordinator's policy when the offer records none. A

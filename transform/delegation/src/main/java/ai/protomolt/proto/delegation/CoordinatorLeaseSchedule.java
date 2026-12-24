@@ -580,14 +580,18 @@ final class CoordinatorLeaseSchedule {
         }
     }
 
-    /** Makes one attempt, and wakes the other timers when publication is fenced after it. */
+    /**
+     * Makes one attempt, and ends the other timers when it has fenced publication. If publication
+     * was fenced before, they have been woken already.
+     */
     private boolean act(DeadlineTimer timer, Conflicts conflicts, Instant now) {
+        boolean fencedBefore = state.publicationFenced();
         acting = true;
         try {
             return attempt(timer, conflicts, now);
         } finally {
             acting = false;
-            if (state.publicationFenced()) {
+            if (!fencedBefore && state.publicationFenced()) {
                 endWaiting();
             }
         }
