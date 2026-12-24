@@ -505,15 +505,38 @@ checkpoint, or heartbeat that the client refuses throws to its caller, and the
 next one is sent as if it had never been asked for. Several threads may send at
 the same time. Three boundaries stay loud rather than silently repaired:
 
-- a frame other than the hello that is lost with its stream before the
-  coordinator recorded it leaves a gap, and the coordinator ends the replacement
-  stream at the next frame of the same scope;
-- a cancellation that is recorded while the worker is away is not sent to it
-  later. The task goes on, and the coordinator ends the stream whenever the
-  worker sends something about it, the last time for its result; and
 - a coordinator that lost the transcript entirely (the in-memory store across
   a restart) rejects the continued hello as a sequence gap. Run the durable
-  store, or restart the workers when the server restarts.
+  store, or restart the workers when the server restarts;
+- a cancellation that is recorded while the worker is away is not sent to it
+  later. The task goes on until the worker sends something about it. The
+  coordinator refuses that and ends the stream, and `DelegationWorker` gives the
+  attempt up; and
+- a frame that the coordinator refuses for another reason, such as a candidate
+  that violates its contract, ends its attempt in the same way.
+
+A frame can be lost with its stream before the coordinator recorded it, and the
+coordinator reads nothing behind a frame that it refuses. The worker cannot see
+either of that. So `DelegationWorker` keeps what it has sent, up to the last
+1,000 frames, and sends it again as it was after the next admission. The
+coordinator passes over the frames that it has recorded. The start of the review
+of a candidate shows that everything before the candidate is recorded, and
+nothing of that is sent again.
+
+One refused task therefore costs its worker one connection, and no other task
+loses anything. The error of a refused frame carries the `frame_id` in the
+trailer `protomolt-refused-frame-id`. That is how the worker knows which attempt
+to give up. The trailer is empty when no frame is to blame, because another
+stream has taken the worker over. A refused `sendMessage` is lost, and the log of
+the worker says so. The attempt goes on then.
+
+An error without that trailer comes from a coordinator of an earlier version, or
+from elsewhere, for example because a frame is larger than the server allows.
+`DelegationWorker` cannot know the frame then. It gives an attempt up only if the
+error is `INVALID_ARGUMENT` and nothing but frames of that attempt went over the
+stream. Otherwise it begins each new stream with the frames of another task. The
+results of the other tasks get through, but it can take one or two connections
+for each task that the worker has.
 
 A hello that got no answer does not leave a gap. The next `start()` sends the
 same number again. If the earlier hello was recorded after all, the coordinator
