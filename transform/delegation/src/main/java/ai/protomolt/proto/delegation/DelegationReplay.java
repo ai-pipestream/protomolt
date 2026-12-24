@@ -252,7 +252,7 @@ final class DelegationReplay {
                 throw new IllegalArgumentException(
                         "stored transcript admits a worker before its hello: " + workerId);
             }
-            session.admitted = frame.getAdmission().getAdmitted();
+            session.answered(frame.getAdmission().getAdmitted());
             return;
         }
         String taskId = frame.getTaskId();

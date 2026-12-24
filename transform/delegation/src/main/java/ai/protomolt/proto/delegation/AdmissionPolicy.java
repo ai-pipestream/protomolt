@@ -9,8 +9,9 @@ import java.util.Objects;
 public interface AdmissionPolicy {
 
     /**
-     * Reviews one worker hello. While an admitted worker is connected under the same id, a
-     * refusal ends only the new stream and is not recorded.
+     * Reviews one worker hello. A refusal is recorded, except for two cases, in which it only ends
+     * the new stream: an admitted worker is connected under the same id, or the last recorded
+     * answer to this worker is a refusal too.
      *
      * @param hello validated worker metadata
      * @return the admission decision

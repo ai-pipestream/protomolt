@@ -97,7 +97,8 @@ message DelegateRequest {
 
   // Sender-generated uuid; the idempotency key. A redelivered frame with an
   // identical payload replays silently; the same id with a changed payload is
-  // a conflicting duplicate.
+  // a conflicting duplicate. A hello is the exception: a recorded hello that is
+  // sent again on a new stream is refused, because it would get no answer.
   string frame_id = 1 [
     (ai.protomolt.proto.validate.v1.field) = {
       required: true

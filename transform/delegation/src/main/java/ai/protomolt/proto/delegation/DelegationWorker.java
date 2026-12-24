@@ -17,6 +17,7 @@ import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Timestamps;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Duration;
@@ -53,6 +54,10 @@ public final class DelegationWorker implements AutoCloseable {
     private volatile boolean admitted;
     private volatile Throwable streamFailure;
     private volatile boolean streamTerminated;
+    /** Whether this side has ended the current stream. Guarded by the lock. */
+    private boolean ended;
+    /** Whether the hello of the current stream is sent and has no answer. Guarded by the lock. */
+    private boolean helloUnanswered;
     private volatile boolean closed;
 
     /** Creates a worker bridge for one async delegation stub. */
@@ -73,6 +78,12 @@ public final class DelegationWorker implements AutoCloseable {
      * repository, or no restart at all); a coordinator that lost the transcript
      * rejects the continued hello as a sequence gap, which is the honest answer when
      * neither side can prove continuity.</p>
+     *
+     * <p>That includes a worker whose hello was refused. It may {@code start()} again as soon as
+     * {@link #awaitAdmission} has returned. A hello that got no answer, for example because the
+     * connection was lost, may or may not be recorded. The next one uses the same number. If the
+     * coordinator refuses that with {@code INVALID_ARGUMENT}, because the earlier hello is
+     * recorded, the one after it uses the next number.</p>
      */
     public void start() {
         lock.lock();
@@ -85,16 +96,21 @@ public final class DelegationWorker implements AutoCloseable {
             }
             requests = stub.delegate(new CoordinatorObserver());
             streamTerminated = false;
+            ended = false;
+            helloUnanswered = false;
             streamFailure = null;
             admitted = false;
             admission = new CountDownLatch(1);
         } finally {
             lock.unlock();
         }
-        send("", 0, DelegateRequest.newBuilder().setHello(runner.hello()));
+        send("", 0, () -> DelegateRequest.newBuilder().setHello(runner.hello()), () -> helloUnanswered = true);
     }
 
-    /** Waits for the coordinator's admission decision. */
+    /**
+     * Waits for the coordinator's admission decision. After a refusal it also waits for the end of
+     * the stream.
+     */
     public boolean awaitAdmission(Duration timeout) throws InterruptedException {
         Objects.requireNonNull(timeout, "timeout");
         admission.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
@@ -168,7 +184,8 @@ public final class DelegationWorker implements AutoCloseable {
             }
             closed = true;
             active.values().forEach(task -> task.cancelled.set(true));
-            if (requests != null) {
+            if (requests != null && !ended) {
+                ended = true;
                 requests.onCompleted();
             }
         } finally {
@@ -180,10 +197,7 @@ public final class DelegationWorker implements AutoCloseable {
     private void handle(DelegateResponse frame) {
         DelegationValidation.validate(frame);
         switch (frame.getPayloadCase()) {
-            case ADMISSION -> {
-                admitted = frame.getAdmission().getAdmitted();
-                admission.countDown();
-            }
+            case ADMISSION -> admission(frame.getAdmission().getAdmitted());
             case OFFER -> acceptAndRun(frame.getTaskId(), frame.getOffer());
             case RENEWAL -> {
                 // The active runner continues under the advanced expiry.
@@ -212,6 +226,26 @@ public final class DelegationWorker implements AutoCloseable {
                 }
             }
             default -> throw new IllegalArgumentException("unexpected coordinator payload");
+        }
+    }
+
+    /** A refused stream is of no use. The coordinator leaves it open, so this side ends it. */
+    private void admission(boolean decision) {
+        boolean end;
+        lock.lock();
+        try {
+            helloUnanswered = false;
+            admitted = decision;
+            end = !decision && !ended;
+            ended |= end;
+        } finally {
+            lock.unlock();
+        }
+        if (end) {
+            requests.onCompleted();
+        }
+        if (decision) {
+            admission.countDown();
         }
     }
 
@@ -337,11 +371,11 @@ public final class DelegationWorker implements AutoCloseable {
             if (closed) {
                 return;
             }
-            if (streamTerminated) {
+            if (streamTerminated || ended) {
                 throw new IllegalStateException(
                         "worker stream is terminated; start() again to reconnect");
             }
-            String scope = taskId + "\n" + attempt;
+            String scope = scope(taskId, attempt);
             long seq = sequences.getOrDefault(scope, 1L);
             frame = payload.get()
                     .setFrameId(UUID.randomUUID().toString())
@@ -357,6 +391,10 @@ public final class DelegationWorker implements AutoCloseable {
             lock.unlock();
         }
         target.onNext(frame);
+    }
+
+    private static String scope(String taskId, int attempt) {
+        return taskId + "\n" + attempt;
     }
 
     private static Timestamp nowTimestamp() {
@@ -377,25 +415,32 @@ public final class DelegationWorker implements AutoCloseable {
 
         @Override
         public void onError(Throwable throwable) {
-            lock.lock();
-            try {
-                streamTerminated = true;
-            } finally {
-                lock.unlock();
-            }
+            terminated(Status.fromThrowable(throwable).getCode());
             streamFailure = throwable;
             admission.countDown();
         }
 
         @Override
         public void onCompleted() {
+            terminated(Status.Code.OK);
+            admission.countDown();
+        }
+
+        /**
+         * Gives the number of a hello without an answer back. The coordinator ends the stream with
+         * INVALID_ARGUMENT if it does not accept the number, so then the next hello needs another one.
+         */
+        private void terminated(Status.Code code) {
             lock.lock();
             try {
                 streamTerminated = true;
+                if (helloUnanswered && code != Status.Code.INVALID_ARGUMENT) {
+                    sequences.computeIfPresent(scope("", 0), (hello, next) -> next - 1);
+                }
+                helloUnanswered = false;
             } finally {
                 lock.unlock();
             }
-            admission.countDown();
         }
     }
 

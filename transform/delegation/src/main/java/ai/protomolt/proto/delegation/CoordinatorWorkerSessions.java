@@ -112,6 +112,11 @@ final class CoordinatorWorkerSessions {
      * the worker's current session as it is. That includes a hello that the policy refuses while
      * an admitted worker is connected under the same id: storing the refusal would shut that
      * worker out. A stream that was refused earlier and is still open does not hold the id.
+     *
+     * <p>Only the first refusal of a worker after an admission is stored. A worker that keeps
+     * trying would fill the transcript with the others.
+     *
+     * @throws HelloRefusedException if the hello is refused and not stored
      */
     private DelegateResponse recordHello(Session session, DelegateRequest frame, boolean conditionalOpen) {
         DelegationCoordinatorState state = publication.state();
@@ -122,15 +127,18 @@ final class CoordinatorWorkerSessions {
         }
         AdmissionPolicy.Decision decision = admissionPolicy.admit(session.hello);
         DelegationReplay.restoreCoordinatorSequences(state, session);
-        DelegateResponse answer = publication.nextFrame(session, "", 0, DelegateResponse.newBuilder()
-                .setAdmission(AdmissionDecision.newBuilder()
-                        .setAdmitted(decision.admitted())
-                        .setReason(decision.reason())
-                        .setSessionId(decision.admitted() ? UUID.randomUUID().toString() : "")));
+        DelegateResponse answer = admissionFrame(session, decision);
         if (!decision.admitted() && live) {
             LOG.log(System.Logger.Level.WARNING, "refused a second stream for worker "
                     + session.workerId + ", which stays connected: " + decision.reason());
-            throw new IllegalArgumentException("worker was not admitted: " + decision.reason());
+            throw new HelloRefusedException(decision.reason());
+        }
+        if (!decision.admitted() && current != null && current.refused) {
+            LOG.log(System.Logger.Level.INFO, "refused worker " + session.workerId
+                    + " again: " + decision.reason());
+            // After a restart, the leases of a worker have no timer until its next hello.
+            leaseSchedule.resumeRestoredLeases(current);
+            throw new HelloRefusedException(decision.reason());
         }
         ByteString bytes = frame.toByteString();
         if (isRecorded(frame, bytes)) {
@@ -141,8 +149,23 @@ final class CoordinatorWorkerSessions {
                 CoordinatorPublication.entry(session, answer)));
         state.workerFrames.put(frame.getFrameId(), bytes);
         session.commitCoordinatorSeq("", 0, answer.getSeq());
-        session.admitted = decision.admitted();
+        session.answered(decision.admitted());
         return answer;
+    }
+
+    private DelegateResponse admissionFrame(Session session, AdmissionPolicy.Decision decision) {
+        try {
+            return publication.nextFrame(session, "", 0, DelegateResponse.newBuilder()
+                    .setAdmission(AdmissionDecision.newBuilder()
+                            .setAdmitted(decision.admitted())
+                            .setReason(decision.reason())
+                            .setSessionId(decision.admitted() ? UUID.randomUUID().toString() : "")));
+        } catch (IllegalArgumentException invalid) {
+            LOG.log(System.Logger.Level.WARNING, "the admission decision for worker "
+                    + session.workerId + " cannot be stored", invalid);
+            throw new HelloRefusedException(
+                    "the admission decision cannot be stored: " + invalid.getMessage());
+        }
     }
 
     /**
@@ -349,6 +372,10 @@ final class CoordinatorWorkerSessions {
                 responseObserver.onError(Status.ALREADY_EXISTS
                         .withDescription("worker already has a connected session")
                         .asRuntimeException());
+            } catch (HelloRefusedException e) {
+                ended = true;
+                responseObserver.onError(Status.PERMISSION_DENIED
+                        .withDescription(e.getMessage()).asRuntimeException());
             } catch (IllegalArgumentException e) {
                 ended = true;
                 disconnectSession();

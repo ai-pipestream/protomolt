@@ -32,11 +32,29 @@ stream represents one worker session.
 A refused hello changes nothing for a worker that is already connected under
 the same identity: it keeps its stream, its session, and its tasks. That holds
 for a hello with the wrong sequence, a hello that was already recorded, and a
-hello that the admission policy refuses. The refused stream ends with
-`INVALID_ARGUMENT` and the reason. When no admitted worker is connected under
-that identity, the refusal of the admission policy is recorded, and the worker
-gets no new work until it is admitted again. It may say hello or register again
-at any time: a refused stream that is still open does not hold the identity.
+hello that the admission policy refuses. When no admitted worker is connected
+under that identity, the refusal of the admission policy is recorded, and the
+worker gets no new work until it is admitted again. It may say hello or register
+again at any time: a refused stream that is still open does not hold the
+identity.
+
+Only the first refusal after an admission is recorded, so a refused worker that
+keeps trying does not fill the transcript. A transcript therefore shows when a
+worker was refused, but not how often it tried after that, nor whether the
+reason changed. The later refusals are in the log of the coordinator.
+
+The answer tells the worker what became of its hello:
+
+| Answer | Meaning | Number of the next hello |
+|---|---|---|
+| Admission decision | The hello and the decision are recorded | The next one |
+| `PERMISSION_DENIED` and the reason | Refused and not recorded: an admitted worker is connected under that identity, the last recorded answer is a refusal too, or the decision cannot be recorded | The same one |
+| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number is not the expected one, or it was already recorded | The expected one, which the error names if the number was wrong |
+| Any other error | The hello may or may not be recorded | Try the same one first |
+
+`DelegationWorker` and the bridge follow this by themselves. A registration
+through the bridge gets a refusal as `admitted: false` with the reason, recorded
+or not.
 
 A hello and the answer to it are saved together. When that save fails, neither
 counts, and a worker that is already connected goes on after the reload.
@@ -445,15 +463,23 @@ checkpoint, or heartbeat that the client refuses throws to its caller, and the
 next one is sent as if it had never been asked for. Two boundaries stay loud
 rather than silently repaired:
 
-- a frame consumed by a stream that died before the coordinator recorded it
-  leaves a gap the reducer reports on the replacement stream; and
+- a frame other than the hello that is lost with its stream before the
+  coordinator recorded it leaves a gap, and the coordinator ends the replacement
+  stream at the next frame of the same scope; and
 - a coordinator that lost the transcript entirely (the in-memory store across
   a restart) rejects the continued hello as a sequence gap. Run the durable
   store, or restart the workers when the server restarts.
 
-A fresh worker process adopting an existing worker id cannot prove
-continuity, because the hello itself must carry the session scope's next
-sequence. It stays rejected; a new identity starts clean.
+A hello that got no answer does not leave a gap. The next `start()` sends the
+same number again. If the earlier hello was recorded after all, the coordinator
+refuses that number with `INVALID_ARGUMENT`, and the `start()` after it uses the
+next one. A `DelegationWorker` that was refused can call `start()` again as soon
+as `awaitAdmission` has returned.
+
+A fresh worker process that takes over an existing worker id does not know the
+number that its hello must carry. It begins at 1 and is refused with
+`INVALID_ARGUMENT`, one number further with each `start()`, until it has counted
+past the recorded hellos of that id. A new identity starts clean.
 
 ## Security boundary
 

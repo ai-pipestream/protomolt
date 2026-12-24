@@ -231,12 +231,20 @@ final class DelegationCoordinatorState {
         final StreamObserver<DelegateResponse> responses;
         final Map<String, Long> coordinatorSequences = new HashMap<>();
         boolean admitted;
+        /** Whether the stored answer to this hello is a refusal. A hello can also have no answer yet. */
+        boolean refused;
         boolean connected = true;
 
         Session(WorkerHello hello, StreamObserver<DelegateResponse> responses) {
             this.workerId = hello.getWorkerId();
             this.hello = hello;
             this.responses = responses;
+        }
+
+        /** Takes over the stored answer to this hello. */
+        void answered(boolean admission) {
+            admitted = admission;
+            refused = !admission;
         }
 
         long peekNextCoordinatorSeq(String taskId, int attempt) {

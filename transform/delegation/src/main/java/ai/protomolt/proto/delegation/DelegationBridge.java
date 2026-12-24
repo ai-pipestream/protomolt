@@ -110,7 +110,8 @@ public final class DelegationBridge implements AutoCloseable {
      * coordinator's admission decision. One live stream per worker id: a second
      * registration while an admitted stream is still open fails fast, because two
      * live senders would race the transcript's sequence scopes. A worker that was
-     * refused may register again.
+     * refused may register again. The answer to a refused hello is the refusal with its
+     * reason, also when the coordinator does not record it.
      *
      * <p>A worker whose previous stream failed or completed re-registers as a
      * replacement: the new stream seeds its per-scope frame, progress, and
@@ -142,9 +143,7 @@ public final class DelegationBridge implements AutoCloseable {
                 previous.complete();
             }
             streams.remove(hello.getWorkerId());
-            WorkerRegistration registration = openWorker(hello, false);
-            streams.get(hello.getWorkerId()).registrationBinding = binding;
-            return registration;
+            return openWorker(hello, false, binding);
         } finally {
             lock.unlock();
         }
@@ -189,15 +188,16 @@ public final class DelegationBridge implements AutoCloseable {
             }
             if (previous != null) previous.complete();
             streams.remove(hello.getWorkerId());
-            return openWorker(hello, true);
+            return openWorker(hello, true, null);
         } finally {
             lock.unlock();
         }
     }
 
     /** Caller holds the bridge lock through the admission decision. */
-    private WorkerRegistration openWorker(WorkerHello hello, boolean conditional) {
+    private WorkerRegistration openWorker(WorkerHello hello, boolean conditional, RequestBinding binding) {
         WorkerStream stream = new WorkerStream(hello, coordinator.publicationLock());
+        stream.registrationBinding = binding;
         stream.seed(coordinator.workerResumption(hello.getWorkerId()));
         CountDownLatch admission = new CountDownLatch(1);
         stream.responses = new StreamObserver<>() {
@@ -234,9 +234,15 @@ public final class DelegationBridge implements AutoCloseable {
             try {
                 stream.send("", 0, DelegateRequest.newBuilder().setHello(hello));
             } catch (RuntimeException failure) {
-                if (stream.failure != null
-                        && Status.fromThrowable(stream.failure).getCode() == Status.Code.ALREADY_EXISTS) {
+                Status.Code code = stream.failure == null
+                        ? Status.Code.UNKNOWN : Status.fromThrowable(stream.failure).getCode();
+                if (code == Status.Code.ALREADY_EXISTS) {
                     throw new WorkerRegistrationConflictException();
+                }
+                if (code == Status.Code.PERMISSION_DENIED) {
+                    // Refused and not recorded. The stream has ended, so there is nothing to keep.
+                    return new WorkerRegistration(hello.getWorkerId(), false, "",
+                            Status.fromThrowable(stream.failure).getDescription());
                 }
                 throw failure;
             }

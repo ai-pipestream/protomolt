@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -57,6 +58,8 @@ class DelegationWorkerRefusedHelloTest {
     private volatile Fault fault = Fault.NONE;
     /** Why the policy refuses, or empty when it admits. */
     private volatile String refusal = "";
+    /** Whether the coordinator learns only after a while that the worker has ended its stream. */
+    private volatile boolean slowEnd;
     private final InMemoryTranscriptRepository stored = new InMemoryTranscriptRepository();
     private final InProcessDelegationCoordinator coordinator = new InProcessDelegationCoordinator(
             hello -> decide(), CandidateReviewer.manual(), Clock.systemUTC(), new TranscriptRepository() {
@@ -184,6 +187,19 @@ class DelegationWorkerRefusedHelloTest {
         assertThat(coordinator.workers()).singleElement().matches(view -> !view.connected());
     }
 
+    /** With a real network, the end of a refused stream arrives some time after the refusal. */
+    @Test
+    void aRefusedWorkerCanStartAgainAsSoonAsItKnowsTheAnswer() throws Exception {
+        slowEnd = true;
+        refusal = "not today";
+        DelegationWorker worker = worker();
+        assertThat(admitted(worker)).isFalse();
+        assertThat(worker.streamOpen()).isFalse();
+
+        refusal = "";
+        assertThat(admitted(worker)).isTrue();
+    }
+
     /** The same status later on, for example from a proxy, says nothing about the hello. */
     @Test
     void aHelloThatWasAnsweredKeepsItsNumber() throws Exception {
@@ -295,7 +311,12 @@ class DelegationWorkerRefusedHelloTest {
 
         @Override
         public void onCompleted() {
-            if (!dropped) {
+            if (dropped) {
+                return;
+            }
+            if (slowEnd) {
+                CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS).execute(requests::onCompleted);
+            } else {
                 requests.onCompleted();
             }
         }

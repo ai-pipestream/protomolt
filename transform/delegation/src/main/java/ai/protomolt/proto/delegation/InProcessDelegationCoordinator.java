@@ -222,7 +222,7 @@ public final class InProcessDelegationCoordinator
         return workerSessions.delegate(responseObserver, false);
     }
 
-    /** Opens a bridge-owned worker only if no connected session owns its identity. */
+    /** Opens a bridge-owned worker only if no admitted and connected session owns its identity. */
     StreamObserver<DelegateRequest> delegateIfNoConnectedSession(
             StreamObserver<DelegateResponse> responseObserver) {
         return workerSessions.delegate(responseObserver, true);
