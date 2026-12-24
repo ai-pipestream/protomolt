@@ -18,6 +18,10 @@ final class HostTime implements AgentHost.Sleeper {
         now += duration.toNanos();
     }
 
+    Duration passed() {
+        return Duration.ofNanos(now);
+    }
+
     @Override
     public void sleep(Duration duration) {
         slept.add(duration);

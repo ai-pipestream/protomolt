@@ -8,12 +8,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
 import static ai.protomolt.proto.agenthost.DelegationDesk.FIRST;
+import static ai.protomolt.proto.agenthost.DelegationDesk.cancel;
 import static ai.protomolt.proto.agenthost.DelegationDesk.offer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -83,6 +85,94 @@ class AgentHostBootstrapTest {
         assertThat(lead.time.slept).containsExactly(Duration.ofMinutes(1), Duration.ofMinutes(2),
                 Duration.ofMinutes(1), Duration.ofMinutes(2));
         assertThat(desk.frames(TASK, "offer")).isEmpty();
+    }
+
+    /** The prompt says that the objective needs an offer, so this is a mistake like any other. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anAnswerWithoutAnOfferEndsTheHostTheSameWay(boolean readable) {
+        lead.maxBatchFailures = 3;
+        lead.start(desk.endpoint());
+        lead.model.answer = List.of(REFUSED);
+        lead.model.meanwhile = () -> lead.model.meanwhile = () ->
+                lead.model.unreadable = readable ? 0 : Integer.MAX_VALUE;
+        HostReports.during(reported -> {
+            lead.bootstrap(OBJECTIVE);
+            assertThat(reported.get().lines()).last().asString().contains("giving up", "3 failed turns",
+                    readable ? "must offer at least one task" : "agent response",
+                    "delegation-offer for task " + TASK, "invalid-input", "operator action needed");
+        });
+        assertThat(lead.gaveUp()).isTrue();
+        // Every such answer is asked for once more in the same turn.
+        assertThat(lead.model.prompts).hasSize(1 + 3 * 2).allSatisfy(prompt -> assertThat(prompt)
+                .contains("needs at least one delegation-offer").doesNotContain("host-ack is enough"));
+        assertThat(lead.time.slept).containsExactly(Duration.ofMinutes(1), Duration.ofMinutes(2));
+        assertThat(lead.state().undelivered()).hasSize(1);
+    }
+
+    /** The coordinator has a task then, whose worker would wait for a host that has stopped. */
+    @Test
+    void anOfferThatGoesThroughAtTheLimitKeepsTheHostRunning() {
+        lead.maxBatchFailures = 2;
+        lead.start(desk.endpoint());
+        lead.model.answer = List.of(REFUSED);
+        lead.model.otherwise = List.of(REFUSED);
+        lead.time.meanwhile = () -> lead.model.otherwise = List.of(REFUSED, offer(OTHER, FIRST));
+        lead.bootstrap(OBJECTIVE);
+        assertThat(lead.model.prompts).hasSize(3);
+        assertThat(lead.gaveUp()).isFalse();
+        assertThat(lead.state().bootstrapped()).isTrue();
+        assertThat(desk.frames(OTHER, "offer")).hasSize(1);
+
+        lead.model.otherwise = List.of(offer(TASK, FIRST));
+        lead.pollUntilIdle();
+        assertThat(desk.frames(TASK, "offer")).hasSize(1);
+        assertThat(lead.gaveUp()).isFalse();
+    }
+
+    /** The answer rests on the events that the host had read before it got an objective. */
+    @Test
+    void aCoordinatorWithoutTheTranscriptCannotEndTheAnswer() throws Exception {
+        desk.lease(OTHER, FIRST);
+        try (LossyLink link = new LossyLink(desk.endpoint()); DelegationDesk second = new DelegationDesk()) {
+            lead.read(desk).start(link.endpoint());
+            lead.model.answer = List.of(cancel(OTHER, "stop"), offer(TASK, FIRST));
+            link.lose("delegation-cancel", 503, 1);
+            assertThatThrownBy(() -> lead.bootstrap(OBJECTIVE)).isInstanceOf(AgentHostException.class);
+
+            second.register(FIRST);
+            second.lease(TASK, FIRST);
+            assertThat(second.end()).isEqualTo(desk.end());
+            lead.start(second.endpoint());
+            assertThatThrownBy(() -> lead.bootstrap(OBJECTIVE))
+                    .hasMessageContaining("--reset-on-transcript-loss");
+            assertThat(lead.state().undelivered()).isEmpty();
+        }
+        lead.start(desk.endpoint());
+        lead.bootstrap(OBJECTIVE);
+        assertThat(desk.frames(OTHER, "cancellation")).hasSize(1);
+        assertThat(desk.frames(TASK, "offer")).hasSize(1);
+        assertDoneFor(1);
+    }
+
+    /** The coordinator would make a new id, and so a second task, each time that it gets the offer. */
+    @Test
+    void anOfferWithoutATaskIsNotMadeAgainEither() throws Exception {
+        AgentTurn.Command offer = offer(TASK, FIRST);
+        offer.arguments().remove("taskId");
+        try (LossyLink link = new LossyLink(desk.endpoint())) {
+            lead.start(link.endpoint());
+            lead.model.answer = List.of(offer);
+            link.loseAnswer("delegation-offer");
+            assertThatThrownBy(() -> lead.bootstrap(OBJECTIVE)).isInstanceOf(AgentHostException.class);
+            assertThat(desk.offered()).isEqualTo(1);
+        }
+        lead.start(desk.endpoint());
+        lead.bootstrap(OBJECTIVE);
+        lead.pollUntilIdle();
+        assertThat(codes()).containsExactly("task-moved-on");
+        assertThat(desk.offered()).isEqualTo(1);
+        assertDoneFor(2);
     }
 
     @Test

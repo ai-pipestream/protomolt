@@ -64,7 +64,7 @@ final class DelegationCandidateAction extends DelegationAction {
             return bridge.coordinator().confirmRefusal(() -> declaredTypes(taskId, type));
         } catch (NotRecordedException unknown) {
             return declaredTypes(taskId, "");
-        } catch (RefusalNotConfirmedException unread) {
+        } catch (TranscriptUnreadException unread) {
             throw failure(unread);
         }
     }

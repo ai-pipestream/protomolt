@@ -46,12 +46,30 @@ record UndeliveredCommand(String tool, ObjectNode arguments, String code, String
         return taskId.equals(arguments.path("taskId").asText());
     }
 
+    /** The command and its task, for a report. A command without a task is named alone. */
+    static String name(AgentTurn.Command command) {
+        String task = taskOf(command);
+        return command.tool() + (task.isBlank() ? "" : " for task " + task);
+    }
+
+    /** Which command was given up and why, for a report. */
+    String report() {
+        return name(new AgentTurn.Command(tool, arguments)) + " (" + code + "): " + reason;
+    }
+
+    /** Whether the model has made the same mistake again: with the same task, or the same one with another. */
+    boolean repeats(UndeliveredCommand earlier) {
+        String task = arguments.path("taskId").asText();
+        return !task.isBlank() && earlier.concerns(task)
+                || tool.equals(earlier.tool) && code.equals(earlier.code) && reason.equals(earlier.reason);
+    }
+
     /**
      * Whether this is an offer that the coordinator never took. After {@code task-moved-on} the task has
      * been offered already, by an earlier try whose answer was lost or by somebody else.
      */
     boolean isRefusedOffer() {
-        return AgentHost.OFFER_TOOL.equals(tool) && !ToolRefusedException.TASK_MOVED_ON.equals(code);
+        return AgentCommands.OFFER.equals(tool) && !ToolRefusedException.TASK_MOVED_ON.equals(code);
     }
 
     private static String start(String text, int chars) {

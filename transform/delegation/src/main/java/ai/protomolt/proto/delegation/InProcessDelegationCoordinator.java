@@ -619,7 +619,7 @@ public final class InProcessDelegationCoordinator
      * <p>A thread that already holds the publication lock gets the refusal as it is: the load would
      * keep everybody waiting. It is inside a keyed request, whose outer part does this.
      *
-     * @throws RefusalNotConfirmedException when the stored transcript cannot be read, or does not
+     * @throws TranscriptUnreadException when the stored transcript cannot be read, or does not
      *     continue the one that this coordinator knows. Neither fences publication.
      */
     <T, E extends Exception> T confirmRefusal(Request<T, E> request) throws E {
@@ -630,12 +630,33 @@ public final class InProcessDelegationCoordinator
                 throw refusal;
             }
             try {
-                look(false);
-            } catch (RuntimeException unread) {
-                throw new RefusalNotConfirmedException(refusal, unread);
+                lookFor("confirm this refusal: " + refusal.getMessage());
+            } catch (TranscriptUnreadException unread) {
+                unread.addSuppressed(refusal);
+                throw unread;
             }
         }
         return request.run();
+    }
+
+    /**
+     * Looks at what is stored when a caller has read further in the event feed than this coordinator
+     * knows it: the caller has read those events at another coordinator on the same transcript.
+     *
+     * @throws TranscriptUnreadException as {@link #confirmRefusal} does
+     */
+    void catchUpWithReaderOf(long cursor) {
+        if (!publication.hasEventsUpTo(cursor)) {
+            lookFor("find event " + cursor + " of the feed");
+        }
+    }
+
+    private void lookFor(String purpose) {
+        try {
+            look(false);
+        } catch (RuntimeException unread) {
+            throw new TranscriptUnreadException(purpose, unread);
+        }
     }
 
     /** A request that has changed nothing when it is refused. */

@@ -87,7 +87,7 @@ abstract class DelegationAction implements ProtoAction {
         try {
             return coordinator.confirmRefusal(
                     () -> executeKeyed(coordinator, binding, committedResponse, execution));
-        } catch (RefusalNotConfirmedException unread) {
+        } catch (TranscriptUnreadException unread) {
             throw failure(unread);
         }
     }
@@ -242,7 +242,7 @@ abstract class DelegationAction implements ProtoAction {
         if (e instanceof NotRecordedException refusal) {
             return DelegationFailures.notRecorded(message, refusal);
         }
-        if (e instanceof RefusalNotConfirmedException) {
+        if (e instanceof TranscriptUnreadException) {
             return DelegationFailures.unavailable(message, e);
         }
         if (e instanceof InvalidContentsException) {

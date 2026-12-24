@@ -12,11 +12,16 @@ final class AgentTurnRequirements {
     }
 
     /**
-     * Checks that the model's commands answer the packet's events for its worker or coordinator role.
+     * Checks that the model's commands answer the packet's events for its worker or coordinator role,
+     * and that they begin the work on an objective.
      *
      * @throws ModelReplyException if the turn fails to supply a required response
      */
     static void validateRequiredActions(AgentRole role, ObjectNode packet, AgentTurn turn) {
+        if (HostPromptFormatter.BOOTSTRAP.equals(packet.path("kind").asText()) && turn.commands().stream()
+                .noneMatch(command -> AgentCommands.OFFER.equals(command.tool()))) {
+            throw new ModelReplyException("coordinator bootstrap must offer at least one task");
+        }
         Set<String> completionTasks = new HashSet<>();
         if (role == AgentRole.COORDINATOR) {
             for (JsonNode event : packet.path("events")) {

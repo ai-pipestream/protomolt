@@ -713,7 +713,7 @@ class AgentHostTurnRetryIT {
             coord.callTool("delegation-accept", MAPPER.createObjectNode().put("workerId", WORKER)
                     .put("taskId", taskId).put("attempt", 1));
             long accepted = end(coord);
-            states.save(initial.withCursor(accepted));
+            states.save(initial.withCursor(accepted, ""));
             note(coord, taskId, "keep going");
             provider.cursor = accepted + 1;
             try (var host = new AgentHost(config, mcp, provider, states,

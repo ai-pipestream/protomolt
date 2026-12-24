@@ -252,8 +252,20 @@ when the stored transcript does not continue the one that the coordinator knows,
 for example because an older copy was restored.
 
 A coordinator does not watch the stored transcript, so it learns what another
-one wrote only when it saves or loads. It loads by itself at the times until
-which the other one can have started a lease that it does not know:
+one wrote only when it saves or loads. It loads when a request shows that it can
+be behind:
+
+- when it would refuse the request for good because of what it knows about the
+  task, see [Requests that cannot go through](#requests-that-cannot-go-through);
+- when a caller of `delegation-watch` has read further in the feed than this
+  coordinator knows it.
+
+A request that goes through costs no load, and neither does a watch at the end of
+the feed. When the load fails, the caller gets `delegation-unavailable` and can
+try again. The coordinator is not fenced, because no save is in doubt.
+
+It also loads by itself at the times until which the other one can have started a
+lease that it does not know:
 
 - the deadline of an open offer, because a worker may have accepted it there;
 - the end of the `resume_window` of an expired task that was not offered again;
@@ -272,7 +284,8 @@ A load that fails does not fence the coordinator. It is tried again after a
 pause, eight times in a row at most. Calls do not wait for these loads. After
 the last look nothing is loaded any more: work that the other coordinator starts
 later, such as a new task, a new offer by a poster or a late verdict on a
-candidate, is found at the next save, reload or known deadline.
+candidate, is found at the next save, reload, known deadline, or request as
+above.
 
 This finds every lease that another coordinator started in time and that is
 stored before the second look, on the clock of the coordinator that looks. So
@@ -678,6 +691,19 @@ can stop sending it:
 | `delegation-not-recorded` | The transcript does not have the task, or the checkpoint that the offer resumes from. |
 | `invalid-input` | The request, or the frame that is built from it, breaks a rule of the contract. |
 | `idempotency-conflict` | The key was used for another request. |
+
+The first three depend on what the coordinator knows about the task. Another
+coordinator on the same stored transcript can know more, so before it gives one of
+them, the coordinator looks at the stored transcript and runs the request again.
+The second answer counts. It does the same before it calls the type of a
+candidate's result unknown. A request with an idempotency key gets the first
+answer then when the other coordinator has recorded it. When the transcript
+cannot be read, or is not the one that this coordinator knows, the answer is
+`delegation-unavailable`.
+
+A worker gets the first three only on a stream that this coordinator has
+admitted. For every other sender the answer is about the stream or the worker,
+and says nothing about the task.
 
 `delegation-rejected` says less. It also comes for an offer to a worker that has
 not registered yet, and from a coordinator that is closed or cannot save, so the

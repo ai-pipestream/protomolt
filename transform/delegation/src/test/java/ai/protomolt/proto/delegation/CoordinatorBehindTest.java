@@ -22,6 +22,8 @@ import ai.protomolt.proto.delegation.v1.SubmitCandidateRequest;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
+import ai.protomolt.proto.delegation.v1.WatchEventsRequest;
+import ai.protomolt.proto.delegation.v1.WatchEventsResponse;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -390,6 +392,39 @@ class CoordinatorBehindTest extends CoordinatorLeaseFixture {
         behind.catalog.execute("delegation-review", keyed(review(1)));
 
         assertThat(loads).hasValue(0);
+    }
+
+    /** A host that has read those events waits for a coordinator that has them. */
+    @Test
+    void aReaderWhoHasReadFurtherMakesItCatchUp() throws Exception {
+        leaveBehind(side -> side.offer(WORKER), side -> side.bridge.accept(WORKER, TASK, 1));
+        long known = behind.coordinator.eventsAfter(null, 0).size();
+
+        assertThat(watch(known).getEventsList()).as("a reader who has read as far as it knows").isEmpty();
+        assertThat(loads).hasValue(0);
+
+        assertThat(watch(store.entries().count()).getEventsList()).isEmpty();
+        assertThat(loads).hasValue(1);
+        assertThat(watch(known).getEventsList()).singleElement().satisfies(event ->
+                assertThat(event.getEntry().getWorkerFrame().hasAccept()).isTrue());
+        assertThat(loads).hasValue(1);
+    }
+
+    @Test
+    void aReaderWhoHasReadFurtherWaitsWhileTheStoreCannotBeRead() {
+        leaveBehind(side -> { }, side -> side.offer(WORKER));
+        store.beforeLoad = view -> {
+            throw new IllegalStateException("storage went away");
+        };
+
+        assertThat(behind.refusal("delegation-watch", WatchEventsRequest.newBuilder()
+                .setAfterCursor(store.entries().count()).setTimeoutMs(0).build())).isEqualTo("delegation-unavailable");
+        assertThat(behind.coordinator.isPublicationFenced()).isFalse();
+    }
+
+    private WatchEventsResponse watch(long afterCursor) throws ActionException {
+        return (WatchEventsResponse) behind.catalog.execute("delegation-watch",
+                WatchEventsRequest.newBuilder().setAfterCursor(afterCursor).setTimeoutMs(0).build());
     }
 
     /** The console and the workflow verbs ask the bridge, and not the catalog. */

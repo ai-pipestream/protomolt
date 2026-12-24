@@ -55,25 +55,21 @@ public final class AgentHostMain {
                 options.maxBatchFailures());
         try (AgentHost host = new AgentHost(config, mcp, provider, store, state)
                 .withRouting(options.routing())) {
+            // Before the bootstrap, which can pause for minutes too.
+            Runtime.getRuntime().addShutdownHook(
+                    Thread.ofPlatform().unstarted(host::close));
             host.connect();
-            if (options.bootstrap() != null) {
-                final String objective;
-                try {
-                    objective = Files.readString(options.bootstrap());
-                } catch (java.io.IOException e) {
-                    throw new AgentHostException("could not read bootstrap objective", e);
-                }
+            String objective = options.bootstrap() == null ? null : objective(options.bootstrap());
+            if (options.once()) {
+                host.runOnce(objective);
+                return;
+            }
+            if (objective != null) {
                 host.bootstrap(objective);
                 exitIfGivenUp(host);
             }
-            if (options.once()) {
-                pollOnce(host, options.role());
-                return;
-            }
             Thread runner = Thread.ofVirtual().name("protomolt-agent-host-")
                     .start(host::run);
-            Runtime.getRuntime().addShutdownHook(
-                    Thread.ofPlatform().unstarted(host::close));
             try {
                 runner.join();
             } catch (InterruptedException e) {
@@ -83,16 +79,11 @@ public final class AgentHostMain {
         }
     }
 
-    /** A coordinator's model that was not told yet is told at the next start, so this one is no success. */
-    private static void pollOnce(AgentHost host, AgentRole role) {
-        host.pollOnce();
-        exitIfGivenUp(host);
-        List<UndeliveredCommand> waiting = host.state().undelivered();
-        if (role == AgentRole.COORDINATOR && !waiting.isEmpty()) {
-            UndeliveredCommand last = waiting.getLast();
-            throw new AgentHostException(waiting.size() + " command(s) were given up and the model does not"
-                    + " know yet, the last one is " + last.tool() + " for task "
-                    + last.arguments().path("taskId").asText() + " (" + last.code() + "): " + last.reason());
+    private static String objective(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (java.io.IOException e) {
+            throw new AgentHostException("could not read bootstrap objective", e);
         }
     }
 

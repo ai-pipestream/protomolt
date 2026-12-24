@@ -145,6 +145,18 @@ final class DelegationDesk implements AutoCloseable {
         return frames;
     }
 
+    /** How many tasks were offered. */
+    long offered() {
+        long count = 0;
+        for (JsonNode event : operator.callTool("delegation-watch", MAPPER.createObjectNode()
+                .put("afterCursor", 0).put("timeoutMs", 0).put("maxEvents", 256)).path("events")) {
+            if (event.path("entry").path("coordinatorFrame").has("offer")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /** How often this worker opened a stream. */
     long registrations(String worker) {
         long count = 0;

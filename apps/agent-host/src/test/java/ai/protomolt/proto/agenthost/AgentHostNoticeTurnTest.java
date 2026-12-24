@@ -152,13 +152,43 @@ class AgentHostNoticeTurnTest {
         assertThat(lead.model.prompts).hasSize(1);
     }
 
+    /** Otherwise the host would take the other transcript for its own from there on. */
+    @Test
+    void eventsOfAnotherTranscriptAreNotReadPastTheNotice() throws Exception {
+        lead.read(desk).withNotice(cancel(TASK, "stop"), "task-moved-on", "no open attempt");
+        try (DelegationDesk second = new DelegationDesk()) {
+            second.register(FIRST);
+            second.lease(NEXT, FIRST);
+            assertThat(second.end()).isGreaterThan(desk.end());
+            lead.start(second.endpoint());
+            for (int time = 1; time <= 3; time++) {
+                assertThatThrownBy(lead::poll).hasMessageContaining("--reset-on-transcript-loss")
+                        .hasMessageContaining("delegation-cancel for task " + TASK);
+                assertThat(lead.state().cursor()).isEqualTo(desk.end());
+            }
+        }
+        assertThat(lead.model.prompts).isEmpty();
+    }
+
+    /** Otherwise the host could not tell the transcripts apart after a quiet time. */
+    @Test
+    void theFrameOfAnEventForOthersIsKept() {
+        desk.lease(TASK, FIRST);
+        lead.read(desk).start(desk.endpoint());
+        desk.run(message(TASK, "coordinator", FIRST, "from another host"));
+        assertThat(lead.poll()).isTrue();
+        assertThat(lead.model.prompts).isEmpty();
+        assertThat(lead.saved().cursor()).isEqualTo(desk.end());
+        assertThat(lead.saved().cursorFrameId()).isEqualTo(desk.frameId(desk.end()));
+    }
+
     /** The coordinator sends every worker an event when its attempt ends. */
     @Test
     void aWorkerIsToldWithItsNextEvent() throws Exception {
         try (SavedHost worker = new SavedHost(temporary.resolve("worker"), AgentRole.WORKER)) {
             desk.lease(TASK, FIRST);
             worker.with(desk, progress(TASK, FIRST, 1, "  ")).start(desk.endpoint());
-            worker.pollUntilIdle();
+            worker.once(null);
             assertThat(worker.state().undelivered()).hasSize(1);
             assertThat(worker.model.prompts).isEmpty();
             desk.cancel(TASK);
@@ -260,10 +290,24 @@ class AgentHostNoticeTurnTest {
         for (int turn = 1; turn <= 3; turn++) {
             desk.run(message(TASK, "coordinator", FIRST, "from another host"));
             assertThat(lead.gaveUp()).isFalse();
-            assertThat(lead.poll()).as("the event").isTrue();
-            assertThat(lead.poll()).as("the turn").isTrue();
+            assertThat(lead.poll()).as("the event and the turn").isTrue();
+            // An answer that cannot be read is asked for once more in the same turn.
+            assertThat(lead.model.prompts).hasSize(2 * turn);
         }
         assertThat(lead.gaveUp()).isTrue();
+    }
+
+    /** A busy feed need not have a quiet moment, and each poll reads events that no turn is for. */
+    @Test
+    void theNoticeDoesNotWaitForAPollWithoutEvents() {
+        desk.lease(TASK, FIRST);
+        lead.read(desk).withNotice(cancel(NEXT, "stop"), "delegation-not-recorded", "unknown task");
+        lead.start(desk.endpoint());
+        desk.run(message(TASK, "coordinator", FIRST, "from another host"));
+        assertThat(lead.poll()).isTrue();
+        assertThat(lead.model.told()).hasSize(1);
+        assertThat(lead.state().cursor()).isEqualTo(desk.end());
+        assertThat(lead.state().undelivered()).isEmpty();
     }
 
     /** Tasks change while the model decides, and a busy host must not stop because that happens often. */

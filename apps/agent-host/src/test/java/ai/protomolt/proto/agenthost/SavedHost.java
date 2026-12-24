@@ -18,6 +18,9 @@ final class SavedHost implements AutoCloseable {
     int maxBatchFailures = 6;
     private final AgentRole role;
     private final Path workspace;
+    /** What happens each time before and after the host writes its state. */
+    Runnable beforeWrite = () -> { };
+    Runnable afterWrite = () -> { };
     private final AgentHostStateStore store;
     private AgentHost host;
 
@@ -25,23 +28,55 @@ final class SavedHost implements AutoCloseable {
         this.role = role;
         file = directory.resolve("state/host.json");
         workspace = Files.createDirectories(directory.resolve("workspace"));
-        store = new AgentHostStateStore(file);
+        store = new AgentHostStateStore(file) {
+            @Override
+            void save(AgentHostState state) {
+                beforeWrite.run();
+                super.save(state);
+                afterWrite.run();
+            }
+        };
+    }
+
+    /** Writes the state of a host that has read the desk's feed. */
+    SavedHost read(DelegationDesk desk) {
+        long end = desk.end();
+        store.save(saved().withCursor(end, desk.frameId(end)));
+        return this;
     }
 
     /** Writes the state of a host that has read the desk's feed and saved these commands as its answer. */
     SavedHost with(DelegationDesk desk, AgentTurn.Command... commands) {
-        long end = desk.end();
-        AgentHostState state = store.loadOrCreate(identity(), role, model.name(), workspace);
-        store.save(state.withCursor(end).withPending(new AgentHostState.PendingTurn(
-                end, List.of(end), List.of(commands), 0, false, desk.frameId(end))));
+        read(desk);
+        AgentHostState state = saved();
+        store.save(state.withPending(new AgentHostState.PendingTurn(state.cursor(), List.of(state.cursor()),
+                List.of(commands), 0, false, state.cursorFrameId())));
         return this;
     }
 
     /** Writes the state of a host that has saved these commands as its answer to the objective. */
     SavedHost withBootstrap(AgentTurn.Command... commands) {
-        AgentHostState state = store.loadOrCreate(identity(), role, model.name(), workspace);
-        store.save(state.withPending(new AgentHostState.PendingTurn(0, List.of(), List.of(commands), 0, true)));
+        AgentHostState state = saved();
+        store.save(state.withPending(new AgentHostState.PendingTurn(state.cursor(), List.of(),
+                List.of(commands), 0, true, state.cursorFrameId())));
         return this;
+    }
+
+    /** Writes the state of a host that has given this command up and has not told its model yet. */
+    SavedHost withNotice(AgentTurn.Command command, String code, String reason) {
+        AgentHostState state = saved();
+        ToolRefusedException refused = new ToolRefusedException(code, reason);
+        AgentHostState.PendingTurn batch = new AgentHostState.PendingTurn(state.cursor(), List.of(),
+                List.of(command), 0, false, state.cursorFrameId());
+        store.save(state.withPending(batch)
+                .commandGivenUp(UndeliveredCommand.of(command, refused, store.keep(batch, refused)))
+                .completePending());
+        return this;
+    }
+
+    /** What the state file holds. */
+    AgentHostState saved() {
+        return store.loadOrCreate(identity(), role, model.name(), workspace);
     }
 
     /** Starts the host from its file, in place of the one that runs. */
@@ -74,6 +109,11 @@ final class SavedHost implements AutoCloseable {
 
     void bootstrap(String objective) {
         host.bootstrap(objective);
+    }
+
+    /** What the program does with {@code --once}, and with {@code --bootstrap} when there is an objective. */
+    void once(String objective) {
+        host.runOnce(objective);
     }
 
     /** Runs the host until it stops by itself. */

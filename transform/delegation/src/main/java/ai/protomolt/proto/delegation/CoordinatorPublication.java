@@ -319,6 +319,16 @@ final class CoordinatorPublication {
         eventAvailable.signalAll();
     }
 
+    /** Whether the feed goes at least up to this cursor. */
+    boolean hasEventsUpTo(long cursor) {
+        lock.lock();
+        try {
+            return cursor <= (state.events.isEmpty() ? 0 : state.events.getLast().cursor());
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /**
      * Returns all events after a cursor, optionally restricted to one task and to one lane.
      *

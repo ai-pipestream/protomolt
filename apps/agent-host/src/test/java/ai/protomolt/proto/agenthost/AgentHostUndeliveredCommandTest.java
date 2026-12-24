@@ -161,6 +161,20 @@ class AgentHostUndeliveredCommandTest {
         });
     }
 
+    /** The second time it is an answer to other events, and the coordinator can say something else. */
+    @Test
+    void aCommandThatIsGivenUpTwiceIsKeptTwice() {
+        lead.with(desk, cancel(TASK, "stop")).start(desk.endpoint());
+        assertThat(lead.poll()).isTrue();
+        desk.lease(TASK, FIRST);
+        desk.cancel(TASK);
+        lead.with(desk, cancel(TASK, "stop")).start(desk.endpoint());
+        assertThat(lead.poll()).isTrue();
+        assertThat(codes(lead)).containsExactly("delegation-not-recorded", "task-moved-on");
+        assertThat(kept(lead)).hasSize(2).extracting(file -> MAPPER.readTree(file.toFile()).path("code").asText())
+                .containsExactlyInAnyOrder("delegation-not-recorded", "task-moved-on");
+    }
+
     /** In full it would not fit into the prompt either, and the host would stand still again. */
     @Test
     void aCommandThatIsGivenUpForItsSizeDoesNotFillThePrompt() {
@@ -293,6 +307,18 @@ class AgentHostUndeliveredCommandTest {
             assertThat(lead.poll()).isTrue();
             assertThat(codes(lead)).containsExactly("delegation-not-recorded");
         }
+    }
+
+    /** Another coordinator on the same transcript has registered the worker, and this one reads that late. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCoordinatorThatOnlyListsTheWorkerLateHasNotLostTheTranscript(boolean resetOnTranscriptLoss) {
+        worker.with(desk, progress(OTHER, FIRST, 1, "at work")).start(link.endpoint(), resetOnTranscriptLoss);
+        long cursor = worker.state().cursor();
+        link.answerTool("delegation-worker-list", "{\"workers\":[]}", 1);
+        assertThat(worker.poll()).isTrue();
+        assertThat(progressOf(OTHER)).containsExactly("at work");
+        assertThat(worker.state().cursor()).isEqualTo(cursor);
     }
 
     /** Two coordinator hosts judge the same candidate, or offer the same task, at the same time. */

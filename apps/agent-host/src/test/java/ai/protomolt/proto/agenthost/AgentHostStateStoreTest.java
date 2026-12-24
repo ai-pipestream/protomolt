@@ -27,7 +27,7 @@ class AgentHostStateStoreTest {
         AgentTurn.Command command = new AgentTurn.Command("host-ack",
                 MAPPER.createObjectNode().put("reason", "observed"));
         AgentHostState changed = initial.withProviderSession("session-7")
-                .withCursor(12)
+                .withCursor(12, "frame-12")
                 .withPending(new AgentHostState.PendingTurn(
                         14, List.of(14L), List.of(command), 0, false));
         store.save(changed);
@@ -36,6 +36,7 @@ class AgentHostStateStoreTest {
                 "kimi", workspace);
         assertThat(restored.providerSessionId()).isEqualTo("session-7");
         assertThat(restored.cursor()).isEqualTo(12);
+        assertThat(restored.cursorFrameId()).isEqualTo("frame-12");
         assertThat(restored.pending().commands().get(0).arguments().path("reason").asText())
                 .isEqualTo("observed");
         assertThat(Files.exists(temporary.resolve("host/state.json.tmp"))).isFalse();
@@ -52,7 +53,7 @@ class AgentHostStateStoreTest {
                 .hasMessageContaining("different host identity");
     }
 
-    /** A file of a host that did not know undelivered commands. */
+    /** A file of a host that knew neither undelivered commands nor the ids of frames. */
     @Test
     void readsAFileOfAnOlderHostAndKeepsItsFormWhileNothingIsUndelivered() throws Exception {
         Path workspace = Files.createDirectory(temporary.resolve("workspace"));
@@ -67,9 +68,11 @@ class AgentHostStateStoreTest {
 
         AgentHostState state = store.loadOrCreate("kimi", AgentRole.WORKER, "kimi", workspace);
         assertThat(state.undelivered()).isEmpty();
+        assertThat(state.cursorFrameId()).isEmpty();
         assertThat(state.pending().targetFrameId()).isEmpty();
         store.save(state);
         assertThat(MAPPER.readTree(file.toFile()).has("undelivered")).isFalse();
+        assertThat(MAPPER.readTree(file.toFile()).has("cursorFrameId")).isFalse();
         assertThat(MAPPER.readTree(file.toFile()).path("pending").has("targetFrameId")).isFalse();
 
         store.save(state.commandGivenUp(undelivered(0)));

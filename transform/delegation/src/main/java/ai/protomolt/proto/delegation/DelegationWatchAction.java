@@ -83,6 +83,7 @@ final class DelegationWatchAction extends DelegationAction {
         long afterCursor = request.getAfterCursor();
         List<InProcessDelegationCoordinator.Event> events;
         try {
+            bridge.coordinator().catchUpWithReaderOf(afterCursor);
             Optional<InProcessDelegationCoordinator.Event> first = bridge.coordinator()
                     .waitForEvent(taskId, request.getLane(), afterCursor, Duration.ofMillis(timeoutMs));
             if (first.isEmpty()) {

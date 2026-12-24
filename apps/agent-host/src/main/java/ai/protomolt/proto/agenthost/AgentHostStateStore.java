@@ -14,7 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /** Atomic JSON state file with owner-only permissions where POSIX modes are available. */
-final class AgentHostStateStore {
+class AgentHostStateStore {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<PosixFilePermission> OWNER_ONLY = Set.of(
@@ -58,13 +58,15 @@ final class AgentHostStateStore {
     }
 
     /**
-     * Keeps a command that was given up in a file of its own, in the directory
-     * {@code <state file>.undelivered}, and returns that file. The name comes from the command, so
-     * a host that stops before it has saved its new state writes the same file again.
+     * Keeps the next command of the batch, which was given up, in a file of its own, in the directory
+     * {@code <state file>.undelivered}, and returns that file. The name comes from the command and
+     * from its place, so a host that stops before it has saved its new state writes the same file
+     * again, and the same command in the answer to later events gets another file.
      */
-    Path keep(AgentTurn.Command command, ToolRefusedException refused) {
-        ObjectNode kept = MAPPER.valueToTree(command);
-        String name = UUID.nameUUIDFromBytes(kept.toString().getBytes(StandardCharsets.UTF_8)) + ".json";
+    Path keep(AgentHostState.PendingTurn batch, ToolRefusedException refused) {
+        ObjectNode kept = MAPPER.valueToTree(batch.commands().get(batch.nextCommand()));
+        String place = batch.targetCursor() + " " + batch.targetFrameId() + " " + batch.nextCommand();
+        String name = UUID.nameUUIDFromBytes((place + kept).getBytes(StandardCharsets.UTF_8)) + ".json";
         Path file = path.resolveSibling(path.getFileName() + ".undelivered").resolve(name);
         write(file, kept.put("code", refused.code()).put("reason", refused.getMessage()));
         return file;
