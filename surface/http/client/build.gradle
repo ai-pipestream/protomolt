@@ -1,0 +1,16 @@
+plugins {
+    // The modules that send requests share the test servers that break off an answer.
+    id 'java-test-fixtures'
+}
+
+description = 'What every request with the JDK HttpClient needs: no cleartext HTTP/2 upgrade, and an end for an answer that stops. No dependencies'
+
+// The servers are internal test fixtures; keep them out of the published module.
+components.named('java', AdhocComponentWithVariants) {
+    withVariantsFromConfiguration(configurations.testFixturesApiElements) {
+        skip()
+    }
+    withVariantsFromConfiguration(configurations.testFixturesRuntimeElements) {
+        skip()
+    }
+}

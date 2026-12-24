@@ -1,5 +1,6 @@
 package ai.protomolt.proto.search.rerank.ovms;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,6 +12,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -57,9 +59,11 @@ public final class OvmsRerankProvider implements RerankProvider {
     public static final String MODEL_ENVIRONMENT_VARIABLE = "PROTOMOLT_RERANK_OVMS_MODEL";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private final ReentrantLock lock = new ReentrantLock();
     private final HttpClient client;
+    private final Duration requestTimeout;
     private final Map<String, String> environment;
     private volatile String baseUrl;
     private volatile String modelName;
@@ -85,6 +89,7 @@ public final class OvmsRerankProvider implements RerankProvider {
     public OvmsRerankProvider(Map<String, String> environment) {
         this.environment = Objects.requireNonNull(environment, "environment");
         this.client = defaultClient();
+        this.requestTimeout = REQUEST_TIMEOUT;
     }
 
     /**
@@ -110,9 +115,14 @@ public final class OvmsRerankProvider implements RerankProvider {
      * @param client HTTP client to send requests through
      */
     public OvmsRerankProvider(String baseUrl, String modelName, HttpClient client) {
+        this(baseUrl, modelName, client, REQUEST_TIMEOUT);
+    }
+
+    OvmsRerankProvider(String baseUrl, String modelName, HttpClient client, Duration requestTimeout) {
         this.baseUrl = stripTrailingSlashes(Objects.requireNonNull(baseUrl, "baseUrl"));
         this.modelName = Objects.requireNonNull(modelName, "modelName");
         this.client = Objects.requireNonNull(client, "client");
+        this.requestTimeout = requestTimeout;
         this.environment = System.getenv();
     }
 
@@ -143,15 +153,17 @@ public final class OvmsRerankProvider implements RerankProvider {
             return List.of();
         }
         resolveConfiguration();
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/v3/rerank"))
-                .timeout(Duration.ofSeconds(30))
+        HttpRequest request = HttpRequests.newBuilder(URI.create(baseUrl + "/v3/rerank"))
+                .timeout(requestTimeout)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody(query, texts)))
                 .build();
         HttpResponse<String> response;
         try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(client, request);
+        } catch (HttpTimeoutException e) {
+            throw new IllegalStateException("OVMS rerank failed for model '" + modelName
+                    + "' against '" + baseUrl + "': " + e.getMessage(), e);
         } catch (IOException e) {
             throw new IllegalStateException("OVMS rerank failed for model '" + modelName
                     + "' against '" + baseUrl + "'", e);

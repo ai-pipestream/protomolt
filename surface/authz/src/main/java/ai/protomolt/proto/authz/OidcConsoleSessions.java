@@ -1,6 +1,7 @@
 package ai.protomolt.proto.authz;
 
 import ai.protomolt.proto.actions.Caller;
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.ValidationResult;
 import com.google.protobuf.Struct;
@@ -65,6 +66,8 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
 
     /** How long a login may take between leaving for the provider and the callback. */
     static final Duration LOGIN_WINDOW = Duration.ofMinutes(5);
+    /** How long the provider may take for one answer. */
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
     private static final Logger LOG = LoggerFactory.getLogger(OidcConsoleSessions.class);
     private static final String DISCOVERY_PATH = "/.well-known/openid-configuration";
@@ -112,6 +115,7 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
     private final Provider provider;
     private final CallerResolver callers;
     private final HttpClient http;
+    private final Duration requestTimeout;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
     private final Map<String, PendingLogin> pending = new ConcurrentHashMap<>();
@@ -137,12 +141,18 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
     /** The provider's endpoints given, for a host that already knows them. */
     public OidcConsoleSessions(OidcConsoleSettings settings, Provider provider, HttpClient http,
                                Clock clock) {
+        this(settings, provider, http, clock, REQUEST_TIMEOUT);
+    }
+
+    OidcConsoleSessions(OidcConsoleSettings settings, Provider provider, HttpClient http,
+                        Clock clock, Duration requestTimeout) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.provider = Objects.requireNonNull(provider, "provider");
         this.http = Objects.requireNonNull(http, "http");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.requestTimeout = requestTimeout;
         this.callers = new OidcCallerResolver(provider.introspectionEndpoint(), settings.clientId(),
-                settings.clientSecret(), http, Duration.ofSeconds(10));
+                settings.clientSecret(), http, requestTimeout);
     }
 
     /**
@@ -155,12 +165,16 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
      *         another issuer, or lacks an endpoint
      */
     public static Provider discover(OidcConsoleSettings settings, HttpClient http) {
+        return discover(settings, http, REQUEST_TIMEOUT);
+    }
+
+    static Provider discover(OidcConsoleSettings settings, HttpClient http, Duration requestTimeout) {
         String base = settings.issuer().toString();
         URI document = URI.create(base.endsWith("/")
                 ? base.substring(0, base.length() - 1) + DISCOVERY_PATH
                 : base + DISCOVERY_PATH);
-        Struct claims = fetchJson(http, HttpRequest.newBuilder(document)
-                .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET().build(),
+        Struct claims = fetchJson(http, HttpRequests.newBuilder(document)
+                .timeout(requestTimeout).header("Accept", "application/json").GET().build(),
                 "OIDC discovery at " + document);
         String issuer = stringClaim(claims, "issuer");
         if (!issuer.equals(settings.issuer().toString())) {
@@ -389,8 +403,8 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
                 + "&redirect_uri=" + encode(settings.redirectUri().toString())
                 + "&client_id=" + encode(settings.clientId())
                 + "&code_verifier=" + encode(verifier);
-        HttpRequest request = HttpRequest.newBuilder(provider.tokenEndpoint())
-                .timeout(Duration.ofSeconds(10))
+        HttpRequest request = HttpRequests.newBuilder(provider.tokenEndpoint())
+                .timeout(requestTimeout)
                 .header("Authorization", "Basic " + Base64.getEncoder().encodeToString(
                         (settings.clientId() + ":" + settings.clientSecret()).getBytes(StandardCharsets.UTF_8)))
                 .header("Content-Type", "application/x-www-form-urlencoded")
@@ -476,7 +490,7 @@ public final class OidcConsoleSessions implements RequestCallerResolver {
 
     private static HttpResponse<String> send(HttpClient http, HttpRequest request, String what) {
         try {
-            return http.send(request, HttpResponse.BodyHandlers.ofString());
+            return HttpRequests.sendForString(http, request);
         } catch (IOException e) {
             throw new IllegalStateException(what + " is unreachable: " + e.getMessage(), e);
         } catch (InterruptedException e) {

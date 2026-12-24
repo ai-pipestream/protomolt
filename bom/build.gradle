@@ -147,6 +147,7 @@ def supportedModules = [
         'protomolt-server-spring',
         'protomolt-server-micronaut',
         'protomolt-server-quarkus',
+        'protomolt-http-client',
         'protomolt-http-json',
         'protomolt-http-rest',
         'protomolt-http-connect',

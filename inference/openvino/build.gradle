@@ -10,8 +10,10 @@ dependencies {
     // The OpenAI wire format at the provider edge; JSON never crosses the
     // provider boundary (protobuf in, protobuf out).
     implementation libs.jackson.databind
+    implementation project(':protomolt-http-client')
     implementation libs.slf4j.api
 
+    testImplementation testFixtures(project(':protomolt-http-client'))
     testImplementation libs.slf4j.simple
 }
 
