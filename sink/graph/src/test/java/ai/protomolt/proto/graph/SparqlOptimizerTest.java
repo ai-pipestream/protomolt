@@ -83,6 +83,26 @@ class SparqlOptimizerTest {
         assertThat(routes.everyQuad()).extracting(RdfQuad::object).contains(RdfTerm.Literal.string("done"));
     }
 
+    /** Jena writes these out, with a copy of the inner pattern for each value or each branch. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            LOCAL | FILTER (EXISTS { %s } IN (true, false))
+            GRPC  | FILTER (EXISTS { %s } IN (true, false))
+            LOCAL | FILTER (EXISTS { %s } NOT IN ('a', 'b'))
+            LOCAL | FILTER (IF(EXISTS { %s }, 1, 0) IN (1, 2, 3, 4, 5, 6, 7, 8, 9))
+            LOCAL | FILTER EXISTS { SELECT ?s { ?s ?p ?o } GROUP BY ?s HAVING (EXISTS { %s } IN (true, false)) }
+            LOCAL | ?s ?p ?o FILTER (?o = 'ab' OR ?o = 'b') FILTER EXISTS { %s }
+            GRPC  | ?s ?p ?o FILTER (?o = 'ab' OR ?o = 'b') FILTER EXISTS { %s }
+            LOCAL | ?s ?p ?o FILTER (?o IN ('ab', 'b', 'c', 'd', 'e')) FILTER EXISTS { %s }
+            LOCAL | { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' OR ?o = 'b')
+            """)
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aQueryEndsWhoseExistsJenaWouldCopy(Route route, String level) {
+        String pattern = nested(level.replace("OR", "||"));
+        assertThat(routes.select(route, query("SELECT ?v { VALUES ?v { 'row' } " + pattern + " }")).rows())
+                .containsExactly(Map.of("v", RdfTerm.Literal.string("row")));
+    }
+
     private static String nested(String level) {
         String pattern = "GRAPH <urn:g> { <urn:a> <urn:q> ?o }";
         for (int i = 0; i < LEVELS; i++) {
@@ -111,7 +131,9 @@ class SparqlOptimizerTest {
         "SELECT (SUM(IF(EXISTS { ?s ?q 2 FILTER (1 = 2) }, 1 + 1, 0)) AS ?v) { ?s ?p ?o } GROUP BY (1 + 1)",
         "SELECT * { ?s ?p ?o } ORDER BY (EXISTS { ?s ?q ?v FILTER (?v = 1 + 1) }) (?o + (1 + 1))",
         "SELECT * { ?s ?p ?o OPTIONAL { ?s ?q ?v FILTER (?v = 1 + 1) } MINUS { ?s ?p ?w FILTER (1 = 2) } }",
-        "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5"
+        "SELECT * { ?s <urn:q>/<urn:q> ?o . ?o rdfs:member ?m FILTER (?s = ?m) } LIMIT 5",
+        "SELECT * { ?s ?p ?o FILTER (EXISTS { ?s ?q 1 FILTER (EXISTS { ?s ?q 2 } IN (true, 1 = 2)) } IN (1, 2)) }",
+        "SELECT * { ?s ?p ?o FILTER (?o IN ('a', 'b')) FILTER EXISTS { ?s ?q ?v FILTER (?v = 'a' || ?v = 'b') } }"
     })
     void theOptimizedQueryIsTheOneOfJena(String text) {
         assertThat(optimized(text)).isEqualTo(
