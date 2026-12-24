@@ -50,7 +50,9 @@ class CoordinatorLeaseTimerTableTest {
      *
      * <p>"none" in the re-offer column stands for "no policy", "no checkpoint" and "last attempt".
      * The time is the clock of the timer: before the expiry, after it ("over"), or also after the
-     * resume window ("closed"). "-" is a combination that cannot happen.
+     * resume window ("closed"). "-" is a combination that is not run, because it
+     * cannot happen, or not without a clock that is set back. A re-offer is refused before the expiry
+     * when the clock of the other coordinator is ahead, so that it expired the lease early.
      */
     private static final String TABLE = """
             when           | task                                | re-offer | time   | timer                 | line
@@ -84,34 +86,40 @@ class CoordinatorLeaseTimerTableTest {
             expiry save    | moved on                            | *        | over   | ends                  |
             expiry save    | moved on                            | *        | closed | ends                  |
 
+            re-offer pause | EXPIRED                             | possible | before | waits                 |
             re-offer pause | EXPIRED                             | possible | over   | waits                 |
             re-offer pause | EXPIRED                             | possible | closed | ends                  | not possible
+            re-offer pause | CANCELLED,next,next expired         | possible | before | ends                  |
             re-offer pause | CANCELLED,next,next expired         | possible | over   | ends                  |
             re-offer pause | CANCELLED,next,next expired         | possible | closed | ends                  |
 
+            re-offer save  | EXPIRED                             | possible | before | offers again          | refused
             re-offer save  | EXPIRED                             | possible | over   | offers again          | refused
             re-offer save  | EXPIRED                             | possible | closed | ends                  | not possible
+            re-offer save  | CANCELLED,next,next expired         | possible | before | ends                  |
             re-offer save  | CANCELLED,next,next expired         | possible | over   | ends                  |
             re-offer save  | CANCELLED,next,next expired         | possible | closed | ends                  |
 
-            # A save is refused only after the expiry.
+            # The timer saves an expiry only after it, so this takes a clock that is set back in between.
             expiry pause   | *                                   | *        | before | -                     |
             expiry save    | *                                   | *        | before | -                     |
-            re-offer pause | *                                   | *        | before | -                     |
-            re-offer save  | *                                   | *        | before | -                     |
             # The timer of an open offer saves nothing, and an accepted offer is never open or rejected again.
             expiry pause   | OFFERED,REJECTED                    | *        | over   | -                     |
             expiry pause   | OFFERED,REJECTED                    | *        | closed | -                     |
             expiry save    | OFFERED,REJECTED                    | *        | over   | -                     |
             expiry save    | OFFERED,REJECTED                    | *        | closed | -                     |
             # An expired attempt can only be cancelled or followed by the next one.
+            re-offer pause | not after expiry                    | *        | before | -                     |
             re-offer pause | not after expiry                    | *        | over   | -                     |
             re-offer pause | not after expiry                    | *        | closed | -                     |
+            re-offer save  | not after expiry                    | *        | before | -                     |
             re-offer save  | not after expiry                    | *        | over   | -                     |
             re-offer save  | not after expiry                    | *        | closed | -                     |
             # Without a possible re-offer there is no save of one.
+            re-offer pause | EXPIRED,CANCELLED,next,next expired | none     | before | -                     |
             re-offer pause | EXPIRED,CANCELLED,next,next expired | none     | over   | -                     |
             re-offer pause | EXPIRED,CANCELLED,next,next expired | none     | closed | -                     |
+            re-offer save  | EXPIRED,CANCELLED,next,next expired | none     | before | -                     |
             re-offer save  | EXPIRED,CANCELLED,next,next expired | none     | over   | -                     |
             re-offer save  | EXPIRED,CANCELLED,next,next expired | none     | closed | -                     |
             """;
@@ -189,7 +197,7 @@ class CoordinatorLeaseTimerTableTest {
                 }
             }
         }
-        assertThat(cases).hasSize(320);
+        assertThat(cases).hasSize(328);
         assertThat(wrong).isEmpty();
     }
 
@@ -242,7 +250,11 @@ class CoordinatorLeaseTimerTableTest {
                     survivor.reloadFromTranscript();
                 } else {
                     refuseSaves(one.event.endsWith("save") ? 2 : 6);
-                    clock.advance(LONG_LEASE);
+                    if (one.time.equals("before")) {
+                        expireElsewhere();
+                    } else {
+                        clock.advance(LONG_LEASE);
+                    }
                     survivor.reloadFromTranscript(); // Wakes the timer.
                     if (one.event.endsWith("save")) {
                         awaitCount(refusals, 2);
@@ -323,7 +335,11 @@ class CoordinatorLeaseTimerTableTest {
                     if (!one.event.startsWith("re-offer")) {
                         other.cancel(task, "once more");
                     }
-                    other.offer(WORKER, task, DelegationFixtures.spec("tests"), LONG_LEASE.multipliedBy(10));
+                    if (one.event.startsWith("re-offer") && one.time.equals("before")) {
+                        worker = new Worker(other, WORKER, 2); // Its hello leads to the re-offer.
+                    } else {
+                        other.offer(WORKER, task, DelegationFixtures.spec("tests"), LONG_LEASE.multipliedBy(10));
+                    }
                     worker.accept(task, attempt + 1);
                     if (one.task.equals("next expired")) {
                         worker.disconnect();
@@ -334,8 +350,7 @@ class CoordinatorLeaseTimerTableTest {
                     if (one.event.startsWith("re-offer")) {
                         message();
                     } else {
-                        worker.disconnect();
-                        assertThat(other.expireLeases(START.plus(LONG_LEASE.multipliedBy(2)))).isEqualTo(1);
+                        expireElsewhere();
                     }
                 }
                 default -> throw new IllegalStateException(one.task);
@@ -347,6 +362,11 @@ class CoordinatorLeaseTimerTableTest {
                 // The resume window is one minute, and the saves are refused only after the expiry.
                 clock.advance((one.event.equals("reload") ? LONG_LEASE : Duration.ZERO).plusMinutes(2));
             }
+        }
+
+        private void expireElsewhere() {
+            worker.disconnect();
+            assertThat(other.expireLeases(START.plus(LONG_LEASE.multipliedBy(2)))).isEqualTo(1);
         }
 
         private void send(DelegateRequest.Builder payload) {

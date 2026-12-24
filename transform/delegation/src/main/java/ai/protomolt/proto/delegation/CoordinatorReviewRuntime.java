@@ -14,17 +14,18 @@ import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 
 import java.time.Clock;
-import java.time.Instant;
-import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 
 /**
  * The coordinator's candidate-review runtime: review-start frame construction, review
- * identity lookup against the recorded transcript, asynchronous reviewer dispatch, review
- * deadline timers, and deadline/interruption/infrastructure failure recording.
+ * identity lookup against the recorded transcript, asynchronous reviewer dispatch, and
+ * deadline/interruption/infrastructure failure recording. {@link CoordinatorLeaseSchedule} has
+ * the timers of the review deadlines.
  *
  * <p>The single lock is preserved: every method either documents that its caller holds
  * the coordinator's {@code lock} (passed to the constructor) or acquires that same
@@ -40,33 +41,28 @@ final class CoordinatorReviewRuntime {
     private final CandidateReviewer reviewer;
     private final Clock clock;
     private final java.time.Duration reviewWindow;
-    private final boolean scheduleReviewDeadlines;
     private final ExecutorService runtimeTasks;
     private final DelegationReducer reducer;
     private final CoordinatorFrames frames;
 
-    /**
-     * The last reduced transcript projection and the {@code state.transcriptVersion} it was
-     * reduced at. The transcript is append-only through {@code state.record}, so a matching
-     * version means the reduction is still exact; both fields are touched only under the
-     * coordinator lock.
-     */
-    private DelegationReducer.Result reduced;
-    private long reducedVersion = -1;
+    private Runnable onReviewEnded = () -> { };
 
     CoordinatorReviewRuntime(ReentrantLock lock, DelegationCoordinatorState state,
             CandidateReviewer reviewer, Clock clock, java.time.Duration reviewWindow,
-            boolean scheduleReviewDeadlines, ExecutorService runtimeTasks,
-            DelegationReducer reducer, CoordinatorFrames frames) {
+            ExecutorService runtimeTasks, DelegationReducer reducer, CoordinatorFrames frames) {
         this.lock = Objects.requireNonNull(lock, "lock");
         this.state = Objects.requireNonNull(state, "state");
         this.reviewer = Objects.requireNonNull(reviewer, "reviewer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.reviewWindow = Objects.requireNonNull(reviewWindow, "reviewWindow");
-        this.scheduleReviewDeadlines = scheduleReviewDeadlines;
         this.runtimeTasks = Objects.requireNonNull(runtimeTasks, "runtimeTasks");
         this.reducer = Objects.requireNonNull(reducer, "reducer");
         this.frames = Objects.requireNonNull(frames, "frames");
+    }
+
+    /** Registers a callback run under the coordinator lock when a review has failed or was deferred. */
+    void onReviewEnded(Runnable listener) {
+        this.onReviewEnded = Objects.requireNonNull(listener, "listener");
     }
 
     /** One pending reviewer invocation: the task under review and its recorded start. */
@@ -148,11 +144,11 @@ final class CoordinatorReviewRuntime {
      * Callers hold the coordinator monitor.
      */
     private DelegationReducer.Result reduction() {
-        if (reduced == null || reducedVersion != state.transcriptVersion) {
-            reduced = reducer.reduce(state.transcriptBuilder().build());
-            reducedVersion = state.transcriptVersion;
+        if (state.reduced == null || state.reducedVersion != state.transcriptVersion) {
+            state.reduced = reducer.reduce(state.transcriptBuilder().build());
+            state.reducedVersion = state.transcriptVersion;
         }
-        return reduced;
+        return state.reduced;
     }
 
     /**
@@ -160,11 +156,16 @@ final class CoordinatorReviewRuntime {
      * live latches and the reduced transcript. Callers hold the coordinator monitor.
      */
     boolean isCurrentReview(TaskRuntime task, ReviewStarted started) {
-        if (state.closed || state.publicationFenced() || task == null
-                || task.phase != DelegationReducer.Phase.CANDIDATE) return false;
+        return !state.closed && !state.publicationFenced() && task != null
+                && isRunning(task, started.getIdentity().getInvocationId());
+    }
+
+    /** Whether the review that the task waits for is this invocation. Callers hold the monitor. */
+    boolean isRunning(TaskRuntime task, String invocationId) {
+        if (task.phase != DelegationReducer.Phase.CANDIDATE) return false;
         DelegationReducer.ReviewState review = currentReview(task);
         return review.status() == DelegationReducer.ReviewStatus.RUNNING
-                && review.started().getIdentity().equals(started.getIdentity());
+                && review.started().getIdentity().getInvocationId().equals(invocationId);
     }
 
     /**
@@ -187,6 +188,7 @@ final class CoordinatorReviewRuntime {
                 DelegateResponse.newBuilder().setReviewFailed(
                         ReviewFailed.newBuilder().setIdentity(started.getIdentity())
                                 .setCode(code)));
+        onReviewEnded.run();
     }
 
     /**
@@ -205,24 +207,23 @@ final class CoordinatorReviewRuntime {
         }
     }
 
-    /** The deadlines of all running reviews. Callers hold the coordinator monitor. */
-    List<Instant> runningReviewDeadlines() {
+    /** All running reviews by task id. Callers hold the coordinator monitor. */
+    Map<String, ReviewStarted> runningReviews() {
         return reduction().tasks().values().stream()
                 .filter(task -> task.phase() == DelegationReducer.Phase.CANDIDATE
                         && task.review().status() == DelegationReducer.ReviewStatus.RUNNING)
-                .map(task -> DelegationTimes.toInstant(task.review().started().getDeadline()))
-                .toList();
+                .collect(Collectors.toMap(DelegationReducer.TaskState::taskId,
+                        task -> task.review().started()));
     }
 
     /**
-     * Dispatches one started review to the configured reviewer on a runtime task and arms
-     * its deadline timer. Callers need not hold the coordinator monitor; every projection
+     * Dispatches one started review to the configured reviewer on a runtime task. Its deadline
+     * timer is armed already. Callers need not hold the coordinator monitor; every projection
      * access inside takes it. A reviewer callback that arrives after its invocation stopped
      * being current — deadline settled, manual verdict applied, or coordinator closed —
      * changes nothing.
      */
     void dispatchReview(ReviewDispatch dispatch) {
-        scheduleReviewDeadline(dispatch);
         try {
             runtimeTasks.submit(() -> {
                 ReviewContext context;
@@ -268,6 +269,7 @@ final class CoordinatorReviewRuntime {
                                 DelegateResponse.newBuilder().setReviewDeferred(
                                         ReviewDeferred.newBuilder()
                                                 .setIdentity(dispatch.started().getIdentity())));
+                        onReviewEnded.run();
                     } else {
                         try {
                             frames.applyReview(task, decision,
@@ -281,47 +283,6 @@ final class CoordinatorReviewRuntime {
                     }
                 } finally {
                     lock.unlock();
-                }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            lock.lock();
-            try {
-                TaskRuntime task = state.tasks.get(dispatch.taskId());
-                if (isCurrentReview(task, dispatch.started())) {
-                    recordReviewFailure(task, dispatch.started(),
-                            ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
-    }
-
-    /**
-     * Arms the deadline timer for one started review: a runtime task sleeps until the
-     * recorded deadline and settles the review as a deadline failure when it is still the
-     * current one. Callers need not hold the coordinator monitor; the timer takes it.
-     */
-    void scheduleReviewDeadline(ReviewDispatch dispatch) {
-        if (!scheduleReviewDeadlines) return;
-        try {
-            runtimeTasks.submit(() -> {
-                try {
-                    while (true) {
-                        java.time.Duration delay = java.time.Duration.between(clock.instant(),
-                                DelegationTimes.toInstant(dispatch.started().getDeadline()));
-                        if (!delay.isNegative() && !delay.isZero()) Thread.sleep(delay);
-                        lock.lock();
-                        try {
-                            TaskRuntime task = state.tasks.get(dispatch.taskId());
-                            if (!isCurrentReview(task, dispatch.started())) return;
-                            if (settleExpiredReview(task)) return;
-                        } finally {
-                            lock.unlock();
-                        }
-                    }
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException rejected) {

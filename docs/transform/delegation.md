@@ -265,6 +265,16 @@ the transcript at that time or later. If it has not, it loads. One load finds
 everything stored until then, also tasks that this coordinator has never seen,
 and gives every lease its timer. Looks that are due together share one load.
 
+A coordinator also ends a review that another one started and did not end. It
+waits until the deadline of the review plus the `saveTimeout()`, because a
+verdict that was reached in time can still be under way until then. If the
+review still runs after that, it fails with the reason "deadline", and
+`delegation-review-retry` can start it again. A coordinator that is still there
+ends its own review at the deadline, without the extra time. If two of them do
+it at the same moment, one save is refused, and that coordinator takes over
+what the other one wrote. A reload by the operator does not wait: it fails
+every review that is still running as interrupted.
+
 A load that fails does not fence the coordinator. It is tried again after a
 pause, eight times in a row at most. Calls do not wait for these loads. After
 the last look nothing is loaded any more: work that the other coordinator starts
