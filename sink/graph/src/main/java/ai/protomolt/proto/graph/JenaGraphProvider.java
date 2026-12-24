@@ -49,7 +49,7 @@ public final class JenaGraphProvider implements GraphProvider {
     /** Wraps an abortable transactional Jena {@link Dataset} with explicit provider capabilities. */
     public JenaGraphProvider(
             Dataset dataset, GraphProviderCapabilities capabilities, boolean expelTdb2OnClose) {
-        SparqlText.hideWorkingDirectory();
+        JenaDefaultBase.hideWorkingDirectory();
         this.dataset = Objects.requireNonNull(dataset, "dataset");
         if (!dataset.supportsTransactions() || !dataset.supportsTransactionAbort()) {
             throw new IllegalArgumentException("JenaGraphProvider requires an abortable transactional Dataset");

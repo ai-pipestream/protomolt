@@ -238,19 +238,19 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   capability, never exposes the union of all named graphs as the
   default graph to a scoped caller, and applies ACL revocations on the next request.
   `GrpcGraphProvider` checks the graphs, the `SERVICE` clauses and the form of a query before it
-  sends it. The rules below for functions, paths and `file:` bases are those of the server. A
-  server that is not ours has its own.
+  sends it, and finds the same IRIs in the text as the server. The rules below for functions and
+  paths are those of the server. A server that is not ours has its own.
 - `LOAD` in an update fetches a URL, or reads a file the server can read, into the dataset. It
   is refused with `PERMISSION_DENIED`, also with `SILENT`, unless the provider declares
   `GRAPH_CAPABILITY_SPARQL_LOAD`. The default capabilities do not declare it, and
   `GRAPH_CAPABILITY_SPARQL_FEDERATION` does not include it. Add it only where every caller that
   may send updates may also read what the server can reach.
-- Relative IRIs: a query or update without a base resolves them against
-  `http://relative-iri.invalid/`, never against the working directory of the server. A `BASE`
-  in the text or a base in the call works as usual, but a `file:` base must have an absolute
-  path (`file:///data/`, not `file:data/`), or the call fails with `INVALID_ARGUMENT`. Jena keeps
-  its default base for the whole process, so creating a `JenaGraphProvider` changes it for any other
-  use of Jena in that process too. A process that uses only `GrpcGraphProvider` keeps it.
+- Relative IRIs: where Jena would take the working directory of the server, a query or update
+  takes the made-up directory `file:///relative-iri.invalid/`. That is the case without a base, and
+  with a `file:` base that has no absolute path, such as `file:data/`. Everything else resolves as
+  usual, for example `file:/data/` to `file:///data/`. Jena keeps its default base for the whole
+  process, so creating a `JenaGraphProvider` changes it for any other use of Jena in that process
+  too. A process that uses only `GrpcGraphProvider` keeps it.
 - Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
   the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
   Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are

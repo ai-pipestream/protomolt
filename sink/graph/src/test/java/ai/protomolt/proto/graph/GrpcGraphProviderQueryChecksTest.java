@@ -94,19 +94,26 @@ class GrpcGraphProviderQueryChecksTest {
         assertThat(sent(SparqlQueryCall.of(text, scope(true)))).containsExactly(text);
     }
 
-    /** Runs with its own copy of Jena, because another test may have created a provider in this process. */
     @Test
     void aProcessWithOnlyTheClientKeepsTheDefaultBaseOfJena() throws Exception {
+        assertThat(inAnotherProcess(ClientProcess.class, "baseAfterAQuery"))
+                .isEqualTo(Path.of("").toAbsolutePath().toUri().toString());
+    }
+
+    /**
+     * Calls a static method with its own copy of Jena, because another test may have created a
+     * provider or asked a query in this process.
+     */
+    static Object inAnotherProcess(Class<?> type, String method) throws Exception {
         var classPath = new ArrayList<URL>();
         for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
             classPath.add(Path.of(entry).toUri().toURL());
         }
         try (var isolated = new URLClassLoader(
                 classPath.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
-            Class<?> process = Class.forName(ClientProcess.class.getName(), true, isolated);
+            Class<?> process = Class.forName(type.getName(), true, isolated);
             assertThat(process.getClassLoader()).isSameAs(isolated);
-            assertThat(process.getMethod("baseAfterAQuery").invoke(null))
-                    .isEqualTo(Path.of("").toAbsolutePath().toUri().toString());
+            return process.getMethod(method).invoke(null);
         }
     }
 
@@ -115,6 +122,22 @@ class GrpcGraphProviderQueryChecksTest {
         public static String baseAfterAQuery() throws Exception {
             sent(SparqlQueryCall.of("SELECT (<x> AS ?v) {}", scope(false)));
             return IRIs.getBaseStr();
+        }
+
+        /** The refusals of the client for the names of {@link SparqlRelativeGraphNameTest}, one in each line. */
+        public static String refusedNames() throws Exception {
+            var refusals = new ArrayList<String>();
+            for (List<String> name : SparqlRelativeGraphNameTest.NAMES) {
+                for (SparqlQueryCall call : SparqlRelativeGraphNameTest.calls(
+                        name.get(0), name.get(1), name.getLast())) {
+                    try {
+                        sent(call);
+                    } catch (GraphProviderException refusal) {
+                        refusals.add(call + ": " + refusal.getMessage());
+                    }
+                }
+            }
+            return String.join("\n", refusals);
         }
     }
 

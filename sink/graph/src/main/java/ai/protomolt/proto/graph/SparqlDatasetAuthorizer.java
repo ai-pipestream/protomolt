@@ -15,9 +15,7 @@ import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
-import org.apache.jena.query.QueryFactory;
 import org.apache.jena.query.SortCondition;
-import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.algebra.Algebra;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpVisitorBase;
@@ -110,13 +108,14 @@ public final class SparqlDatasetAuthorizer {
      */
     public static AuthorizedQuery authorizeAndParse(
             GraphProviderCapabilities capabilities, SparqlQueryCall call) {
+        JenaDefaultBase.hideWorkingDirectory();
         return authorizeAndParse(capabilities, call, true);
     }
 
     /**
      * Checks a query like {@link #authorizeAndParse} before it is sent to a server, but leaves out
-     * the rules that protect the process that runs it: those of {@link SparqlFunctions} and
-     * {@link SparqlText}. The server has its own, and this process keeps the defaults of its Jena.
+     * the rules of {@link SparqlFunctions}, which protect the process that runs it. The server has
+     * its own, and this process keeps the defaults of its Jena.
      */
     static AuthorizedQuery authorizeBeforeSending(GraphProviderCapabilities capabilities, SparqlQueryCall call) {
         return authorizeAndParse(capabilities, call, false);
@@ -139,9 +138,7 @@ public final class SparqlDatasetAuthorizer {
 
         Query parsed;
         try {
-            parsed = runsHere
-                    ? SparqlText.parseQuery(call.query(), call.baseUri())
-                    : parseForTheServer(call.query(), call.baseUri());
+            parsed = SparqlText.parseQuery(call.query(), call.baseUri());
         } catch (QueryException ex) {
             throw GraphProviderException.invalidArgument("Malformed SPARQL query: " + ex.getMessage(), ex);
         }
@@ -426,11 +423,6 @@ public final class SparqlDatasetAuthorizer {
         /** The predicates of a negated set are only compared with those in the data. */
         @Override
         public void visitNegPS(P_NegPropSet path) {}
-    }
-
-    private static Query parseForTheServer(String text, String baseIri) {
-        String base = baseIri == null || baseIri.isEmpty() ? null : baseIri;
-        return QueryFactory.create(text, base, Syntax.syntaxARQ);
     }
 
     private static void requireAuthorizedGraphReference(

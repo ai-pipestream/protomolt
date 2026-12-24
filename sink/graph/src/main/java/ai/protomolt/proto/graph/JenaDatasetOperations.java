@@ -28,6 +28,7 @@ import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.graph.Triple;
 import org.apache.jena.query.Query;
 import org.apache.jena.query.QueryException;
+import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.engine.binding.Binding;
@@ -36,6 +37,7 @@ import org.apache.jena.sparql.exec.RowSet;
 import org.apache.jena.sparql.exec.UpdateExec;
 import org.apache.jena.sparql.modify.UsingList;
 import org.apache.jena.update.UpdateException;
+import org.apache.jena.update.UpdateFactory;
 import org.apache.jena.update.UpdateRequest;
 
 /**
@@ -265,7 +267,8 @@ final class JenaDatasetOperations {
         GraphCapabilityGuards.requireSparqlRequestBudget(capabilities, call.update(), call.baseUri(),
                 call.usingGraphIris(), call.usingNamedGraphIris());
         try {
-            UpdateRequest parsed = SparqlText.parseUpdate(call.update(), call.baseUri());
+            String base = (call.baseUri() == null || call.baseUri().isEmpty()) ? null : call.baseUri();
+            UpdateRequest parsed = UpdateFactory.create(call.update(), base, Syntax.syntaxARQ);
             SparqlDatasetAuthorizer.requireNothingBesidesTheDataset(capabilities, parsed);
             if (call.usingGraphIris().isEmpty() && call.usingNamedGraphIris().isEmpty()) {
                 return parsed;

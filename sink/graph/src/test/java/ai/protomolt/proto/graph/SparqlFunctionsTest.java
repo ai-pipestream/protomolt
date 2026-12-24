@@ -291,12 +291,12 @@ class SparqlFunctionsTest {
 
     @Test
     void jenaKeepsItsIriProviderAndLosesTheWorkingDirectory() {
-        SparqlText.hideWorkingDirectory();
+        JenaDefaultBase.hideWorkingDirectory();
         assertThat(SystemIRIx.getProvider()).isInstanceOf(IRIProvider3986.class);
-        assertThat(IRIs.getBaseStr()).isEqualTo("http://relative-iri.invalid/");
-        assertThat(IRIs.resolve("x")).isEqualTo("http://relative-iri.invalid/x");
+        assertThat(IRIs.getBaseStr()).isEqualTo("file:///relative-iri.invalid/");
+        assertThat(IRIs.resolve("x")).isEqualTo("file:///relative-iri.invalid/x");
         SystemIRIx.setProvider(SystemIRIx.getProvider());
-        assertThat(IRIs.getBaseStr()).isEqualTo("http://relative-iri.invalid/");
+        assertThat(IRIs.getBaseStr()).isEqualTo("file:///relative-iri.invalid/");
     }
 
     private interface Evaluation {

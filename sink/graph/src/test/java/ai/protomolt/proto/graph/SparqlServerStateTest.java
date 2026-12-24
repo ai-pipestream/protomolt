@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.graph.SparqlRoutes.Route;
+import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProviderException;
+import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphReadSelection;
+import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlDatasetRestriction;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
@@ -40,7 +43,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * dataset only.
  */
 class SparqlServerStateTest {
-    private static final String BASE = "http://relative-iri.invalid/";
+    private static final String BASE = "file:///relative-iri.invalid/";
     private static final String WORKING_DIRECTORY = Path.of("").toAbsolutePath().toUri().toString();
     private static final SparqlDatasetRestriction SCOPE =
             SparqlDatasetRestriction.scoped(Set.of("urn:g"), Set.of("urn:g"));
@@ -86,8 +89,8 @@ class SparqlServerStateTest {
         for (var expected : List.of(
                 Map.entry("SELECT (<x> AS ?v) {}", BASE + "x"),
                 Map.entry("SELECT (<> AS ?v) {}", BASE),
-                Map.entry("SELECT (<../../x> AS ?v) {}", BASE + "x"),
-                Map.entry("SELECT (<file:x> AS ?v) {}", "file:x"),
+                Map.entry("SELECT (<../../x> AS ?v) {}", "file:///x"),
+                Map.entry("SELECT (<file:x> AS ?v) {}", BASE + "x"),
                 Map.entry("SELECT ?v { VALUES ?v { <x> } }", BASE + "x"),
                 Map.entry("PREFIX : <x#> SELECT (:y AS ?v) {}", BASE + "x#y"),
                 Map.entry("BASE <x/> SELECT (<y> AS ?v) {}", BASE + "x/y"),
@@ -134,10 +137,12 @@ class SparqlServerStateTest {
         String list = "'[<x>]'^^cdt:List";
         assertThat(ask(route, list + " = '[<" + WORKING_DIRECTORY + "x>]'^^cdt:List")).isFalse();
         assertThat(ask(route, list + " = '[<" + BASE + "x>]'^^cdt:List")).isTrue();
-        assertThat(routes.select(route, query("SELECT ?v { VALUES ?v { " + list
-                        + " '[<http://a>]'^^cdt:List '[<file:///~>]'^^cdt:List } } ORDER BY DESC(?v) LIMIT 1")).rows())
-                .containsExactly(Map.of("v", RdfTerm.Literal.typed(
-                        "[<x>]", "http://w3id.org/awslabs/neptune/SPARQL-CDTs/List")));
+        String before = "[<" + BASE + "w>]";
+        String after = "[<" + BASE + "y>]";
+        assertThat(routes.select(route, query("SELECT (STR(?l) AS ?v) { VALUES ?l { '" + after + "'^^cdt:List "
+                        + list + " '" + before + "'^^cdt:List } } ORDER BY ?l")).rows())
+                .extracting(row -> row.get("v")).containsExactly(RdfTerm.Literal.string(before),
+                        RdfTerm.Literal.string("[<x>]"), RdfTerm.Literal.string(after));
     }
 
     @ParameterizedTest
@@ -159,6 +164,23 @@ class SparqlServerStateTest {
         }
     }
 
+    @Test
+    void anUpdateBeforeTheFirstQueryDoesNotStoreTheWorkingDirectory() throws Exception {
+        assertThat(GrpcGraphProviderQueryChecksTest.inAnotherProcess(NewServer.class, "storedObject"))
+                .isEqualTo(BASE + "x");
+    }
+
+    /** A process that has not asked a query yet. */
+    public static final class NewServer {
+        public static String storedObject() {
+            try (var provider = JenaGraphProvider.createInMemory(SparqlRoutes.capabilities())) {
+                provider.update(SparqlUpdateCall.of("INSERT DATA { <s> <p> <x> }"), Cancellation.NONE);
+                return ((RdfTerm.Iri) provider.readGraph(new GraphReadSelection.EntireDataset(), Cancellation.NONE)
+                        .quads().getFirst().object()).iri();
+            }
+        }
+    }
+
     @ParameterizedTest
     @EnumSource
     void anErrorThatRepeatsARelativeIriDoesNotShowTheWorkingDirectory(Route route) {
@@ -174,30 +196,54 @@ class SparqlServerStateTest {
         }
     }
 
+    /** Jena drops the {@code ..} of such a base if the text or the call has another base before it. */
     @ParameterizedTest
-    @ValueSource(strings = {"file:x", "file:x/", "file:", "file:?q", "file:.", "file:../x", "FILE:x", "File:x"})
-    void aFileBaseThatIsNotAbsoluteIsRefused(String base) {
+    @CsvSource(delimiter = '|', textBlock = """
+            file:x                | file:///relative-iri.invalid/y   | file:///relative-iri.invalid/y
+            file:x/               | file:///relative-iri.invalid/x/y | file:///relative-iri.invalid/x/y
+            file:                 | file:///relative-iri.invalid/y   | file:///relative-iri.invalid/y
+            file:?q               | file:///relative-iri.invalid/y   | file:///relative-iri.invalid/y
+            file:.                | file:///relative-iri.invalid/y   | file:///relative-iri.invalid/y
+            file:../x             | file:///y                        | file:///relative-iri.invalid/y
+            file:../x/            | file:///x/y                      | file:///relative-iri.invalid/x/y
+            \\u0066ile\\u003Ax    | file:///relative-iri.invalid/y   | file:///relative-iri.invalid/y
+            """)
+    void aFileBaseWithoutAnAbsolutePathDoesNotShowTheWorkingDirectory(String base, String alone, String second) {
+        String select = "BASE <" + base + "> SELECT (<y> AS ?v) {}";
+        String insert = "BASE <" + base + "> INSERT DATA { <y> <y> <y> }";
+        String http = "http://example.org/";
+        String plain = base.replace("\\u0066ile\\u003A", "file:");
         for (Route route : Route.values()) {
-            requireRefusedBase(() -> routes.query(route, query("BASE <" + base + "> SELECT (<y> AS ?v) {}")));
-            requireRefusedBase(() -> routes.query(route,
-                    query("BASE <" + base + "> BASE <http://example.org/> SELECT (<y> AS ?v) {}")));
-            requireRefusedBase(() -> routes.query(route,
-                    new SparqlQueryCall("SELECT (<y> AS ?v) {}", base, SCOPE)));
-            requireRefusedBase(() -> routes.update(route,
-                    update("BASE <" + base + "> INSERT DATA { <s> <p> <o> }")));
-            requireRefusedBase(() -> routes.update(route,
-                    update("INSERT DATA { <s> <p> <o> } ; BASE <" + base + "> INSERT DATA { <s> <p> <o> }")));
-            requireRefusedBase(() -> routes.update(route,
-                    new SparqlUpdateCall("INSERT DATA { <s> <p> <o> }", base, List.of(), List.of())));
+            for (var call : Map.of(
+                    query(select), alone,
+                    new SparqlQueryCall("SELECT (<y> AS ?v) {}", plain, SCOPE), alone,
+                    query("BASE <" + http + "> " + select), second,
+                    new SparqlQueryCall(select, http, SCOPE), second).entrySet()) {
+                assertThat(routes.select(route, call.getKey()).rows()).as("%s: %s", route, call.getKey())
+                        .containsExactly(Map.of("v", new RdfTerm.Iri(call.getValue())));
+            }
+            for (var call : Map.of(
+                    update(insert), alone,
+                    update("INSERT DATA { <urn:s> <urn:p> 1 } ; DROP ALL ; " + insert), alone,
+                    update("BASE <" + http + "> " + insert), second,
+                    new SparqlUpdateCall(insert, http, List.of(), List.of()), second).entrySet()) {
+                var found = new RdfTerm.Iri(call.getValue());
+                routes.update(route, call.getKey());
+                assertThat(routes.everyQuad()).as("%s: %s", route, call.getKey())
+                        .containsExactly(new RdfQuad(null, found, found, found));
+                routes.update(route, update("DROP ALL"));
+            }
         }
-        assertThat(routes.everyQuad()).isEmpty();
     }
 
+    /** Only {@code file:} in small letters takes a path from the default base. */
     @ParameterizedTest
-    @EnumSource
-    void aFileBaseIsRecognisedBehindAnEscape(Route route) {
-        requireRefusedBase(() -> routes.query(route,
-                query("BASE <\\u0066ile\\u003Ax> SELECT (<y> AS ?v) {}")));
+    @ValueSource(strings = {"FILE:x/", "File:x/"})
+    void aFileBaseInCapitalLettersStaysAsItIs(String base) {
+        for (Route route : Route.values()) {
+            assertThat(routes.select(route, query("BASE <" + base + "> SELECT (<y> AS ?v) {}")).rows())
+                    .as("%s", route).containsExactly(Map.of("v", new RdfTerm.Iri(base + "y")));
+        }
     }
 
     // Time zone
@@ -488,13 +534,5 @@ class SparqlServerStateTest {
     static void requireDenied(ThrowingCallable call) {
         assertThatThrownBy(call).isInstanceOfSatisfying(GraphProviderException.class,
                 error -> assertThat(error.code()).isEqualTo(Status.Code.PERMISSION_DENIED));
-    }
-
-    private static void requireRefusedBase(ThrowingCallable call) {
-        assertThatThrownBy(call)
-                .isInstanceOfSatisfying(GraphProviderException.class,
-                        error -> assertThat(error.code()).isEqualTo(Status.Code.INVALID_ARGUMENT))
-                .hasMessageContaining("is a file: IRI without an absolute path")
-                .hasMessageNotContaining(WORKING_DIRECTORY);
     }
 }
