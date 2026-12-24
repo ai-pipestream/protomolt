@@ -208,6 +208,22 @@ class DelegationRefusedHelloTest {
         }
     }
 
+    /** The directory shows it as disconnected, also after the first refusal, which is stored. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWorkerThatWasRefusedIsNotShownAsConnected(boolean ensured) {
+        try (var coordinator = coordinator(CandidateReviewer.manual(), repository);
+             var bridge = new DelegationBridge(coordinator)) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThat(register(bridge, REFUSED, ensured).admitted()).isFalse();
+                assertThat(coordinator.workers()).singleElement()
+                        .matches(view -> !view.admitted() && !view.connected());
+                assertThatThrownBy(() -> bridge.accept(WORKER, TASK, 1))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not registered");
+            }
+        }
+    }
+
     /** The first refusal after an admission is stored. Later ones are answered only. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

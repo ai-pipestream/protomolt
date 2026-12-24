@@ -263,7 +263,12 @@ public final class DelegationBridge implements AutoCloseable {
                 throw new IllegalStateException(
                         "worker stream failed during admission: " + failureMessage(stream.failure));
             }
-            streams.put(hello.getWorkerId(), stream);
+            if (stream.admitted) {
+                streams.put(hello.getWorkerId(), stream);
+            } else {
+                // The coordinator leaves a refused stream open, and it is of no use.
+                stream.complete();
+            }
             return registration(stream);
         } catch (RuntimeException | Error failure) {
             // A failed or ambiguous admission must not strand a connected session
@@ -558,9 +563,9 @@ public final class DelegationBridge implements AutoCloseable {
             }
         }
 
-        /** Whether the stream is open and was admitted. A refused one does not keep its worker out. */
+        /** Whether the stream is still open. Only an admitted one is kept, so it holds its worker id. */
         private boolean holdsWorkerId() {
-            return open && failure == null && admitted;
+            return open && failure == null;
         }
 
         private int sendProgress(String taskId, int attempt, String message) {
