@@ -110,7 +110,6 @@ class CoordinatorLookFailureTest extends CoordinatorLeaseFixture {
     @ValueSource(booleans = {false, true})
     void aDeadlineThatPassesWhileALookIsTriedAgainIsLookedAtToo(boolean saved) throws Exception {
         AtomicInteger loads = new AtomicInteger();
-        CountDownLatch goesOn = new CountDownLatch(1);
         try (var survivor = coordinator("survivor", CandidateReviewer.manual())) {
             try (var leaving = coordinatorWithoutTimers("leaving")) {
                 Worker lost = new Worker(leaving, WORKER, 1);
