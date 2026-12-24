@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** The order, the retries and the limits of one turn's frames, without a coordinator. */
@@ -251,7 +252,31 @@ class FramePublisherTest {
         }
     }
 
-    /** The turn opens only five new streams in a row, so a coordinator must have time to recover. */
+    /**
+     * The coordinator writes every stream into its transcript, so a frame does not go on closing
+     * them. Later frames of its kind would close as many, and the other kind may still get through.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "n, c, 0 checkpoint(s) and 3 progress note(s)",
+            "c, n, 3 checkpoint(s) and 0 progress note(s)"})
+    void fiveClosedStreamsEndOneKindOfFrameOnly(String closing, String other, String unrecorded) {
+        sender.refuse(closing + "1", "worker-stream-failed");
+        FramePublisher publisher = publisher(SHORT, ROOM);
+        HostReports.during(reported -> {
+            offer(publisher, closing + "1", closing + "2", other + "1");
+            await(() -> reported.get().contains("of the turn is sent"));
+        });
+        // A failure of the other kind is still tried again.
+        sender.lose(other + "2", 1);
+        offer(publisher, closing + "3", other + "2");
+        assertThatThrownBy(publisher::close).isInstanceOf(AgentHostException.class)
+                .hasMessageContaining(unrecorded);
+        assertThat(sender.tries(closing + "1")).isEqualTo(5);
+        assertThat(sender.recorded).containsExactly(other + "1", other + "2");
+    }
+
+    /** One frame closes five new streams at most, so a coordinator must have time to recover. */
     @Test
     void newCheckpointsDoNotShortenThePausesBetweenClosedStreams() {
         sender.refuse("c0", "worker-stream-failed", 4);
@@ -284,22 +309,34 @@ class FramePublisherTest {
         assertThat(sender.tries("c0")).isEqualTo(27);
     }
 
+    /** The pause after the last closed stream was long, but this failure has closed none. */
     @Test
-    void theClosedStreamsOfARecordedCheckpointDoNotSlowDownTheNextOne() {
-        // The last pause of c0 is half a second.
-        sender.scripted.put("c0", new ArrayDeque<>(Collections.nCopies(
-                10, new ToolRefusedException("worker-stream-failed", "stream closed"))));
-        sender.lose("c1", 45);
-        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(SHORT, FAR_AWAY, FAR_AWAY), ROOM)) {
-            offer(publisher, "c0");
-            sender.awaitRecorded("c0");
-            long start = System.nanoTime();
-            for (int i = 1; !sender.recorded.contains("c1"); i++) {
+    void afterClosedStreamsANewCheckpointStillShortensThePauseOfAnotherFailure() {
+        List<RuntimeException> failures = new ArrayList<>(Collections.nCopies(
+                4, new ToolRefusedException("worker-stream-failed", "stream closed")));
+        failures.addAll(Collections.nCopies(20, new AgentHostException("no connection")));
+        sender.scripted.put("c0", new ArrayDeque<>(failures));
+        Duration first = Duration.ofMillis(50);
+        long start = System.nanoTime();
+        try (FramePublisher publisher = publisher(new FramePublisher.Pauses(first, FAR_AWAY, FAR_AWAY), ROOM)) {
+            for (int i = 0; !sender.recorded.contains("c0"); i++) {
                 offer(publisher, "c" + i);
                 sleep(1);
             }
-            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
         }
+        // About 2 seconds, and 9 with the pause of the fourth closed stream after each of the others.
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(6));
+    }
+
+    @Test
+    void theClosedStreamsOfARecordedCheckpointDoNotCountForTheNextOne() {
+        sender.refuse("c0", "worker-stream-failed", 4);
+        sender.refuse("c1", "worker-stream-failed", 4);
+        try (FramePublisher publisher = publisher(SHORT, ROOM)) {
+            offer(publisher, "c0", "c1");
+            sender.awaitRecorded("c1");
+        }
+        assertThat(sender.recorded).containsExactly("c0", "c1");
     }
 
     @Test

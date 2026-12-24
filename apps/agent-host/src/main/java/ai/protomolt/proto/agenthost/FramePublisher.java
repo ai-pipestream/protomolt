@@ -34,10 +34,15 @@ import java.util.concurrent.locks.ReentrantLock;
  * ahead of all notes until nothing waits any more. The notes that wait are sent one by one with a
  * pause in between, so that they leave some of the new budget to the checkpoints to come.
  *
+ * <p>The coordinator closes the worker's stream when it takes no frame of the attempt any more, while
+ * it judges the worker's candidate, and also when it cannot save a frame, and its answer is the same
+ * each time. It writes every stream into its transcript, which has a limited number of entries. So a
+ * frame that has closed {@link #MAX_CLOSED_STREAMS} streams opened for it is given up with all later
+ * ones of its kind. The other kind goes on, because it may still get through.
+ *
  * <p>The lease can end during a pause. A new checkpoint therefore cuts the pause of the checkpoint
- * it waits for down to the first pause. Only the pauses after closed worker streams keep growing,
- * because the turn opens a limited number of new ones and a coordinator that cannot save may need
- * some seconds.
+ * it waits for down to the first pause. Only the pauses after closed streams keep growing. So the five
+ * streams last for about three seconds, which a coordinator that cannot save may need.
  *
  * <p>Any frame that was not recorded fails the turn on {@link #close()}.
  */
@@ -69,13 +74,17 @@ final class FramePublisher implements AutoCloseable {
      */
     static final long MAX_WAITING_CHARS = 8L << 20;
 
+    /** How many streams that were opened for it a frame may close. */
+    private static final int MAX_CLOSED_STREAMS = 5;
+
     /** Sends one frame and returns once it is recorded. */
     @FunctionalInterface
     interface Sender {
 
         /**
-         * Sends {@code frame}, or throws when it was not recorded. The same frame can come again,
-         * with the same idempotency key.
+         * Sends {@code frame}, or throws when it was not recorded, with the code
+         * {@link ToolRefusedException#WORKER_STREAM_FAILED} only when it has closed a stream that was
+         * opened for it. The same frame can come again, with the same idempotency key.
          */
         void send(AgentTurn.Command frame);
     }
@@ -88,10 +97,8 @@ final class FramePublisher implements AutoCloseable {
         private final String kind;
         private final Deque<Frame> waiting = new ArrayDeque<>();
         private long waitingChars;
-        /** How often the first waiting frame did not get through, and when it did not last. */
+        /** How often the first waiting frame did not get through, and how many streams it closed. */
         private int losses;
-        private long lostAt;
-        /** How many of these losses closed the worker's stream. */
         private int closedStreams;
         /** Whether its last try began after the turn had ended, and how many of those failed. */
         private boolean triedAfterTurn;
@@ -99,8 +106,9 @@ final class FramePublisher implements AutoCloseable {
         /** Whether the first waiting frame is held until {@link #dueAt}. */
         private boolean paused;
         private long dueAt;
-        /** Whether a checkpoint joined after the first one was sent last. */
+        /** Whether a checkpoint joined after the first one was sent last, and when that one is due then. */
         private boolean joined;
+        private long dueWhenJoined;
         /** Whether frames offered from now on are dropped. */
         private boolean closed;
         private int unrecorded;
@@ -118,19 +126,16 @@ final class FramePublisher implements AutoCloseable {
             paused = false;
         }
 
-        void pause(Duration pause) {
+        void pause(Duration pause, Duration whenJoined) {
+            long now = System.nanoTime();
             paused = true;
-            dueAt = System.nanoTime() + pause.toNanos();
+            dueAt = now + pause.toNanos();
+            dueWhenJoined = now + whenJoined.toNanos();
         }
 
         /** How long the first waiting frame is still held. */
-        long nanosUntilDue(Pauses pauses) {
-            if (!paused) {
-                return 0;
-            }
-            long now = System.nanoTime();
-            long left = dueAt - now;
-            return joined ? Math.min(left, lostAt + pauses.after(closedStreams).toNanos() - now) : left;
+        long nanosUntilDue() {
+            return paused ? (joined ? dueWhenJoined : dueAt) - System.nanoTime() : 0;
         }
 
         void dropWaiting() {
@@ -282,7 +287,7 @@ final class FramePublisher implements AutoCloseable {
                     changed.await();
                     continue;
                 }
-                long wait = turnEnded || attemptClosed ? 0 : next.nanosUntilDue(pauses);
+                long wait = turnEnded || attemptClosed ? 0 : next.nanosUntilDue();
                 if (wait <= 0) {
                     return next;
                 }
@@ -307,7 +312,7 @@ final class FramePublisher implements AutoCloseable {
                     ? notes : checkpoints;
         }
         return checkpoints.losses == 0
-                || checkpoints.nanosUntilDue(pauses) < notes.nanosUntilDue(pauses)
+                || checkpoints.nanosUntilDue() < notes.nanosUntilDue()
                 ? checkpoints : notes;
     }
 
@@ -335,7 +340,7 @@ final class FramePublisher implements AutoCloseable {
         lane.removeFirst();
         throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
         if (throttled && lane == notes && !notes.waiting.isEmpty()) {
-            lane.pause(pauses.betweenNotes());
+            lane.pause(pauses.betweenNotes(), pauses.betweenNotes());
         }
     }
 
@@ -357,15 +362,16 @@ final class FramePublisher implements AutoCloseable {
         lock.lock();
         try {
             lane.losses++;
-            lane.lostAt = System.nanoTime();
+            Duration whenJoined = pauses.after(1);
             if (lost instanceof ToolRefusedException refused
                     && ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())) {
                 lane.closedStreams++;
+                whenJoined = pauses.after(lane.closedStreams);
             }
             if (lane.triedAfterTurn) {
                 lane.lossesAfterTurn++;
             }
-            if (attemptClosed || lane.lossesAfterTurn > 1) {
+            if (attemptClosed || lane.closedStreams == MAX_CLOSED_STREAMS || lane.lossesAfterTurn > 1) {
                 lane.dropWaiting();
                 fail(lane, command, lost);
                 return;
@@ -375,7 +381,7 @@ final class FramePublisher implements AutoCloseable {
                 throttled = true;
                 pause = pauses.longest();
             }
-            lane.pause(pause);
+            lane.pause(pause, whenJoined);
             System.err.println("agent-host: " + command.tool() + " for " + attempt
                     + " did not get through: " + lost.getMessage() + "; trying again"
                     + (turnEnded ? "" : " in " + pause.toMillis() + " ms"));
@@ -397,8 +403,8 @@ final class FramePublisher implements AutoCloseable {
         if (lane.failure == null) {
             lane.failure = failure;
         }
-        System.err.println("agent-host: " + failure.getMessage() + (lane == checkpoints && lane.closed
-                ? "; no later checkpoint of the turn is sent" : ""));
+        System.err.println("agent-host: " + failure.getMessage()
+                + (lane.closed ? "; no later " + lane.kind + " of the turn is sent" : ""));
     }
 
     /** The publishing thread stops, so nothing that waits or comes later is sent. */

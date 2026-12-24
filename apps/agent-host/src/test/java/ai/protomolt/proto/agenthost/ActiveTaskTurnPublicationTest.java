@@ -61,11 +61,11 @@ class ActiveTaskTurnPublicationTest {
 
     /**
      * The coordinator closes the stream of a worker that sends for an attempt it does not have. It
-     * writes every stream it opens into its transcript, so the turn does not go on opening them. With
-     * notes there are nine: the fifth one of the notes comes before the fifth one of the checkpoints.
+     * writes every stream it opens into its transcript, so the turn does not go on opening them:
+     * there are five for its checkpoints and five for its notes.
      */
     @ParameterizedTest
-    @CsvSource({"0, 5", "7, 9"})
+    @CsvSource({"0, 5", "7, 10"})
     void anAttemptThatClosesFiveStreamsOfOneKindInARowOpensNoMore(int notes, int streams) {
         withTurnForAMissingTask((turn, rejoins, register) -> {
             AgentProvider.TurnContext context = turn.context(1L, false);
@@ -141,12 +141,16 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
-    /** Only a closed stream says something about the attempt. */
-    @Test
-    void otherFailuresOnANewStreamDoNotCountAsClosedStreams() {
+    /** Only a stream that was opened for the frame counts, and not one that could not be opened. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void otherFailuresDoNotCountAsClosedStreams(boolean ofTheRegistration) {
         AtomicInteger failures = new AtomicInteger(6);
         withTurn((coordinator, taskId) -> {
             if (failures.getAndDecrement() > 0) {
+                if (ofTheRegistration) {
+                    throw new ToolRefusedException("worker-stream-failed", "not saved");
+                }
                 // This answer comes from the link, so the worker still has no stream afterwards.
                 link.failTool("\"token-1\"", "internal-error", 1);
             } else {
@@ -169,13 +173,57 @@ class ActiveTaskTurnPublicationTest {
         });
     }
 
-    /**
-     * It costs up to two streams for each of its tries, one for itself and one for the next
-     * checkpoint, and the count starts again with every recorded checkpoint. So the streams have no
-     * upper limit then, only the growing pauses of the note.
-     */
+    /** No stream is opened for the frame, so each try sends it once and none counts as a closed stream. */
     @Test
-    void aNoteThatIsNeverSavedCostsStreamsButNoCheckpoint() {
+    void aWorkerThatIsConnectedAgainCountsNoClosedStream() {
+        withTurn((coordinator, taskId) -> false, (turn, coordinator, taskId, rejoins) -> {
+            link.failTool("\"token-1\"", "worker-stream-failed", 7);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            long limit = System.nanoTime() + Duration.ofSeconds(6).toNanos();
+            for (int seq = 1; link.lost() < 7 && System.nanoTime() - limit < 0; seq++) {
+                // Each new checkpoint shortens the pause, also after such a failure.
+                context.checkpointListener().accept(checkpoint(seq));
+                pause(20);
+            }
+            assertThat(link.lost()).isEqualTo(7);
+            turn.close();
+            assertThat(rejoins).hasValue(7);
+            assertThat(transcript(coordinator, taskId)).containsSubsequence("\"token-1\"", "\"token-2\"");
+        });
+    }
+
+    /** The checkpoint comes when the note has only one try left, and the coordinator saves again after it. */
+    @Test
+    void anOutageThatEndsTheNotesOfATurnLeavesTheCheckpointsTheirOwnTries() {
+        withTurn((coordinator, taskId) -> {
+            register(coordinator);
+            // Each try sends the note twice, and this runs in between. So the fifth try fails as well.
+            if (link.calls("delegation-progress") < 10) {
+                closeStream(coordinator, taskId);
+            }
+            return true;
+        }, (turn, coordinator, taskId, rejoins) -> {
+            closeStream(coordinator, taskId);
+            AgentProvider.TurnContext context = turn.context(1L, false);
+            context.progressListener().accept(progress(1));
+            await(() -> link.calls("delegation-progress") >= 8);
+            context.checkpointListener().accept(checkpoint(1));
+            await(() -> link.calls("delegation-progress") >= 10);
+            context.checkpointListener().accept(checkpoint(2));
+            await(() -> transcript(coordinator, taskId).contains("\"token-2\""));
+            assertThatThrownBy(turn::close).hasMessageContaining("0 checkpoint(s) and 1 progress note(s)");
+            assertThat(transcript(coordinator, taskId)).containsSubsequence("\"token-1\"", "\"token-2\"");
+        });
+    }
+
+    /**
+     * Each of its five tries costs up to two streams, one for itself and one for the next
+     * checkpoint. The tries are over after three seconds, so with four in between the first
+     * checkpoint comes after the last of them.
+     */
+    @ParameterizedTest
+    @CsvSource({"80, 50", "3, 4000"})
+    void aNoteThatIsNeverSavedCostsTenStreamsAndNoCheckpoint(int checkpoints, int apart) {
         String note = "\"message\":\"note-1\"";
         withTurn((coordinator, taskId) -> {
             register(coordinator);
@@ -185,16 +233,16 @@ class ActiveTaskTurnPublicationTest {
             link.failTool(note, "worker-stream-failed", Integer.MAX_VALUE);
             AgentProvider.TurnContext context = turn.context(1L, false);
             context.progressListener().accept(progress(1));
-            // Longer than the three seconds in which five tries would use up the streams of the notes.
-            for (int seq = 1; seq <= 80; seq++) {
+            for (int seq = 1; seq <= checkpoints; seq++) {
+                pause(apart);
                 context.checkpointListener().accept(checkpoint(seq));
-                pause(50);
             }
             assertThatThrownBy(turn::close).hasMessageContaining("0 checkpoint(s) and 1 progress note(s)");
             assertThat(transcript(coordinator, taskId))
-                    .containsSubsequence("\"token-1\"", "\"token-2\"", "\"token-80\"");
+                    .containsSubsequence("\"token-1\"", "\"token-2\"", "\"token-" + checkpoints + "\"");
             // Each try sends the note twice, on the old stream and on a new one.
-            assertThat((long) rejoins.get()).isBetween(8L, link.sent(note));
+            assertThat(link.sent(note)).isEqualTo(10);
+            assertThat(rejoins.get()).isBetween(6, 10);
         });
     }
 

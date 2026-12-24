@@ -162,7 +162,7 @@ final class AgentHost implements AutoCloseable {
         if (config.role() != AgentRole.WORKER) {
             return;
         }
-        JsonNode existing = listedWorker();
+        JsonNode existing = listedWorker(readTool("delegation-worker-list", MAPPER.createObjectNode()));
         if (isConnected(existing)) {
             return;
         }
@@ -194,7 +194,9 @@ final class AgentHost implements AutoCloseable {
     private ActiveTaskTurn.Rejoin rejoinDuringTurn() {
         ObjectNode registration = registration();
         return () -> {
-            JsonNode existing = listedWorker();
+            // Not readTool: a turn tries this again and again, and would open a session each time.
+            JsonNode existing = listedWorker(
+                    mcp.callTool("delegation-worker-list", MAPPER.createObjectNode()));
             if (existing.isMissingNode()) {
                 throw new AgentHostException("coordinator no longer knows worker '"
                         + config.identity() + "'");
@@ -207,9 +209,8 @@ final class AgentHost implements AutoCloseable {
         };
     }
 
-    /** This worker as the coordinator lists it, or a missing node. */
-    private JsonNode listedWorker() {
-        ObjectNode listed = readTool("delegation-worker-list", MAPPER.createObjectNode());
+    /** This worker in the coordinator's list of workers, or a missing node. */
+    private JsonNode listedWorker(ObjectNode listed) {
         for (JsonNode worker : listed.path("workers")) {
             if (config.identity().equals(worker.path("workerId").asText())) {
                 return worker;

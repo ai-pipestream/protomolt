@@ -313,25 +313,24 @@ A sidecar turn always runs for exactly one task attempt:
   for the reason given below. The key of a frame stays the same, so it is recorded
   once. When the MCP session is gone the host opens a new one, and when the coordinator
   has closed or forgotten the worker's stream it registers the worker again. HTTP 400 and
-  403 can be about the session or about something else, so they open a new one at most
-  once in five minutes, unless the same tool has worked on the new one since.
+  403 can be about the session or about something else, so for each tool they open a new
+  one at most once in five minutes, unless that tool has answered on the new one since.
 - Every later frame waits behind a checkpoint that waits, so checkpoints are recorded in
   the order in which they were streamed, and a re-offer resumes from the latest of them.
   A progress note that waits holds back later notes only.
 - There is one exception. The coordinator closes the worker's stream, with
   `worker-stream-failed`, when a frame comes for an attempt that is over, while the
   worker's candidate for the task is under review, and when it cannot save a frame. The
-  answer does not say which. When five new streams in a row are closed by the checkpoints
-  they were opened for, or five by the notes, the host therefore treats the attempt like
-  one that was cancelled: it opens no further stream, and a frame that fails is given up
-  together with the later ones of its kind. The coordinator writes every stream into its
-  transcript, which has a limited number of entries, so a turn must not go on opening
-  them. The pauses before the second to fifth stream are at least 200, 400, 800 and 1,600
-  milliseconds, also when new checkpoints arrive, so a coordinator that cannot save has
-  three seconds to recover.
-- Every recorded frame starts that count again. This has a cost when one note can never be
-  saved while checkpoints can: the turn then opens up to two streams for each try of the
-  note, about 24 in a minute, for as long as it runs. No checkpoint is lost by it.
+  answer does not say which. The coordinator writes every stream into its transcript,
+  which has a limited number of entries, so a turn must not go on opening them. A frame
+  that has closed five new streams opened for it is therefore given up, together with the
+  later ones of its kind. The pauses before the second to fifth stream are at least 200,
+  400, 800 and 1,600 milliseconds, also when new checkpoints arrive, so a coordinator
+  that cannot save has three seconds to recover. A registration that fails opens no
+  stream and does not count.
+- When one kind of frame is given up, the other is still sent. A note that can never be
+  saved therefore costs no checkpoint. It costs up to ten streams, because each of its
+  five tries also closes the stream that the next checkpoint needs.
 - `resource-exhausted` and HTTP 429 mean that the request budget of this worker is
   used up (see [scopes and budgets](../design/authorization-scopes.md)). The next
   try then comes after 5 seconds, or earlier when a new checkpoint arrives, but

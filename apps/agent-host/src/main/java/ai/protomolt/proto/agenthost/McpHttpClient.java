@@ -10,6 +10,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,11 +39,10 @@ final class McpHttpClient implements AutoCloseable {
     private String sessionId;
     private String negotiatedVersion;
     /**
-     * When a session was last given up that the server may still have, and for which tool. Null before
-     * the first time, and again once that tool has worked on a new session.
+     * When a session that the server may still have was last given up for a tool. A tool that has
+     * answered since is not in it.
      */
-    private Long replacedAt;
-    private String replacedFor;
+    private final Map<String, Long> replacedAt = new HashMap<>();
 
     McpHttpClient(URI endpoint, Supplier<String> bearerToken) {
         this(endpoint, bearerToken, BETWEEN_REPLACEMENTS);
@@ -105,8 +106,8 @@ final class McpHttpClient implements AutoCloseable {
     /**
      * Calls one tool, opening an MCP session first when there is none. A call that finds its
      * session gone forgets it, so the next call opens a new one. An answer that can also have
-     * another cause, such as HTTP 400, does that at most once in {@link #BETWEEN_REPLACEMENTS},
-     * unless the tool has worked on the new session.
+     * another cause, such as HTTP 400, does that at most once in {@link #BETWEEN_REPLACEMENTS} for
+     * each tool, unless the tool has answered on the new session.
      *
      * @throws ToolRefusedException when the tool fails, or the body is too large for the server
      * @throws ThrottledException when the caller has used up a limit
@@ -137,10 +138,6 @@ final class McpHttpClient implements AutoCloseable {
             }
             throw httpFailure("MCP tool call", status);
         }
-        if (name.equals(replacedFor)) {
-            replacedAt = null;
-            replacedFor = null;
-        }
         JsonNode envelope = read(response.body());
         if (envelope.has("error")) {
             JsonNode error = envelope.path("error");
@@ -150,6 +147,7 @@ final class McpHttpClient implements AutoCloseable {
             throw new AgentHostException("MCP tool call failed: "
                     + error.path("message").asText("unknown error"));
         }
+        replacedAt.remove(name);
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
             JsonNode refusal = result.path("structuredContent");
@@ -264,9 +262,9 @@ final class McpHttpClient implements AutoCloseable {
      */
     private void replaceSession(String tool) {
         long now = System.nanoTime();
-        if (replacedAt == null || now - replacedAt >= betweenReplacements.toNanos()) {
-            replacedAt = now;
-            replacedFor = tool;
+        Long last = replacedAt.get(tool);
+        if (last == null || now - last >= betweenReplacements.toNanos()) {
+            replacedAt.put(tool, now);
             forgetSession();
         }
     }

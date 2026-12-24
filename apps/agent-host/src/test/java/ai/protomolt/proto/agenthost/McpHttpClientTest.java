@@ -181,6 +181,41 @@ class McpHttpClientTest {
         }
     }
 
+    /** The session belongs to an earlier credential then, whatever another tool has met before. */
+    @Test
+    void anAnswerThatLastsForOneToolDoesNotKeepAnotherOnADeadSession() throws Exception {
+        try (CannedServer server = new CannedServer("refused-tool", 403, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            assertThatThrownBy(() -> client.callTool("refused-tool", MAPPER.createObjectNode()))
+                    .hasMessageContaining("HTTP 403");
+            client.callTool("some-tool", MAPPER.createObjectNode());
+            server.foreign = 2;
+            assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                    .hasMessageContaining("HTTP 403");
+            client.callTool("some-tool", MAPPER.createObjectNode());
+            assertThat(server.sessions).hasValue(3);
+        }
+    }
+
+    /** Only an answer of the tool shows that it works on the new session. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"error\":{\"code\":-32603,\"message\":\"m\"}}", "no JSON"})
+    void anAnswerThatIsNotTheToolsDoesNotAllowAnotherSession(String body) throws Exception {
+        try (CannedServer server = new CannedServer(200, body);
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            client.reconnect();
+            for (int call = 0; call < 3; call++) {
+                server.foreign = server.sessions.get();
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP 403");
+                server.foreign = 0;
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .isExactlyInstanceOf(AgentHostException.class);
+            }
+            assertThat(server.sessions).hasValue(2);
+        }
+    }
+
     /** It can still be about the session the next time. */
     @Test
     void afterAWhileSuchAnAnswerOpensANewSessionAgain() throws Exception {
@@ -255,6 +290,11 @@ class McpHttpClientTest {
                 try (exchange) {
                     JsonNode request = MAPPER.readTree(exchange.getRequestBody());
                     String method = request.path("method").asText();
+                    if ("tools/call".equals(method) && ("session-" + foreign).equals(
+                            exchange.getRequestHeaders().getFirst("Mcp-Session-Id"))) {
+                        answer(exchange, 403, "");
+                        return;
+                    }
                     if (canned.equals(method) || canned.equals(request.at("/params/name").asText())) {
                         exchange.getResponseHeaders().set("Mcp-Session-Id", "canned");
                         answer(exchange, status, body);
@@ -267,12 +307,7 @@ class McpHttpClientTest {
                             answer(exchange, 200, "{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
                         }
                         case "notifications/initialized" -> answer(exchange, 202, "");
-                        case "tools/call" -> {
-                            boolean stale = ("session-" + foreign).equals(
-                                    exchange.getRequestHeaders().getFirst("Mcp-Session-Id"));
-                            answer(exchange, stale ? 403 : 200,
-                                    stale ? "" : "{\"result\":{\"structuredContent\":{}}}");
-                        }
+                        case "tools/call" -> answer(exchange, 200, "{\"result\":{\"structuredContent\":{}}}");
                         default -> throw new IOException("no answer for " + method);
                     }
                 }

@@ -48,9 +48,6 @@ final class ActiveTaskTurn implements AutoCloseable {
     private static final Duration WATCH_RETRY = Duration.ofSeconds(1);
     private static final int WATCH_MAX_EVENTS = 64;
 
-    /** How many new streams in a row one kind of frame may close before the attempt counts as closed. */
-    private static final int MAX_LOST_STREAMS = 5;
-
     /** The coordinator's error code for a worker whose stream it has forgotten. */
     private static final String UNKNOWN_WORKER = "unknown-worker";
 
@@ -65,8 +62,6 @@ final class ActiveTaskTurn implements AutoCloseable {
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicBoolean closedByCoordinator = new AtomicBoolean();
     private volatile String closingReason = "";
-    /** How many streams each tool's frames have closed that were opened for them, since the last recorded frame. */
-    private final Map<String, Integer> lostStreams = new HashMap<>();
 
     /** Opens the worker's coordinator stream again after it was closed or forgotten. */
     @FunctionalInterface
@@ -261,15 +256,7 @@ final class ActiveTaskTurn implements AutoCloseable {
 
     /**
      * Records one frame, as {@link FramePublisher.Sender} asks for it, on a new stream when the
-     * worker's stream is gone. The coordinator closes the stream when it takes no frame of the
-     * attempt any more, while it judges the worker's candidate, and also when it cannot save a
-     * frame, and its answer is the same each time. So the frame waits like any other, but once
-     * {@link #MAX_LOST_STREAMS} new streams in a row were closed by the frame they were opened for,
-     * the attempt counts as closed. The coordinator writes every stream into its transcript, which
-     * has a limited number of entries, so the turn must not go on opening them.
-     *
-     * <p>Notes and checkpoints are counted apart. The pauses of the publisher give each kind about
-     * three seconds for its five streams, and a coordinator that cannot save may need that long.
+     * worker's stream is gone.
      */
     private void record(AgentTurn.Command command) {
         try {
@@ -277,31 +264,19 @@ final class ActiveTaskTurn implements AutoCloseable {
         } catch (ToolRefusedException refused) {
             boolean streamGone = ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())
                     || UNKNOWN_WORKER.equals(refused.code());
-            if (!streamGone || !reopened(refused)) {
+            if (!streamGone || closedByCoordinator.get()) {
                 throw refused;
             }
-            recordOnNewStream(command);
-        }
-        lostStreams.clear();
-    }
-
-    private void recordOnNewStream(AgentTurn.Command command) {
-        try {
-            mcp.callTool(command.tool(), command.arguments());
-        } catch (ToolRefusedException refused) {
-            if (ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())
-                    && lostStreams.merge(command.tool(), 1, Integer::sum) == MAX_LOST_STREAMS) {
-                publisher.attemptClosed();
+            if (!reopened(refused)) {
+                throw new AgentHostException(
+                        refused.getMessage() + "; the worker is connected again", refused);
             }
-            throw refused;
+            mcp.callTool(command.tool(), command.arguments());
         }
     }
 
-    /** Opens a new stream, unless there is one already or the attempt is over. */
+    /** Opens a new stream, unless there is one already. */
     private boolean reopened(ToolRefusedException refused) {
-        if (closedByCoordinator.get() || lostStreams.containsValue(MAX_LOST_STREAMS)) {
-            return false;
-        }
         try {
             return rejoin.open();
         } catch (ThrottledException throttled) {

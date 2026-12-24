@@ -576,6 +576,32 @@ class AgentHostTurnRetryIT {
         });
     }
 
+    /**
+     * The host reads the list of workers before it opens the stream again. It tries that as often as
+     * the frame, so it must not open a session each time, as it may between two turns.
+     */
+    @ParameterizedTest
+    @CsvSource({"403, 1", "503, 0", "permission-denied, 0"})
+    void aListOfWorkersThatFailsDuringATurnOpensNoSessionForEachTry(String answer, int sessions) throws Exception {
+        withLeasedTurn((host, provider, coord, taskId) -> {
+            long[] opened = {0};
+            provider.turn = context -> {
+                closeStream(coord, taskId);
+                opened[0] = link.sent("\"initialize\"");
+                if (answer.startsWith("permission")) {
+                    link.failTool("\"delegation-worker-list\"", answer, 4);
+                } else {
+                    link.lose("\"delegation-worker-list\"", Integer.parseInt(answer), 4);
+                }
+                checkpoint(context, 1, "first");
+                awaitRecorded(coord, taskId, List.of("checkpoint:first"));
+            };
+            assertThat(host.pollOnce()).isTrue();
+            assertThat(link.lost()).isEqualTo(4);
+            assertThat(link.sent("\"initialize\"")).isEqualTo(opened[0] + sessions);
+        });
+    }
+
     /** The coordinator closes the stream when it cannot save a frame, and here that hits the next one too. */
     @Test
     void twoFailedSavesInARowCostNoCheckpoint() throws Exception {
