@@ -271,6 +271,33 @@ class SparqlOptimizerTest {
                 .containsOnlyOnce("exists").satisfies(it -> assertThat(it.split("!= ", -1)).hasSize(301));
     }
 
+    /** A row also pays for the size of a copy. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "OPTIONAL { ?s <urn:q#> ?o }",
+        "?s <urn:q#> ?o .",
+        "FILTER EXISTS { ?s <urn:q#> ?o }",
+        "{ ?s <urn:q#> ?o } UNION"
+    })
+    void aBigExistsIsNotCopiedForManyValues(String part) {
+        String pattern = "?s ?p ?o . " + repeated(30, " ", part) + " { ?s ?p ?o }";
+        Op query = compiled("SELECT * { ?s ?p ?o FILTER (?o IN (" + repeated(98, ", ", "'#'") + ")) FILTER EXISTS { "
+                + pattern + " } }");
+        for (Op form : List.of(query, Algebra.toQuadForm(query))) {
+            Op plan = Algebra.optimize(form, SparqlFunctions.contextFor(DatasetGraphFactory.empty()));
+            assertThat(plan.toString().split("<urn:q29>", -1)).hasSize(2);
+        }
+    }
+
+    /** Jena takes the condition that it cannot place out of the filter that it was given. */
+    @Test
+    void aFilterThatStaysKeepsItsConditions() {
+        String pattern = "SELECT ?v { GRAPH <urn:g> { ?s ?p ?v } FILTER (?v IN ('ab', 'b', 'c', 1)) FILTER EXISTS { "
+                + nested("?s ?p ?v FILTER EXISTS { %s }", 12, "?s ?p ?v") + " }";
+        assertThat(routes.select(Route.LOCAL, query(pattern + " }")).rows()).hasSize(1);
+        assertThat(routes.select(Route.LOCAL, query(pattern + " FILTER (BOUND(?none)) }")).rows()).isEmpty();
+    }
+
     /** Three copies of 99 values would be nearly a million EXISTS, made by the last filter alone. */
     @Test
     void theLastFilterDoesNotCopyTooOftenEither() {
