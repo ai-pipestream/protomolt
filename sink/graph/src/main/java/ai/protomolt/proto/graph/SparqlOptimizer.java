@@ -26,7 +26,12 @@ final class SparqlOptimizer extends OptimizerStd {
 
     @Override
     protected Op transformExprConstantFolding(Op op) {
-        return Transformer.transform(new TransformCopy(), new ConstantFolding(), op);
+        try {
+            return Transformer.transform(new TransformCopy(), new ConstantFolding(), op);
+        } catch (IllegalArgumentException changedUnfold) {
+            // Jena refuses an UNFOLD whose expression this step has changed. The step only saves time.
+            return op;
+        }
     }
 
     private static final class ConstantFolding extends ExprTransformConstantFold {
