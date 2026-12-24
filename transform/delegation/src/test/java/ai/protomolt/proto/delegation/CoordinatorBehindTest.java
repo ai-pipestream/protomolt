@@ -3,6 +3,7 @@ package ai.protomolt.proto.delegation;
 import ai.protomolt.proto.actions.ActionCatalog;
 import ai.protomolt.proto.actions.ActionContext;
 import ai.protomolt.proto.actions.ActionException;
+import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.delegation.v1.AcceptTaskRequest;
 import ai.protomolt.proto.delegation.v1.CancelTaskRequest;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -40,7 +41,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -465,6 +468,29 @@ class CoordinatorBehindTest extends CoordinatorLeaseFixture {
             assertThat(catchThrowableOfType(() -> behind.catalog.execute("delegation-candidate", sent),
                     ActionException.class).code()).isEqualTo("delegation-unavailable");
         }
+    }
+
+    /** Such a request cannot be read, and the coordinator looks at its store before it says so. */
+    @Test
+    void aCallerOverItsRateMakesItReadNothing() throws Exception {
+        leaveBehind(side -> side.offer(WORKER), side -> { });
+        SubmitCandidateRequest.Builder request = submission(1).toBuilder();
+        request.getCandidateBuilder().setResult(DeliverableFixtures.result("nothing is wrong", 1));
+        ObjectNode sent = (ObjectNode) new ObjectMapper().readTree(JsonFormat.printer()
+                .usingTypeRegistry(JsonFormat.TypeRegistry.newBuilder().add(DeliverableFixtures.reportType()).build())
+                .print(request));
+        String scope = behind.catalog.get("delegation-candidate").requiredScope();
+        Caller budgeted = Caller.scoped("a-worker", Set.of(scope), Map.of(scope, new Caller.Budget(5, 0)));
+
+        List<String> codes = new ArrayList<>();
+        for (int call = 0; call < 200; call++) {
+            codes.add(catchThrowableOfType(() -> behind.catalog.execute("delegation-candidate", sent, budgeted),
+                    ActionException.class).code());
+        }
+
+        assertThat(loads).hasValue(5);
+        assertThat(codes.subList(0, 5)).containsOnly("invalid-input");
+        assertThat(codes.subList(5, 200)).containsOnly("resource-exhausted");
     }
 
     private static Message keyed(Message request) {

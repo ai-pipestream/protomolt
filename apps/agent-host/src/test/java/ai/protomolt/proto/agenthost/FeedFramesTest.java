@@ -63,4 +63,10 @@ class FeedFramesTest {
         assertThat(FeedFrames.isSame("", "frame-2")).isTrue();
         assertThat(FeedFrames.isSame("", "")).isFalse();
     }
+
+    @Test
+    void aFrameThatIsKnownToBeLostIsNotMissed() {
+        assertThat(FeedFrames.isSame(FeedFrames.LOST, "")).isTrue();
+        assertThat(FeedFrames.isSame(FeedFrames.LOST, "frame-2")).isTrue();
+    }
 }

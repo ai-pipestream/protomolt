@@ -1,6 +1,7 @@
 package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
+import ai.protomolt.proto.delegation.v1.BlockedReport;
 import ai.protomolt.proto.delegation.v1.CancelledNotice;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
@@ -10,6 +11,7 @@ import ai.protomolt.proto.delegation.v1.ProgressEvent;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskReject;
+import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import com.google.protobuf.Timestamp;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,7 +35,7 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
 
     /** The lease would run for an hour, and nothing is left to wait for after each of these. */
     @ParameterizedTest
-    @ValueSource(strings = {"cancelled", "completed", "rejected", "failed", "renewed", "expired"})
+    @ValueSource(strings = {"cancelled", "completed", "rejected", "blocked", "failed", "renewed", "expired"})
     void aTimerEndsWhenItsLeaseEndsOrChanges(String event) throws Exception {
         try (var coordinator = coordinator(CandidateReviewer.manual())) {
             Worker worker = new Worker(coordinator, WORKER, 1);
@@ -48,6 +50,8 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
                 case "completed" -> complete(worker);
                 case "rejected" -> worker.send(TASK, 1, DelegateRequest.newBuilder()
                         .setReject(TaskReject.newBuilder().setAttempt(1).setReason("busy")));
+                case "blocked" -> worker.send(TASK, 1, DelegateRequest.newBuilder()
+                        .setBlocked(BlockedReport.newBuilder().setAttempt(1).setReason("no input")));
                 case "failed" -> worker.send(TASK, 1, DelegateRequest.newBuilder()
                         .setFailed(FailureReport.newBuilder().setAttempt(1).setError("broken")));
                 case "renewed" -> renew(worker);
@@ -312,7 +316,7 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
         }
     }
 
-    /** These frames change no phase, attempt or expiry, so they leave a timer that pauses alone. */
+    /** These frames end no lease and change no expiry, so they leave a timer that pauses alone. */
     @Test
     void aFrameThatChangesNoLeaseWakesNoTimer() throws Exception {
         try (var survivor = coordinator("survivor", CandidateReviewer.manual());
@@ -320,9 +324,9 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
             Worker worker = new Worker(survivor, HEALTHY_WORKER, 1);
             Thread timer = refusedReoffer(survivor, other);
             survivor.offer(HEALTHY_WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LONG_LEASE);
-            worker.accept(REVIEWED_TASK, 1);
+            assertNoWake(() -> worker.accept(REVIEWED_TASK, 1));
 
-            assertNoWake(survivor, () -> {
+            assertNoWake(() -> {
                 worker.send(REVIEWED_TASK, 1, DelegateRequest.newBuilder().setProgress(ProgressEvent.newBuilder()
                         .setAttempt(1).setProgressSeq(1).setMessage("half")));
                 worker.checkpoint(REVIEWED_TASK);
@@ -333,27 +337,27 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
                         .setSentAt(Timestamp.newBuilder().setSeconds(clock.instant().getEpochSecond()))));
             });
             survivor.cancel(REVIEWED_TASK, "not needed");
-            assertNoWake(survivor, () -> worker.send(REVIEWED_TASK, 1, DelegateRequest.newBuilder()
+            assertNoWake(() -> worker.send(REVIEWED_TASK, 1, DelegateRequest.newBuilder()
                     .setCancelled(CancelledNotice.newBuilder().setAttempt(1))));
             assertThat(timer.isAlive()).as("the pause goes on").isTrue();
         }
     }
 
-    private void assertNoWake(InProcessDelegationCoordinator coordinator, Runnable frames) throws Exception {
+    private void assertNoWake(Runnable frames) throws Exception {
         Thread.sleep(200); // Lets the timers go back to sleep that something before has woken.
         long reads = clock.reads.get();
-        var before = coordinator.state().tasks().get(REVIEWED_TASK);
-        long leaseFrames = store.entries().filter(entry -> entry.getCoordinatorFrame().hasRenewal()).count();
+        long leases = leaseFrames();
 
         frames.run();
 
         Thread.sleep(200);
         assertThat(clock.reads).hasValue(reads);
-        assertThat(coordinator.state().tasks().get(REVIEWED_TASK))
-                .extracting(DelegationReducer.TaskState::phase, DelegationReducer.TaskState::attempt)
-                .containsExactly(before.phase(), before.attempt());
-        assertThat(store.entries().filter(entry -> entry.getCoordinatorFrame().hasRenewal()).count())
-                .isEqualTo(leaseFrames);
+        assertThat(leaseFrames()).as("frames that end a lease or change its expiry").isEqualTo(leases);
+    }
+
+    private long leaseFrames() {
+        return store.entries().map(TranscriptEntry::getCoordinatorFrame).filter(frame -> frame.hasRenewal()
+                || frame.hasOffer() || frame.hasExpired() || frame.hasCancellation() || frame.hasAccepted()).count();
     }
 
     /** Returns the timer of a re-offer, which pauses for 3.2 seconds after the sixth refusal. */

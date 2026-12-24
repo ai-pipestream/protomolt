@@ -12,6 +12,9 @@ import java.util.function.UnaryOperator;
  */
 final class FeedFrames {
 
+    /** In place of the id of a frame of which an operator has said that it is lost. */
+    static final String LOST = "(lost)";
+
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final UnaryOperator<ObjectNode> watch;
@@ -31,11 +34,12 @@ final class FeedFrames {
     /**
      * Whether the frame that the coordinator has at a cursor is the one that the host has read there.
      *
-     * @param read what the host has read, or an empty text when an older host did not keep it
+     * @param read what the host has read, {@link #LOST}, or an empty text when an older host did not
+     *     keep it
      * @param there what the coordinator has, or an empty text when it has no event there
      */
     static boolean isSame(String read, String there) {
-        return !there.isEmpty() && (read.isEmpty() || read.equals(there));
+        return read.equals(LOST) || !there.isEmpty() && (read.isEmpty() || read.equals(there));
     }
 
     /** The id of the frame at this cursor, or an empty text when the coordinator does not have it. */
