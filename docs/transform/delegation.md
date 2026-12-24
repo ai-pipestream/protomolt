@@ -252,29 +252,26 @@ which the other one can have started a lease that it does not know:
 - the deadline of a running review that another coordinator started, because the
   candidate may have been handed back.
 
-It loads twice for such a time. The first load is made when the time has passed
-and finds what is stored by then. A save that the other coordinator began just
-before can still be under way, so the second load follows when that save must
-have ended, which is the `saveTimeout()` of the `TranscriptRepository` later.
-For the repository service that is the RPC timeout, 30 seconds by default. One
-load finds everything stored until then, also tasks that this coordinator has
-never seen, and gives every lease its timer.
+It looks at each of these times, and once more when a save that the other
+coordinator began just before must have ended. That is the `saveTimeout()` of
+the `TranscriptRepository` later: for the repository service the RPC timeout,
+30 seconds by default. A look is done once this coordinator has saved or loaded
+the transcript at that time or later. If it has not, it loads. One load finds
+everything stored until then, also tasks that this coordinator has never seen,
+and gives every lease its timer. Looks that are due together share one load.
 
-Times that pass together share their loads. Nothing is loaded when this
-coordinator has saved since the time: its save would have been refused if
-another one had written, and a slower save of another one is refused after it.
-A load that fails is tried up to eight times in all and does not fence the
-coordinator. Calls do not wait for these loads. After the last of them nothing
-is loaded any more: work that the other coordinator starts later, such as a new
-task, a new offer by a poster or a late verdict on a candidate, is found at the
-next save, reload or known deadline.
+A load that fails does not fence the coordinator. It is tried again after a
+pause, eight times in a row at most. Calls do not wait for these loads. After
+the last look nothing is loaded any more: work that the other coordinator starts
+later, such as a new task, a new offer by a poster or a late verdict on a
+candidate, is found at the next save, reload or known deadline.
 
-This finds every lease that another coordinator started in time, provided that
-its save is stored within the save timeout after the deadline on the clock of
-the coordinator that looks, and that one of the tries of the second load works.
-The difference between the two clocks counts against that timeout. A write that the storage completes later, although its
-caller has given up, can still be missed until the next save, reload or known
-deadline.
+This finds every lease that another coordinator started in time and that is
+stored before the second look, on the clock of the coordinator that looks. So
+the time that the save takes and the difference between the two clocks must
+together stay below the save timeout, and one of the tries of the second look
+has to work. A write that the storage completes later, although its caller has
+given up, can still be missed until the next save, reload or known deadline.
 
 The first offer committed for an expired task wins, whether a poster or the
 automatic re-offer committed it. An explicit offer that arrives after the

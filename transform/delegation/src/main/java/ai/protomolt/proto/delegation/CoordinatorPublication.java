@@ -212,7 +212,7 @@ final class CoordinatorPublication {
             fencePublication(uncertain);
             throw uncertain;
         }
-        state.savedAsOf = asked;
+        state.currentAsOf = asked;
         for (TranscriptEntry entry : batch) {
             state.record(entry);
         }
@@ -279,7 +279,7 @@ final class CoordinatorPublication {
         try {
             if (state.closed || state.publicationFenced() || state.transcriptVersion != version) return;
             if (loaded.map(Transcript::getEntriesList).orElse(List.of()).equals(state.entries)) {
-                state.loadedAsOf = asked;
+                state.currentAsOf = asked;
                 return;
             }
             restoreFrom(fresh, loaded, asked, check, afterRestore);
@@ -293,7 +293,7 @@ final class CoordinatorPublication {
         boolean restored = false;
         try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
-            rebuilt.loadedAsOf = asked;
+            rebuilt.currentAsOf = asked;
             loaded.ifPresent(transcript -> DelegationReplay.restore(reducer, rebuilt, transcript));
             check.accept(rebuilt.entries);
             List<Session> carried = state.adoptReloaded(rebuilt);

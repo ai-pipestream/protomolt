@@ -70,7 +70,7 @@ public interface TranscriptRepository {
      * the coordinator find it later. A repository that hands its saves to another one returns the
      * value of that one.
      *
-     * @return the longest duration of a save, not negative; 30 seconds unless overridden
+     * @return the longest duration of a save, from 0 to 24 hours; 30 seconds unless overridden
      */
     default Duration saveTimeout() {
         return Duration.ofSeconds(30);

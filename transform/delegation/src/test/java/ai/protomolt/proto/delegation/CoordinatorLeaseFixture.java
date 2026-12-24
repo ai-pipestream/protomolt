@@ -69,6 +69,12 @@ abstract class CoordinatorLeaseFixture {
                 AdmissionPolicy.allowAll(), reviewer, clock, store.view(name));
     }
 
+    /** A coordinator whose clock is {@code ahead} of the one of the others. */
+    InProcessDelegationCoordinator coordinatorAhead(String name, Duration ahead) {
+        return new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(), CandidateReviewer.manual(),
+                Clock.offset(clock, ahead), store.view(name));
+    }
+
     InProcessDelegationCoordinator coordinatorWithoutTimers(String name) {
         return new InProcessDelegationCoordinator(
                 AdmissionPolicy.allowAll(), CandidateReviewer.manual(), clock, store.view(name), false);

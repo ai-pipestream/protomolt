@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,7 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
 import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * What a coordinator finds out by itself about work that another one did on the same transcript
@@ -115,16 +117,9 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
                 second.accept(TASK, 2);
                 second.disconnect();
             }
-            int seen = survivor.transcript().getEntriesCount();
             clock.advance(Duration.ofSeconds(2)); // The end of the resume window.
 
-            assertThat(survivor.waitForEvent(TASK, seen, PATIENCE)).as("the second offer").isPresent();
-            long deadline = System.nanoTime() + PATIENCE.toNanos();
-            while (survivor.state().tasks().get(TASK).phase() != DelegationReducer.Phase.EXPIRED) {
-                assertThat(System.nanoTime()).as("attempt 2 expires").isLessThan(deadline);
-                Thread.sleep(20);
-            }
-            assertThat(survivor.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            awaitExpiryOfAttemptTwo(survivor);
         }
     }
 
@@ -164,6 +159,22 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
         }
     }
 
+    /** The clock stands still at the deadline, so the load begins exactly then. */
+    @Test
+    void aLoadAtTheVeryDeadlineIsEnough() throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
+            new Worker(coordinator, WORKER, 1);
+            coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+            store.beforeLoad = view -> loads.incrementAndGet();
+            clock.instant = DelegationTimes.recordable(START.plus(LEASE));
+            awaitCount(loads, 1);
+            Thread.sleep(500);
+
+            assertThat(loads).hasValue(1);
+        }
+    }
+
     /** A save after the deadline proves as much as a load does. */
     @Test
     void anOpenOfferCostsNoLoadWhenTheCoordinatorSavedAfterItsDeadline() throws Exception {
@@ -173,6 +184,7 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
             new Worker(coordinator, WORKER, 1);
             coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), lease);
             store.beforeLoad = view -> loads.incrementAndGet();
+            Thread.sleep(500); // The timer has to sleep before the clock moves.
             clock.advance(lease);
             new Worker(coordinator, HEALTHY_WORKER, 1);
             Thread.sleep(lease.plusMillis(500));
@@ -318,10 +330,10 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
         }
     }
 
-    /** The save refuses whatever was under way, so nothing is left to look for. */
+    /** What counts is when this coordinator last knew the store, by a save as well as by a load. */
     @Test
-    void aSaveAfterTheFirstLookMakesTheSecondOneNeedless() throws Exception {
-        store.saveTimeout = LEASE;
+    void aSaveAfterTheSecondTimeMakesItsLoadNeedless() throws Exception {
+        store.saveTimeout = Duration.ofSeconds(4); // Real time enough for the save on a slow machine.
         AtomicInteger loads = new AtomicInteger();
         try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
             new Worker(coordinator, WORKER, 1);
@@ -329,12 +341,110 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
             store.beforeLoad = view -> loads.incrementAndGet();
             clock.advance(LEASE);
             awaitCount(loads, 1);
-            Thread.sleep(200);
+            Thread.sleep(500); // The timer has to sleep before the clock moves.
+            clock.advance(store.saveTimeout);
             new Worker(coordinator, HEALTHY_WORKER, 1);
-            clock.advance(LEASE);
-            Thread.sleep(LEASE.plusMillis(500));
+            Thread.sleep(store.saveTimeout.plusMillis(500));
 
             assertThat(loads).hasValue(1);
+        }
+    }
+
+    /** The other clock is behind, so a worker can still accept there after this save. */
+    @Test
+    void aSaveBetweenTheTwoLooksDoesNotReplaceTheSecondOne() throws Exception {
+        store.saveTimeout = LEASE.multipliedBy(2);
+        AtomicInteger loads = new AtomicInteger();
+        try (var survivor = coordinatorAhead("survivor", LEASE)) {
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE.multipliedBy(2));
+                survivor.reloadFromTranscript();
+                store.beforeLoad = view -> loads.incrementAndGet();
+                clock.advance(LEASE.plusMillis(500));
+                awaitCount(loads, 1);
+                Thread.sleep(200);
+                new Worker(survivor, HEALTHY_WORKER, 1);
+                leaving.reloadFromTranscript();
+                lost.accept(TASK, 1);
+                lost.disconnect();
+            }
+            clock.advance(store.saveTimeout);
+
+            awaitExpiry(survivor, 1);
+        }
+    }
+
+    /** The survivor saved after the deadline of an offer that it did not know yet. */
+    @Test
+    void aSaveFromBeforeAReloadDoesNotReplaceALook() throws Exception {
+        store.saveTimeout = LEASE.multipliedBy(2);
+        try (var survivor = coordinatorAhead("survivor", LEASE.multipliedBy(2))) {
+            new Worker(survivor, HEALTHY_WORKER, 1);
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+                survivor.reloadFromTranscript();
+                lost.accept(TASK, 1);
+                lost.disconnect();
+            }
+            clock.advance(store.saveTimeout);
+
+            awaitExpiry(survivor, 1);
+        }
+    }
+
+    /** An automatic re-offer is still possible in the last instant of the resume window. */
+    @Test
+    void aReofferInTheLastInstantOfTheResumeWindowIsFoundAfterASaveInTheSameInstant() throws Exception {
+        try (var survivor = coordinator("survivor", CandidateReviewer.manual())) {
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Instant windowEnd = expireWithAResumeWindow(leaving, survivor);
+                clock.instant = windowEnd;
+                new Worker(survivor, HEALTHY_WORKER, 1);
+                leaving.reloadFromTranscript();
+                Worker again = new Worker(leaving, WORKER, 2);
+                assertThat(leaving.state().tasks().get(TASK).attempt()).isEqualTo(2);
+                again.accept(TASK, 2);
+                again.disconnect();
+            }
+            clock.advance(LEASE.multipliedBy(2));
+
+            awaitExpiryOfAttemptTwo(survivor);
+        }
+    }
+
+    /** The reload comes after the end of the window, but before a save under way must have ended. */
+    @Test
+    void aReofferThatIsSavedAfterAReloadIsFound() throws Exception {
+        store.saveTimeout = LEASE.multipliedBy(2);
+        CountDownLatch saving = new CountDownLatch(1);
+        CountDownLatch reloaded = new CountDownLatch(1);
+        try (var survivor = coordinator("survivor", CandidateReviewer.manual())) {
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Instant windowEnd = expireWithAResumeWindow(leaving, leaving);
+                store.beforeSave = (view, last) -> {
+                    if (last.getCoordinatorFrame().getOffer().getAttempt() == 2) {
+                        saving.countDown();
+                        await(reloaded);
+                    }
+                };
+                clock.instant = windowEnd;
+                Thread reoffer = Thread.ofPlatform().start(() -> new Worker(leaving, WORKER, 2));
+                await(saving);
+                clock.advance(Duration.ZERO);
+                survivor.reloadFromTranscript();
+                reloaded.countDown();
+                reoffer.join();
+                assertThat(leaving.state().tasks().get(TASK).attempt()).isEqualTo(2);
+            }
+            clock.advance(store.saveTimeout);
+
+            long deadline = System.nanoTime() + PATIENCE.toNanos();
+            while (survivor.state().tasks().get(TASK).attempt() != 2) {
+                assertThat(System.nanoTime()).as("attempt 2 is found").isLessThan(deadline);
+                Thread.sleep(20);
+            }
         }
     }
 
@@ -418,6 +528,130 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
         }
     }
 
+    /** The failures before a save say nothing about the storage after it. */
+    @Test
+    void aSaveGivesTheNextLookAllItsTriesAgain() throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        try (var log = new CoordinatorWarnings();
+             var survivor = coordinator("survivor", CandidateReviewer.manual())) {
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LEASE);
+                leaving.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE.multipliedBy(2));
+                survivor.reloadFromTranscript();
+                store.beforeLoad = view -> {
+                    if (view.equals("survivor") && loads.incrementAndGet() <= 10) {
+                        throw new IllegalStateException("storage went away");
+                    }
+                };
+                clock.advance(LEASE);
+                awaitCount(loads, 5); // The fifth pause takes 1.6 seconds.
+                new Worker(survivor, HEALTHY_WORKER, 1);
+                leaving.reloadFromTranscript();
+                lost.accept(TASK, 1);
+                lost.disconnect();
+            }
+            clock.advance(LEASE);
+
+            awaitExpiry(survivor, 1);
+            assertThat(loads).hasValueGreaterThanOrEqualTo(11);
+            assertThat(log.messages).as("two rows of failures, none of eight").hasSize(2)
+                    .allSatisfy(message -> assertThat(message).contains("trying again"));
+        }
+    }
+
+    /** The eighth failure ends the look that began the row, not one that has just become due. */
+    @Test
+    void aLookThatBecomesDueBeforeTheLastTryOfAnotherOneGetsItsOwnTries() throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        try (var log = new CoordinatorWarnings();
+             var survivor = coordinator("survivor", CandidateReviewer.manual())) {
+            try (var leaving = coordinatorWithoutTimers("leaving")) {
+                Worker lost = new Worker(leaving, WORKER, 1);
+                leaving.offer(WORKER, REVIEWED_TASK, DelegationFixtures.spec("tests"), LEASE);
+                leaving.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE.multipliedBy(2));
+                survivor.reloadFromTranscript();
+                lost.accept(TASK, 1);
+                lost.disconnect();
+            }
+            store.beforeLoad = view -> {
+                if (loads.incrementAndGet() <= 9) {
+                    throw new IllegalStateException("storage went away");
+                }
+            };
+            clock.advance(LEASE);
+            awaitCount(loads, 6); // Two pauses of 3.2 and 6.4 seconds follow.
+            clock.advance(LEASE);
+
+            awaitExpiry(survivor, 1);
+            assertThat(log.messages).filteredOn(message -> message.contains("8 tries")).hasSize(1);
+        }
+    }
+
+    /** Closing breaks off a load that hangs, and that is no failure to report. */
+    @Test
+    void aLoadThatIsBrokenOffByTheCloseIsNotLogged() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch never = new CountDownLatch(1);
+        try (var log = new CoordinatorWarnings()) {
+            try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
+                new Worker(coordinator, WORKER, 1);
+                coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+                store.beforeLoad = view -> {
+                    loading.countDown();
+                    await(never);
+                };
+                clock.advance(LEASE);
+                await(loading);
+            }
+            Thread.sleep(500);
+
+            assertThat(log.messages).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PT-0.000000001S", "PT24H0.000000001S"})
+    void aSaveTimeoutThatMakesNoSenseIsRefused(String timeout) {
+        store.saveTimeout = Duration.parse(timeout);
+        assertThatThrownBy(() -> coordinator("only", CandidateReviewer.manual()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("save timeout");
+    }
+
+    /** A long history must not start a thread for each old task whenever the transcript is reloaded. */
+    @Test
+    void aReloadStartsNoTimerForTasksWhoseTimesAreLongOver() throws Exception {
+        try (var coordinator = coordinator("only", CandidateReviewer.manual())) {
+            Worker worker = new Worker(coordinator, WORKER, 1);
+            for (int i = 0; i < 10; i++) {
+                String expiring = uuid("expiring " + i);
+                coordinator.offer(WORKER, expiring, reoffering(), LEASE);
+                worker.accept(expiring, 1);
+                worker.checkpoint(expiring);
+                coordinator.offer(WORKER, uuid("without a checkpoint " + i), reoffering(), LEASE);
+                worker.accept(uuid("without a checkpoint " + i), 1);
+                coordinator.offer(WORKER, uuid("never accepted " + i), DelegationFixtures.spec("tests"), LEASE);
+            }
+            worker.disconnect();
+            clock.advance(LEASE);
+            long deadline = System.nanoTime() + PATIENCE.toNanos();
+            while (coordinator.state().tasks().values().stream()
+                    .filter(task -> task.phase() == DelegationReducer.Phase.EXPIRED).count() < 20) {
+                assertThat(System.nanoTime()).as("all leases expire").isLessThan(deadline);
+                Thread.sleep(20);
+            }
+            clock.advance(LONG_LEASE);
+            coordinator.reloadFromTranscript();
+            Thread.sleep(500);
+            clock.timers.clear();
+
+            coordinator.reloadFromTranscript();
+            Thread.sleep(500);
+
+            assertThat(clock.timers).isEmpty();
+        }
+    }
+
     /** Whoever only reads must not wait for a storage that does not answer. */
     @Test
     void aLookThatHangsDoesNotHoldTheLock() throws Exception {
@@ -447,6 +681,34 @@ class CoordinatorSurvivorTest extends CoordinatorLeaseFixture {
                     .isEqualTo(DelegationReducer.Phase.LEASED);
             coordinator.sendMessage(WORKER, REVIEWED_TASK, TaskMessageKind.TASK_MESSAGE_KIND_GUIDANCE,
                     "still here", "", List.of());
+        }
+    }
+
+    /** The coordinator {@code survivor} saves the expiry. Returns the last instant of the resume window. */
+    private Instant expireWithAResumeWindow(InProcessDelegationCoordinator leaving,
+            InProcessDelegationCoordinator survivor) throws InterruptedException {
+        TaskSpec.Builder spec = reoffering().toBuilder();
+        spec.getAutoReofferBuilder().getResumeWindowBuilder().setSeconds(2);
+        Worker lost = new Worker(leaving, WORKER, 1);
+        Instant expiry = DelegationTimes.recordable(clock.instant.plus(LEASE));
+        leaving.offer(WORKER, TASK, spec.build(), LEASE);
+        lost.accept(TASK, 1);
+        lost.checkpoint(TASK);
+        lost.disconnect();
+        survivor.reloadFromTranscript();
+        clock.advance(LEASE);
+        survivor.expireLeases(clock.instant());
+        awaitExpiry(survivor, 1);
+        return expiry.plusSeconds(2);
+    }
+
+    private static void awaitExpiryOfAttemptTwo(InProcessDelegationCoordinator survivor)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + PATIENCE.toNanos();
+        while (survivor.state().tasks().get(TASK).attempt() != 2
+                || survivor.state().tasks().get(TASK).phase() != DelegationReducer.Phase.EXPIRED) {
+            assertThat(System.nanoTime()).as("attempt 2 expires").isLessThan(deadline);
+            Thread.sleep(20);
         }
     }
 

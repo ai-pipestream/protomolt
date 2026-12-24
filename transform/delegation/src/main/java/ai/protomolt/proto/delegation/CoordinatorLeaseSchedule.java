@@ -11,11 +11,11 @@ import com.google.protobuf.util.Durations;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
@@ -45,6 +45,7 @@ final class CoordinatorLeaseSchedule {
     private static final long FIRST_CONFLICT_PAUSE_MILLIS = 100;
     private static final long MAX_CONFLICT_PAUSE_MILLIS = 10_000;
     private static final int MAX_FAILED_LOOKS = 8;
+    private static final java.time.Duration MAX_SAVE_TIMEOUT = java.time.Duration.ofDays(1);
 
     private final ReentrantLock lock;
     private final DelegationCoordinatorState state;
@@ -59,8 +60,12 @@ final class CoordinatorLeaseSchedule {
     private Runnable onLook = () -> { };
     /** The lease timers that are not done yet. */
     private final Set<LeaseTimer> armed = new HashSet<>();
-    /** The looks that are still to be done, the next one first. One task does them all. */
-    private final NavigableSet<Look> looks = new TreeSet<>();
+    /**
+     * The times at which to look at the stored transcript, the next one first. A look is done once
+     * this coordinator has saved or loaded the transcript at that time or later. One task does
+     * them all.
+     */
+    private final NavigableSet<Instant> looks = new TreeSet<>();
     private final Condition looksChanged;
     private boolean looking;
 
@@ -72,6 +77,10 @@ final class CoordinatorLeaseSchedule {
         this.state = Objects.requireNonNull(state, "state");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.saveTimeout = Objects.requireNonNull(saveTimeout, "saveTimeout");
+        if (saveTimeout.isNegative() || saveTimeout.compareTo(MAX_SAVE_TIMEOUT) > 0) {
+            throw new IllegalArgumentException(
+                    "the save timeout of the transcript repository must be 0 to 24 hours: " + saveTimeout);
+        }
         this.scheduleLeaseExpiries = scheduleLeaseExpiries;
         this.runtimeTasks = Objects.requireNonNull(runtimeTasks, "runtimeTasks");
         this.frames = Objects.requireNonNull(frames, "frames");
@@ -185,7 +194,7 @@ final class CoordinatorLeaseSchedule {
      */
     private void offerAgain(TaskRuntime task) {
         onLeaseExpired.accept(task);
-        CoordinatorCheckpointReoffer.lastAutoReoffer(task).ifPresent(this::lookAt);
+        CoordinatorCheckpointReoffer.lastAutoReoffer(task).ifPresent(this::lookAfter);
     }
 
     /**
@@ -237,66 +246,64 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * One look at the stored transcript, {@code at} a time from {@code due} on. Until {@code due}
-     * another coordinator can give a task a lease that this one cannot see.
-     */
-    private record Look(Instant at, Instant due) implements Comparable<Look> {
-        private static final Comparator<Look> ORDER =
-                Comparator.comparing(Look::at).thenComparing(Look::due);
-
-        @Override
-        public int compareTo(Look other) {
-            return ORDER.compare(this, other);
-        }
-    }
-
-    /**
      * Arms the timer of a task, unless it already has one for this lease: a runtime task sleeps
      * until the expiry, expires the lease when the task still has it, and offers an expired task
      * again. A renewal changes the expiry and a new offer changes the attempt, so a timer of an
      * earlier lease does nothing. The timer has no caller to throw to, so a failed expiry or
      * re-offer is logged with its cause. A timer that finds publication fenced does nothing
-     * either: the reload that lifts the fence arms the task again. Callers hold the coordinator
-     * monitor.
+     * either: the reload that lifts the fence arms the task again. A task that this coordinator
+     * can do nothing for any more gets no timer, only the looks that are not done yet. Callers
+     * hold the coordinator monitor.
      */
     void scheduleExpiry(TaskRuntime task) {
         if (!scheduleLeaseExpiries) return;
+        Instant now = clock.instant();
+        if (task.phase == DelegationReducer.Phase.OFFERED && !task.expiry.isAfter(now)) {
+            lookAt(task.expiry);
+            return;
+        }
+        if (task.phase == DelegationReducer.Phase.EXPIRED) {
+            Optional<Instant> last = CoordinatorCheckpointReoffer.lastAutoReoffer(task);
+            if (last.isEmpty() || last.get().isBefore(now)) {
+                last.ifPresent(this::lookAfter);
+                return;
+            }
+        }
         arm(new LeaseTimer(task.taskId, task.attempt, task.expiry));
     }
 
     /**
-     * Looks at the stored transcript when {@code due} has passed, and once more when a save that
-     * was under way then must have ended. A load shows only what is stored already, and it does
-     * not stop a slower save as a save of this coordinator does. Every task whose lease another
-     * coordinator can start until {@code due} is found that way. Callers hold the coordinator
-     * monitor.
+     * Finds every lease that another coordinator starts before {@code end}. It looks at the stored
+     * transcript at that time, and again when a save that was under way then must have ended.
+     * Callers hold the coordinator monitor.
      */
-    void lookAt(Instant due) {
+    void lookAt(Instant end) {
         if (!scheduleLeaseExpiries) return;
-        looks.add(new Look(due, due));
-        looks.add(new Look(due.plus(saveTimeout), due));
+        looks.add(end);
+        looks.add(end.plus(saveTimeout));
         startLooking();
     }
 
-    /**
-     * Whether a look is not needed any more. A save of this coordinator since {@code due} is
-     * enough, because it is refused when another one has written, and because it makes the storage
-     * refuse whatever was still under way.
-     */
-    private boolean settled(Look look) {
-        return !state.savedAsOf.isBefore(look.due()) || !state.loadedAsOf.isBefore(look.at());
+    /** Like {@link #lookAt}, for a lease that can still start at {@code last} itself. */
+    private void lookAfter(Instant last) {
+        lookAt(last.plusNanos(1));
+    }
+
+    /** The next look that is not done, or {@code null}. */
+    private Instant nextLook() {
+        looks.headSet(state.currentAsOf, true).clear();
+        return looks.isEmpty() ? null : looks.first();
     }
 
     /** A fence ends the looking. The reload that lifts it arms the tasks, and they start it again. */
     private void startLooking() {
-        looks.removeIf(this::settled);
-        if (looks.isEmpty() || state.closed || state.publicationFenced()) return;
+        if (nextLook() == null || state.closed || state.publicationFenced()) return;
         if (looking) {
             looksChanged.signal();
             return;
         }
         looking = true;
-        submit(this::lookUntilSettled, "looking for the work of other coordinators failed");
+        submit(this::lookUntilDone, "looking for the work of other coordinators failed");
     }
 
     /**
@@ -304,18 +311,16 @@ final class CoordinatorLeaseSchedule {
      * fence publication, because no save is in doubt. It is tried again after a pause, and also
      * serves the looks that have become due by then.
      */
-    private void lookUntilSettled() throws InterruptedException {
-        int failed = 0;
+    private void lookUntilDone() throws InterruptedException {
+        Failures failures = null;
         while (awaitLook()) {
+            Instant begun = clock.instant();
             try {
                 onLook.run();
-                failed = 0;
+                failures = null;
             } catch (RuntimeException | Error failure) {
-                failed = lookFailed(failure, failed + 1);
-                if (failed < 0) {
-                    throw failure;
-                }
-                Thread.sleep(conflictPause(failed));
+                failures = lookFailed(failure, begun, failures);
+                Thread.sleep(conflictPause(failures == null ? 0 : failures.count()));
             }
         }
     }
@@ -324,10 +329,9 @@ final class CoordinatorLeaseSchedule {
     private boolean awaitLook() throws InterruptedException {
         lock.lock();
         try {
-            while (!state.closed && !state.publicationFenced()) {
-                looks.removeIf(this::settled);
-                if (looks.isEmpty()) break;
-                java.time.Duration wait = java.time.Duration.between(clock.instant(), looks.first().at());
+            Instant next;
+            while (!state.closed && !state.publicationFenced() && (next = nextLook()) != null) {
+                java.time.Duration wait = java.time.Duration.between(clock.instant(), next);
                 if (!wait.isPositive()) {
                     return true;
                 }
@@ -341,29 +345,45 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Returns how many loads in a row have failed, 0 after giving up the looks that are due, or a
-     * negative number when this coordinator cannot look any more.
+     * Loads that failed in a row since {@code begun}, while the transcript stayed at
+     * {@code version}. A save or a reload in between has shown that the storage works again.
      */
-    private int lookFailed(Throwable failure, int failed) {
+    private record Failures(Instant begun, long version, int count) {
+    }
+
+    /**
+     * Counts a failed load. The last failure in a row gives up the looks that were due when the
+     * row began, so each look gets all its tries, and returns {@code null}. Throws
+     * {@code failure} when this coordinator cannot look any more.
+     */
+    private Failures lookFailed(Throwable failure, Instant begun, Failures before) {
         lock.lock();
         try {
             if (state.publicationFenced() || failure instanceof Error) {
                 looking = false;
-                return -1;
+                if (failure instanceof Error error) {
+                    throw error;
+                }
+                throw (RuntimeException) failure;
             }
-            if (failed == MAX_FAILED_LOOKS) {
+            if (state.closed) {
+                return null; // The close broke the load off.
+            }
+            Failures row = before != null && before.version() == state.transcriptVersion
+                    ? new Failures(before.begun(), before.version(), before.count() + 1)
+                    : new Failures(begun, state.transcriptVersion, 1);
+            if (row.count() == MAX_FAILED_LOOKS) {
                 LOG.log(System.Logger.Level.ERROR, "could not look for the work of other coordinators"
-                        + " in " + failed + " tries; a lease that one of them started may not expire"
-                        + " until the next save or reload", failure);
-                Instant now = clock.instant();
-                looks.removeIf(look -> !look.at().isAfter(now));
-                return 0;
+                        + " in " + MAX_FAILED_LOOKS + " tries; a lease that one of them started may not"
+                        + " expire until the next save or reload", failure);
+                looks.headSet(row.begun(), true).clear();
+                return null;
             }
-            if (failed == 1) {
+            if (row.count() == 1) {
                 LOG.log(System.Logger.Level.WARNING, "could not look for the work of other"
                         + " coordinators; trying again up to " + (MAX_FAILED_LOOKS - 1) + " times", failure);
             }
-            return failed;
+            return row;
         } finally {
             lock.unlock();
         }

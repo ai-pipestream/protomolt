@@ -56,15 +56,10 @@ final class DelegationCoordinatorState {
     /** Why transcript publication is fenced, or {@code null} while it is available. */
     Throwable publicationFailure;
     /**
-     * When the last save began. These entries are all that other coordinators began to save until
-     * then: what was stored would have refused this save, and what was under way is refused by it.
+     * When the last save or load began that worked. These entries hold everything that was stored
+     * before that: a load shows it, and a save is refused when something is missing.
      */
-    Instant savedAsOf = Instant.MIN;
-    /**
-     * When the last load began. These entries were all that was stored then, but a save of another
-     * coordinator can have been under way and land after it.
-     */
-    Instant loadedAsOf = Instant.MIN;
+    Instant currentAsOf = Instant.MIN;
 
     /**
      * Monotonic version of {@link #entries}, bumped by every {@link #record} call. Readers
@@ -147,7 +142,7 @@ final class DelegationCoordinatorState {
         boundCommits.clear();
         boundCommits.putAll(rebuilt.boundCommits);
         transcriptUnknownFields = rebuilt.transcriptUnknownFields;
-        loadedAsOf = rebuilt.loadedAsOf;
+        currentAsOf = rebuilt.currentAsOf;
         cursor = rebuilt.cursor;
         transcriptVersion++;
         publicationFailure = null;
