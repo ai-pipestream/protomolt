@@ -6,6 +6,7 @@ import ai.protomolt.proto.actions.ActionException;
 import ai.protomolt.proto.delegation.DelegationFixtures.TranscriptBuilder;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
 import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
+import ai.protomolt.proto.delegation.v1.AcceptTaskRequest;
 import ai.protomolt.proto.delegation.v1.CancelTaskRequest;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
@@ -22,6 +23,7 @@ import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Message;
+import com.google.protobuf.util.Timestamps;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,10 +37,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
@@ -175,6 +180,59 @@ class DelegationLateRequestTest {
         assertThat(refusal("delegation-progress", progress(TASK))).isEqualTo("worker-stream-failed");
     }
 
+    /**
+     * A worker that was not admitted, or that another stream has replaced, learns nothing about any
+     * task: not whether it exists, whose it is or how far it is.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aSenderThatIsNotTheAdmittedWorkerIsToldNothingAboutTasks(boolean replaced) {
+        AdmissionPolicy onlyTheOwner = hello -> hello.getWorkerId().equals(WORKER) || replaced
+                ? AdmissionPolicy.Decision.admit() : AdmissionPolicy.Decision.reject("unknown here");
+        try (var strict = new InProcessDelegationCoordinator(onlyTheOwner, CandidateReviewer.manual());
+             var workers = new DelegationBridge(strict)) {
+            ActionCatalog verbs = DelegationActions.register(ActionCatalog.defaults(ActionContext.create()), workers);
+            workers.registerWorker(hello(WORKER));
+            workers.offer(WORKER, TASK, SPEC, Duration.ofMinutes(5), null);
+            Set<List<String>> answers = new HashSet<>();
+            for (Message request : List.of(
+                    AcceptTaskRequest.newBuilder().setWorkerId(OTHER).setTaskId(TASK).setAttempt(1).build(),
+                    AcceptTaskRequest.newBuilder().setWorkerId(OTHER).setTaskId(SECOND_TASK).setAttempt(1).build(),
+                    SendTaskMessageRequest.newBuilder().setTaskId(TASK).setSender(OTHER).setRecipient("coordinator")
+                            .setKind(TaskMessageKind.TASK_MESSAGE_KIND_NOTE).setText("a note").build(),
+                    SendTaskMessageRequest.newBuilder().setTaskId(SECOND_TASK).setSender(OTHER)
+                            .setRecipient("coordinator").setKind(TaskMessageKind.TASK_MESSAGE_KIND_NOTE)
+                            .setText("a note").build())) {
+                assertThat(workers.registerWorker(hello(OTHER)).admitted()).isEqualTo(replaced);
+                if (replaced) {
+                    openAnotherStream(strict, OTHER);
+                }
+                Transcript before = strict.transcript();
+                String tool = request instanceof AcceptTaskRequest ? "delegation-accept" : "delegation-message";
+                List<String> texts = new ArrayList<>();
+                for (int sent = 1; sent <= 2; sent++) {
+                    ActionException refused = catchThrowableOfType(
+                            () -> verbs.execute(tool, request), ActionException.class);
+                    assertThat(refused.code()).isIn("worker-stream-failed", "unknown-worker");
+                    texts.add(refused.getMessage());
+                }
+                answers.add(texts);
+                assertThat(strict.transcript()).as("nothing is recorded").isEqualTo(before);
+            }
+            assertThat(answers).as("the same answers for every task and for every request").hasSize(1);
+        }
+    }
+
+    private static void openAnotherStream(InProcessDelegationCoordinator coordinator, String workerId) {
+        long seq = coordinator.workerResumption(workerId)
+                .lastSequence(new InProcessDelegationCoordinator.Scope("", 0)) + 1;
+        Answer answer = new Answer();
+        coordinator.delegate(answer).onNext(DelegateRequest.newBuilder()
+                .setFrameId(DelegationFixtures.uuid("another stream " + seq)).setSeq(seq)
+                .setSentAt(Timestamps.fromMillis(1_700_000_000_000L)).setHello(hello(workerId)).build());
+        assertThat(answer.error).isNull();
+    }
+
     /** The worker would start over from a state that is not the one it is told to go on with. */
     @Test
     void anOfferThatResumesNamesTheCheckpointThatWasRecorded() throws Exception {
@@ -252,7 +310,7 @@ class DelegationLateRequestTest {
                 assertThat(answer.error).isNull();
                 DelegateRequest sent = frame.getValue().apply(log).lastEntry().getWorkerFrame();
                 RuntimeException refused = catchThrowableOfType(() ->
-                        restored.requireStillOpenFor(WORKER, TASK, sent), RuntimeException.class);
+                        restored.requireStillOpenFor(WORKER, answer, TASK, sent), RuntimeException.class);
 
                 stream.onNext(sent);
 

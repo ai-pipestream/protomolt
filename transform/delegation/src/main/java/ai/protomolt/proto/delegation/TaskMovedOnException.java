@@ -5,7 +5,7 @@ package ai.protomolt.proto.delegation;
  * attempt or the candidate it names has ended, or is not the one that is open, or it needs a task
  * without an open attempt and somebody else has offered the task. An attempt never opens again.
  */
-final class TaskMovedOnException extends IllegalStateException {
+final class TaskMovedOnException extends IllegalStateException implements StateRefusal {
     TaskMovedOnException(String message) {
         super(message);
     }

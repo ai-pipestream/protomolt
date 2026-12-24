@@ -70,6 +70,9 @@ final class DelegationCoordinatorState {
      */
     long transcriptVersion;
 
+    /** How often {@link #adoptReloaded} replaced this projection. */
+    long reloads;
+
     Transcript.Builder transcriptBuilder() {
         return Transcript.newBuilder().setUnknownFields(transcriptUnknownFields).addAllEntries(entries);
     }
@@ -147,6 +150,7 @@ final class DelegationCoordinatorState {
         currentAsOf = rebuilt.currentAsOf;
         cursor = rebuilt.cursor;
         transcriptVersion++;
+        reloads++;
         publicationFailure = null;
         return carried;
     }

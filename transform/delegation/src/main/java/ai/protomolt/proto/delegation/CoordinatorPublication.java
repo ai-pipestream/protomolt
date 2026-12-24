@@ -252,7 +252,7 @@ final class CoordinatorPublication {
             fencePublication(failure);
             throw failure;
         }
-        restoreFrom(fresh, loaded, asked, check, afterRestore);
+        restoreFrom(fresh, loaded, asked, check, afterRestore, true);
     }
 
     /**
@@ -261,8 +261,11 @@ final class CoordinatorPublication {
      * that fails changes nothing: publication is not fenced, because no save is in doubt. The
      * coordinator monitor is free during the load. A save or a reload in that time has shown
      * more than this load, whose result is then dropped. Callers do not hold the monitor.
+     *
+     * @param fence whether what was loaded fences publication when it cannot be taken over
      */
-    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore,
+            boolean fence) {
         Instant asked;
         long version;
         TranscriptRepository fresh;
@@ -283,14 +286,14 @@ final class CoordinatorPublication {
                 state.currentAsOf = asked;
                 return;
             }
-            restoreFrom(fresh, loaded, asked, check, afterRestore);
+            restoreFrom(fresh, loaded, asked, check, afterRestore, fence);
         } finally {
             lock.unlock();
         }
     }
 
     private void restoreFrom(TranscriptRepository fresh, Optional<Transcript> loaded, Instant asked,
-            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore, boolean fence) {
         boolean restored = false;
         try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
@@ -303,7 +306,7 @@ final class CoordinatorPublication {
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
             // A save that failed after the restore has already fenced with its own cause.
-            if (!restored || !state.publicationFenced()) {
+            if (restored ? !state.publicationFenced() : fence) {
                 fencePublication(failure);
             }
             throw failure;
