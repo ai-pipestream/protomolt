@@ -165,8 +165,10 @@ production code. Reuse these mature modules and keep expanding their test suites
     the proto lint and nothing long. The merged state gets two or three review
     passes, depending on how complex it is, and one full CI run. Then one pull
     request brings `develop` to main.
-- **A draft may be opened early.** It gets short checks only, never a long run. A
-  reviewer may fix a draft, and says so in a comment on the pull request first.
+- **A draft may be opened early.** It gets short checks only, never a long run. On
+  Forgejo the TEI lane is red for a draft: once the draft is marked as ready, push
+  to it, or close and open it, and the lane runs. A reviewer may fix a draft, and
+  says so in a comment on the pull request first.
 - **When one pull request breaks `develop`, take it out** with a revert and let the
   others go on. It comes back when it is fixed. Before that, merge `develop` into
   its branch and revert the revert there: git counts the old commits as merged, so

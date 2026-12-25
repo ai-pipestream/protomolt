@@ -10,7 +10,6 @@ on:
   # A pull request into develop is tested with the others, in the one from develop to main.
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'search/**'
       - '.forgejo/workflows/tei-integration.yml'
@@ -35,14 +34,20 @@ concurrency:
 
 jobs:
   tei-integration:
-    # A draft gets no long run; it starts when the pull request is ready.
-    if: github.event.pull_request.draft != true
     # Repository variables select a Docker-capable runner and persistent cache path.
     runs-on: ${{ vars.PROTOMOLT_TEI_RUNNER || 'ubuntu-latest' }}
     env:
       PROTOMOLT_PUBLIC_MAVEN_URL: ${{ vars.PROTOMOLT_PUBLIC_MAVEN_URL || 'https://maven.rokkon.com/releases' }}
       PROTOMOLT_TEI_CACHE: ${{ vars.PROTOMOLT_TEI_CACHE || '/work/tei-model-cache' }}
     steps:
+      # Forgejo sends no event when a draft is marked as ready, and it counts a
+      # skipped job as green. So a draft fails here, until the lane has really run.
+      - name: A draft gets no long run
+        if: github.event.pull_request.draft
+        run: |
+          echo "::error::This is a draft. When it is ready, push to it, or close and open it."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
