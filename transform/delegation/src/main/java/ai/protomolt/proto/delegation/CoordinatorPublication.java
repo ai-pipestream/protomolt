@@ -26,6 +26,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.locks.Condition;
 import java.util.function.Consumer;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * The coordinator's durable transcript publication, frame emission, and cursor-addressable
@@ -48,6 +49,7 @@ final class CoordinatorPublication {
     private TranscriptRepository transcripts;
     private final Clock clock;
     private Runnable onCommit = () -> { };
+    private Runnable onFence = () -> { };
     /**
      * The keyed catalog request the current thread is executing, if any. Every entry that
      * thread appends while it is set carries the binding, in the same transcript commit as
@@ -67,6 +69,11 @@ final class CoordinatorPublication {
 
     void onCommit(Runnable hook) {
         this.onCommit = Objects.requireNonNull(hook, "hook");
+    }
+
+    /** Registers a callback run under the coordinator lock whenever publication is fenced. */
+    void onFence(Runnable hook) {
+        this.onFence = Objects.requireNonNull(hook, "hook");
     }
 
     /**
@@ -117,33 +124,51 @@ final class CoordinatorPublication {
      */
     void emit(Session session, String taskId, int attempt,
             DelegateResponse.Builder payload, Runnable afterPersist) {
-        long seq = session.peekNextCoordinatorSeq(taskId, attempt);
-        DelegateResponse response = payload
-                .setFrameId(UUID.randomUUID().toString())
-                .setTaskId(taskId)
-                .setSeq(seq)
-                .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
-                .build();
-        DelegationValidation.validate(response);
-        append(TranscriptEntry.newBuilder()
-                .setWorkerId(session.workerId)
-                .setLane(Lane.LANE_COORDINATOR)
-                .setCoordinatorFrame(response)
-                .build());
-        session.commitCoordinatorSeq(taskId, attempt, seq);
+        DelegateResponse response = nextFrame(session, taskId, attempt, payload);
+        append(entry(session, response));
+        session.commitCoordinatorSeq(taskId, attempt, response.getSeq());
         afterPersist.run();
         deliver(session, response);
     }
 
     /**
-     * Delivers an already-committed coordinator frame to a live worker stream. A stream
-     * delivery failure disconnects the live observer without rolling back the persisted entry.
-     * Callers hold the coordinator monitor.
+     * Builds and checks the next coordinator frame of one scope, for a caller that stores it
+     * together with another entry. The session does not count it yet. A payload that already has a
+     * time keeps it: the caller has decided something at that time. Callers hold the monitor.
+     */
+    DelegateResponse nextFrame(Session session, String taskId, int attempt,
+            DelegateResponse.Builder payload) {
+        if (!payload.hasSentAt()) {
+            payload.setSentAt(DelegationTimes.toTimestamp(clock.instant()));
+        }
+        DelegateResponse response = payload
+                .setFrameId(UUID.randomUUID().toString())
+                .setTaskId(taskId)
+                .setSeq(session.peekNextCoordinatorSeq(taskId, attempt))
+                .build();
+        InvalidContentsException.check(() -> DelegationValidation.validate(response));
+        return response;
+    }
+
+    /** The transcript entry of one coordinator frame. */
+    static TranscriptEntry entry(Session session, DelegateResponse response) {
+        return TranscriptEntry.newBuilder()
+                .setWorkerId(session.workerId)
+                .setLane(Lane.LANE_COORDINATOR)
+                .setCoordinatorFrame(response)
+                .build();
+    }
+
+    /**
+     * Delivers an already-committed coordinator frame to a live worker stream. A stream that was
+     * refused gets the refusal and no frame about a task. A stream delivery failure disconnects
+     * the live observer without rolling back the persisted entry. Callers hold the coordinator
+     * monitor.
      */
     void deliver(Session session, DelegateResponse response) {
-        if (session.connected) {
+        if (session.connected && (session.admitted || response.hasAdmission())) {
             try {
-                session.responses.onNext(DelegationWorkerView.frame(response));
+                session.responses.onNext(DelegationWorkerView.frame(withNextNumbers(session, response)));
             } catch (RuntimeException deliveryFailure) {
                 // The transcript and live projection have already committed. A broken
                 // stream cannot undo the decision; the worker can replay the event feed.
@@ -155,6 +180,21 @@ final class CoordinatorPublication {
         }
         // A dead stream gets nothing; the recorded frame is on the event feed and the
         // next stream for this worker continues the coordinator sequence past it.
+    }
+
+    /**
+     * Adds the worker's next numbers to an offer, because an earlier program of the worker may have
+     * sent messages about the task. The recorded frame stays without them, and so does an offer that
+     * they would make too large.
+     */
+    private DelegateResponse withNextNumbers(Session session, DelegateResponse response) {
+        if (!response.hasOffer()) {
+            return response;
+        }
+        DelegateResponse numbered = response.toBuilder().setOpenTask(DelegationReplay.nextNumbers(
+                DelegationReplay.workerResumption(state.entries, session.workerId),
+                response.getTaskId(), response.getOffer().getAttempt())).build();
+        return numbered.getSerializedSize() <= DelegationValidation.MAX_FRAME_BYTES ? numbered : response;
     }
 
     boolean matchesRequest(TranscriptEntry entry) {
@@ -253,7 +293,7 @@ final class CoordinatorPublication {
             fencePublication(failure);
             throw failure;
         }
-        restoreFrom(fresh, loaded, asked, check, afterRestore);
+        restoreFrom(fresh, loaded, asked, check, afterRestore, true);
     }
 
     /**
@@ -262,8 +302,11 @@ final class CoordinatorPublication {
      * that fails changes nothing: publication is not fenced, because no save is in doubt. The
      * coordinator monitor is free during the load. A save or a reload in that time has shown
      * more than this load, whose result is then dropped. Callers do not hold the monitor.
+     *
+     * @param fence whether what was loaded fences publication when it cannot be taken over
      */
-    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore,
+            boolean fence) {
         Instant asked;
         long version;
         TranscriptRepository fresh;
@@ -284,14 +327,14 @@ final class CoordinatorPublication {
                 state.currentAsOf = asked;
                 return;
             }
-            restoreFrom(fresh, loaded, asked, check, afterRestore);
+            restoreFrom(fresh, loaded, asked, check, afterRestore, fence);
         } finally {
             lock.unlock();
         }
     }
 
     private void restoreFrom(TranscriptRepository fresh, Optional<Transcript> loaded, Instant asked,
-            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore, boolean fence) {
         boolean restored = false;
         try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
@@ -304,7 +347,7 @@ final class CoordinatorPublication {
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
             // A save that failed after the restore has already fenced with its own cause.
-            if (!restored || !state.publicationFenced()) {
+            if (restored ? !state.publicationFenced() : fence) {
                 fencePublication(failure);
             }
             throw failure;
@@ -317,25 +360,35 @@ final class CoordinatorPublication {
         eventAvailable.signalAll();
     }
 
-    /** Returns all events after a cursor, optionally restricted to one task. */
-    List<Event> eventsAfter(String taskId, long afterCursor) {
+    /** Whether the feed goes at least up to this cursor. */
+    boolean hasEventsUpTo(long cursor) {
         lock.lock();
         try {
-            state.requireOpen();
-            return state.events.stream()
-                    .filter(event -> event.cursor() > afterCursor)
-                    .filter(event -> taskId == null || taskId.isEmpty()
-                            || event.taskId().equals(taskId))
-                    .toList();
+            return cursor <= (state.events.isEmpty() ? 0 : state.events.getLast().cursor());
         } finally {
             lock.unlock();
         }
     }
 
     /**
-     * Blocks until a matching event appears after {@code afterCursor} or the timeout elapses.
+     * Returns all events after a cursor, optionally restricted to one task and to one lane.
+     *
+     * @param lane the only lane to return, or {@link Lane#LANE_UNSPECIFIED} for both
      */
-    Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
+    List<Event> eventsAfter(String taskId, Lane lane, long afterCursor) {
+        lock.lock();
+        try {
+            state.requireOpen();
+            return matching(taskId, lane, afterCursor).toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Blocks until an event that {@link #eventsAfter} returns appears or the timeout elapses.
+     */
+    Optional<Event> waitForEvent(String taskId, Lane lane, long afterCursor, Duration timeout)
             throws InterruptedException {
         Objects.requireNonNull(timeout, "timeout");
         if (timeout.isNegative()) {
@@ -346,7 +399,7 @@ final class CoordinatorPublication {
         try {
             while (true) {
                 state.requireOpen();
-                Optional<Event> event = firstEvent(taskId, afterCursor);
+                Optional<Event> event = matching(taskId, lane, afterCursor).findFirst();
                 if (event.isPresent() || remaining <= 0) {
                     return event;
                 }
@@ -360,6 +413,17 @@ final class CoordinatorPublication {
     private void fencePublication(Throwable failure) {
         state.publicationFailure = failure;
         eventAvailable.signalAll();
+        onFence.run();
+    }
+
+    /**
+     * Whether a save was refused for another reason than a stale revision: the repository reports
+     * that one as {@code ABORTED}, and uses {@code FAILED_PRECONDITION} for a missing writer grant
+     * and the like. Taking over the stored transcript does not help then.
+     */
+    static boolean isRefusedForGood(TranscriptConflictException conflict) {
+        return conflict.getCause() instanceof StatusRuntimeException refused
+                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION;
     }
 
     private static boolean isCasConflict(Throwable failure) {
@@ -370,11 +434,11 @@ final class CoordinatorPublication {
         return false;
     }
 
-    private Optional<Event> firstEvent(String taskId, long afterCursor) {
+    private Stream<Event> matching(String taskId, Lane lane, long afterCursor) {
         return state.events.stream()
                 .filter(event -> event.cursor() > afterCursor)
                 .filter(event -> taskId == null || taskId.isEmpty()
                         || event.taskId().equals(taskId))
-                .findFirst();
+                .filter(event -> lane == Lane.LANE_UNSPECIFIED || event.entry().getLane() == lane);
     }
 }

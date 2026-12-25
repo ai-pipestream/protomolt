@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.protobuf)
 }
 
-description = 'Typed RDF graph provider capability contracts, service-profile discovery, and shared conformance kit'
+description = 'Typed RDF graph provider capability contracts and service-profile discovery'
 
 dependencies {
     api libs.protobuf.java

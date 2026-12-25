@@ -143,11 +143,12 @@ final class CoordinatorTaskDispatch {
                             "task UUID already has a different committed offer");
                 }
             }
-            Session session = state.requireAdmittedSession(workerId);
             TaskRuntime existing = state.tasks.get(taskId);
-            if (existing != null && !existing.attemptTerminal()) {
-                throw openAttempt(existing);
+            requireNoOpenAttempt(existing);
+            if (resumeFrom != null) {
+                state.requireRecorded(taskId, resumeFrom);
             }
+            Session session = state.requireAdmittedSession(workerId);
             int attempt = existing == null ? 1 : existing.attempt + 1;
             List<String> allowedProfiles = routing.evaluateAllowedProfilesForWorker(
                     session, offeredSpec, leaseDuration, attempt);
@@ -192,8 +193,9 @@ final class CoordinatorTaskDispatch {
                 }
             }
             TaskRuntime existing = state.tasks.get(request.taskId());
-            if (existing != null && !existing.attemptTerminal()) {
-                throw openAttempt(existing);
+            requireNoOpenAttempt(existing);
+            if (request.resumeFrom() != null) {
+                state.requireRecorded(request.taskId(), request.resumeFrom());
             }
             int attempt = existing == null ? 1 : existing.attempt + 1;
             CoordinatorRoutingRuntime.SelectedTarget selected = routing.selectWorkerAndProfile(
@@ -277,8 +279,9 @@ final class CoordinatorTaskDispatch {
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
-            Session session = state.requireAdmittedWorker(workerId);
+            // A worker that lost the task can also be refused admission. Losing the task lasts.
             state.requireTask(content.taskId()).requireAssignedTo(workerId);
+            Session session = state.requireAdmittedWorker(workerId);
             TaskMessage message = TaskMessage.newBuilder()
                     .setMessageId(UUID.randomUUID().toString())
                     .setSender(DelegationValidation.COORDINATOR)
@@ -300,13 +303,20 @@ final class CoordinatorTaskDispatch {
     }
 
     /**
-     * The refusal for an offer that lost to the attempt already open. The first
-     * offer committed under the coordinator lock wins, whether a poster or the
-     * automatic re-offer committed it, and the refusal names that attempt.
+     * Refuses an offer that lost to the attempt already open, or that comes after the task was
+     * accepted. The first offer committed under the coordinator lock wins, whether a poster or the
+     * automatic re-offer committed it, and the refusal names that attempt. It does not depend on
+     * the offer's worker, so it comes before any check of that worker.
      */
-    private static IllegalStateException openAttempt(TaskRuntime existing) {
-        return new IllegalStateException("task already has an open attempt: attempt "
-                + existing.attempt + " with worker '" + existing.workerId + "'");
+    private static void requireNoOpenAttempt(TaskRuntime existing) {
+        if (existing == null || existing.attemptTerminal()) {
+            return;
+        }
+        throw new TaskMovedOnException(existing.phase == DelegationReducer.Phase.ACCEPTED
+                ? "task is accepted: attempt " + existing.attempt + " of worker '"
+                        + existing.workerId + "'"
+                : "task already has an open attempt: attempt " + existing.attempt
+                        + " with worker '" + existing.workerId + "'");
     }
 
     /**
@@ -324,14 +334,14 @@ final class CoordinatorTaskDispatch {
                     && task.phase != DelegationReducer.Phase.LEASED
                     && task.phase != DelegationReducer.Phase.CANDIDATE
                     && task.phase != DelegationReducer.Phase.EXPIRED) {
-                throw new IllegalStateException("task has no open attempt to cancel");
+                throw new TaskMovedOnException("task has no open attempt to cancel: it is "
+                        + task.phase + " on attempt " + task.attempt);
             }
             Cancellation cancellation = Cancellation.newBuilder()
                     .setAttempt(task.attempt)
                     .setReason(reason)
                     .build();
-            publication.emit(state.requireAdmittedWorker(task.workerId), task.taskId,
-                    task.attempt,
+            publication.emit(state.workerOf(task), task.taskId, task.attempt,
                     DelegateResponse.newBuilder().setCancellation(cancellation), () -> {
                         task.phase = DelegationReducer.Phase.CANCELLED;
                         task.leaseGeneration++;
@@ -431,7 +441,7 @@ final class CoordinatorTaskDispatch {
             offerBuilder.setRoutingPolicy(terms.routingPolicyOverride());
         }
         TaskOffer offer = offerBuilder.build();
-        DelegationValidation.validate(offer);
+        InvalidContentsException.check(() -> DelegationValidation.validate(offer));
         if (terms.matchesStartBinding() != null && !terms.matchesStartBinding().test(offer)) {
             throw new IllegalArgumentException("new offer does not match its start binding");
         }

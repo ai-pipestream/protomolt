@@ -51,6 +51,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.jena.query.TxnType;
@@ -84,7 +85,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
 
     <T> T runInOptionalTxn(String txnId, Callable<T> action) throws Exception {
         if (txnId == null || txnId.isEmpty()) {
-            return action.call();
+            return Thread.currentThread().isVirtual() ? onPlatformThread(action) : action.call();
         }
         RemoteTxnWorker worker = activeTransactions.get(txnId);
         if (worker == null) {
@@ -92,6 +93,22 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                     "Unknown or expired remote transaction: " + txnId);
         }
         return worker.call(action);
+    }
+
+    /**
+     * A query that computes does not leave the processor of its virtual thread. With one on each
+     * processor, the server would not even learn that their callers have gone.
+     */
+    private static <T> T onPlatformThread(Callable<T> action) throws Exception {
+        var work = new FutureTask<>(Context.current().wrap(action));
+        Thread.ofPlatform().daemon().name("protomolt-jena-grpc-call").start(work);
+        try {
+            return RemoteTxnWorker.resultOf(work);
+        } catch (InterruptedException interrupted) {
+            work.cancel(true);
+            Thread.currentThread().interrupt();
+            throw GraphProviderException.cancelled("Graph provider operation interrupted", interrupted);
+        }
     }
 
     StreamObserver<TransactionRequest> openTransactionStream(

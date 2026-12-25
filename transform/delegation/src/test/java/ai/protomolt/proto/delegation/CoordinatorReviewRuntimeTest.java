@@ -485,7 +485,7 @@ class CoordinatorReviewRuntimeTest {
             this.clock = clock;
             this.reviewer = reviewer;
             coordinator = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(), reviewer,
-                    clock, repository, REVIEW_WINDOW, false, false);
+                    clock, repository, REVIEW_WINDOW, false, true);
             server = InProcessServerBuilder.forName(serverName).addService(coordinator).build().start();
             channel = InProcessChannelBuilder.forName(serverName).build();
             WorkerHello hello = WorkerHello.newBuilder().setWorkerId(WORKER).setProtocolVersion(1)

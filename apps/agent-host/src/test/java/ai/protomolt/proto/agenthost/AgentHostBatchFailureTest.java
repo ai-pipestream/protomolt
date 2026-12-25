@@ -114,7 +114,7 @@ class AgentHostBatchFailureTest {
                 assertThat(worker.state().cursor()).isEqualTo(cursorAfterTaskOne);
                 String log = captured.toString(StandardCharsets.UTF_8);
                 assertThat(log).contains("giving up on the batch after cursor "
-                        + cursorAfterTaskOne + " after 3 rejected replies");
+                        + cursorAfterTaskOne + " after 3 rejected replies: agent response");
             }
         }
     }

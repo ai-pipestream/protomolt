@@ -173,7 +173,7 @@ class DelegationActionContractTest {
 
         // The task does not exist, so dispatch reaches coordinator state lookup. A contract
         // refusal here would mean the declared inclusive endpoint is not actually accepted.
-        assertThat(lifecycleRefusal.code()).isEqualTo("delegation-rejected");
+        assertThat(lifecycleRefusal.code()).isEqualTo("delegation-not-recorded");
         assertThat(lifecycleRefusal.code()).isNotEqualTo("invalid-input");
         assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(entriesBefore);
     }
@@ -212,7 +212,7 @@ class DelegationActionContractTest {
                         .put("decision", "REVIEW_DECISION_ACCEPT")
                         .put("verdict", "stale verdict")),
                 ActionException.class);
-        assertThat(refusal.code()).isEqualTo("delegation-rejected");
+        assertThat(refusal.code()).isEqualTo("task-moved-on");
         assertThat(refusal.getMessage()).contains("does not match the open candidate");
         assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(entriesBefore);
         assertThat(coordinator.state().tasks().get(taskId).phase())

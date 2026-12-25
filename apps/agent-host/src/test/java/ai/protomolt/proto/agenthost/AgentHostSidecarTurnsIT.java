@@ -141,7 +141,7 @@ class AgentHostSidecarTurnsIT {
             coord.callTool("delegation-cancel", MAPPER.createObjectNode()
                     .put("taskId", resumedTaskId).put("reason", "re-offering attempt 2"));
             long beforeAttempt2 = feedCursor(coord);
-            states.save(initial.withCursor(beforeAttempt2));
+            states.save(initial.withCursor(beforeAttempt2, ""));
             ObjectNode offer2 = MAPPER.createObjectNode().put("workerId", WORKER)
                     .put("taskId", resumedTaskId).put("leaseSeconds", 60);
             offer2.set("spec", spec);

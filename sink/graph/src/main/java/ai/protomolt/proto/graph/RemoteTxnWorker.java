@@ -5,6 +5,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -62,9 +63,16 @@ final class RemoteTxnWorker {
 
     private <T> T submit(Callable<T> task) throws Exception {
         try {
-            return executor.submit(task).get();
+            return resultOf(executor.submit(task));
         } catch (RejectedExecutionException rejected) {
             throw GraphProviderException.failedPrecondition("Remote transaction is closed or expired");
+        }
+    }
+
+    /** Waits for the end of {@code work} and throws what it has thrown. */
+    static <T> T resultOf(Future<T> work) throws Exception {
+        try {
+            return work.get();
         } catch (ExecutionException ee) {
             Throwable cause = ee.getCause();
             if (cause instanceof Exception e) {

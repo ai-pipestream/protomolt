@@ -17,7 +17,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * and is sent again, with pauses that grow up to a limit, until the turn ends. After the turn there
  * are no more pauses, and a frame is given up when two tries fail that began after the end. The first
  * of them may only find out that the session is gone. Once the attempt is closed, the first failure is
- * enough.
+ * enough, also when that one says so itself ({@link ToolRefusedException#comesTooLate()}).
  *
  * <p>A task that is offered again resumes from the checkpoint recorded last. So no checkpoint may
  * be recorded while an earlier one is missing that a retry of the turn can still record, because
@@ -34,11 +34,12 @@ import java.util.concurrent.locks.ReentrantLock;
  * ahead of all notes until nothing waits any more. The notes that wait are sent one by one with a
  * pause in between, so that they leave some of the new budget to the checkpoints to come.
  *
- * <p>The coordinator closes the worker's stream when it takes no frame of the attempt any more, while
- * it judges the worker's candidate, and also when it cannot save a frame, and its answer is the same
- * each time. It writes every stream into its transcript, which has a limited number of entries. So a
- * frame that has closed {@link #MAX_CLOSED_STREAMS} streams opened for it is given up with all later
- * ones of its kind. The other kind goes on, because it may still get through.
+ * <p>The coordinator closes the worker's stream while it judges the worker's candidate, and also when
+ * it cannot save a frame. One of an earlier version does so as well when the attempt is over. The
+ * answer is the same each time. The coordinator writes every stream into its transcript, which has a
+ * limited number of entries. So a frame that has closed {@link #MAX_CLOSED_STREAMS} streams opened for
+ * it is given up with all later ones of its kind. The other kind goes on, because it may still get
+ * through.
  *
  * <p>The lease can end during a pause. A new checkpoint therefore cuts the pause of the checkpoint
  * it waits for down to the first pause. Only the pauses after closed streams keep growing. So the five
@@ -51,8 +52,7 @@ final class FramePublisher implements AutoCloseable {
     /**
      * @param first the pause after the first time a frame did not get through; it doubles from there
      * @param longest the longest pause, and the one after a used-up budget
-     * @param betweenNotes the pause between the notes that waited for a used-up budget. A note
-     *     costs two requests, because it also wakes the turn's own watch of the feed.
+     * @param betweenNotes the pause between the notes that waited for a used-up budget
      */
     record Pauses(Duration first, Duration longest, Duration betweenNotes) {
         static final Pauses DEFAULT =
@@ -338,10 +338,20 @@ final class FramePublisher implements AutoCloseable {
 
     private void removeFirst(Lane lane) {
         lane.removeFirst();
-        throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
+        endShortageWhenNothingWaits();
         if (throttled && lane == notes && !notes.waiting.isEmpty()) {
             lane.pause(pauses.betweenNotes(), pauses.betweenNotes());
         }
+    }
+
+    /** Gives up what waits in the lane and everything that comes later. */
+    private void end(Lane lane) {
+        lane.dropWaiting();
+        endShortageWhenNothingWaits();
+    }
+
+    private void endShortageWhenNothingWaits() {
+        throttled &= !notes.waiting.isEmpty() || !checkpoints.waiting.isEmpty();
     }
 
     private void refused(Lane lane, AgentTurn.Command command, ToolRefusedException refused) {
@@ -350,7 +360,7 @@ final class FramePublisher implements AutoCloseable {
             removeFirst(lane);
             lane.unrecorded++;
             if (attemptClosed) {
-                lane.dropWaiting();
+                end(lane);
             }
             fail(lane, command, refused);
         } finally {
@@ -363,16 +373,18 @@ final class FramePublisher implements AutoCloseable {
         try {
             lane.losses++;
             Duration whenJoined = pauses.after(1);
-            if (lost instanceof ToolRefusedException refused
-                    && ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())) {
-                lane.closedStreams++;
-                whenJoined = pauses.after(lane.closedStreams);
+            if (lost instanceof ToolRefusedException refused) {
+                attemptClosed |= refused.comesTooLate();
+                if (ToolRefusedException.WORKER_STREAM_FAILED.equals(refused.code())) {
+                    lane.closedStreams++;
+                    whenJoined = pauses.after(lane.closedStreams);
+                }
             }
             if (lane.triedAfterTurn) {
                 lane.lossesAfterTurn++;
             }
             if (attemptClosed || lane.closedStreams == MAX_CLOSED_STREAMS || lane.lossesAfterTurn > 1) {
-                lane.dropWaiting();
+                end(lane);
                 fail(lane, command, lost);
                 return;
             }
@@ -384,7 +396,7 @@ final class FramePublisher implements AutoCloseable {
             lane.pause(pause, whenJoined);
             System.err.println("agent-host: " + command.tool() + " for " + attempt
                     + " did not get through: " + lost.getMessage() + "; trying again"
-                    + (turnEnded ? "" : " in " + pause.toMillis() + " ms"));
+                    + (turnEnded ? "" : " in " + (lane.joined ? whenJoined : pause).toMillis() + " ms"));
         } finally {
             lock.unlock();
         }
@@ -392,10 +404,10 @@ final class FramePublisher implements AutoCloseable {
 
     /**
      * Keeps the first failure of a kind. Reports it now, because the turn may run for long, and
-     * also every later checkpoint that is not recorded.
+     * also every later checkpoint that is not recorded, and the note after which no later one is sent.
      */
     private void fail(Lane lane, AgentTurn.Command command, RuntimeException cause) {
-        if (lane.failure != null && lane != checkpoints) {
+        if (lane.failure != null && lane != checkpoints && !lane.closed) {
             return;
         }
         AgentHostException failure = new AgentHostException(command.tool() + " for " + attempt

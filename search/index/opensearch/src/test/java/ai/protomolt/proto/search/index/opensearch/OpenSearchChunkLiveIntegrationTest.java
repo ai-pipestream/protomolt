@@ -3,6 +3,7 @@ package ai.protomolt.proto.search.index.opensearch;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.mapper.ProtoFieldMapperImpl;
 import ai.protomolt.proto.repo.semantic.v1.EmbeddingSet;
 import ai.protomolt.proto.repo.semantic.v1.Lineage;
@@ -20,7 +21,6 @@ import ai.protomolt.proto.repo.v1.SearchMetadata;
 import ai.protomolt.proto.search.embedding.EmbeddingProvider;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
 import ai.protomolt.proto.search.index.spi.ChunkProvenance;
-import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
@@ -132,7 +132,7 @@ class OpenSearchChunkLiveIntegrationTest {
     @AfterAll
     static void tearDown() throws Exception {
         if (index != null) {
-            HTTP.send(EngineHttpRequests.newBuilder(URI.create(base + "/" + index))
+            HTTP.send(HttpRequests.newBuilder(URI.create(base + "/" + index))
                     .DELETE().build(), HttpResponse.BodyHandlers.discarding());
         }
     }
@@ -307,7 +307,7 @@ class OpenSearchChunkLiveIntegrationTest {
     @Test
     @Order(4)
     void aDeferredRefreshCannotResurrectChunksAfterAnEmptyReplacement() throws Exception {
-        var settings = EngineHttpRequests.newBuilder(URI.create(base + "/" + index + "/_settings"))
+        var settings = HttpRequests.newBuilder(URI.create(base + "/" + index + "/_settings"))
                 .header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString("{\"index.refresh_interval\":\"-1\"}"))
                 .build();
@@ -315,7 +315,7 @@ class OpenSearchChunkLiveIntegrationTest {
         sink.indexChunks(chunkMapper, new OpenSearchChunkIndexRequest(index, buildThreeChunkV1Document(),
                 mapping, ChunkProvenance.repository(docAddress, 8L, SCHEMA_SHA), false));
         sink.replaceChunks(index, docAddress, DOC_ID, Map.of(), true);
-        var refresh = EngineHttpRequests.newBuilder(URI.create(base + "/" + index + "/_refresh"))
+        var refresh = HttpRequests.newBuilder(URI.create(base + "/" + index + "/_refresh"))
                 .POST(HttpRequest.BodyPublishers.noBody()).build();
         assertThat(HTTP.send(refresh, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
         assertThat(search.searchChunks(index, Map.of("term", Map.of(ChunkEvidences.DOC_ID_FIELD, DOC_ID)),

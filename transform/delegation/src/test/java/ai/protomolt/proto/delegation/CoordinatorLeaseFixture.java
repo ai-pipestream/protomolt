@@ -15,6 +15,7 @@ import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Timestamp;
 import io.grpc.stub.StreamObserver;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -38,8 +39,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -48,7 +51,12 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Coordinators on one shared transcript, their workers, and a clock that the test moves. */
+/**
+ * Coordinators on one shared transcript, their workers, and a clock that the test moves. A timer
+ * that goes wrong can keep the coordinator lock for good, and waiting for a lock cannot be
+ * interrupted. So each test runs on its own thread, which is left behind when the time is up.
+ */
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 abstract class CoordinatorLeaseFixture {
     /** As precise as a real clock, and so more precise than the milliseconds of the transcript. */
     static final Instant START = Instant.parse("2026-12-10T06:00:00.123456789Z");
@@ -128,6 +136,21 @@ abstract class CoordinatorLeaseFixture {
         } while (!event.entry().getCoordinatorFrame().hasExpired());
         assertThat(event.entry().getCoordinatorFrame().getExpired().getAttempt()).isEqualTo(attempt);
         assertThat(coordinator.state().clean()).isTrue();
+    }
+
+    /** Waits until exactly {@code expected} timers are left, and still are after a moment. */
+    Set<Thread> theWaitingTimers(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (alive().size() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(200);
+        assertThat(alive()).as("the timers that wait").hasSize(expected);
+        return alive();
+    }
+
+    private Set<Thread> alive() {
+        return clock.timers.stream().filter(Thread::isAlive).collect(Collectors.toSet());
     }
 
     static TaskSpec reoffering() {
@@ -212,17 +235,25 @@ abstract class CoordinatorLeaseFixture {
 
     /** What the coordinators log while a test runs. */
     static final class CoordinatorWarnings extends Handler implements AutoCloseable {
-        final Logger logger = Logger.getLogger(InProcessDelegationCoordinator.class.getName());
+        final Logger logger;
         final List<String> messages = new CopyOnWriteArrayList<>();
+        /** The level of each message. */
+        final List<Level> levels = new CopyOnWriteArrayList<>();
         final BlockingQueue<Throwable> failure = new LinkedBlockingQueue<>();
         volatile Consumer<String> onMessage = message -> { };
 
         CoordinatorWarnings() {
+            this(InProcessDelegationCoordinator.class);
+        }
+
+        CoordinatorWarnings(Class<?> source) {
+            logger = Logger.getLogger(source.getName());
             logger.addHandler(this);
         }
 
         @Override
         public void publish(LogRecord record) {
+            levels.add(record.getLevel());
             messages.add(record.getMessage());
             onMessage.accept(record.getMessage());
             if (record.getThrown() != null) {

@@ -267,18 +267,26 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   it only once. An `UNFOLD` fails on a TDB2 store if it has an `EXISTS`. `?x <p>* ?y FILTER (?y = <a>)`
   gives `<a>` as a row also if no triple has it.
 - Slow filters: `FILTER (?s = <a>)` looks the value up, but it has to test each row if a value in
-  the pattern could give other rows. That is so in three cases. The variable comes out of a group with
-  a `LIMIT`. Or an inner group uses it in a `FILTER` or `BIND`, but gives it no value itself. Or the
-  query begins with several `OPTIONAL`, and one of them has a group or an `EXISTS` in it, or the filter
-  names two variables, as in `?s = <a> || ?n = 'x'`. If you write `VALUES ?s { <a> }` or
-  `BIND (<a> AS ?s)` in front of the first `OPTIONAL` instead of the filter, the value is looked up.
+  the pattern could give other rows. That is so if `?s`
+  - comes out of a group with a `LIMIT`,
+  - is named by a `FILTER` or `BIND` of an inner group that gives it no value itself,
+  - can have no value in one part of the query, as after `VALUES ?s { UNDEF <a> }`, or
+  - is first named in one of several `OPTIONAL` at the start, and one of them has a group or an
+    `EXISTS` in it, or the filter names two variables, as in `?s = <a> || ?n = 'x'`. If you write
+    `VALUES ?s { <a> }` or `BIND (<a> AS ?s)` in front of the first `OPTIONAL` instead of the filter,
+    the value is looked up.
 - Cancellation: a query or update ends soon after its caller has gone or its deadline has passed, and
-  gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
-  one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.
+  gives back its thread and its transaction. Four things run to their end first: the plan that Jena
+  makes for a query, a single `DROP`, one match of a regular expression, and the wait for the server
+  behind a `SERVICE` or `LOAD`. A plan is ready within a few milliseconds as a rule, but it can take
+  seconds for a query of more than 10,000 characters with many lists and `EXISTS`.
   An update that ends early in a transaction of its caller may already have changed something there,
-  as after any other failure, so abort that transaction. If the program that runs the provider has set
-  an executor with `QC.setFactory` in the settings of Jena, queries and updates use that one, and a
-  long path or list runs to its end, too.
+  as after any other failure, so abort that transaction. An update over gRPC without a transaction
+  changes everything or nothing. If its caller goes while the answer is on its way, the caller gets
+  `CANCELLED` or `DEADLINE_EXCEEDED` though the update is done. In a transaction the commit tells.
+  If the program that runs the provider has set an executor with `QC.setFactory` in the settings of
+  Jena, queries and updates use that one, and a long path or list runs to its end, too. A time limit
+  from these settings ends with `CANCELLED`. An `UpdateEngineFactory` of that program is not used.
 - Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
   the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
   Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are

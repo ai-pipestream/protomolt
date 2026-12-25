@@ -47,7 +47,9 @@ final class DelegationWatchAction extends DelegationAction {
                 + "cursor-addressable event; reconnecting sessions resume from their "
                 + "last cursor with no lost or duplicated frames. Omit taskId when "
                 + "idle-watching for offers; a task filter hides every other task's "
-                + "frames, including new offers.";
+                + "frames, including new offers. Set lane to LANE_COORDINATOR to wait "
+                + "for the coordinator only, so that a worker's own frames do not end "
+                + "the wait.";
     }
 
     @Override
@@ -81,8 +83,9 @@ final class DelegationWatchAction extends DelegationAction {
         long afterCursor = request.getAfterCursor();
         List<InProcessDelegationCoordinator.Event> events;
         try {
+            bridge.coordinator().catchUpWithReaderOf(afterCursor);
             Optional<InProcessDelegationCoordinator.Event> first = bridge.coordinator()
-                    .waitForEvent(taskId, afterCursor, Duration.ofMillis(timeoutMs));
+                    .waitForEvent(taskId, request.getLane(), afterCursor, Duration.ofMillis(timeoutMs));
             if (first.isEmpty()) {
                 return WatchEventsResponse.newBuilder()
                         .setOk(true)
@@ -90,7 +93,7 @@ final class DelegationWatchAction extends DelegationAction {
                         .setTimedOut(true)
                         .build();
             }
-            events = bridge.coordinator().eventsAfter(taskId, afterCursor);
+            events = bridge.coordinator().eventsAfter(taskId, request.getLane(), afterCursor);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ActionException("interrupted", "delegation-watch was interrupted");

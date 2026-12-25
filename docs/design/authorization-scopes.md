@@ -287,8 +287,13 @@ that is the node's sole enforcement point.
 Rate is a fixed one-minute window per principal and scope: admitted
 requests count, refusals do not. Payload caps apply on surfaces that
 know their request size (the catalog's JSON input, a gRPC request
-message, an HTTP body's declared length) and an oversize refusal
-spends no rate. A compressed gRPC message is inflated at most one
+message, an HTTP body's declared length). An oversize refusal
+spends no rate, with one exception: the size of the catalog's JSON
+input is known only once it has been read, and reading it can cost a
+load of the stored transcript. So there the request counts first. A
+JSON request over the cap costs one request of the rate, and when the
+rate is used up, the answer is `resource-exhausted` and not
+`request-too-large`. A compressed gRPC message is inflated at most one
 byte past the cap, so its refusal names the cap ("more than N
 bytes") rather than the message's full size. The message of a refusal names
 the principal, the scope, and the limit, never a credential.

@@ -1,10 +1,12 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -103,6 +105,17 @@ class OpenAiAgentProviderTest {
                     .isInstanceOf(AgentHostException.class)
                     .hasMessageContaining("500")
                     .hasMessageNotContaining(SECRET_BODY);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheTurn() throws Exception {
+        try (var sidecar = new StallingServer(completion("late"));
+                OpenAiAgentProvider provider = new OpenAiAgentProvider(
+                        URI.create(sidecar.baseUrl() + "/v1"), MODEL, AgentRole.WORKER, "", Duration.ofMillis(300))) {
+            assertThatThrownBy(() -> provider.prompt("packet"))
+                    .isInstanceOf(AgentHostException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
         }
     }
 

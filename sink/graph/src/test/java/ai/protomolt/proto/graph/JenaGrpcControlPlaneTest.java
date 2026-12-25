@@ -10,12 +10,14 @@ import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphTargetSpec;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.GraphWriteCommand;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfTriple;
 import ai.protomolt.proto.graph.spi.RdfTerm;
+import ai.protomolt.proto.graph.spi.jena.v1.ExecuteQueryRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionCommand;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionResponse;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionType;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
+import io.grpc.ClientInterceptors;
 import io.grpc.Context;
 import io.grpc.Contexts;
 import io.grpc.ManagedChannel;
@@ -34,6 +36,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.jena.query.DatasetFactory;
@@ -109,6 +113,23 @@ class JenaGrpcControlPlaneTest {
         // Nothing the refused calls asked for happened.
         assertThat(readRows(backing, tenantA)).isEqualTo(1);
         assertThat(readRows(backing, tenantB)).isEqualTo(1);
+    }
+
+    /** The host can also take the caller from the context of the call, and not only from the argument. */
+    @Test
+    void aServerWithVirtualThreadsAsksForTheVisibleGraphsInTheContextOfTheCall() throws Exception {
+        backing = JenaGraphProvider.createInMemory(capabilities());
+        String tenant = EX + "tenant-a";
+        writeGraph(backing, tenant, "a");
+        start(call -> "reader-1".equals(READER.get()) ? Set.of(tenant) : Set.of(), Duration.ofSeconds(30),
+                Executors.newVirtualThreadPerTaskExecutor());
+
+        Metadata reader = new Metadata();
+        reader.put(READER_HEADER, "reader-1");
+        var channel = ClientInterceptors.intercept(rawChannel, MetadataUtils.newAttachHeadersInterceptor(reader));
+        var answers = RdfDatasetServiceGrpc.newBlockingStub(channel).executeQuery(ExecuteQueryRequest.newBuilder()
+                .setQuery("ASK { GRAPH <" + tenant + "> { ?s ?p ?o } }").addNamedGraphUris(tenant).build());
+        assertThat(answers.next().getAskResult()).isTrue();
     }
 
     @Test
@@ -217,6 +238,11 @@ class JenaGrpcControlPlaneTest {
     }
 
     private void start(SparqlVisibilityResolver resolver, Duration lease) throws Exception {
+        start(resolver, lease, null);
+    }
+
+    /** Without {@code threads}, the server has those of gRPC. */
+    private void start(SparqlVisibilityResolver resolver, Duration lease, Executor threads) throws Exception {
         service = new JenaGrpcDatasetService(backing, resolver, TrustedProjectorHarness.authorizer(), lease);
         ServerInterceptor readers = new ServerInterceptor() {
             @Override
@@ -229,6 +255,7 @@ class JenaGrpcControlPlaneTest {
         };
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
+                .executor(threads)
                 .addService(ServerInterceptors.intercept(
                         service, readers, TrustedProjectorHarness.authenticating()))
                 .build()

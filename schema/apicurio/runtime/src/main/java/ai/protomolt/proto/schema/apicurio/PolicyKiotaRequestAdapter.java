@@ -18,24 +18,32 @@ import com.microsoft.kiota.serialization.ValuedEnumParser;
 import com.microsoft.kiota.store.BackingStoreFactory;
 import com.microsoft.kiota.store.BackingStoreFactorySingleton;
 import io.apicurio.registry.rest.client.RegistryClient;
+import io.apicurio.registry.rest.client.models.ArtifactSearchResults;
+import io.apicurio.registry.rest.client.models.VersionSearchResults;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.StringTokenizer;
 import java.util.UUID;
 
 /**
@@ -131,7 +139,12 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
         if (factory == null || isEmptyPayload(response)) {
             return null;
         }
-        return rootParseNode(response).getObjectValue(factory);
+        ParseNode root = rootParseNode(response);
+        ModelType answer = root.getObjectValue(factory);
+        if (answer instanceof ArtifactSearchResults || answer instanceof VersionSearchResults) {
+            requireReadableCount(root);
+        }
+        return answer;
     }
 
     @Override
@@ -224,10 +237,107 @@ final class PolicyKiotaRequestAdapter implements RequestAdapter {
                             + OutboundHttpClient.sanitizeUriText(outbound.uri().toString()),
                     e);
         }
+        requireSameResource(outbound.uri(), response.uri(), requestInfo.urlTemplate);
         if (response.statusCode() >= 400) {
             throw toApiException(response, errorMappings);
         }
+        if (response.statusCode() != 200 && response.statusCode() != 204) {
+            // Apicurio has no other successful status for what is asked here, so a proxy gave this one.
+            throw new ApicurioAnswerException("it answered with HTTP " + response.statusCode());
+        }
         return response;
+    }
+
+    /**
+     * Refuses the answer of a redirect to something else, also when that is an error: a "not found"
+     * from another group says nothing about this one. A redirect asks for the same thing when its
+     * path ends with the same names, and its query has the same values for every parameter that
+     * Apicurio has for this call. So the scheme, the host, the base path, the encoding, the order
+     * of the query and what a proxy adds for itself may differ. Two slashes in a row may not:
+     * Apicurio answers "not found" for such a path, whatever it holds.
+     */
+    private static void requireSameResource(URI asked, URI answered, String urlTemplate) {
+        if (asked.equals(answered)) {
+            return;
+        }
+        String path = asked.getRawPath();
+        int api = path.toLowerCase(Locale.ROOT).lastIndexOf(V3_API_SUFFIX);
+        List<String> names = pathNames(api < 0 ? path : path.substring(api + V3_API_SUFFIX.length()));
+        List<String> target = pathNames(answered.getRawPath());
+        int base = target.size() - names.size();
+        Map<String, Set<String>> query = queryValues(asked);
+        Map<String, Set<String>> targetQuery = queryValues(answered);
+        targetQuery.keySet().retainAll(queryParameters(urlTemplate));
+        if (base < 0 || target.contains("") || !target.subList(base, target.size()).equals(names)
+                || !targetQuery.equals(query)) {
+            throw new ApicurioAnswerException("the request was redirected to something else, "
+                    + OutboundHttpClient.sanitizeUriText(answered.toString()));
+        }
+    }
+
+    /** The query parameters Apicurio has for a call, from the end of its template: {@code {?limit*,offset*}}. */
+    private static Set<String> queryParameters(String urlTemplate) {
+        Set<String> names = new HashSet<>();
+        int start = urlTemplate.lastIndexOf("{?");
+        if (start >= 0) {
+            StringTokenizer listed = new StringTokenizer(urlTemplate.substring(start + 2), ",*}");
+            while (listed.hasMoreTokens()) {
+                names.add(listed.nextToken());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * The names in a path, with or without a slash at its end. Decoded one by one, so a slash
+     * inside a name stays in it.
+     */
+    private static List<String> pathNames(String rawPath) {
+        List<String> names = new ArrayList<>();
+        int end = rawPath.endsWith("/") ? rawPath.length() - 1 : rawPath.length();
+        for (int start = 1, next; start <= end; start = next + 1) {
+            next = rawPath.indexOf('/', start);
+            next = next < 0 ? end : next;
+            // The decoder is for queries, where a plus is a blank. In a path it is a plus.
+            names.add(URLDecoder.decode(
+                    rawPath.substring(start, next).replace("+", "%2B"), StandardCharsets.UTF_8));
+        }
+        return names;
+    }
+
+    private static Map<String, Set<String>> queryValues(URI uri) {
+        Map<String, Set<String>> values = new HashMap<>();
+        String query = uri.getRawQuery() == null ? "" : uri.getRawQuery();
+        for (StringTokenizer raw = new StringTokenizer(query, "&"); raw.hasMoreTokens(); ) {
+            String parameter = raw.nextToken();
+            int equals = parameter.indexOf('=');
+            String name = equals < 0 ? parameter : parameter.substring(0, equals);
+            String value = equals < 0 ? "" : parameter.substring(equals + 1);
+            values.computeIfAbsent(URLDecoder.decode(name, StandardCharsets.UTF_8), key -> new HashSet<>())
+                    .add(URLDecoder.decode(value, StandardCharsets.UTF_8));
+        }
+        return values;
+    }
+
+    /**
+     * Refuses a count that is not a whole number. The SDK cuts a fraction off, and reads anything
+     * else that is not a number as no count at all.
+     */
+    private static void requireReadableCount(ParseNode listing) {
+        ParseNode count = listing.getChildNode("count");
+        if (count == null) {
+            return;
+        }
+        BigDecimal value = count.getBigDecimalValue();
+        try {
+            if (value != null) {
+                value.intValueExact();
+                return;
+            }
+        } catch (ArithmeticException e) {
+            throw new ApicurioAnswerException("the count of its list is " + value);
+        }
+        throw new ApicurioAnswerException("the count of its list is not a number");
     }
 
     private OutboundHttpClient.Request toOutboundRequest(RequestInformation requestInfo) {

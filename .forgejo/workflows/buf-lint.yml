@@ -1,5 +1,5 @@
 # Runs the same `buf lint` that GitHub's build (25) job runs, on every Forgejo
-# pull request to main.
+# pull request to main or develop.
 #
 # GitHub's build is the build of record, but it first sees a commit when the
 # main forward opens its pull request, after the Forgejo merge. A lint finding
@@ -11,7 +11,7 @@ name: Buf lint
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
     types: [opened, synchronize, reopened]
 
 permissions:

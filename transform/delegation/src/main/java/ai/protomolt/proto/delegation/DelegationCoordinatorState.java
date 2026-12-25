@@ -2,9 +2,10 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.DelegationWorkerView;
-import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
+import ai.protomolt.proto.delegation.v1.DelegateRequestOrBuilder;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
@@ -67,6 +68,9 @@ final class DelegationCoordinatorState {
      * reduction cache) compare versions instead of re-deriving when nothing was appended.
      */
     long transcriptVersion;
+
+    /** How often {@link #adoptReloaded} replaced this projection. */
+    long reloads;
 
     /**
      * The last reduction of {@link #entries} and the {@link #transcriptVersion} it belongs to. The
@@ -152,6 +156,7 @@ final class DelegationCoordinatorState {
         currentAsOf = rebuilt.currentAsOf;
         cursor = rebuilt.cursor;
         transcriptVersion++;
+        reloads++;
         publicationFailure = null;
         return carried;
     }
@@ -173,12 +178,22 @@ final class DelegationCoordinatorState {
     }
 
     /**
-     * The session of an admitted worker whether or not its stream is live. Coordinator
-     * frames that settle an attempt (verdicts, cancellations, expiries, messages) are
-     * recorded and sequenced against this session; a worker whose stream is down
-     * reads them from the durable event feed when it reconnects, so a review does
-     * not wait on the worker's connection.
+     * The session of the task's worker, whether or not its stream is live and whether or not it
+     * is still admitted. Coordinator frames that settle an attempt (verdicts, cancellations,
+     * expiries) are recorded and sequenced against this session; a worker whose stream is down
+     * reads them from the durable event feed when it reconnects, so a review does not wait on
+     * the worker's connection. A worker that was refused when it came back must not hold up its
+     * task.
      */
+    Session workerOf(TaskRuntime task) {
+        Session session = sessions.get(task.workerId);
+        if (session == null) {
+            throw new IllegalStateException("worker never said hello: " + task.workerId);
+        }
+        return session;
+    }
+
+    /** The session of an admitted worker whether or not its stream is live. */
     Session requireAdmittedWorker(String workerId) {
         Session session = sessions.get(workerId);
         if (session == null || !session.admitted) {
@@ -197,13 +212,30 @@ final class DelegationCoordinatorState {
         return session;
     }
 
-    /** The named task's runtime, or {@link IllegalArgumentException} when unknown. */
+    /** The named task's runtime, or {@link NotRecordedException} when unknown. */
     TaskRuntime requireTask(String taskId) {
         TaskRuntime task = tasks.get(taskId);
         if (task == null) {
-            throw new IllegalArgumentException("unknown task: " + taskId);
+            throw new NotRecordedException("unknown task: " + taskId);
         }
         return task;
+    }
+
+    /** Refuses an offer that resumes from a checkpoint the task never recorded. */
+    void requireRecorded(String taskId, CheckpointReference checkpoint) {
+        for (TranscriptEntry entry : entries) {
+            Checkpoint recorded = entry.getWorkerFrame().getCheckpoint();
+            if (entry.getWorkerFrame().hasCheckpoint()
+                    && entry.getWorkerFrame().getTaskId().equals(taskId)
+                    && recorded.getAttempt() == checkpoint.getAttempt()
+                    && recorded.getCheckpointSeq() == checkpoint.getCheckpointSeq()
+                    && recorded.getResumeToken().equals(checkpoint.getResumeToken())) {
+                return;
+            }
+        }
+        throw new NotRecordedException("task " + taskId + " has no checkpoint "
+                + checkpoint.getCheckpointSeq() + " of attempt " + checkpoint.getAttempt()
+                + " with this resume token");
     }
 
     /** During replay, the named task must already exist and belong to this worker. */
@@ -229,13 +261,20 @@ final class DelegationCoordinatorState {
         final StreamObserver<DelegateResponse> responses;
         final Map<String, Long> coordinatorSequences = new HashMap<>();
         boolean admitted;
+        /** Whether the stored answer to this hello is a refusal. A hello can also have no answer yet. */
+        boolean refused;
         boolean connected = true;
-        AdmissionDecision pendingAdmission;
 
         Session(WorkerHello hello, StreamObserver<DelegateResponse> responses) {
             this.workerId = hello.getWorkerId();
             this.hello = hello;
             this.responses = responses;
+        }
+
+        /** Takes over the stored answer to this hello. */
+        void answered(boolean admission) {
+            admitted = admission;
+            refused = !admission;
         }
 
         long peekNextCoordinatorSeq(String taskId, int attempt) {
@@ -286,6 +325,62 @@ final class DelegationCoordinatorState {
                 throw new TaskNotAssignedException("task is assigned to another worker: task "
                         + taskId + " belongs to '" + workerId + "', not to '" + sender + "'");
             }
+        }
+
+        /**
+         * Refuses a frame of this task's worker that no later moment can make valid: its attempt
+         * is over, its offer is decided or has run out, or its candidate was submitted already. A
+         * frame that is only early, such as progress while a candidate is under review, passes.
+         */
+        void requireStillOpenFor(DelegateRequestOrBuilder frame, Instant now) {
+            switch (frame.getPayloadCase()) {
+                case ACCEPT -> requireOpenOffer("accept", frame.getAccept().getAttempt(),
+                        expiry.isAfter(now));
+                case REJECT -> requireOpenOffer("reject", frame.getReject().getAttempt(), true);
+                case PROGRESS -> requireOpenAttempt("progress", frame.getProgress().getAttempt(), now);
+                case CHECKPOINT -> requireOpenAttempt(
+                        "checkpoint", frame.getCheckpoint().getAttempt(), now);
+                case COMPLETION -> {
+                    CompletionCandidate submitted = frame.getCompletion();
+                    requireOpenAttempt("completion candidate", submitted.getAttempt(), now);
+                    if (submitted.getRevision() <= lastRevision()) {
+                        throw new TaskMovedOnException("completion candidate revision "
+                                + submitted.getRevision() + " but attempt " + attempt
+                                + " already has revision " + lastRevision());
+                    }
+                }
+                // No other frame can come too late: a message never moves the task.
+                default -> { }
+            }
+        }
+
+        private void requireOpenOffer(String what, int named, boolean inTime) {
+            if (named != attempt || phase != DelegationReducer.Phase.OFFERED) {
+                throw new TaskMovedOnException(movedOn(what, named));
+            }
+            if (!inTime) {
+                throw new TaskMovedOnException("task lease has expired: " + what + " of attempt " + named
+                        + ", but its offer ran out");
+            }
+        }
+
+        private void requireOpenAttempt(String what, int named, Instant now) {
+            if (named != attempt || attemptTerminal() || phase == DelegationReducer.Phase.ACCEPTED) {
+                throw new TaskMovedOnException(movedOn(what, named));
+            }
+            if (phase == DelegationReducer.Phase.OFFERED && !expiry.isAfter(now)) {
+                throw new TaskMovedOnException("task lease has expired: " + what + " of attempt " + named
+                        + ", but nobody accepted its offer in time");
+            }
+        }
+
+        private String movedOn(String what, int named) {
+            return what + " of attempt " + named + " but the task is " + phase + " on attempt " + attempt;
+        }
+
+        /** The latest revision submitted on this attempt, or 0. */
+        int lastRevision() {
+            return candidate != null && candidate.getAttempt() == attempt ? candidate.getRevision() : 0;
         }
 
         boolean attemptTerminal() {
