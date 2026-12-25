@@ -220,6 +220,22 @@ class SparqlCancellationTest {
         };
         routes.query(route, SparqlQueryCall.of("ASK { }", SCOPE), counting, LONG_DEADLINE);
         routes.update(route, SparqlUpdateCall.of("INSERT DATA { }"), counting, LONG_DEADLINE);
+        requireNoFurtherQuestion(asked);
+    }
+
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void theCallerIsNotAskedAnyMoreAfterLongWork() throws Exception {
+        var asked = new AtomicInteger();
+        var watch = new CallerWatch(() -> asked.incrementAndGet() == 0, () -> { });
+        while (asked.get() < 2) {
+            Thread.sleep(10);
+        }
+        watch.close();
+        requireNoFurtherQuestion(asked);
+    }
+
+    private static void requireNoFurtherQuestion(AtomicInteger asked) throws InterruptedException {
         Thread.sleep(200);
         int before = asked.get();
         Thread.sleep(300);
