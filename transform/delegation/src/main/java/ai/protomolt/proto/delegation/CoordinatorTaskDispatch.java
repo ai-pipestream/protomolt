@@ -279,6 +279,7 @@ final class CoordinatorTaskDispatch {
         try {
             DelegationCoordinatorState state = publication.state();
             state.requireOpen();
+            // A worker that lost the task can also be refused admission. Losing the task lasts.
             state.requireTask(content.taskId()).requireAssignedTo(workerId);
             Session session = state.requireAdmittedWorker(workerId);
             TaskMessage message = TaskMessage.newBuilder()
@@ -340,8 +341,7 @@ final class CoordinatorTaskDispatch {
                     .setAttempt(task.attempt)
                     .setReason(reason)
                     .build();
-            publication.emit(state.requireAdmittedWorker(task.workerId), task.taskId,
-                    task.attempt,
+            publication.emit(state.workerOf(task), task.taskId, task.attempt,
                     DelegateResponse.newBuilder().setCancellation(cancellation), () -> {
                         task.phase = DelegationReducer.Phase.CANCELLED;
                         task.leaseGeneration++;

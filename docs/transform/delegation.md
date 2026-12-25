@@ -29,6 +29,45 @@ Each worker opens one `AgentDelegationService.Delegate` stream and sends a
 The coordinator replies with an admission decision before sending work. One
 stream represents one worker session.
 
+A refused hello changes nothing for a worker that is already connected under
+the same identity: it keeps its stream, its session, and its tasks. That holds
+for a hello with the wrong sequence, a hello that was already recorded, and a
+hello that the admission policy refuses. When no admitted worker is connected
+under that identity, the refusal of the admission policy is recorded, and the
+worker gets no new work until it is admitted again. It may say hello or register
+again at any time: a refused stream that is still open does not hold the
+identity.
+
+Only the first refusal after an admission is recorded, so a refused worker that
+keeps trying does not fill the transcript. A transcript therefore shows when a
+worker was refused, but not how often it tried after that, nor whether the
+reason changed. The later refusals are in the log of the coordinator.
+
+The answer tells the worker what became of its hello:
+
+| Answer | Meaning | Number of the next hello |
+|---|---|---|
+| Admission decision | The hello and the decision are recorded | The next one |
+| `PERMISSION_DENIED` and the reason | Refused and not recorded: an admitted worker is connected under that identity, the last recorded answer is a refusal too, or the decision cannot be recorded | The same one |
+| `FAILED_PRECONDITION` | The number is higher than the one that this coordinator expects. If the worker counted right, the coordinator has not read the last hellos yet, which another coordinator recorded | The same one, until the coordinator has read them. A hello does not make it read them: it does so when it next looks after a lease, or on a reload |
+| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before. `DelegationWorker` goes one further with each `start()` |
+| Any other error | The hello may or may not be recorded, for example because the admission policy failed or the save did | Try the same one first |
+
+The frame id and the number are checked before the admission policy is asked. A
+number that this coordinator knows to be wrong therefore never gets
+`PERMISSION_DENIED`, which would tell the worker to keep it.
+
+`DelegationWorker` and the bridge follow this by themselves. A registration
+through the bridge gets a refusal as `admitted: false` with the reason, recorded
+or not, and its stream is closed.
+
+A hello and the answer to it are saved together. When that save fails, neither
+counts, and a worker that is already connected goes on after the reload.
+Coordinators that share a transcript know only their own connections. When one
+of them records a refusal of a worker that is connected to another one, that
+one ends the stream with `UNAVAILABLE` when it next reads the transcript, and
+the worker connects again and keeps its tasks.
+
 The current coordinator closes a worker stream when it rejects a worker frame,
 including a completion candidate that violates its deliverable contract. The
 invalid candidate is not appended or sent for review. Catalog, MCP, and remote
@@ -381,9 +420,15 @@ encrypted envelope and is restored with the rest of the task.
 
 Every accepted frame is durable before it enters the event feed or reaches a
 worker. A failed write does not consume a coordinator sequence, mutate task
-state, or expose a memory-only event. On restart, elapsed active leases expire
-when their worker reconnects; unexpired leases and open offers resume their
-expiry timer; a candidate awaiting review is not affected by either.
+state, or expose a memory-only event. After a restart, the leases and open
+offers of a worker get their expiry timers back with its next hello, unless that
+has a wrong number or frame id. It does not matter whether the worker is
+admitted, and a lease that has elapsed expires then. A candidate awaiting review
+is not affected.
+
+Every hello also wakes the timers of all leases whose time has passed on the
+clock. So a lease that ended while the machine slept, or before the clock was
+set forward, expires as soon as any worker connects.
 
 Both `TranscriptRepository` implementations validate every candidate snapshot
 against `DelegationValidation` and `DelegationReducer` before mutating durable
@@ -438,30 +483,96 @@ live fails fast, because two live senders would race the scopes.
 
 Restored workers remain visible in the worker directory as admitted and
 disconnected. Only a new offer needs a live stream. The coordinator frames that
-settle an attempt (verdicts, revision requests, cancellations, expiries, and
-messages) are recorded and sequenced against the admitted worker whether or
-not its stream is up, so a review does not wait on the worker's
-connection; a worker that re-registers reads them from the event feed after
-its saved cursor. Agent hosts use the directory state to re-register before
-retrying a durable pending command. If the coordinator rejects a worker frame, the MCP
-call fails, the directory changes to disconnected, and the rejected frame
-does not advance the transcript or the host's pending-command position.
+settle an attempt (verdicts, revision requests, cancellations, and expiries)
+are recorded and sequenced against the task's worker whether or not its stream
+is up, so a review does not wait on the worker's connection. They are also
+recorded when the worker was refused admission as it came back, so its lease
+still expires, and its task can be cancelled, reviewed, or offered to another
+worker. The refused stream gets none of these frames. A message needs an
+admitted worker, but not a live stream. A worker that re-registers reads all of
+them from the event feed after its saved cursor. Agent hosts use the directory
+state to re-register before retrying a durable pending command. If the
+coordinator rejects a worker frame, the MCP call fails, the directory changes
+to disconnected, and the rejected frame does not advance the transcript or the
+host's pending-command position.
 
 `DelegationWorker` opens a replacement stream by calling `start()` again
 after the stream terminates. Its per-scope sequence counters live on the
 worker instance, so the re-hello and every later frame continue the recorded
-scopes while the coordinator still holds the transcript. Two boundaries stay
-loud rather than silently repaired:
+scopes while the coordinator still holds the transcript. Only a frame that
+passes the contract checks takes its numbers. A message, progress event,
+checkpoint, or heartbeat that the client refuses throws to its caller, and the
+next one is sent as if it had never been asked for. Several threads may send at
+the same time. Three boundaries stay loud rather than silently repaired:
 
-- a frame consumed by a stream that died before the coordinator recorded it
-  leaves a gap the reducer reports on the replacement stream; and
 - a coordinator that lost the transcript entirely (the in-memory store across
   a restart) rejects the continued hello as a sequence gap. Run the durable
-  store, or restart the workers when the server restarts.
+  store, or restart the workers when the server restarts;
+- a cancellation that is recorded while the worker is away is not sent to it
+  later. The task goes on until the worker sends something about it. The
+  coordinator refuses that and ends the stream, and `DelegationWorker` gives the
+  attempt up; and
+- a frame that the coordinator refuses for another reason, such as a candidate
+  that violates its contract, ends its attempt in the same way.
 
-A fresh worker process adopting an existing worker id cannot prove
-continuity, because the hello itself must carry the session scope's next
-sequence. It stays rejected; a new identity starts clean.
+A frame can be lost with its stream before the coordinator recorded it, and the
+coordinator reads nothing behind a frame that it refuses. The worker cannot see
+either of that. So `DelegationWorker` keeps what it has sent, up to the last
+1,000 frames, and sends it again as it was after the next admission. When there
+are more, the oldest frame goes, because it has most likely arrived, and the log
+of the worker names every result that goes. The coordinator passes over the frames
+that it has recorded. The start of the review of a candidate shows that
+everything before the candidate is recorded, and nothing of that is sent again.
+
+One refused task therefore costs its worker one connection, and no other task
+loses anything. The error of a refused frame carries the `frame_id` in the
+trailer `protomolt-refused-frame-id`. That is how the worker knows which attempt
+to give up. The trailer is empty when no frame is to blame: another stream has
+taken the worker over, or a save failed as described below. A refused `sendMessage` is lost, and the log of
+the worker says so. The attempt goes on then.
+
+An error without that trailer comes from a coordinator of an earlier version, or
+from elsewhere, for example because a frame is larger than the server allows.
+`DelegationWorker` cannot know the frame then. It gives an attempt up only if
+the error is `INVALID_ARGUMENT` and nothing but frames of that attempt went over
+the stream. Otherwise it begins each new stream with the frames of another task.
+The results of the other tasks get through, but it can take one or two
+connections for each task that the worker has. A frame that comes first on two
+streams that end like this is not sent a third time, because it may be the bad
+one. After `INVALID_ARGUMENT` it is not even sent a second time. The log says
+which task that is about. If it was a result, and the coordinator has not
+recorded it, the attempt ends with its lease. `UNAVAILABLE` says nothing about
+the frames, and neither does a save that failed because another coordinator had
+written, or a frame that came while the coordinator waited for its reload after
+a failed save: then everything is sent again, however often that happens. When
+the call that sends a frame fails on the worker's own side, `DelegationWorker`
+knows which frame that is. It sends it once more behind the others, and then not
+again, and the log says so. No other task loses anything. A frame that gRPC
+refuses only after that call, because the stub has a limit for outbound
+messages, is not named, and counts like an error without a name.
+
+A hello that got no answer does not leave a gap. The next `start()` sends the
+same number again. If the earlier hello was recorded after all, the coordinator
+refuses that number with `INVALID_ARGUMENT`, and the `start()` after it uses the
+next one. A `DelegationWorker` that was refused can call `start()` again as soon
+as `awaitAdmission` has returned.
+
+Until the coordinator has admitted the worker, `DelegationWorker` sends nothing
+but the hello, however many calls of `start()` that takes. Meanwhile the tasks go
+on:
+
+| While the worker is not admitted | What `DelegationWorker` does |
+|---|---|
+| A task ends, well or badly | The result waits, and is sent as soon as the worker is admitted |
+| A task reports progress, a checkpoint, or a heartbeat | The last report of each kind waits, and is sent before the result |
+| Somebody calls `sendMessage` | It throws, and the message is not sent. If a runner fails because of that, its attempt ends without a result. A failure would be final, while a lease that ends lets the coordinator offer the task again |
+| The lease of an attempt ends | The attempt is given up, because the coordinator would refuse everything about it and end the new stream. The task can come back as a new attempt |
+| Somebody calls `close()` | Nothing waits any more, and nothing is sent |
+
+A fresh worker process that takes over an existing worker id does not know the
+number that its hello must carry. It begins at 1 and is refused with
+`INVALID_ARGUMENT`, one number further with each `start()`, until it has counted
+past the recorded hellos of that id. A new identity starts clean.
 
 ## Security boundary
 

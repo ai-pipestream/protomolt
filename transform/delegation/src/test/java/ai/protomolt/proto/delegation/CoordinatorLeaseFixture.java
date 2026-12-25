@@ -40,6 +40,7 @@ import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
@@ -130,6 +131,21 @@ abstract class CoordinatorLeaseFixture {
         assertThat(coordinator.state().clean()).isTrue();
     }
 
+    /** Waits until exactly {@code expected} timers are left, and still are after a moment. */
+    Set<Thread> theWaitingTimers(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (alive().size() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        Thread.sleep(200);
+        assertThat(alive()).as("the timers that wait").hasSize(expected);
+        return alive();
+    }
+
+    private Set<Thread> alive() {
+        return clock.timers.stream().filter(Thread::isAlive).collect(Collectors.toSet());
+    }
+
     static TaskSpec reoffering() {
         return DelegationFixtures.spec("tests").toBuilder()
                 .setAutoReoffer(AutoReofferPolicy.newBuilder().setMaxAttempt(2)
@@ -212,12 +228,17 @@ abstract class CoordinatorLeaseFixture {
 
     /** What the coordinators log while a test runs. */
     static final class CoordinatorWarnings extends Handler implements AutoCloseable {
-        final Logger logger = Logger.getLogger(InProcessDelegationCoordinator.class.getName());
+        final Logger logger;
         final List<String> messages = new CopyOnWriteArrayList<>();
         final BlockingQueue<Throwable> failure = new LinkedBlockingQueue<>();
         volatile Consumer<String> onMessage = message -> { };
 
         CoordinatorWarnings() {
+            this(InProcessDelegationCoordinator.class);
+        }
+
+        CoordinatorWarnings(Class<?> source) {
+            logger = Logger.getLogger(source.getName());
             logger.addHandler(this);
         }
 

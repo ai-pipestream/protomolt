@@ -118,7 +118,7 @@ final class CoordinatorReviewSettlement {
             }
             ReviewStarted started = reviewRuntime.newReviewStart(identity,
                     request.getExpectedInvocationId(), request.getRetryId());
-            Session session = state.requireAdmittedWorker(task.workerId);
+            Session session = state.workerOf(task);
             long seq = session.peekNextCoordinatorSeq(task.taskId, task.attempt);
             DelegateResponse frame = reviewRuntime.reviewStartFrame(task, seq, started);
             publication.append(TranscriptEntry.newBuilder()
@@ -143,7 +143,7 @@ final class CoordinatorReviewSettlement {
      * worker lease when a revision hands the task back. Callers hold the coordinator monitor.
      */
     void applyReview(TaskRuntime task, ReviewDecision decision, String invocationId) {
-        Session session = publication.state().requireAdmittedWorker(task.workerId);
+        Session session = publication.state().workerOf(task);
         switch (decision) {
             case ReviewDecision.Accept(String verdict) -> {
                 CompletionAccepted.Builder accepted = CompletionAccepted.newBuilder()

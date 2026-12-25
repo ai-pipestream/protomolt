@@ -116,7 +116,7 @@ class DelegationWorkerReconnectTest {
     }
 
     @Test
-    void aFrameLostWithTheDeadStreamSurfacesAsALoudGapAfterReconnect() throws Exception {
+    void aFrameLostWithTheDeadStreamIsRecordedAfterReconnect() throws Exception {
         FailingRepository repository = new FailingRepository();
         AtomicReference<InProcessDelegationCoordinator> target =
                 new AtomicReference<>(coordinator(repository));
@@ -137,8 +137,8 @@ class DelegationWorkerReconnectTest {
             target.get().offer(WORKER, TASK, spec("unit-tests"), Duration.ofMinutes(5));
             awaitPhase(target.get(), DelegationReducer.Phase.LEASED);
 
-            // The repository outage kills the stream mid-session; the message's
-            // sequence was consumed by the dead stream but never recorded.
+            // The repository outage kills the stream mid-session; the message was
+            // handed to the dead stream but never recorded.
             repository.failWrites = true;
             worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_QUESTION,
                     "is the lease long enough?", "", List.of());
@@ -151,10 +151,9 @@ class DelegationWorkerReconnectTest {
             assertThrows(IllegalStateException.class, failedCoordinator::state);
             assertThrows(IllegalStateException.class, () -> failedCoordinator.eventsAfter(TASK, 0));
 
-            // The replacement stream re-admits (the session scope is intact), but the
-            // client had already consumed sequence one for the lost attempt-zero message.
-            // Reconstruct the coordinator from its last durable snapshot; sequence two
-            // now exposes the gap instead of being accepted or hidden by stale state.
+            // Reconstruct the coordinator from its last durable snapshot. The replacement
+            // stream re-admits and brings the lost message again, so the next one leaves
+            // no gap in the attempt-zero scope.
             repository.failWrites = false;
             failedCoordinator.close();
             target.set(coordinator(repository));
@@ -162,14 +161,15 @@ class DelegationWorkerReconnectTest {
             assertTrue(worker.awaitAdmission(Duration.ofSeconds(5)));
             worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_QUESTION,
                     "asking again", "", List.of());
-            awaitStreamDown(worker);
-            assertTrue(worker.streamFailure().isPresent());
+            assertTrue(worker.streamOpen());
             InProcessDelegationCoordinator restored = target.get();
-            assertEquals(entriesBefore + 2, restored.transcript().getEntriesCount());
-            assertEquals(writesAtFailure + 2, repository.writes);
-            assertTrue(restored.transcript().getEntriesList().stream()
-                    .noneMatch(entry -> entry.hasWorkerFrame()
-                            && entry.getWorkerFrame().hasTaskMessage()));
+            // The hello and its admission are two entries of one save. The two messages follow.
+            assertEquals(entriesBefore + 4, restored.transcript().getEntriesCount());
+            assertEquals(writesAtFailure + 3, repository.writes);
+            assertEquals(List.of("is the lease long enough?", "asking again"),
+                    restored.transcript().getEntriesList().stream()
+                            .filter(entry -> entry.getWorkerFrame().hasTaskMessage())
+                            .map(entry -> entry.getWorkerFrame().getTaskMessage().getText()).toList());
             assertTrue(restored.state().clean(), restored.state().findings().toString());
         } finally {
             finish.countDown();

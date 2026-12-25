@@ -9,9 +9,12 @@ import java.util.Objects;
 public interface AdmissionPolicy {
 
     /**
-     * Reviews one worker hello.
+     * Reviews one worker hello. A refusal is recorded, except for two cases, in which it only ends
+     * the new stream: an admitted worker is connected under the same id, or the last recorded
+     * answer to this worker is a refusal too. A policy that throws has decided nothing: the stream
+     * ends with an error, and the worker may try again.
      *
-     * @param hello validated worker metadata
+     * @param hello validated worker metadata, of a hello whose frame id and number are right
      * @return the admission decision
      */
     Decision admit(WorkerHello hello);

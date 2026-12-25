@@ -25,7 +25,6 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 
 import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
@@ -398,21 +397,6 @@ class CoordinatorLeaseTimerTest extends CoordinatorLeaseFixture {
 
     private static void renew(Worker worker) {
         worker.send(TASK, 1, DelegateRequest.newBuilder().setHeartbeat(Heartbeat.newBuilder().setAttempt(1)));
-    }
-
-    /** Waits until exactly {@code expected} timers are left, and still are after a moment. */
-    private Set<Thread> theWaitingTimers(int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (alive().size() != expected && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        Thread.sleep(200);
-        assertThat(alive()).as("the timers that wait").hasSize(expected);
-        return alive();
-    }
-
-    private Set<Thread> alive() {
-        return clock.timers.stream().filter(Thread::isAlive).collect(Collectors.toSet());
     }
 
     private static void assertEnd(Set<Thread> timers) throws InterruptedException {

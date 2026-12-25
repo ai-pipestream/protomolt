@@ -56,6 +56,7 @@ class DelegationSupersededStreamTest {
             old.onNext(accept());
             assertThat(Status.fromThrowable(oldResponses.error).getCode())
                     .isEqualTo(Status.Code.INVALID_ARGUMENT);
+            assertThat(RefusedFrameException.frameId(oldResponses.error)).as("no frame is to blame").contains("");
             assertThat(coordinator.transcript().getEntriesCount()).isEqualTo(beforeStale);
             assertThat(coordinator.state().tasks().get(TASK).phase())
                     .isEqualTo(DelegationReducer.Phase.OFFERED);

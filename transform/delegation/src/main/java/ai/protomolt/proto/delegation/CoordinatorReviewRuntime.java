@@ -184,7 +184,7 @@ final class CoordinatorReviewRuntime {
 
     /** Emits the review-failed frame for one started invocation. Callers hold the monitor. */
     void recordReviewFailure(TaskRuntime task, ReviewStarted started, ReviewFailureCode code) {
-        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId, task.attempt,
+        frames.emit(state.workerOf(task), task.taskId, task.attempt,
                 DelegateResponse.newBuilder().setReviewFailed(
                         ReviewFailed.newBuilder().setIdentity(started.getIdentity())
                                 .setCode(code)));
@@ -264,8 +264,7 @@ final class CoordinatorReviewRuntime {
                         recordReviewFailure(task, dispatch.started(),
                                 ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
                     } else if (decision instanceof ReviewDecision.Pending) {
-                        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId,
-                                task.attempt,
+                        frames.emit(state.workerOf(task), task.taskId, task.attempt,
                                 DelegateResponse.newBuilder().setReviewDeferred(
                                         ReviewDeferred.newBuilder()
                                                 .setIdentity(dispatch.started().getIdentity())));

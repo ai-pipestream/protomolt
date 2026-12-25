@@ -185,7 +185,7 @@ final class CoordinatorLeaseSchedule {
                 .setAttempt(task.attempt)
                 .setReason(reason)
                 .build();
-        frames.emit(state.requireAdmittedWorker(task.workerId), task.taskId, task.attempt,
+        frames.emit(state.workerOf(task), task.taskId, task.attempt,
                 DelegateResponse.newBuilder().setExpired(expired), () -> {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
@@ -221,6 +221,20 @@ final class CoordinatorLeaseSchedule {
                     && !task.expiry.isAfter(clock.instant())) {
                 expire(task, "lease deadline elapsed while the coordinator was offline");
             } else {
+                scheduleExpiry(task);
+            }
+        }
+    }
+
+    /**
+     * Gives the leases and open offers of one worker their timers back. A lease that has elapsed is
+     * left to its timer, which fires at once: a save by the caller would fence publication when
+     * another coordinator has written, and the timer can take that. Callers hold the coordinator
+     * monitor.
+     */
+    void armRestoredLeases(String workerId) {
+        for (TaskRuntime task : state.tasks.values()) {
+            if (task.workerId.equals(workerId) && isLeasedOrOffered(task)) {
                 scheduleExpiry(task);
             }
         }

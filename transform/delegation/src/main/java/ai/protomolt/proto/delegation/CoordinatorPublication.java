@@ -118,31 +118,46 @@ final class CoordinatorPublication {
      */
     void emit(Session session, String taskId, int attempt,
             DelegateResponse.Builder payload, Runnable afterPersist) {
-        long seq = session.peekNextCoordinatorSeq(taskId, attempt);
-        DelegateResponse response = payload
-                .setFrameId(UUID.randomUUID().toString())
-                .setTaskId(taskId)
-                .setSeq(seq)
-                .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
-                .build();
-        InvalidContentsException.check(() -> DelegationValidation.validate(response));
-        append(TranscriptEntry.newBuilder()
-                .setWorkerId(session.workerId)
-                .setLane(Lane.LANE_COORDINATOR)
-                .setCoordinatorFrame(response)
-                .build());
-        session.commitCoordinatorSeq(taskId, attempt, seq);
+        DelegateResponse response = nextFrame(session, taskId, attempt, payload);
+        append(entry(session, response));
+        session.commitCoordinatorSeq(taskId, attempt, response.getSeq());
         afterPersist.run();
         deliver(session, response);
     }
 
     /**
-     * Delivers an already-committed coordinator frame to a live worker stream. A stream
-     * delivery failure disconnects the live observer without rolling back the persisted entry.
-     * Callers hold the coordinator monitor.
+     * Builds and checks the next coordinator frame of one scope, for a caller that stores it
+     * together with another entry. The session does not count it yet. Callers hold the monitor.
+     */
+    DelegateResponse nextFrame(Session session, String taskId, int attempt,
+            DelegateResponse.Builder payload) {
+        DelegateResponse response = payload
+                .setFrameId(UUID.randomUUID().toString())
+                .setTaskId(taskId)
+                .setSeq(session.peekNextCoordinatorSeq(taskId, attempt))
+                .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
+                .build();
+        InvalidContentsException.check(() -> DelegationValidation.validate(response));
+        return response;
+    }
+
+    /** The transcript entry of one coordinator frame. */
+    static TranscriptEntry entry(Session session, DelegateResponse response) {
+        return TranscriptEntry.newBuilder()
+                .setWorkerId(session.workerId)
+                .setLane(Lane.LANE_COORDINATOR)
+                .setCoordinatorFrame(response)
+                .build();
+    }
+
+    /**
+     * Delivers an already-committed coordinator frame to a live worker stream. A stream that was
+     * refused gets the refusal and no frame about a task. A stream delivery failure disconnects
+     * the live observer without rolling back the persisted entry. Callers hold the coordinator
+     * monitor.
      */
     void deliver(Session session, DelegateResponse response) {
-        if (session.connected) {
+        if (session.connected && (session.admitted || response.hasAdmission())) {
             try {
                 session.responses.onNext(DelegationWorkerView.frame(response));
             } catch (RuntimeException deliveryFailure) {
@@ -374,6 +389,16 @@ final class CoordinatorPublication {
     private void fencePublication(Throwable failure) {
         state.publicationFailure = failure;
         eventAvailable.signalAll();
+    }
+
+    /**
+     * Whether a save was refused for another reason than a stale revision: the repository reports
+     * that one as {@code ABORTED}, and uses {@code FAILED_PRECONDITION} for a missing writer grant
+     * and the like. Taking over the stored transcript does not help then.
+     */
+    static boolean isRefusedForGood(TranscriptConflictException conflict) {
+        return conflict.getCause() instanceof StatusRuntimeException refused
+                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION;
     }
 
     private static boolean isCasConflict(Throwable failure) {

@@ -24,6 +24,7 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static ai.protomolt.proto.delegation.v1.ReviewFailureCode.REVIEW_FAILURE_CODE_DEADLINE;
 import static ai.protomolt.proto.delegation.v1.ReviewFailureCode.REVIEW_FAILURE_CODE_INTERRUPTED;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** The deadline of a review that two coordinators on one transcript know. */
 class CoordinatorReviewDeadlineTest extends CoordinatorReviewFixture {
@@ -45,6 +46,87 @@ class CoordinatorReviewDeadlineTest extends CoordinatorReviewFixture {
             awaitCount(survivor.reviews, 1); // From here on only the timer can end it.
             survivor.clock.advance(REVIEW_WINDOW);
             awaitFailures(REVIEW_FAILURE_CODE_DEADLINE, REVIEW_FAILURE_CODE_DEADLINE);
+        }
+    }
+
+    /** The survivor has just saved something itself, and takes over both reviews at once. */
+    @Test
+    void allReviewsOfACoordinatorThatIsGoneEnd() throws Exception {
+        String second = uuid("second task");
+        try (var survivor = new Coordinator("survivor")) {
+            try (var leaving = new Coordinator("leaving")) {
+                leaving.worker = new Worker(leaving.api, WORKER, 1);
+                leaving.offerAndAccept(TASK, LEASE);
+                leaving.offerAndAccept(second, LEASE);
+                survivor.api.reloadFromTranscript();
+                message(survivor);
+                leaving.api.reloadFromTranscript();
+                leaving.complete(TASK, 1);
+                leaving.complete(second, 1);
+                awaitCount(leaving.reviews, 2); // From here on only the timers can end them.
+            }
+            survivor.clock.advance(LEASE);
+            awaitKnown(survivor, store.entries().count());
+            survivor.clock.advance(REVIEW_WINDOW);
+
+            awaitFailures(REVIEW_FAILURE_CODE_DEADLINE, REVIEW_FAILURE_CODE_DEADLINE);
+            assertThat(survivor.api.state().tasks().values()).hasSize(2)
+                    .allMatch(task -> task.review().status() == ReviewStatus.FAILED);
+        }
+    }
+
+    /** Its worker came back during the review and was refused. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theReviewOfARefusedWorkerEndsAtItsDeadline(boolean adopted) throws Exception {
+        try (var log = new CoordinatorWarnings(); var survivor = new Coordinator("survivor")) {
+            try (var runner = new Coordinator("runner")) {
+                adoptReview(runner, survivor);
+                runner.refuseWorker(2);
+                if (!adopted) {
+                    runner.clock.advance(REVIEW_WINDOW);
+                    awaitFailures(REVIEW_FAILURE_CODE_DEADLINE);
+                }
+            }
+            survivor.clock.advance(REVIEW_WINDOW);
+            awaitKnown(survivor, store.entries().count());
+
+            awaitFailures(REVIEW_FAILURE_CODE_DEADLINE);
+            assertThat(review(survivor)).isEqualTo(ReviewStatus.FAILED);
+            assertThat(survivor.api.workers()).singleElement().matches(worker -> !worker.admitted());
+            assertThat(log.messages).isEmpty();
+        }
+    }
+
+    /** The timer waits an hour in real time, so only the hello can wake it after the clock was set forward. */
+    @ParameterizedTest
+    @ValueSource(strings = {"admitted", "refused", "refused again", "refused while connected"})
+    void aHelloEndsAnOverdueReview(String hello) throws Exception {
+        try (var runner = new Coordinator("runner", LONG_LEASE)) {
+            runner.worker = new Worker(runner.api, WORKER, 1);
+            runner.offerAndAccept(TASK, LONG_LEASE);
+            runner.newTimer(1, () -> runner.complete(TASK, 1));
+            awaitCount(runner.reviews, 1);
+            if (hello.equals("refused again")) {
+                runner.refuseWorker(2);
+            }
+            long stored = store.entries().count();
+            runner.clock.advance(LONG_LEASE);
+
+            switch (hello) {
+                case "admitted" -> new Worker(runner.api, WORKER, 2);
+                case "refused" -> runner.refuseWorker(2);
+                default -> {
+                    runner.policy = REFUSE;
+                    long sequence = hello.equals("refused again") ? 3 : 2;
+                    assertThatThrownBy(() -> new Worker(runner.api, WORKER, sequence))
+                            .hasMessageContaining("PERMISSION_DENIED: not allowed any more");
+                }
+            }
+
+            awaitFailures(REVIEW_FAILURE_CODE_DEADLINE);
+            assertThat(store.entries().count() - stored).as("the hello with its answer, and the failure")
+                    .isEqualTo(hello.equals("admitted") || hello.equals("refused") ? 3 : 1);
         }
     }
 

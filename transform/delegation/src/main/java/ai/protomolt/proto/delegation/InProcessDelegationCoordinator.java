@@ -29,8 +29,6 @@ import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import ai.protomolt.proto.grpc.workflow.v1.ArtifactReference;
 import com.google.protobuf.util.JsonFormat;
-import io.grpc.Status;
-import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import java.time.Clock;
@@ -225,7 +223,7 @@ public final class InProcessDelegationCoordinator
         return workerSessions.delegate(responseObserver, false);
     }
 
-    /** Opens a bridge-owned worker only if no connected session owns its identity. */
+    /** Opens a bridge-owned worker only if no admitted and connected session owns its identity. */
     StreamObserver<DelegateRequest> delegateIfNoConnectedSession(
             StreamObserver<DelegateResponse> responseObserver) {
         return workerSessions.delegate(responseObserver, true);
@@ -714,14 +712,11 @@ public final class InProcessDelegationCoordinator
     /**
      * Takes over what another coordinator wrote when that made the save of a lease timer fail.
      * A refusal that taking over cannot cure is thrown again, and publication stays fenced with
-     * it: the repository reports a stale revision as {@code ABORTED}, and uses
-     * {@code FAILED_PRECONDITION} for a missing writer grant and the like. Another coordinator
-     * only adds entries, so a stored transcript that does not continue this one was not written
-     * by one. Callers hold the coordinator monitor.
+     * it. Another coordinator only adds entries, so a stored transcript that does not continue this
+     * one was not written by one. Callers hold the coordinator monitor.
      */
     private void catchUp(TranscriptConflictException conflict) {
-        if (conflict.getCause() instanceof StatusRuntimeException refused
-                && refused.getStatus().getCode() == Status.Code.FAILED_PRECONDITION) {
+        if (CoordinatorPublication.isRefusedForGood(conflict)) {
             throw conflict;
         }
         try {
