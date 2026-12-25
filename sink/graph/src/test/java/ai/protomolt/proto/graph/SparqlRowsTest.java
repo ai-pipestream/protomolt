@@ -69,6 +69,12 @@ class SparqlRowsTest {
             s p v ; ?s <urn:q> ?o . ?s ?p ?v FILTER (?p = <urn:v> || ?s = <urn:b> || ?o = <urn:b>)     ; a q b, a v ab, b q a
             k     ; ?k <urn:q> ?o BIND ('x'^^<urn:t> AS ?z) FILTER (?z = 'ab' || ?k = <urn:b>) ; b
             s z   ; ?s <urn:n> ?z FILTER (?z = 1.0 || ?z = 'x') ; m 1, n x
+            s z   ; ?s <urn:n> ?z FILTER (?z = 1 || ?z = 1.0)                                          ; m 1
+            s o   ; ?s <urn:q> ?o FILTER (STR(?o) = 'x' || STRLEN(STR(?o)) = 5 || ?s = <urn:b> || ?o = <urn:a>) ; a b, b a, c a
+            s o   ; ?s <urn:q> ?o FILTER (?s = <urn:b> || ?z > 1)                                      ; b a
+            s w   ; ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w } FILTER (?s IN (<urn:a>, <urn:c>) || !BOUND(?w)) ; a ab, b -, c -
+            s w   ; OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a> || BOUND(?w))                      ; a ab
+            s w   ; OPTIONAL { ?s <urn:v> ?w FILTER (?w = 'x') } FILTER (?s = <urn:a> || !BOUND(?w))   ; - -
             """)
     void aRowComesOnceThoughMoreThanOneAlternativeIsRight(String names, String pattern, String rows) {
         requireRows(names, pattern, rows);
@@ -82,6 +88,69 @@ class SparqlRowsTest {
         onDisk.update(update(more), Cancellation.NONE);
 
         requireRows("s z", "?s <urn:n> ?z FILTER (?z = 'ab' || ?s = <urn:t>)", "t x");
+    }
+
+    /** The numbers are equal, but only one of them is the same term. */
+    @Test
+    void aNumberIsFoundInEachSpellingThoughAnotherAlternativeAsksForOne() {
+        String more = "INSERT DATA { GRAPH <urn:g> { <urn:t> <urn:n> 1.0 } }";
+        routes.update(Route.LOCAL, update(more));
+        onDisk.update(update(more), Cancellation.NONE);
+
+        requireRows("s z", "?s <urn:n> ?z FILTER (sameTerm(?z, 1) || ?z = 1)", "m 1, t 1.0");
+        requireRows("s z", "?s <urn:n> ?z FILTER (?z = 1 || sameTerm(?z, 1))", "m 1, t 1.0");
+        requireRows("s z", "?s <urn:n> ?z FILTER (sameTerm(?z, 1.0) || ?z = 'x' || ?z = 1.0)", "m 1, n x, t 1.0");
+        requireRows("s z", "?s <urn:n> ?z FILTER (sameTerm(?z, 1) || ?z = 'x')", "m 1, n x");
+    }
+
+    /** Jena takes a condition out of a list that the other side of the {@code UNION} still needs. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
+            s w ; { ?s <urn:v> ?w } UNION { GRAPH <urn:g> { ?s <urn:q> ?o } FILTER (?s = <urn:b> || ?o != <urn:x>) } FILTER (?w = 'ab') ; a ab
+            s w ; { ?s <urn:v> ?w } UNION { GRAPH <urn:g> { ?s <urn:q> ?o } FILTER (?s = <urn:b> || ?o = <urn:b>) } FILTER (?w = 'ab')  ; a ab
+            s w ; { ?s <urn:v> ?w } UNION { OPTIONAL { GRAPH <urn:g> { ?s <urn:q> ?o } } FILTER (?s IN (<urn:b>, <urn:c>)) } \
+                    FILTER (STR(?w) = 'ab') ; a ab
+            s w ; { ?s <urn:v> ?w } UNION { GRAPH <urn:g> { ?s <urn:q> ?o } FILTER EXISTS { ?s <urn:q> ?o } \
+                    FILTER (?s = <urn:b> || ?o != <urn:x>) } FILTER (?w = 'ab') ; a ab
+            s w ; { ?s <urn:v> ?w } UNION { GRAPH <urn:g> { ?s <urn:q> ?o } FILTER (?o != <urn:x>) \
+                    FILTER (?s = <urn:b> || ?o != <urn:x>) } FILTER (?w = 'ab') ; a ab
+            s w ; { ?s <urn:v> ?w } UNION { OPTIONAL { GRAPH <urn:g> { ?s <urn:q> ?o } } FILTER EXISTS { ?s <urn:q> ?o } \
+                    FILTER (?s = <urn:b> || ?o != <urn:x>) } FILTER (?w = 'ab') ; a ab
+            """)
+    void aConditionAroundAUnionIsNotLost(String names, String pattern, String rows) {
+        requireRows(names, pattern, rows);
+    }
+
+    /** The other patterns only count if the first ones have no row at all, and not if they have none with the value. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
+            s o w ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>)               ; a b ab
+            s o w ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s IN (<urn:a>, <urn:c>))   ; a b ab, c a -
+            s o w ; OPTIONAL { ?s <urn:n> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>)               ;
+            s o w ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>)               ; a - ab
+            s o w ; OPTIONAL { ?s <urn:n> ?o FILTER (?o = 'y') } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>) ; a - ab
+            s o w ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?s <urn:v> ?w FILTER (?o = <urn:a>) } FILTER (?s = <urn:a>) ; a b -
+            s o w ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w FILTER (?o = <urn:a>) } FILTER (?s = <urn:a>) ;
+            s o w ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w FILTER (?w = 'ab') } FILTER (?s = <urn:a>) ; a - ab
+            s o w ; OPTIONAL { <urn:m> <urn:n> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>)          ; a 1 ab
+            s o w ; OPTIONAL { <urn:m> <urn:n> ?o } OPTIONAL { ?s <urn:v> ?w FILTER (?o = 2) } FILTER (?s = <urn:a>) ;
+            s w y ; OPTIONAL { <urn:m> <urn:n> ?o } OPTIONAL { ?s <urn:v> ?w } OPTIONAL { ?s <urn:q> ?y } FILTER (?s = <urn:a>) ; a ab b
+            s o y ; OPTIONAL { <urn:m> <urn:n> ?o } OPTIONAL { ?s <urn:x> ?w } OPTIONAL { ?s <urn:q> ?y } FILTER (?s = <urn:b>) ; b 1 a
+            s o w ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:c> || ?w = 'ab')  ; a b ab, c a -
+            s w   ; OPTIONAL { <urn:a> <urn:v> ?w } OPTIONAL { ?s <urn:n> ?w } FILTER (?s = <urn:b> || ?w = 'ab')    ; - ab
+            s o w ; ?s <urn:q> ?o OPTIONAL { ?s <urn:x> ?y } OPTIONAL { ?s <urn:v> ?w } FILTER (?s IN (<urn:a>, <urn:b>)) ; a b ab, b a -
+            s i   ; OPTIONAL { { GRAPH <urn:g> { ?s <urn:q> ?o FILTER (?o = <urn:a> || ?o = <urn:b>) } FILTER (?s != <urn:a>) } } \
+                    OPTIONAL { ?s <urn:v> ?i } FILTER (?s = <urn:a>) ;
+            s w y ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:x> ?w } OPTIONAL { ?s <urn:q> ?y } FILTER (?s = <urn:b>) ; b - a
+            s w y ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w } OPTIONAL { ?s <urn:q> ?y } FILTER (?s = <urn:b>) ;
+            s w y ; OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w } OPTIONAL { ?s <urn:q> ?y } FILTER (?s = <urn:a>) ; a ab b
+            s o z ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { <urn:m> <urn:n> ?z } FILTER (?s = <urn:b>)          ; b a 1
+            s o   ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?o <urn:q> ?x } FILTER (?s = <urn:b> && ?x = <urn:b>) ; b a
+            s o   ; OPTIONAL { ?s <urn:q> ?o } OPTIONAL { ?o <urn:q> ?x } FILTER (?s = <urn:b> && ?x = <urn:c>) ;
+            s w   ; ?x <urn:n> 1 { OPTIONAL { ?s <urn:x> ?o } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:a>) } ; a ab
+            """)
+    void theFirstOptionalPatternWithARowDecides(String names, String pattern, String rows) {
+        requireRows(names, pattern, rows);
     }
 
     @ParameterizedTest
@@ -111,6 +180,8 @@ class SparqlRowsTest {
             s     ; { SELECT * { ?s <urn:q> ?o } ORDER BY ?s LIMIT 1 } FILTER (?s IN (<urn:a>, <urn:b>))     ; a
             s     ; { SELECT * { ?s <urn:q> ?o } ORDER BY ?s OFFSET 2 } FILTER (?s IN (<urn:b>, <urn:c>))    ; c
             s z   ; ?s <urn:q> ?o { SELECT * { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } FILTER (?s = <urn:b>)   ;
+            s z   ; ?s <urn:q> ?o { SELECT * { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } FILTER (?s IN (<urn:a>, <urn:b>)) ; a b
+            s o   ; { SELECT * { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } ?s <urn:q> ?o FILTER (?s IN (<urn:b>, <urn:c>)) ;
             s z   ; ?s <urn:q> ?o { { SELECT * { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } UNION { ?s <urn:x> ?z } } ; a b
             s z   ; ?s <urn:q> ?o OPTIONAL { { SELECT * { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } UNION { ?s <urn:x> ?z } } \
                     ; a b, b -, c -
@@ -198,6 +269,8 @@ class SparqlRowsTest {
             s o   ; <urn:m> <urn:n> ?y { { VALUES ?s { UNDEF <urn:b> } { SELECT ?s ?o { ?s <urn:q> ?o } } } } FILTER (?s IN (<urn:b>, <urn:c>)) \
                     ; b a, b a, c a
             w m   ; { SELECT ?w (COUNT(*) AS ?n) { ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w } } GROUP BY ?w } ?m <urn:n> ?w FILTER (STR(?w) = 'x') ; x n
+            s m w ; { SELECT ?s ?w { ?s <urn:q> ?o OPTIONAL { SELECT ?s ?w { ?s <urn:v> ?w } ORDER BY ?s LIMIT 2 } } } ?m <urn:n> ?w \
+                    FILTER (STR(?w) != 'y') ; b m 1, b n x, c m 1, c n x
             s o   ; { SELECT ?s (MIN(?v) AS ?o) { ?s <urn:q> ?o } GROUP BY ?s } ?s <urn:q> ?o FILTER (?o != <urn:x>) ; a b, b a, c a
             s o   ; { SELECT ?s ?o { ?s <urn:q> ?o OPTIONAL { ?s <urn:x> ?v } } GROUP BY ?s (?v AS ?o) } ?s <urn:q> ?o \
                     FILTER (?o != <urn:x>) ; a b, b a, c a
@@ -265,6 +338,21 @@ class SparqlRowsTest {
         }
     }
 
+    /** A copy for each later one is too much for a long query, and copies could contain copies again. */
+    @Test
+    void manyLeadingOptionalPatternsAreNotCopied() {
+        requireTriples("OPTIONAL { ?s <urn:q> ?o } ".repeat(11) + "FILTER (?s = <urn:b>)", 11);
+        requireTriples("OPTIONAL { ".repeat(10) + "?s <urn:q> ?o"
+                + " } OPTIONAL { ?s <urn:v> ?w } FILTER (?s = <urn:b>)".repeat(10), 11);
+        requireTriples("OPTIONAL { ?s <urn:q> ?o FILTER EXISTS { ?s <urn:v> ?w } } OPTIONAL { ?s <urn:n> ?z } FILTER (?s = <urn:b>)", 3);
+        requireTriples("OPTIONAL { ?s <urn:q> ?o FILTER (RAND() < 0.5) } OPTIONAL { ?s <urn:n> ?z } FILTER (?s = <urn:b>)", 2);
+        requireTriples("OPTIONAL { ?s <urn:q> ?z } OPTIONAL { ?s <urn:n> ?z } FILTER (?z = 1)", 2);
+    }
+
+    private static void requireTriples(String pattern, int number) {
+        assertThat(optimized(pattern).toString().split("\\(triple ", -1)).hasSize(number + 1);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "?s <urn:q> ?o FILTER (?s = <urn:b>)",
@@ -302,7 +390,7 @@ class SparqlRowsTest {
     @Test
     void eachDifferentValueCountsAsACopy() {
         assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?s = <urn:b> || <urn:a> = ?s || ?o = 'x'"))).isEqualTo(3);
-        assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?s = <urn:b> || ?s != ?o"))).isEqualTo(1);
+        assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?s = <urn:b> || ?s != ?o || ?o > 1"))).isEqualTo(3);
         assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a>"))).isEqualTo(1);
     }
 

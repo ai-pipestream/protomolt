@@ -325,6 +325,28 @@ class SparqlOptimizerTest {
         assertThat(existsIn(plan)).isEqualTo(1 + 30 * 249);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{ %s OPTIONAL { ?s <urn:p#> ?x# } FILTER (?x# != 1) }",
+        "{ %s OPTIONAL { { ?s <urn:p#> ?x# } UNION { ?s <urn:q#> ?x# } } FILTER (?x# IN (1, 2)) }"
+    })
+    void thePlanOfADeepQueryTakesFewMemory(String level) {
+        String text = "?s <urn:p> ?x";
+        for (int i = 0; i < 400; i++) {
+            text = level.replace("#", "" + i).replace("%s", text);
+        }
+        Op query = compiled("SELECT * { " + text + " }");
+        assertThat(allocatedBytes(() -> Algebra.optimize(query, SparqlFunctions.contextFor(DatasetGraphFactory.empty()))))
+                .isLessThan(200_000_000);
+    }
+
+    private static long allocatedBytes(Runnable work) {
+        var memory = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long before = memory.getCurrentThreadAllocatedBytes();
+        work.run();
+        return memory.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void onlyTheExistsStaysWhereItIsIfItHasTooManyCopies() {
         String filters = "FILTER (?o != 'a') FILTER EXISTS { { "
