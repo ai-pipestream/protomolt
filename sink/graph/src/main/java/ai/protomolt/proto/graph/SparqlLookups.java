@@ -1,25 +1,40 @@
 package ai.protomolt.proto.graph;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import org.apache.jena.graph.Node;
 import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.algebra.OpLib;
+import org.apache.jena.sparql.algebra.OpVars;
 import org.apache.jena.sparql.algebra.TransformCopy;
 import org.apache.jena.sparql.algebra.op.Op2;
+import org.apache.jena.sparql.algebra.op.OpAssign;
+import org.apache.jena.sparql.algebra.op.OpBGP;
 import org.apache.jena.sparql.algebra.op.OpConditional;
 import org.apache.jena.sparql.algebra.op.OpDisjunction;
 import org.apache.jena.sparql.algebra.op.OpFilter;
+import org.apache.jena.sparql.algebra.op.OpGraph;
+import org.apache.jena.sparql.algebra.op.OpJoin;
 import org.apache.jena.sparql.algebra.op.OpLeftJoin;
+import org.apache.jena.sparql.algebra.op.OpPath;
+import org.apache.jena.sparql.algebra.op.OpQuadPattern;
+import org.apache.jena.sparql.algebra.op.OpSequence;
 import org.apache.jena.sparql.algebra.op.OpTable;
 import org.apache.jena.sparql.algebra.op.OpUnion;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterEquality;
 import org.apache.jena.sparql.core.Var;
+import org.apache.jena.sparql.core.VarExprList;
 import org.apache.jena.sparql.expr.E_Equals;
 import org.apache.jena.sparql.expr.E_LogicalNot;
 import org.apache.jena.sparql.expr.E_LogicalOr;
 import org.apache.jena.sparql.expr.E_SameTerm;
 import org.apache.jena.sparql.expr.Expr;
 import org.apache.jena.sparql.expr.ExprFunction2;
+import org.apache.jena.sparql.expr.ExprLib;
 import org.apache.jena.sparql.expr.ExprList;
 import org.apache.jena.sparql.expr.ExprVar;
 import org.apache.jena.sparql.expr.NodeValue;
@@ -53,7 +68,7 @@ final class SparqlLookups {
             }
             return lookups
                     ? OpFilter.filterBy(tests, super.transform(OpFilter.filterDirect(others, pattern), pattern))
-                    : filter.copy(pattern);
+                    : filter;
         }
     }
 
@@ -66,84 +81,240 @@ final class SparqlLookups {
 
         @Override
         public Op transform(OpFilter filter, Op pattern) {
+            // Jena tests these before the others, which can be an EXISTS.
             var tests = new ExprList();
+            var others = new ExprList();
             Op result = pattern;
             for (Expr condition : filter.getExprs()) {
-                Op found = condition instanceof E_LogicalOr ? lookUp(condition, result) : null;
+                boolean alternatives = condition instanceof E_LogicalOr;
+                Op found = alternatives ? lookUp(condition, result) : null;
                 if (found == null) {
-                    tests.add(condition);
+                    (alternatives ? tests : others).add(condition);
                 } else {
                     result = found;
                 }
             }
-            return result == pattern ? super.transform(filter, pattern) : OpFilter.filterBy(tests, result);
+            if (result == pattern && tests.isEmpty()) {
+                return super.transform(filter, pattern);
+            }
+            tests.addAll(others);
+            return tests.isEmpty() ? result : OpFilter.filterDirect(tests, result);
         }
 
-        /** Returns null if one of the values cannot be looked up, because all rows have to be tested then. */
+        /** Returns null if a lookup of some values would save nothing. */
         private Op lookUp(Expr condition, Op pattern) {
-            Map<Var, Map<Node, Lookup>> lookups = lookupsIn(condition);
-            if (lookups == null) {
-                return null;
+            Predicate<Var> canLookUp = variable -> canLookUp(scopes, pattern, variable);
+            if (pattern instanceof OpUnion union && !alternativesOf(condition).stream().map(Lookup::of)
+                    .allMatch(lookup -> lookup != null && canLookUp.test(lookup.variable))) {
+                Op left = lookUp(condition, union.getLeft());
+                Op right = lookUp(condition, union.getRight());
+                return left == null && right == null ? null : OpUnion.create(
+                        left == null ? OpFilter.filterDirect(condition, union.getLeft()) : left,
+                        right == null ? OpFilter.filterDirect(condition, union.getRight()) : right);
             }
-            if (lookups.keySet().stream().allMatch(variable -> canLookUp(scopes, pattern, variable))) {
-                return lookUp(lookups, pattern);
+            Alternatives alternatives = Alternatives.of(condition, pattern, canLookUp);
+            if (alternatives.others.isEmpty()) {
+                return alternatives.lookUp();
             }
-            if (!(pattern instanceof OpUnion union)) {
-                return null;
+            if (pattern instanceof OpJoin || pattern instanceof OpLeftJoin) {
+                // The values may not go into the second part, but the first one can have them for each row.
+                var join = (Op2) pattern;
+                Alternatives first = Alternatives.of(
+                        condition, join.getLeft(), variable -> scopes.canPutInto(join.getLeft(), variable));
+                if (first.others.isEmpty() && !canPutInto(pattern, first)) {
+                    return join.copy(first.lookUp(), join.getRight());
+                }
             }
-            Op left = lookUp(condition, union.getLeft());
-            Op right = lookUp(condition, union.getRight());
-            return left == null && right == null ? null : OpUnion.create(
-                    left == null ? OpFilter.filterDirect(condition, union.getLeft()) : left,
-                    right == null ? OpFilter.filterDirect(condition, union.getRight()) : right);
+            // The others can be true for a row that has no value.
+            return !alternatives.found.isEmpty() && canPutInto(pattern, alternatives)
+                    ? OpDisjunction.create(alternatives.lookUp(), alternatives.testOthers(pattern)) : null;
         }
 
-        private static Op lookUp(Map<Var, Map<Node, Lookup>> lookups, Op pattern) {
+        private boolean canPutInto(Op pattern, Alternatives values) {
+            return values.found.keySet().stream().allMatch(variable -> scopes.canPutInto(pattern, variable));
+        }
+    }
+
+    /**
+     * The alternatives of a condition.
+     *
+     * @param found the pattern with the value in it, for each value that can be looked up
+     * @param others the alternatives for which each row has to be tested
+     */
+    private record Alternatives(Map<Var, Map<Node, Op>> found, List<Expr> others) {
+        private static Alternatives of(Expr condition, Op pattern, Predicate<Var> canLookUp) {
+            var found = new LinkedHashMap<Var, Map<Node, Op>>();
+            var others = new ArrayList<Expr>();
+            for (Expr alternative : alternativesOf(condition)) {
+                Lookup lookup = Lookup.of(alternative);
+                Op rows = lookup == null || !canLookUp.test(lookup.variable) ? null : lookup.in(pattern);
+                if (rows == null) {
+                    others.add(alternative);
+                } else {
+                    found.computeIfAbsent(lookup.variable, variable -> new LinkedHashMap<>()).putIfAbsent(lookup.value, rows);
+                }
+            }
+            return new Alternatives(found, others);
+        }
+
+        private Op lookUp() {
             Op all = null;
             var before = new ExprList();
-            for (Map<Node, Lookup> values : lookups.values()) {
+            for (var values : found.entrySet()) {
                 Op rows = null;
-                var notAgain = ExprList.copy(before);
-                for (Lookup lookup : values.values()) {
-                    OpFilter test = OpFilter.filterDirect(lookup.test, pattern);
-                    Op found = new TransformFilterEquality().transform(test, pattern);
-                    // Jena does not look up a number, because 1 = 01.
-                    if (found instanceof OpFilter filter && filter.getSubOp() == pattern) {
-                        return null;
-                    }
-                    rows = OpDisjunction.create(rows, found);
-                    before.add(new E_LogicalNot(new E_SameTerm(
-                            new ExprVar(lookup.variable), NodeValue.makeNode(lookup.value))));
+                for (Op one : values.getValue().values()) {
+                    rows = OpDisjunction.create(rows, one);
                 }
                 // A row that one of the other variables has found already.
-                all = OpDisjunction.create(all, notAgain.isEmpty() ? rows : OpFilter.filterDirect(notAgain, rows));
+                all = OpDisjunction.create(all, before.isEmpty() ? rows : OpFilter.filterDirect(ExprList.copy(before), rows));
+                before.addAll(notAgain(values.getKey()));
             }
             return all;
         }
-    }
 
-    /** How many copies of its pattern {@link Disjunction} makes at most for {@code condition}. */
-    static int copies(Expr condition) {
-        var lookups = condition instanceof E_LogicalOr ? lookupsIn(condition) : null;
-        return lookups == null ? 1 : lookups.values().stream().mapToInt(Map::size).sum();
-    }
-
-    /** The different values of {@code ?x = <a> || ?y = <b> || ...}, or null if there is another alternative. */
-    private static Map<Var, Map<Node, Lookup>> lookupsIn(Expr condition) {
-        var lookups = new LinkedHashMap<Var, Map<Node, Lookup>>();
-        return addLookups(condition, lookups) ? lookups : null;
-    }
-
-    private static boolean addLookups(Expr condition, Map<Var, Map<Node, Lookup>> lookups) {
-        if (condition instanceof E_LogicalOr or) {
-            return addLookups(or.getArg1(), lookups) && addLookups(or.getArg2(), lookups);
+        /**
+         * The filter is in an assignment of nothing. For a bare one, Jena takes the conditions from outside
+         * out of a list that the other side of a {@code UNION} still needs, and they are lost.
+         */
+        private Op testOthers(Op pattern) {
+            var tests = new ExprList(others.stream().reduce(E_LogicalOr::new).orElseThrow());
+            found.keySet().forEach(variable -> tests.addAll(notAgain(variable)));
+            return OpAssign.create(OpFilter.filterDirect(tests, pattern), new VarExprList());
         }
-        Lookup lookup = Lookup.of(condition);
-        if (lookup == null) {
-            return false;
+
+        private ExprList notAgain(Var variable) {
+            return new ExprList(found.get(variable).keySet().stream().<Expr>map(value ->
+                    new NotAgain(new E_SameTerm(new ExprVar(variable), NodeValue.makeNode(value)))).toList());
         }
-        lookups.computeIfAbsent(lookup.variable, variable -> new LinkedHashMap<>()).putIfAbsent(lookup.value, lookup);
-        return true;
+    }
+
+    /**
+     * Looks up a value in a group that begins with more than one {@code OPTIONAL}, such as
+     * {@code OPTIONAL { A } OPTIONAL { B } FILTER (?x = <a>)}. The rows are those of A with the value, and
+     * only if A has no row at all, those of B with the value. Jena looks it up in both, and then finds
+     * rows of B also where A has rows with other values.
+     */
+    static final class LeadingOptionals extends TransformCopy {
+        /** Each one is copied for all that come after it. */
+        private static final int MOST = 10;
+
+        @Override
+        public Op transform(OpFilter filter, Op pattern) {
+            List<OpLeftJoin> optionals = leadingOptionals(pattern);
+            if (!optionals.isEmpty()) {
+                var others = new ExprList();
+                Op found = null;
+                for (Expr condition : filter.getExprs()) {
+                    Op rows = found == null ? lookUp(condition, optionals) : null;
+                    if (rows == null) {
+                        others.add(condition);
+                    } else {
+                        found = rows;
+                    }
+                }
+                if (found != null) {
+                    return others.isEmpty() ? found : OpFilter.filterDirect(others, found);
+                }
+            }
+            return super.transform(filter, pattern);
+        }
+
+        /** Returns the first one first, or nothing if copies of them could contain copies again. */
+        private static List<OpLeftJoin> leadingOptionals(Op pattern) {
+            var optionals = new ArrayList<OpLeftJoin>();
+            Op first = pattern;
+            while (first instanceof OpLeftJoin join) {
+                optionals.addFirst(join);
+                first = join.getLeft();
+            }
+            return optionals.size() > 1 && optionals.size() <= MOST
+                    && first instanceof OpTable nothing && nothing.isJoinIdentity()
+                    && optionals.stream().allMatch(join -> isPlain(join.getExprs()) && isPlain(join.getRight()))
+                    ? optionals : List.of();
+        }
+
+        private static boolean isPlain(Op pattern) {
+            return switch (pattern) {
+                case OpBGP _, OpQuadPattern _, OpPath _ -> true;
+                case OpFilter filter -> isPlain(filter.getExprs()) && isPlain(filter.getSubOp());
+                case OpGraph _, OpSequence _ -> SparqlScopes.partsOf(pattern).stream().allMatch(LeadingOptionals::isPlain);
+                default -> false;
+            };
+        }
+
+        /** Each copy of a test with {@code RAND()} would give another answer. */
+        private static boolean isPlain(ExprList conditions) {
+            return conditions == null || SparqlOptimizer.existsIn(conditions) == 0
+                    && conditions.getList().stream().allMatch(ExprLib::isStable);
+        }
+
+        private static Op lookUp(Expr condition, List<OpLeftJoin> optionals) {
+            List<Lookup> lookups = alternativesOf(condition).stream().map(Lookup::of).toList();
+            if (lookups.contains(null) || lookups.stream().map(Lookup::variable).distinct().count() > 1) {
+                return null;
+            }
+            Var variable = lookups.getFirst().variable;
+            Op all = OpLib.unit();
+            Op found = null;
+            // One empty row if no optional pattern has a row up to here, or null if a row could lack the variable.
+            Op none = OpLib.unit();
+            for (OpLeftJoin join : optionals) {
+                Op optional = join.getRight();
+                if (!OpVars.visibleVars(optional).contains(variable)) {
+                    found = found == null ? null : optional(found, join);
+                    none = null;
+                } else if (found != null && none == null || lookups.stream().anyMatch(lookup -> lookup.in(optional) == null)) {
+                    return null;
+                } else {
+                    Op value = OpFilter.filterDirect(condition, optional);
+                    found = found == null ? with(join.getExprs(), OpJoin.createReduce(all, value))
+                            : OpUnion.create(optional(found, join), OpSequence.create(none, with(join.getExprs(), value)));
+                    none = none == null ? null
+                            : OpFilter.filterDirect(SparqlExists.not(with(join.getExprs(), optional)), none);
+                }
+                all = optional(all, join);
+            }
+            return found;
+        }
+
+        private static Op optional(Op rows, OpLeftJoin join) {
+            return OpLeftJoin.create(rows, join.getRight(), join.getExprs());
+        }
+
+        private static Op with(ExprList conditions, Op pattern) {
+            return conditions == null ? pattern : OpFilter.filterDirect(conditions, pattern);
+        }
+    }
+
+    /**
+     * Leaves out a row that another alternative has found. {@link SparqlOptimizer} keeps it out of the
+     * triples, because Jena could not begin with the triple that has the value then.
+     */
+    static final class NotAgain extends E_LogicalNot {
+        private NotAgain(Expr found) {
+            super(found);
+        }
+    }
+
+    /** How many copies of its pattern {@link Disjunction} makes if it can look up each value in {@code condition}. */
+    static long copies(Expr condition) {
+        return alternativesOf(condition).stream().map(Lookup::of)
+                .map(lookup -> lookup == null ? null : Map.entry(lookup.variable, lookup.value)).distinct().count();
+    }
+
+    private static List<Expr> alternativesOf(Expr condition) {
+        var alternatives = new ArrayList<Expr>();
+        var left = new ArrayDeque<>(List.of(condition));
+        while (!left.isEmpty()) {
+            Expr next = left.pop();
+            if (next instanceof E_LogicalOr or) {
+                left.push(or.getArg2());
+                left.push(or.getArg1());
+            } else {
+                alternatives.add(next);
+            }
+        }
+        return alternatives;
     }
 
     /**
@@ -172,6 +343,12 @@ final class SparqlLookups {
                 return null;
             }
             return new Lookup(variable.asVar(), constant.getConstant().asNode(), test);
+        }
+
+        /** Returns {@code pattern} with the value in it, or null if Jena tests each row, as for a number, because 1 = 01. */
+        private Op in(Op pattern) {
+            Op found = new TransformFilterEquality().transform(OpFilter.filterDirect(test, pattern), pattern);
+            return found instanceof OpFilter filter && filter.getSubOp() == pattern ? null : found;
         }
     }
 }

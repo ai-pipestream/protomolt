@@ -91,7 +91,8 @@ final class SparqlOptimizer extends OptimizerStd {
     /** Copies the pattern of a filter for each value that it can look up. */
     @Override
     protected Op transformFilterDisjunction(Op op) {
-        return withFewCopies(new SparqlLookups.Disjunction(), Math.max(FEW, existsInQuery), MANY, op);
+        return withFewCopies(new SparqlLookups.Disjunction(), Math.max(FEW, existsInQuery), MANY,
+                apply(new SparqlLookups.LeadingOptionals(), op));
     }
 
     /** Copies a filter into each branch of a {@code UNION} and to both sides of a join. */
@@ -99,7 +100,7 @@ final class SparqlOptimizer extends OptimizerStd {
     protected Op transformFilterPlacement(Op op) {
         return withFewCopies(context.isTrue(ARQ.optFilterPlacementConservative)
                 ? new TransformFilterPlacementConservative()
-                : new Placement(context.isTrueOrUndef(ARQ.optFilterPlacementBGP)),
+                : new Placement(context.isTrueOrUndef(ARQ.optFilterPlacementBGP), op),
                 Math.max(FEW, existsInQuery), MANY, op);
     }
 
@@ -124,7 +125,7 @@ final class SparqlOptimizer extends OptimizerStd {
         return number[0];
     }
 
-    private static int existsIn(ExprList conditions) {
+    static int existsIn(ExprList conditions) {
         return conditions == null ? 0 : existsIn(OpFilter.filterDirect(conditions, OpLib.unit()));
     }
 
@@ -203,8 +204,8 @@ final class SparqlOptimizer extends OptimizerStd {
         private Op step(OpFilter filter, int most) {
             // Each copy with a value in it takes memory, so too many are not even made.
             if (transform instanceof SparqlLookups.Disjunction) {
-                int copies = filter.getExprs().getList().stream().mapToInt(SparqlLookups::copies).max().orElse(1);
-                if ((long) copies * existsIn(filter.getSubOp()) > most) {
+                long copies = filter.getExprs().getList().stream().mapToLong(SparqlLookups::copies).max().orElse(1);
+                if (copies * existsIn(filter.getSubOp()) > most) {
                     return null;
                 }
             }
@@ -226,21 +227,29 @@ final class SparqlOptimizer extends OptimizerStd {
         }
     }
 
-    /** Tests a variable that can have no value in one part of a pattern only when all parts are joined. */
+    /**
+     * Tests a variable that can have no value in one part of a pattern only when all parts are joined,
+     * and {@link SparqlLookups.NotAgain} as well.
+     */
     private static final class Placement extends TransformFilterPlacement {
-        private final SparqlScopes scopes = new SparqlScopes();
+        /** Asked once for the whole query, because each filter has a new pattern when it is its turn. */
+        private final Set<Var> later;
 
-        private Placement(boolean intoTriples) {
+        private Placement(boolean intoTriples, Op query) {
             super(intoTriples);
+            var scopes = new SparqlScopes();
+            later = scopes.setLater(query);
+            SparqlDatasetAuthorizer.forEachExists(query, pattern -> later.addAll(scopes.setLater(pattern)));
         }
 
         @Override
         public Op transform(OpFilter filter, Op pattern) {
-            Set<Var> later = scopes.setLater(pattern);
             var last = new ExprList();
             var others = new ExprList();
             for (Expr condition : filter.getExprs()) {
-                (Collections.disjoint(condition.getVarsMentioned(), later) ? others : last).add(condition);
+                boolean now = !(condition instanceof SparqlLookups.NotAgain)
+                        && Collections.disjoint(condition.getVarsMentioned(), later);
+                (now ? others : last).add(condition);
             }
             if (last.isEmpty()) {
                 return super.transform(filter, pattern);

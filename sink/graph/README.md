@@ -264,7 +264,14 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
 - Rows that are still wrong with Jena: `OPTIONAL { ... FILTER (?x = ?y) }`, if `?y` comes from another
   `OPTIONAL` and has no value, and a `SELECT DISTINCT` in a group, which joins equal rows in front of
-  it only once. An `UNFOLD` fails on a TDB2 store if it has an `EXISTS`.
+  it only once. An `UNFOLD` fails on a TDB2 store if it has an `EXISTS`. `?x <p>* ?y FILTER (?y = <a>)`
+  gives `<a>` as a row also if no triple has it.
+- Slow filters: `FILTER (?s = <a>)` looks the value up, but it has to test each row if a value in
+  the pattern could give other rows. That is so in three cases. The variable comes out of a group with
+  a `LIMIT`. Or an inner group uses it in a `FILTER` or `BIND`, but gives it no value itself. Or the
+  query begins with several `OPTIONAL`, and one of them has a group or an `EXISTS` in it, or the filter
+  names two variables, as in `?s = <a> || ?n = 'x'`. If you write `VALUES ?s { <a> }` or
+  `BIND (<a> AS ?s)` in front of the first `OPTIONAL` instead of the filter, the value is looked up.
 - Cancellation: a query or update ends soon after its caller has gone or its deadline has passed, and
   gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
   one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.

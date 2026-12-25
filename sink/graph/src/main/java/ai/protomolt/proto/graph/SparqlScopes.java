@@ -91,7 +91,7 @@ final class SparqlScopes {
         return later;
     }
 
-    private static List<Op> partsOf(Op pattern) {
+    static List<Op> partsOf(Op pattern) {
         return switch (pattern) {
             case Op1 one -> List.of(one.getSubOp());
             case Op2 two -> List.of(two.getLeft(), two.getRight());

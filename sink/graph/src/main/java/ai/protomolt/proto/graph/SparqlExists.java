@@ -26,6 +26,11 @@ final class SparqlExists {
         return exists instanceof E_NotExists ? new NotExists(pattern) : new Exists(pattern);
     }
 
+    /** Returns {@code NOT EXISTS} with {@code pattern}. */
+    static ExprFunctionOp not(Op pattern) {
+        return new NotExists(pattern);
+    }
+
     private static final class Exists extends E_Exists {
         private Exists(Op pattern) {
             super(pattern);
