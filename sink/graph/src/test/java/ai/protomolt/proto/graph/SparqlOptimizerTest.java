@@ -312,12 +312,13 @@ class SparqlOptimizerTest {
     }
 
     /** The inner list has made 7,470 copies. It takes gigabytes to copy these for each value of the outer one. */
-    @Test
-    void copiesThatAreTooManyAreNotMadeAtAll() {
+    @ParameterizedTest
+    @ValueSource(strings = {"%s", "%s FILTER (?p = <urn:q>)", "FILTER (?p IN (<urn:q>, <urn:r>)) %s FILTER (?p != <urn:s>)"})
+    void copiesThatAreTooManyAreNotMadeAtAll(String filters) {
         String list = "FILTER (%s IN (" + repeated(249, ", ", "<urn:s#>") + "))";
         Op query = compiled("SELECT * { GRAPH ?g { ?s ?p ?o FILTER EXISTS { GRAPH ?g { ?s ?p ?o "
                 + repeated(30, " ", "FILTER EXISTS { ?s ?p # }") + " } " + list.replace("%s", "?s") + " } } "
-                + list.replace("%s", "?o") + " }");
+                + filters.replace("%s", list.replace("%s", "?o")) + " }");
         var memory = (ThreadMXBean) ManagementFactory.getThreadMXBean();
         long before = memory.getCurrentThreadAllocatedBytes();
         Op plan = Algebra.optimize(query, SparqlFunctions.contextFor(DatasetGraphFactory.empty()));

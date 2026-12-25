@@ -182,6 +182,34 @@ class SparqlCancellationTest {
         awaitAnIdleServer();
     }
 
+    /** The deadline of a remote call is not the only one. A caller can have its own. */
+    @ParameterizedTest
+    @EnumSource
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void theCallerSaysWhyItHasGone(Route route) throws Exception {
+        for (Consumer<Cancellation> work : List.<Consumer<Cancellation>>of(
+                caller -> routes.query(route, LONG_QUERY, caller, LONG_DEADLINE),
+                caller -> routes.update(route, SparqlUpdateCall.of(UPDATES.getFirst()), caller, LONG_DEADLINE))) {
+            Cancellation gone = afterAMoment();
+            var failure = catchThrowableOfType(GraphProviderException.class, () -> work.accept(new Cancellation() {
+                @Override
+                public boolean isCancelled() {
+                    return gone.isCancelled();
+                }
+
+                @Override
+                public void check() {
+                    if (isCancelled()) {
+                        throw new GraphProviderException(Status.Code.DEADLINE_EXCEEDED, "too late");
+                    }
+                }
+            }));
+            assertThat(failure.code()).isEqualTo(Status.Code.DEADLINE_EXCEEDED);
+            assertThat(failure).hasMessage("too late");
+            awaitAnIdleServer();
+        }
+    }
+
     @ParameterizedTest
     @EnumSource
     void theCallerIsNotAskedAnyMoreAfterItsWork(Route route) throws Exception {

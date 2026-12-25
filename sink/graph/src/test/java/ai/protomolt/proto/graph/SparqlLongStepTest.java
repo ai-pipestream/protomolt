@@ -116,6 +116,25 @@ class SparqlLongStepTest {
         }
     }
 
+    /** An interrupt in the commit closes the files of TDB2, and then it takes no update any more. */
+    @Test
+    void aTransactionIsDoneThoughItsThreadIsInterruptedAtTheEnd() {
+        for (JenaGraphProvider provider : bothStores()) {
+            try (provider) {
+                long written = provider.inWriteTransaction(session -> {
+                    long done = session.update(
+                            SparqlUpdateCall.of("INSERT DATA { <urn:a> <urn:p> 1 }"), Cancellation.NONE);
+                    Thread.currentThread().interrupt();
+                    return done;
+                }, Cancellation.NONE);
+                assertThat(Thread.interrupted()).isTrue();
+                assertThat(written).isEqualTo(1);
+                provider.update(SparqlUpdateCall.of("INSERT DATA { <urn:b> <urn:p> 1 }"), Cancellation.NONE);
+                assertThat(size(provider)).isEqualTo(2);
+            }
+        }
+    }
+
     @Test
     void aShortPathOrListGivesItsRows() {
         for (JenaGraphProvider provider : bothStores()) {
