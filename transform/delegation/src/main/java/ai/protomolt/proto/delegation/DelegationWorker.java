@@ -1,5 +1,6 @@
 package ai.protomolt.proto.delegation;
 
+import ai.protomolt.proto.delegation.ActiveTask.Report;
 import ai.protomolt.proto.delegation.KeptFrames.Sent;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 
@@ -27,7 +28,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,7 +41,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -829,15 +828,6 @@ public final class DelegationWorker implements AutoCloseable {
         }
     }
 
-    /**
-     * A report of a running task.
-     *
-     * @param payload builds the payload, with the event number that it carries, if any
-     * @param sent runs once the report has passed the checks, to take that event number
-     */
-    private record Report(Supplier<DelegateRequest.Builder> payload, Runnable sent) {
-    }
-
     private final class EventSink implements WorkerRunner.WorkerEvents {
         private final ActiveTask task;
 
@@ -895,45 +885,6 @@ public final class DelegationWorker implements AutoCloseable {
         @Override
         public boolean cancelled() {
             return task.ended;
-        }
-    }
-
-    /** One attempt that the coordinator has given to this worker. Guarded by the worker's lock. */
-    private static final class ActiveTask {
-        private final String taskId;
-        private final TaskOffer offer;
-        /** Whether the attempt is over, for the coordinator or because the worker was closed. */
-        private volatile boolean ended;
-        /** The last report of each kind that could not be sent yet. */
-        private final Map<PayloadCase, Report> waiting = new EnumMap<>(PayloadCase.class);
-        /** Number of the last progress event sent. */
-        private int progress;
-        /** Number of the last checkpoint sent. */
-        private int checkpoints;
-        /** The end of the lease, if the coordinator gets every heartbeat that was sent. */
-        private Instant leaseEnd;
-        /** Whether the attempt has sent a result and waits for its review, which has no deadline. */
-        private boolean inReview;
-
-        private ActiveTask(String taskId, TaskOffer offer) {
-            this.taskId = taskId;
-            this.offer = offer;
-            leaseEnd = DelegationTimes.toInstant(offer.getExpiresAt());
-        }
-
-        /** How long a lease is at first, and how much each heartbeat adds to it. */
-        private Duration leaseLength() {
-            return Duration.ofSeconds(offer.getLeaseDuration().getSeconds(), offer.getLeaseDuration().getNanos());
-        }
-
-        /** The answer to a heartbeat can be under way, so a lease never gets shorter here. */
-        private void leaseLastsUntil(Instant end) {
-            leaseEnd = end.isAfter(leaseEnd) ? end : leaseEnd;
-        }
-
-        /** Whether the lease has ended for certain at a time on the clock of the coordinator. */
-        private boolean leaseHasEnded(Instant now) {
-            return !inReview && !leaseEnd.isAfter(now);
         }
     }
 }
