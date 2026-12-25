@@ -11,6 +11,7 @@ import ai.protomolt.proto.delegation.lifecycle.TranscriptRepository;
 import ai.protomolt.proto.delegation.v1.AgentDelegationServiceGrpc;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateRequestOrBuilder;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.DeliverableContract;
 import ai.protomolt.proto.delegation.v1.Lane;
@@ -200,7 +201,7 @@ public final class InProcessDelegationCoordinator
                 publication, taskDispatch, routing);
         this.leaseSchedule.onLeaseExpired(checkpointReoffer::reofferIfEligible);
         this.leaseSchedule.onConflict(this::catchUp);
-        this.leaseSchedule.onLook(this::look);
+        this.leaseSchedule.onLook(() -> look(true));
         this.workerSessions = new CoordinatorWorkerSessions(
                 admissionPolicy, publication, reviewRuntime, leaseSchedule, routing,
                 checkpointReoffer);
@@ -252,14 +253,15 @@ public final class InProcessDelegationCoordinator
      */
     public TaskOffer offer(String workerId, String taskId, TaskSpec spec,
             Duration leaseDuration, CheckpointReference resumeFrom) {
-        return taskDispatch.offer(workerId, taskId, spec, leaseDuration, resumeFrom);
+        return confirmRefusal(() ->
+                taskDispatch.offer(workerId, taskId, spec, leaseDuration, resumeFrom));
     }
 
     /** Offers a task attempt binding {@code startBindingSha256} inside the authoritative offer. */
     public TaskOffer offerIdempotent(String workerId, String taskId, TaskSpec spec,
             Duration leaseDuration, CheckpointReference resumeFrom, String startBindingSha256) {
-        return taskDispatch.offer(workerId, taskId, spec, leaseDuration,
-                resumeFrom, startBindingSha256);
+        return confirmRefusal(() -> taskDispatch.offer(workerId, taskId, spec, leaseDuration,
+                resumeFrom, startBindingSha256));
     }
 
     /**
@@ -275,8 +277,9 @@ public final class InProcessDelegationCoordinator
     public RoutedOffer routeOffer(String taskId, TaskSpec spec, Duration leaseDuration,
             CheckpointReference resumeFrom, RoutingPolicy policyOverride,
             String startBindingSha256) {
-        return taskDispatch.routeOffer(new CoordinatorTaskDispatch.RouteRequest(
-                taskId, spec, leaseDuration, resumeFrom, policyOverride, startBindingSha256));
+        var request = new CoordinatorTaskDispatch.RouteRequest(
+                taskId, spec, leaseDuration, resumeFrom, policyOverride, startBindingSha256);
+        return confirmRefusal(() -> taskDispatch.routeOffer(request));
     }
 
     /** Attaches a backing {@link ModelProfileStore} and synchronizes empirical scorecards. */
@@ -395,13 +398,16 @@ public final class InProcessDelegationCoordinator
 
     /** Applies an external review decision to its identified completion candidate. */
     public void review(String taskId, int attempt, int revision, ReviewDecision decision) {
-        reviewSettlement.review(taskId, attempt, revision, decision);
+        confirmRefusal(() -> {
+            reviewSettlement.review(taskId, attempt, revision, decision);
+            return null;
+        });
     }
 
     /** Retries only the latest failed invocation of the current candidate. */
     public RetryCandidateReviewResponse retryCandidateReview(
             RetryCandidateReviewRequest request) {
-        return reviewSettlement.retryCandidateReview(request);
+        return confirmRefusal(() -> reviewSettlement.retryCandidateReview(request));
     }
 
     /**
@@ -414,9 +420,8 @@ public final class InProcessDelegationCoordinator
      */
     public TaskMessage sendMessage(String workerId, String taskId, TaskMessageKind kind,
             String text, String replyTo, List<ArtifactReference> artifacts) {
-        return taskDispatch.sendMessage(workerId,
-                new CoordinatorTaskDispatch.OutboundMessage(
-                        taskId, kind, text, replyTo, artifacts));
+        var message = new CoordinatorTaskDispatch.OutboundMessage(taskId, kind, text, replyTo, artifacts);
+        return confirmRefusal(() -> taskDispatch.sendMessage(workerId, message));
     }
 
     /** A snapshot of one worker stream's registration state. */
@@ -492,9 +497,35 @@ public final class InProcessDelegationCoordinator
         return workerSessions.workers();
     }
 
+    /**
+     * Refuses a worker's frame that no later moment can make valid, before it goes to the worker's
+     * stream. The stream refuses it as well, but it ends with that, and its answer is the same as
+     * for a failed save. A coordinator that cannot publish knows too little to refuse here, so the
+     * stream answers then. It also answers a sender that is not admitted or not the worker's current
+     * stream, because such a sender is told nothing about any task.
+     */
+    void requireStillOpenFor(String workerId, StreamObserver<DelegateResponse> sender, String taskId,
+            DelegateRequestOrBuilder frame) {
+        lock.lock();
+        try {
+            if (projection.closed || projection.publicationFenced()
+                    || !ownsCurrentSession(workerId, sender)) {
+                return;
+            }
+            TaskRuntime task = projection.requireTask(taskId);
+            task.requireAssignedTo(workerId);
+            task.requireStillOpenFor(frame, publication.clock().instant());
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Cancels the current offer or lease. */
     public void cancel(String taskId, String reason) {
-        taskDispatch.cancel(taskId, reason);
+        confirmRefusal(() -> {
+            taskDispatch.cancel(taskId, reason);
+            return null;
+        });
     }
 
     /**
@@ -546,7 +577,12 @@ public final class InProcessDelegationCoordinator
 
     /** Returns all events after a cursor, optionally restricted to one task. */
     public List<Event> eventsAfter(String taskId, long afterCursor) {
-        return publication.eventsAfter(taskId, afterCursor);
+        return eventsAfter(taskId, Lane.LANE_UNSPECIFIED, afterCursor);
+    }
+
+    /** Like {@link #eventsAfter(String, long)}, restricted to one lane unless it is unspecified. */
+    List<Event> eventsAfter(String taskId, Lane lane, long afterCursor) {
+        return publication.eventsAfter(taskId, lane, afterCursor);
     }
 
     /**
@@ -556,7 +592,13 @@ public final class InProcessDelegationCoordinator
      */
     public Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
             throws InterruptedException {
-        return publication.waitForEvent(taskId, afterCursor, timeout);
+        return waitForEvent(taskId, Lane.LANE_UNSPECIFIED, afterCursor, timeout);
+    }
+
+    /** Like {@link #waitForEvent(String, long, Duration)}, restricted to one lane unless it is unspecified. */
+    Optional<Event> waitForEvent(String taskId, Lane lane, long afterCursor, Duration timeout)
+            throws InterruptedException {
+        return publication.waitForEvent(taskId, lane, afterCursor, timeout);
     }
 
     /** Reduces the current transcript for diagnostics or persistence gates. */
@@ -565,6 +607,71 @@ public final class InProcessDelegationCoordinator
         try {
             projection.requireOpen();
             return reducer.reduce(projection.transcriptBuilder().build());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Runs a request that this coordinator can refuse for good because of what it knows of a task.
+     * Another coordinator on the same stored transcript can know more, so after such a refusal this
+     * one looks at what is stored and runs the request a second time. The second answer counts. A
+     * request that goes through costs no look.
+     *
+     * <p>A thread that already holds the publication lock gets the refusal as it is: the load would
+     * keep everybody waiting. It is inside a keyed request, whose outer part does this.
+     *
+     * @throws TranscriptUnreadException when the stored transcript cannot be read, or does not
+     *     continue the one that this coordinator knows. Neither fences publication.
+     */
+    <T, E extends Exception> T confirmRefusal(Request<T, E> request) throws E {
+        try {
+            return request.run();
+        } catch (Exception refusal) {
+            if (!StateRefusal.is(refusal) || lock.isHeldByCurrentThread()) {
+                throw refusal;
+            }
+            try {
+                lookFor("confirm this refusal: " + refusal.getMessage());
+            } catch (TranscriptUnreadException unread) {
+                unread.addSuppressed(refusal);
+                throw unread;
+            }
+        }
+        return request.run();
+    }
+
+    /**
+     * Looks at what is stored when a caller has read further in the event feed than this coordinator
+     * knows it: the caller has read those events at another coordinator on the same transcript.
+     *
+     * @throws TranscriptUnreadException as {@link #confirmRefusal} does
+     */
+    void catchUpWithReaderOf(long cursor) {
+        if (!publication.hasEventsUpTo(cursor)) {
+            lookFor("find event " + cursor + " of the feed");
+        }
+    }
+
+    private void lookFor(String purpose) {
+        try {
+            look(false);
+        } catch (RuntimeException unread) {
+            throw new TranscriptUnreadException(purpose, unread);
+        }
+    }
+
+    /** A request that has changed nothing when it is refused. */
+    @FunctionalInterface
+    interface Request<T, E extends Exception> {
+        T run() throws E;
+    }
+
+    /** How often this coordinator has replaced what it knew with a stored transcript. */
+    long reloads() {
+        lock.lock();
+        try {
+            return projection.reloads;
         } finally {
             lock.unlock();
         }
@@ -631,11 +738,13 @@ public final class InProcessDelegationCoordinator
     /**
      * Takes over what another coordinator wrote without a refused save. Callers do not hold the
      * coordinator monitor, because the load can take long.
+     *
+     * @param fence whether a stored transcript that cannot be taken over fences publication
      */
-    private void look() {
+    private void look(boolean fence) {
         publication.lookForNewEntries(loaded -> requireContinuation(loaded, new TranscriptConflictException(
                 "the stored transcript does not continue the one that this coordinator saved")),
-                carried -> afterCatchUp());
+                carried -> afterCatchUp(), fence);
     }
 
     private void requireContinuation(List<TranscriptEntry> loaded, TranscriptConflictException refusal) {

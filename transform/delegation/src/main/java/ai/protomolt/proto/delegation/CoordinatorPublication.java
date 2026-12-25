@@ -26,6 +26,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.locks.Condition;
 import java.util.function.Consumer;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * The coordinator's durable transcript publication, frame emission, and cursor-addressable
@@ -124,7 +125,7 @@ final class CoordinatorPublication {
                 .setSeq(seq)
                 .setSentAt(DelegationTimes.toTimestamp(clock.instant()))
                 .build();
-        DelegationValidation.validate(response);
+        InvalidContentsException.check(() -> DelegationValidation.validate(response));
         append(TranscriptEntry.newBuilder()
                 .setWorkerId(session.workerId)
                 .setLane(Lane.LANE_COORDINATOR)
@@ -253,7 +254,7 @@ final class CoordinatorPublication {
             fencePublication(failure);
             throw failure;
         }
-        restoreFrom(fresh, loaded, asked, check, afterRestore);
+        restoreFrom(fresh, loaded, asked, check, afterRestore, true);
     }
 
     /**
@@ -262,8 +263,11 @@ final class CoordinatorPublication {
      * that fails changes nothing: publication is not fenced, because no save is in doubt. The
      * coordinator monitor is free during the load. A save or a reload in that time has shown
      * more than this load, whose result is then dropped. Callers do not hold the monitor.
+     *
+     * @param fence whether what was loaded fences publication when it cannot be taken over
      */
-    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+    void lookForNewEntries(Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore,
+            boolean fence) {
         Instant asked;
         long version;
         TranscriptRepository fresh;
@@ -284,14 +288,14 @@ final class CoordinatorPublication {
                 state.currentAsOf = asked;
                 return;
             }
-            restoreFrom(fresh, loaded, asked, check, afterRestore);
+            restoreFrom(fresh, loaded, asked, check, afterRestore, fence);
         } finally {
             lock.unlock();
         }
     }
 
     private void restoreFrom(TranscriptRepository fresh, Optional<Transcript> loaded, Instant asked,
-            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore) {
+            Consumer<List<TranscriptEntry>> check, Consumer<List<Session>> afterRestore, boolean fence) {
         boolean restored = false;
         try {
             DelegationCoordinatorState rebuilt = new DelegationCoordinatorState();
@@ -304,7 +308,7 @@ final class CoordinatorPublication {
             afterRestore.accept(carried);
         } catch (RuntimeException | Error failure) {
             // A save that failed after the restore has already fenced with its own cause.
-            if (!restored || !state.publicationFenced()) {
+            if (restored ? !state.publicationFenced() : fence) {
                 fencePublication(failure);
             }
             throw failure;
@@ -317,25 +321,35 @@ final class CoordinatorPublication {
         eventAvailable.signalAll();
     }
 
-    /** Returns all events after a cursor, optionally restricted to one task. */
-    List<Event> eventsAfter(String taskId, long afterCursor) {
+    /** Whether the feed goes at least up to this cursor. */
+    boolean hasEventsUpTo(long cursor) {
         lock.lock();
         try {
-            state.requireOpen();
-            return state.events.stream()
-                    .filter(event -> event.cursor() > afterCursor)
-                    .filter(event -> taskId == null || taskId.isEmpty()
-                            || event.taskId().equals(taskId))
-                    .toList();
+            return cursor <= (state.events.isEmpty() ? 0 : state.events.getLast().cursor());
         } finally {
             lock.unlock();
         }
     }
 
     /**
-     * Blocks until a matching event appears after {@code afterCursor} or the timeout elapses.
+     * Returns all events after a cursor, optionally restricted to one task and to one lane.
+     *
+     * @param lane the only lane to return, or {@link Lane#LANE_UNSPECIFIED} for both
      */
-    Optional<Event> waitForEvent(String taskId, long afterCursor, Duration timeout)
+    List<Event> eventsAfter(String taskId, Lane lane, long afterCursor) {
+        lock.lock();
+        try {
+            state.requireOpen();
+            return matching(taskId, lane, afterCursor).toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Blocks until an event that {@link #eventsAfter} returns appears or the timeout elapses.
+     */
+    Optional<Event> waitForEvent(String taskId, Lane lane, long afterCursor, Duration timeout)
             throws InterruptedException {
         Objects.requireNonNull(timeout, "timeout");
         if (timeout.isNegative()) {
@@ -346,7 +360,7 @@ final class CoordinatorPublication {
         try {
             while (true) {
                 state.requireOpen();
-                Optional<Event> event = firstEvent(taskId, afterCursor);
+                Optional<Event> event = matching(taskId, lane, afterCursor).findFirst();
                 if (event.isPresent() || remaining <= 0) {
                     return event;
                 }
@@ -370,11 +384,11 @@ final class CoordinatorPublication {
         return false;
     }
 
-    private Optional<Event> firstEvent(String taskId, long afterCursor) {
+    private Stream<Event> matching(String taskId, Lane lane, long afterCursor) {
         return state.events.stream()
                 .filter(event -> event.cursor() > afterCursor)
                 .filter(event -> taskId == null || taskId.isEmpty()
                         || event.taskId().equals(taskId))
-                .findFirst();
+                .filter(event -> lane == Lane.LANE_UNSPECIFIED || event.entry().getLane() == lane);
     }
 }

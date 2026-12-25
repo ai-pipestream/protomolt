@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -36,6 +37,7 @@ final class LossyLink implements AutoCloseable {
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final List<Rule> rules = new CopyOnWriteArrayList<>();
     private final Map<String, Runnable> before = new ConcurrentHashMap<>();
+    private final Set<String> unanswered = ConcurrentHashMap.newKeySet();
     private final List<String> calls = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
     private final AtomicInteger lost = new AtomicInteger();
@@ -125,6 +127,11 @@ final class LossyLink implements AutoCloseable {
                 + structuredContent + "}}"), new AtomicInteger(times)));
     }
 
+    /** Passes the next request whose body holds {@code text} on, and loses the answer. */
+    void loseAnswer(String text) {
+        unanswered.add(text);
+    }
+
     /** Runs {@code action} before it answers or passes on a request whose body holds {@code text}. */
     void before(String text, Runnable action) {
         before.put(text, action);
@@ -205,6 +212,11 @@ final class LossyLink implements AutoCloseable {
             }
             HttpResponse<byte[]> response =
                     client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+            if (unanswered.removeIf(body::contains)) {
+                lost.incrementAndGet();
+                answer(exchange, 503, new byte[0]);
+                return;
+            }
             for (String name : PASSED_ON) {
                 response.headers().firstValue(name)
                         .ifPresent(value -> exchange.getResponseHeaders().set(name, value));

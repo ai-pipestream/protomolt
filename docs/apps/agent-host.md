@@ -55,8 +55,8 @@ context grows every turn, burns tokens without changing the outcome.
 Consecutive rejections on the same saved cursor count as one batch; a
 successful batch, or a rejection after the cursor has advanced, resets the
 count. After `--max-batch-failures` consecutive rejections on one batch
-(default 6) the host gives up: it logs the batch's cursor and rejection
-count, closes the provider, and stops, leaving the cursor untouched so a
+(default 6) the host gives up: it logs the batch's cursor, the rejection
+count, and the last reason, closes the provider, and stops, leaving the cursor untouched so a
 restart re-presents the same batch to an operator or a fixed model instead
 of retrying it forever. `protomolt-agent-host` then exits with status 3.
 Every other `AgentHostException` keeps the original uncapped seconds-scale
@@ -165,8 +165,15 @@ the workspace-write sandbox, and automatic approval review. The first turn
 saves the returned thread id. Later turns use `codex exec resume`.
 
 A coordinator can start with a plain-text bootstrap objective. The objective
-is processed once and must produce at least one `delegation-offer`. The saved
-state prevents the bootstrap from running twice.
+must produce at least one `delegation-offer`. It is done once the coordinator
+has one of the offers, and the saved state prevents it from running again. Until
+then the host works on no events. When the coordinator refuses every offer for
+good, the model gets the objective again at once, with the refused commands and
+the reasons (see [A command that cannot go
+through](#a-command-that-cannot-go-through)). If it repeats the mistake, or
+answers without an offer or with something the host cannot read, the pauses and
+the limit described there apply: the host exits with status 3 and the reason,
+and the next start begins with the objective and the refusals again.
 
 ```shell
 printf '%s\n' \
@@ -287,7 +294,9 @@ A sidecar turn always runs for exactly one task attempt:
   this worker already accepted they are published while the turn runs. For an
   attempt the turn is still deciding on, they are written into the pending-command log right after
   the turn's own accept, so they are published durably and in order; if the
-  turn does not accept, the turn fails.
+  turn does not accept, the turn fails. A turn can also run for an attempt that is
+  over, for example when its candidate was accepted. Its frames can never be recorded,
+  so the host says so on standard error, leaves them out, and goes on.
 - A frame is given up at once only when its own contents were refused. Everything else
   waits and is tried again until the turn ends. The host goes by the HTTP status and
   the error code, never by the message:
@@ -301,8 +310,8 @@ A sidecar turn always runs for exactly one task attempt:
 
   | Answer | Where it comes from |
   |---|---|
-  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. |
-  | `delegation-rejected` | `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `invalid-input` | `CatalogContract`: the arguments do not fit the request message of the tool. Or `DelegationValidation`: the frame built from the arguments breaks a rule, for example with a resume token of spaces. |
+  | `delegation-rejected` | `DelegationValidation` in a coordinator of an earlier version, for the same reason. |
   | `idempotency-conflict` | `DelegationAction`: the transcript has the key with other contents. |
   | `request-too-large` | `ActionCatalog`: the request is over the size limit of this worker. |
   | HTTP 413 | `McpHttpHandler`, or a proxy before it: the body is over the size limit of the server. |
@@ -318,16 +327,19 @@ A sidecar turn always runs for exactly one task attempt:
 - Every later frame waits behind a checkpoint that waits, so checkpoints are recorded in
   the order in which they were streamed, and a re-offer resumes from the latest of them.
   A progress note that waits holds back later notes only.
-- There is one exception. The coordinator closes the worker's stream, with
-  `worker-stream-failed`, when a frame comes for an attempt that is over, while the
-  worker's candidate for the task is under review, and when it cannot save a frame. The
-  answer does not say which. The coordinator writes every stream into its transcript,
-  which has a limited number of entries, so a turn must not go on opening them. A frame
-  that has closed five new streams opened for it is therefore given up, together with the
-  later ones of its kind. The pauses before the second to fifth stream are at least 200,
-  400, 800 and 1,600 milliseconds, also when new checkpoints arrive, so a coordinator
-  that cannot save has three seconds to recover. A registration that fails opens no
-  stream and does not count.
+- When a frame comes for an attempt that is over, the coordinator answers
+  `task-moved-on`, or `task-not-assigned` when another worker has the task. The host then
+  treats the attempt like one that was cancelled: it opens no further stream, and a frame
+  that fails is given up together with the later ones of its kind.
+- The coordinator closes the worker's stream, with `worker-stream-failed`, while the
+  worker's candidate for the task is under review and when it cannot save a frame, and one
+  of an earlier version also when the attempt is over. The answer does not say which. The
+  coordinator writes every stream into its transcript, which has a limited number of
+  entries, so a turn must not go on opening them. A frame that has closed five new streams
+  opened for it is therefore given up, together with the later ones of its kind. The
+  pauses before the second to fifth stream are at least 200, 400, 800 and 1,600
+  milliseconds, also when new checkpoints arrive, so a coordinator that cannot save has
+  three seconds to recover. A registration that fails opens no stream and does not count.
 - When one kind of frame is given up, the other is still sent. A note that can never be
   saved therefore costs no checkpoint. It costs up to ten streams, because each of its
   five tries also closes the stream that the next checkpoint needs.
@@ -349,6 +361,8 @@ A sidecar turn always runs for exactly one task attempt:
   fails the turn, and after a checkpoint without room no later one is sent. A
   checkpoint that is longer than that on its own holds back nothing.
 - While the turn runs, a second MCP session long-polls the feed past the batch.
+  It asks only for the coordinator's frames of the task, so the notes and
+  checkpoints that the turn records cost no further requests.
   A cancellation or expiry of the attempt is delivered to the sidecar at once;
   the turn stops, its events count as handled without commands, and the
   closing frame reaches the model on the next batch. An attempt already
@@ -463,7 +477,7 @@ The state file is replaced atomically and uses owner read/write permissions on
 POSIX filesystems. It contains:
 
 - the role, identity, provider, and normalized workspace;
-- the last committed delegation cursor;
+- the last committed delegation cursor, and the id of the frame there;
 - the provider session: a Kimi or Cursor ACP session id, a Codex thread id, an
   Antigravity conversation id, or a Muse session id;
 - whether the bootstrap turn completed; and
@@ -485,16 +499,127 @@ the cursor and any partly executed batch it is discarding, drops them, keeps
 the provider session (it belongs to the agent, not to the coordinator that
 forgot it), and registers from the start. The flag is off by default because
 resuming against a transcript that is gone would invent continuity.
+
+A cursor alone does not show the loss, because a new transcript counts its
+events from the start again. So after each poll, with or without events, and
+before the objective, the host reads the event at its cursor again and compares
+the id of the frame. When the coordinator has no event there, or another one, the
+host runs no turn, keeps its state, says so on standard error, and tries again
+after some seconds. With `--once` it exits with status 2. The wait ends by itself
+when the coordinator was only behind another one on the same stored transcript:
+the question makes it look at what is stored. It also ends when the lost
+transcript is back. When the loss is real, rerun with
+`--reset-on-transcript-loss`. One start with it is enough: the state file remembers
+that the old event is lost. A host in the coordinator role then keeps its cursor
+and goes on once the new feed has passed it. A state file of an older host version
+has no id. The host then takes the one that the coordinator has.
+
 A pending command batch resumes at the next locally recorded
 command. There is still a narrow ambiguity if a remote mutation succeeds and
 the machine fails before its local command position is saved. Caller-supplied
 idempotency keys on MCP mutation tools are needed to close that final gap.
 
-A pending command that fails is tried again, also after a restart, and the
-commands and events behind it wait. The one exception is a coordinator message
-to a worker whose task has meanwhile moved to another worker. The coordinator
-refuses it with `task-not-assigned` every time, so the host reports it once on
-standard error, leaves it out, and goes on.
+### A command that cannot go through
+
+A pending command is given up only when a coordinator that still holds the
+events the command answers says that it can never take it: the command comes too
+late, it is about something the coordinator has no record of, or its contents
+are refused. Every other command that fails waits and is tried again, also after
+a restart, and the commands and events behind it wait with it.
+
+| Answer | What it says | Where it comes from |
+|---|---|---|
+| `task-moved-on` | The attempt, the offer, or the candidate that the command is about is over or is not the one that is open, or somebody else has offered the task already. | `TaskRuntime.requireStillOpenFor`, before a worker's frame goes to its stream; `CoordinatorTaskDispatch` for an offer and a cancellation; `CoordinatorReviewSettlement` for a review |
+| `task-not-assigned` | Another worker has the task. | `TaskRuntime.requireAssignedTo`, for a worker's frame and for a message to a worker |
+| `delegation-not-recorded` | The transcript does not have the task, or the checkpoint that an offer resumes from. | `DelegationCoordinatorState` |
+| `invalid-input`, `idempotency-conflict`, `request-too-large`, HTTP 413 | The contents are refused. | See the [table for a running turn](#local-worker-sidecar---provider-sidecar) |
+
+Two answers look final and are not. `delegation-rejected` also comes for a
+worker that has not registered yet, and from a coordinator that cannot save.
+`worker-stream-failed` also comes for a frame that is only early, such as
+progress behind the worker's own candidate, which goes through after a revision
+request. An offer that the coordinator's routing policy refuses for this worker
+gets `delegation-rejected` as well: it can go through once the worker registers
+with other profiles, and until then it holds up the host.
+
+Before the host gives a command up, it reads the last event that the command
+answers. When the coordinator does not have that event, the command waits as
+described above for a lost transcript. The check does not see that a coordinator
+has lost only what the same batch of commands had recorded since that event.
+
+This is which coordinator could give one of the answers wrongly, and what
+prevents it:
+
+| Answer | A coordinator that could give it wrongly | What prevents it |
+|---|---|---|
+| `task-moved-on`, `task-not-assigned`, `delegation-not-recorded` | One that has not seen yet what another one stored on the same transcript | It looks at the stored transcript before it answers, see [Agent delegation](../transform/delegation.md#requests-that-cannot-go-through). When it cannot read it, the answer is `delegation-unavailable`, and the command waits. |
+| The same three | One that has lost the transcript | The host reads the last event that the command answers, and the command waits. |
+| `invalid-input` | One that does not know the offer yet that declares the type of a result | It looks at the stored transcript first, as above. |
+| `invalid-input` | One of an older version, which does not know a field of the command | Nothing. Update the coordinator before its hosts use the field. |
+| `idempotency-conflict` | None: it rests on an entry that the coordinator has, and entries do not change | |
+| `request-too-large`, HTTP 413 | One with a smaller limit than the others, or a proxy in front of it | Nothing. Give all of them the same limits. |
+
+Whoever sent the command learns of it in two ways:
+
+- The host writes one line to standard error, with the task, the tool, the error
+  code, and the coordinator's answer. It keeps the whole command in a file under
+  `<state file>.undelivered/`, and the line names that file. The host never
+  deletes these files.
+- The model gets the command back in its next packet, under
+  `undeliveredCommands`, with the code, the coordinator's answer, and the file.
+  Arguments of more than 4,000 characters are left out there. The state file
+  holds the notice until the model has answered that packet, so a restart does
+  not lose it. At most 20 notices wait; the oldest go first.
+
+A worker's model is told with its next event, and the coordinator sends one when
+the attempt ends. A provider that runs one turn per task is told only of the
+commands of that task, and it gets no turn for the event that ends the attempt.
+So it is told when the same task is offered to this worker again. Until then the
+notice waits, and the line and the file are all that shows the refusal.
+
+A coordinator's model may have nothing left to wait for, for example when its
+only offer was refused. So when a poll brings no events, or only events that no
+turn is for, the host in the coordinator role runs a turn whose packet has no
+events, only the `undeliveredCommands`. The model answers with new commands or
+with `host-ack`.
+
+When the new commands are refused for good as well, or the answer cannot be read
+after its repair turn, the next such turn waits 1, 2, 4, 8, and then 15 minutes.
+Events are worked on during the pause, and a turn for an event has the notices
+too. After `--max-batch-failures` failed turns in a row (default 6) the host
+prints the last refusal and exits with status 3. The notices stay in the state
+file, so the next start tells the model again. The count starts again when
+nothing is left to correct, when the objective of a bootstrap has its first offer,
+and when the model corrects its mistake in a turn for an event and something else
+is refused there. A turn without events that gets a part of its commands through
+still counts: a model that offers a new task each time and repeats its mistake
+would never stop otherwise.
+
+A command can be reported although an earlier try went through, when the host
+stopped before it noted the success, or when the answer was lost. For an offer the
+report is all that happens: the host gives an offer without a task id one before it
+saves it, so the second try names the same task and is refused.
+
+### What the host does after each turn
+
+This is what a host in the coordinator role does with the answers of its model.
+"The notice" is a command that was given up and that the model was not told of
+before the turn. The turns for the objective are those of `--bootstrap`.
+
+| Answer of the model | Turn for events | Turn for a notice alone | Turn for the objective |
+|---|---|---|---|
+| Commands that go through, one of them an offer | Goes on. | Goes on. | The objective is done, the count starts again. |
+| `host-ack` alone | Goes on, and forgets the notice. | Goes on, and forgets the notice. | Asks once more in the same turn, then counts the turn and pauses. |
+| A command is refused for good | Tells the model in a turn for the notice, at once. During a pause it waits for the end of the pause, unless this is a new mistake. | Counts the turn, pauses, and tells the model again. | Offers were refused, for the first time: gives the objective and the notice again at once. After that: counts the turn and pauses. When another offer went through, the objective is done, and the model is told at once. |
+| Cannot be read, or leaves out what the events require | Asks once more, then repeats the turn after 1, 2, 4, 8, 15 minutes, with a limit of its own. | Asks once more, then counts the turn and pauses. | Asks once more, then counts the turn and pauses. |
+| None, the provider failed | Asks once more, then repeats the turn after 1 to 16 seconds, without a limit. | As for events. | Asks once more, then exits with status 2. |
+
+At the limit the host exits with status 3. With `--once` there is no second turn,
+no pause, and no count: the host exits with status 2 where the table says anything
+but "goes on" or "is done". When the coordinator does not have the transcript, no
+turn runs, and the host waits, or exits with status 2 with `--once` and for the
+objective. In all of these cases the state file still has the notices and the
+events, and the next start goes on from there.
 
 ## A turn that accepts without submitting
 
@@ -525,3 +650,10 @@ A model that reliably returns only an accept is not a host fault, and this
 message is how you tell that apart from a slow one.
 
 Use `--once` to connect, perform one poll, and exit for deployment smoke tests.
+With `--bootstrap` it first makes one attempt at the objective, unless that is
+done already. Nothing is tried again, and there are no pauses. A host in the
+coordinator role exits with status 2 when the coordinator has no offer for the
+objective, or when a command was [given up](#a-command-that-cannot-go-through)
+that the model has to be told of. The next start tells it. A host in the worker
+role reports the command and exits with status 0, because its model is told with an
+event.

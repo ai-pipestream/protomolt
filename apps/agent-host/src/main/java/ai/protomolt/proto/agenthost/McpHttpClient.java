@@ -147,9 +147,9 @@ final class McpHttpClient implements AutoCloseable {
             throw new AgentHostException("MCP tool call failed: "
                     + error.path("message").asText("unknown error"));
         }
-        replacedAt.remove(name);
         JsonNode result = envelope.path("result");
         if (result.path("isError").asBoolean()) {
+            replacedAt.remove(name);
             JsonNode refusal = result.path("structuredContent");
             String code = refusal.path("error").asText("");
             String failure = "MCP tool '" + name + "' failed: "
@@ -163,6 +163,7 @@ final class McpHttpClient implements AutoCloseable {
             throw new AgentHostException("MCP tool '" + name
                     + "' returned no structured object");
         }
+        replacedAt.remove(name);
         return (ObjectNode) structured;
     }
 
