@@ -264,9 +264,12 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
   one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.
   An update that ends early in a transaction of its caller may already have changed something there,
-  as after any other failure, so abort that transaction. If the program that runs the provider has set
-  an executor with `QC.setFactory` in the settings of Jena, queries and updates use that one, and a
-  long path or list runs to its end, too.
+  as after any other failure, so abort that transaction. An update over gRPC without a transaction
+  changes everything or nothing. If its caller goes while the answer is on its way, the caller gets
+  `CANCELLED` or `DEADLINE_EXCEEDED` though the update is done. In a transaction the commit tells.
+  If the program that runs the provider has set an executor with `QC.setFactory` in the settings of
+  Jena, queries and updates use that one, and a long path or list runs to its end, too. A time limit
+  from these settings ends with `CANCELLED`. An `UpdateEngineFactory` of that program is not used.
 - Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
   the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
   Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are
