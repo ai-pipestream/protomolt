@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -49,8 +51,16 @@ final class SparqlRoutes implements AutoCloseable {
         }
     }
 
+    private static final Duration DEADLINE = Duration.ofSeconds(30);
+
     /** The number of queries and updates that reached the server. */
     private final AtomicInteger received = new AtomicInteger();
+    /** The threads of the server. A call keeps one of them as long as the server works for it. */
+    private final ThreadPoolExecutor serverThreads = (ThreadPoolExecutor) Executors.newCachedThreadPool(work -> {
+        Thread thread = new Thread(work, "sparql-routes-server");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final JenaGraphProvider backing;
     private final JenaGrpcDatasetService service;
     private final Server server;
@@ -63,6 +73,7 @@ final class SparqlRoutes implements AutoCloseable {
                 backing, caller -> visible, TrustedProjectorHarness.authorizer(), Duration.ofSeconds(30));
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name)
+                .executor(serverThreads)
                 .addService(ServerInterceptors.intercept(
                         service, TrustedProjectorHarness.authenticating(), counting()))
                 .build()
@@ -78,17 +89,32 @@ final class SparqlRoutes implements AutoCloseable {
     }
 
     void update(Route route, SparqlUpdateCall call) {
+        update(route, call, Cancellation.NONE, DEADLINE);
+    }
+
+    /** The deadline is for a remote call only. */
+    void update(Route route, SparqlUpdateCall call, Cancellation cancellation, Duration deadline) {
+        GraphProvider client = client(route, deadline);
         answeredByTheServer(route, () -> route.transaction
-                ? client(route).inWriteTransaction(
-                        session -> session.update(call, Cancellation.NONE), Cancellation.NONE)
-                : client(route).update(call, Cancellation.NONE));
+                ? client.inWriteTransaction(session -> session.update(call, cancellation), Cancellation.NONE)
+                : client.update(call, cancellation));
     }
 
     SparqlQueryResult query(Route route, SparqlQueryCall call) {
+        return query(route, call, Cancellation.NONE, DEADLINE);
+    }
+
+    /** The deadline is for a remote call only. */
+    SparqlQueryResult query(Route route, SparqlQueryCall call, Cancellation cancellation, Duration deadline) {
+        GraphProvider client = client(route, deadline);
         return answeredByTheServer(route, () -> route.transaction
-                ? client(route).inWriteTransaction(
-                        session -> session.query(call, Cancellation.NONE), Cancellation.NONE)
-                : client(route).query(call, Cancellation.NONE));
+                ? client.inWriteTransaction(session -> session.query(call, cancellation), Cancellation.NONE)
+                : client.query(call, cancellation));
+    }
+
+    /** Whether the server still works for a call, also for one whose caller has gone. */
+    boolean serverIsBusy() {
+        return serverThreads.getActiveCount() > 0;
     }
 
     private <T> T answeredByTheServer(Route route, Supplier<T> call) {
@@ -133,10 +159,10 @@ final class SparqlRoutes implements AutoCloseable {
     }
 
     /** The remote client declares every capability, so that a refusal can only be the server's. */
-    private GraphProvider client(Route route) {
+    private GraphProvider client(Route route, Duration deadline) {
         return route.remote
                 ? new GrpcGraphProvider(capabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION,
-                        GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD), channel, false, Duration.ofSeconds(30))
+                        GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD), channel, false, deadline)
                 : backing;
     }
 
@@ -147,5 +173,6 @@ final class SparqlRoutes implements AutoCloseable {
         server.awaitTermination(5, TimeUnit.SECONDS);
         service.close();
         backing.close();
+        serverThreads.shutdownNow();
     }
 }
