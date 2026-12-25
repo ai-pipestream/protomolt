@@ -300,6 +300,8 @@ public final class DelegationWorker implements AutoCloseable {
                 if (task.offer.getAttempt() != revision.getAttempt()) {
                     throw new IllegalStateException("revision names no active task");
                 }
+                // The result is recorded, maybe from an earlier stream, so this says nothing about other tasks.
+                forget(task);
                 // The renewal that follows says the same, unless the lease lasts longer already.
                 task.inReview = false;
                 task.leaseLastsUntil(DelegationTimes.toInstant(frame.getSentAt()).plus(task.leaseLength()));
