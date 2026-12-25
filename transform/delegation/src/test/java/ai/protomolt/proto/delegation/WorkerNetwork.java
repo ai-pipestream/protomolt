@@ -137,9 +137,12 @@ final class WorkerNetwork implements AutoCloseable {
             up.execute(this::endUp);
         }
 
-        private static DelegateResponse asFromAnOlderOne(DelegateResponse admission) {
-            return admission.toBuilder()
-                    .setAdmission(admission.getAdmission().toBuilder().clearResumption()).build();
+        private static DelegateResponse asFromAnOlderOne(DelegateResponse frame) {
+            DelegateResponse.Builder older = frame.toBuilder().clearOpenTask();
+            if (frame.hasAdmission()) {
+                older.getAdmissionBuilder().clearResumption();
+            }
+            return older.build();
         }
 
         private void end(Status status, Metadata trailers) {
@@ -179,7 +182,7 @@ final class WorkerNetwork implements AutoCloseable {
                 public void onMessage(DelegateResponse frame) {
                     down.execute(() -> {
                         if (!downEnded) {
-                            super.onMessage(olderCoordinator && frame.hasAdmission() ? asFromAnOlderOne(frame) : frame);
+                            super.onMessage(olderCoordinator ? asFromAnOlderOne(frame) : frame);
                             taken.incrementAndGet();
                         }
                     });

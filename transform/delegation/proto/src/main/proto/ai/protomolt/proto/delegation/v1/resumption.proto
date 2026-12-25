@@ -33,6 +33,11 @@ message SessionResumption {
 
 // The numbers that the coordinator expects next from the worker about one open
 // task. Everything below them is recorded, and nothing from them on.
+//
+// It also comes with each offer, for the offered attempt. The messages of a task
+// are counted over all its attempts, and a program that has the id of an earlier
+// one cannot know how many there were. A worker that has counted further itself
+// keeps its own number, because its frames can still be under way.
 message OpenTask {
   option (ai.protomolt.proto.meta.v1.message) = {
     description: "The open attempt of one task and the numbers of the worker's next frames about it."

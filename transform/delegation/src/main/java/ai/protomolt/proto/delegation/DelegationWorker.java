@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,6 +45,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -326,8 +328,7 @@ public final class DelegationWorker implements AutoCloseable {
         stream.state = State.ADMITTED;
         changed.signalAll();
         Instant now = DelegationTimes.toInstant(frame.getSentAt());
-        List.copyOf(active.values()).stream().filter(task -> task.leaseHasEnded(now)).forEach(this::giveUp);
-        kept.removeIf(sent -> sent.sender instanceof ActiveTask task && task.leaseHasEnded(now));
+        giveUpEach(task -> task.leaseHasEnded(now), "its lease has ended");
         if (frame.getAdmission().hasResumption()) {
             goOnFrom(frame.getAdmission().getResumption());
         }
@@ -340,14 +341,28 @@ public final class DelegationWorker implements AutoCloseable {
     }
 
     /**
+     * Gives up attempts that ended while this worker was away. That includes attempts that failed
+     * here and whose last frames may not have arrived. Called with the lock.
+     */
+    private void giveUpEach(Predicate<ActiveTask> condition, String reason) {
+        Set<ActiveTask> over = new LinkedHashSet<>(active.values());
+        over.addAll(kept.attempts());
+        over.removeIf(condition.negate());
+        for (ActiveTask task : over) {
+            LOG.log(System.Logger.Level.WARNING, "attempt " + task.offer.getAttempt() + " of task " + task.taskId
+                    + " is given up, because " + reason + "; what the coordinator has not recorded of it is lost");
+            giveUp(task);
+        }
+    }
+
+    /**
      * Takes over what the coordinator has recorded. An attempt that is not open any more is over,
      * for example because it was cancelled while this worker was away. Called with the lock.
      */
     private void goOnFrom(SessionResumption recorded) {
         Map<String, OpenTask> open = new HashMap<>();
         recorded.getOpenTasksList().forEach(task -> open.put(task.getTaskId(), task));
-        List.copyOf(active.values()).stream().filter(task -> !task.isOpen(open)).forEach(this::giveUp);
-        kept.removeIf(sent -> sent.sender instanceof ActiveTask task && !task.isOpen(open));
+        giveUpEach(task -> !task.isOpen(open), "it is over for the coordinator");
         int unknown = 0;
         for (OpenTask expected : open.values()) {
             OpenTask next = kept.renumber(expected);
@@ -504,6 +519,8 @@ public final class DelegationWorker implements AutoCloseable {
             throw new IllegalStateException("worker already has task " + frame.getTaskId());
         }
         ActiveTask task = new ActiveTask(frame.getTaskId(), offer);
+        // What this program has sent can still be under way, so its own number may be the higher one.
+        sequences.merge(scope(task.taskId, 0), Math.max(1, frame.getOpenTask().getNextMessageSeq()), Math::max);
         queue(task, DelegateRequest.newBuilder()
                 .setAccept(TaskAccept.newBuilder().setAttempt(offer.getAttempt())));
         giveUp(earlier);

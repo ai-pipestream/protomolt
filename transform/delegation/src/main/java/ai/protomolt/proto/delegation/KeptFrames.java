@@ -130,6 +130,12 @@ final class KeptFrames {
         return frames.stream().filter(sent -> sent.sender.equals(sender)).toList();
     }
 
+    /** The attempts that have frames here. */
+    List<ActiveTask> attempts() {
+        return frames.stream().map(sent -> sent.sender).filter(ActiveTask.class::isInstance)
+                .map(ActiveTask.class::cast).distinct().toList();
+    }
+
     Optional<Sent> withId(String frameId) {
         return frames.stream().filter(sent -> sent.frame.getFrameId().equals(frameId)).findFirst();
     }

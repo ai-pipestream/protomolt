@@ -520,18 +520,21 @@ the same time. Two boundaries stay loud rather than silently repaired:
 
 ### The coordinator tells the worker the next numbers
 
-A worker does not have to try out which number comes next. It hears it twice:
+A worker does not have to try out which number comes next. It hears it three times:
 
 | When | What the worker gets | What `DelegationWorker` does |
 |---|---|---|
 | Its hello has a wrong number | The status as always, and a `HelloRefusal` in the binary trailer `ai.protomolt.proto.delegation.v1.HelloRefusal-bin` with the `expected_seq` | It sends the hello again at once with that number, within the same `start()`. It does that once for each `start()` |
 | It is admitted | `resumption` in the admission: every open task (offered, leased, or under review) with its attempt and the numbers of the next frame, message, progress event, and checkpoint | It gives up every attempt that is not open any more, for example because it was cancelled meanwhile. What it still has and the coordinator does not gets the expected numbers, so a frame that is gone leaves no gap |
+| It gets an offer | The same numbers for the offered attempt, as `open_task` of the frame. The messages of a task are counted over all its attempts, and the earlier ones may be over since long before the admission | It goes on with the number of the next message, unless it has counted further itself |
 
 So a new program that takes over the worker id of an earlier one is admitted on
 its second connection, however many hellos are recorded. It does not take over
 the work: the offers and unsent results of the earlier program were in its
 memory. Those attempts end with their leases, and the coordinator can offer the
-tasks again. The new program can send messages about them.
+tasks again. The new program can send messages about the open tasks at once, and
+about any other task when it gets the next offer. The log of `DelegationWorker`
+names each attempt that it gives up as it comes back.
 
 Two programs that run at the same time under one worker id would push each other
 out again and again. So as long as an admitted stream of the worker is connected,
@@ -541,7 +544,9 @@ connected. The client then moves on by one number for each `start()`, as it did
 before there was a `HelloRefusal`. That still gets it in after enough tries, for
 example when a machine went down and the coordinator has not noticed yet. The
 program that is pushed out keeps its results and sends them when it is admitted
-again. Give each program a worker id of its own.
+again. Give each program a worker id of its own. With two coordinators on one
+store, each one knows only its own streams, so the second one gives the number
+away while the worker is connected to the first one.
 
 A number that is lower than the last one is not taken over. That coordinator has
 not recorded all hellos, but another one may have.
@@ -550,7 +555,7 @@ Both sides work with an earlier version of the other. An earlier client ignores
 the new fields. An earlier coordinator does not send them, and then the client
 counts up, one number for each `start()`, and learns of a cancellation only when
 the coordinator refuses its next frame about the task. The numbers are not
-stored with the admission, so an earlier coordinator can still load the
+stored with the admission or the offer, so an earlier coordinator can still load the
 transcript. A worker with more than 4,096 open tasks gets no `resumption`.
 
 ### Frames that were lost

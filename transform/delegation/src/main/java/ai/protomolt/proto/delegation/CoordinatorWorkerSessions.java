@@ -15,7 +15,6 @@ import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
-import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.SessionResumption;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
@@ -237,14 +236,7 @@ final class CoordinatorWorkerSessions {
         WorkerResumption recorded = DelegationReplay.workerResumption(state.entries, session.workerId);
         SessionResumption.Builder resumption = SessionResumption.newBuilder();
         for (TaskRuntime task : open) {
-            Scope attempt = new Scope(task.taskId, task.attempt);
-            resumption.addOpenTasks(OpenTask.newBuilder()
-                    .setTaskId(task.taskId)
-                    .setAttempt(task.attempt)
-                    .setNextSeq(recorded.lastSequence(attempt) + 1)
-                    .setNextMessageSeq(recorded.lastSequence(new Scope(task.taskId, 0)) + 1)
-                    .setNextProgressSeq(recorded.lastProgressSequence(attempt) + 1)
-                    .setNextCheckpointSeq(recorded.lastCheckpointSequence(attempt) + 1));
+            resumption.addOpenTasks(DelegationReplay.nextNumbers(recorded, task.taskId, task.attempt));
         }
         return answer.toBuilder()
                 .setAdmission(answer.getAdmission().toBuilder().setResumption(resumption)).build();

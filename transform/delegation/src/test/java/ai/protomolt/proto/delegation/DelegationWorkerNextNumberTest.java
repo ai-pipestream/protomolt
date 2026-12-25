@@ -1,11 +1,18 @@
 package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.WorkerNetwork.Transport;
+import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer.Phase;
 import ai.protomolt.proto.delegation.lifecycle.InMemoryTranscriptRepository;
+import ai.protomolt.proto.delegation.v1.AdmissionDecision;
+import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.DelegateRequest.PayloadCase;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
+import ai.protomolt.proto.delegation.v1.OpenTask;
+import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
+import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import com.google.protobuf.util.Timestamps;
 import io.grpc.Metadata;
@@ -16,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.Timeout.ThreadMode;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Clock;
@@ -35,6 +43,7 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.TASK;
 import static ai.protomolt.proto.delegation.DelegationFixtures.WORKER;
 import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** The coordinator tells a worker the numbers of its next frames, so nobody has to try them out. */
 @Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
@@ -87,6 +96,16 @@ class DelegationWorkerNextNumberTest {
 
         void says(String text) {
             worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, text, "", List.of());
+        }
+
+        /** Sends one report or message whose text can be found again. */
+        void sends(PayloadCase kind, String text) throws Exception {
+            switch (kind) {
+                case PROGRESS -> tasks.running(TASK, 1).events().progress(text);
+                case CHECKPOINT -> tasks.running(TASK, 1).events().checkpoint(Checkpoint.newBuilder()
+                        .setAttempt(1).setCheckpointSeq(1).setResumeToken(text).build());
+                default -> says(text);
+            }
         }
 
         /** Breaks the connection, as when the program ends without a word, and waits until both sides know. */
@@ -232,30 +251,243 @@ class DelegationWorkerNextNumberTest {
         assertClean();
     }
 
-    /** More was lost than the client keeps. Later reports and the result used to be refused then. */
+    /** More was lost than the client keeps. What came later used to be refused then. */
     @ParameterizedTest
-    @EnumSource
-    void framesThatAreGoneLeaveNoGap(Transport transport) throws Exception {
+    @CsvSource({"DIRECT, PROGRESS", "DIRECT, CHECKPOINT", "DIRECT, TASK_MESSAGE",
+        "ASYNCHRONOUS, PROGRESS", "ASYNCHRONOUS, CHECKPOINT", "ASYNCHRONOUS, TASK_MESSAGE"})
+    void framesThatAreGoneLeaveNoGap(Transport transport, PayloadCase kind) throws Exception {
         connect(transport);
         Program program = new Program();
         var connection = program.admitted();
         program.takes(TASK);
         connection.losesFrames = true;
         for (int i = 0; i < 1_010; i++) {
-            program.tasks.running(TASK, 1).events().progress("step " + i);
+            program.sends(kind, "step " + i);
         }
         program.loses(connection);
 
         program.admitted();
-        program.tasks.running(TASK, 1).events().progress("the last step");
+        program.sends(kind, "the last step");
+        awaitTrue(() -> texts(kind).contains("the last step"));
         program.tasks.finish(TASK, 1, null);
 
         awaitTrue(() -> phase(TASK) == Phase.CANDIDATE);
         assertThat(network.connections).hasSize(2);
-        List<String> progress = recorded().filter(DelegateRequest::hasProgress)
-                .map(frame -> frame.getProgress().getMessage()).toList();
-        assertThat(progress).endsWith("step 1009", "the last step").hasSizeBetween(990, 1_010);
+        assertThat(texts(kind)).endsWith("step 1009", "the last step").hasSizeBetween(990, 1_010);
         assertClean();
+    }
+
+    /**
+     * The messages of a task are counted over all its attempts. An attempt that ended before the
+     * admission is not among the open ones, so the next offer says how many there were.
+     */
+    @ParameterizedTest
+    @CsvSource({"DIRECT, false", "DIRECT, true", "ASYNCHRONOUS, false", "ASYNCHRONOUS, true"})
+    void theFirstMessageAboutALaterAttemptArrives(Transport transport, boolean sameProgram) throws Exception {
+        connect(transport);
+        Program earlier = new Program();
+        var connection = earlier.admitted();
+        earlier.takes(TASK);
+        earlier.says("one");
+        earlier.says("two");
+        awaitTrue(() -> messages().size() == 2);
+        earlier.loses(connection);
+        coordinator.cancel(TASK, "the lease has ended");
+
+        Program next = sameProgram ? earlier : new Program();
+        var again = next.admitted();
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+        next.tasks.running(TASK, 2);
+        next.says("three");
+        next.says("four");
+
+        awaitTrue(() -> messages().size() == 4);
+        assertThat(messages()).containsExactly("one", "two", "three", "four");
+        assertThat(network.connections.getLast()).isSameAs(again);
+        assertThat(next.worker.streamOpen()).isTrue();
+        assertThat(coordinator.transcript().getEntriesList()).as("only the worker gets the numbers")
+                .noneMatch(entry -> entry.getCoordinatorFrame().hasOpenTask());
+        assertClean();
+    }
+
+    /** What is under way does not count for the coordinator yet, but it does for the client. */
+    @ParameterizedTest
+    @EnumSource
+    void anOfferDoesNotTakeNumbersBack(Transport transport) throws Exception {
+        connect(transport);
+        Program program = new Program();
+        var connection = program.admitted();
+        program.takes(TASK);
+        connection.losesFrames = true;
+        program.says("one");
+        program.says("two");
+        coordinator.cancel(TASK, "once more");
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+        program.tasks.running(TASK, 2);
+        program.says("three");
+        program.loses(connection);
+
+        program.admitted();
+
+        awaitTrue(() -> messages().size() == 3);
+        assertThat(messages()).containsExactly("one", "two", "three");
+        assertClean();
+    }
+
+    /** The work of an attempt is lost with it, so somebody has to be able to see which one that was. */
+    @ParameterizedTest
+    @CsvSource({"DIRECT, true, false", "DIRECT, false, false", "ASYNCHRONOUS, true, false", "ASYNCHRONOUS, false, false",
+        "DIRECT, true, true", "DIRECT, false, true", "ASYNCHRONOUS, true, true", "ASYNCHRONOUS, false, true"})
+    void aResultThatComesTooLateIsInTheLog(Transport transport, boolean sent, boolean fails) throws Exception {
+        connect(transport);
+        Program program = new Program();
+        var connection = program.admitted();
+        program.takes(TASK);
+        String other = uuid("other");
+        program.takes(other);
+        Exception failure = fails ? new IllegalStateException("broken") : null;
+        connection.losesFrames = true;
+        if (sent) {
+            program.tasks.finish(TASK, 1, failure);
+            awaitTrue(() -> connection.handedOver.stream().anyMatch(
+                    frame -> frame.hasCompletion() || frame.hasFailed()));
+        }
+        program.loses(connection);
+        if (!sent) {
+            program.tasks.finish(TASK, 1, failure);
+        }
+        coordinator.cancel(TASK, "not needed");
+
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class)) {
+            program.admitted();
+            program.tasks.finish(other, 1, null);
+            awaitTrue(() -> phase(other) == Phase.CANDIDATE);
+            assertThat(log.messages).singleElement().asString()
+                    .startsWith("attempt 1 of task " + TASK + " is given up");
+        }
+        assertThat(network.connections).as("nothing about it ends the new one").hasSize(2);
+        assertThat(program.worker.streamOpen()).isTrue();
+        assertClean();
+    }
+
+    /** The task is open, but not this attempt of it. */
+    @ParameterizedTest
+    @EnumSource
+    void anEarlierAttemptOfAnOpenTaskIsOver(Transport transport) throws Exception {
+        connect(transport);
+        Program first = new Program();
+        var connection = first.admitted();
+        first.takes(TASK);
+        first.loses(connection);
+        Program second = new Program();
+        connection = second.admitted();
+        coordinator.cancel(TASK, "once more");
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+        second.tasks.running(TASK, 2);
+        awaitTrue(() -> phase(TASK) == Phase.LEASED);
+        second.loses(connection);
+
+        first.admitted();
+
+        awaitTrue(() -> first.tasks.running(TASK, 1).events().cancelled());
+        assertThat(first.worker.streamOpen()).isTrue();
+        assertThat(phase(TASK)).isEqualTo(Phase.LEASED);
+    }
+
+    /** A worker hears of its own open tasks, with their current attempts, and of nobody else's. */
+    @Test
+    void anAdmissionNamesTheOpenTasksOfItsWorkerOnly() {
+        Answers other = new Answers();
+        coordinator.delegate(other).onNext(hello(1, "agent-other"));
+        Answers own = new Answers();
+        StreamObserver<DelegateRequest> stream = coordinator.delegate(own);
+        stream.onNext(hello(1));
+        for (String task : List.of("kept", "ended", "moved", "again")) {
+            coordinator.offer(WORKER, uuid(task), DelegationFixtures.spec("tests"), LEASE);
+        }
+        coordinator.offer("agent-other", uuid("of the other"), DelegationFixtures.spec("tests"), LEASE);
+        for (String task : List.of("ended", "moved", "again")) {
+            coordinator.cancel(uuid(task), "not needed");
+        }
+        coordinator.offer("agent-other", uuid("moved"), DelegationFixtures.spec("tests"), LEASE);
+        coordinator.offer(WORKER, uuid("again"), DelegationFixtures.spec("tests"), LEASE);
+        stream.onCompleted();
+
+        Answers back = new Answers();
+        coordinator.delegate(back).onNext(hello(2));
+
+        assertThat(back.frames.getFirst().getAdmission().getResumption().getOpenTasksList()).containsExactlyInAnyOrder(
+                OpenTask.newBuilder().setTaskId(uuid("kept")).setAttempt(1).setNextSeq(1).setNextMessageSeq(1)
+                        .setNextProgressSeq(1).setNextCheckpointSeq(1).build(),
+                OpenTask.newBuilder().setTaskId(uuid("again")).setAttempt(2).setNextSeq(1).setNextMessageSeq(1)
+                        .setNextProgressSeq(1).setNextCheckpointSeq(1).build());
+    }
+
+    /** A part of them would tell the worker that the others are over. */
+    @ParameterizedTest
+    @CsvSource({"4096, 4096", "4097, 0"})
+    void anAdmissionNamesAllOpenTasksOrNone(int open, int named) {
+        recordHellos(1);
+        Answers answers = new Answers();
+        StreamObserver<DelegateRequest> stream = coordinator.delegate(answers);
+        stream.onNext(hello(2));
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+        stream.onCompleted();
+        Transcript.Builder many = coordinator.transcript().toBuilder();
+        TranscriptEntry offer = many.getEntries(many.getEntriesCount() - 1);
+        for (int i = 1; i < open; i++) {
+            many.addEntries(offer.toBuilder().setCoordinatorFrame(offer.getCoordinatorFrame().toBuilder()
+                    .setFrameId(uuid("frame " + i)).setTaskId(uuid("task " + i))));
+        }
+        stored.save(many.build());
+        coordinator = coordinator();
+
+        Answers back = new Answers();
+        coordinator.delegate(back).onNext(hello(3));
+
+        AdmissionDecision admission = back.frames.getFirst().getAdmission();
+        assertThat(admission.getAdmitted()).isTrue();
+        assertThat(admission.hasResumption()).isEqualTo(named > 0);
+        assertThat(admission.getResumption().getOpenTasksCount()).isEqualTo(named);
+    }
+
+    /** The numbers come with an offer, and they are about nothing else than its attempt. */
+    @ParameterizedTest
+    @CsvSource({"task-1, 1, 1, ''", "task-2, 1, 1, the attempt that the frame offers",
+        "task-1, 2, 1, the attempt that the frame offers", "task-1, 1, 0, the next numbers"})
+    void theNumbersOfAnOfferAreAboutItsAttempt(String task, int attempt, long message, String problem) {
+        Answers answers = new Answers();
+        coordinator.delegate(answers).onNext(hello(1));
+        coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
+        DelegateResponse.Builder offer = answers.frames.getLast().toBuilder();
+        offer.getOpenTaskBuilder().setTaskId(uuid(task)).setAttempt(attempt).setNextMessageSeq(message);
+
+        if (problem.isEmpty()) {
+            assertThat(answers.frames.getLast()).isEqualTo(offer.build());
+            DelegationValidation.validate(offer.build());
+        } else {
+            assertThatThrownBy(() -> DelegationValidation.validate(offer.build()))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(problem);
+        }
+    }
+
+    /** A frame that may be the bad one is still that with another number. */
+    @Test
+    void aFrameKeepsItsMarksWithANewNumber() {
+        KeptFrames kept = new KeptFrames();
+        KeptFrames.Sent marked = new KeptFrames.Sent(TASK, DelegateRequest.newBuilder().setTaskId(TASK).setSeq(7)
+                .setTaskMessage(TaskMessage.getDefaultInstance()).build());
+        marked.suspect = true;
+        marked.left = true;
+        kept.add(marked);
+
+        OpenTask next = kept.renumber(OpenTask.newBuilder().setTaskId(TASK).setNextMessageSeq(3).build());
+
+        assertThat(next.getNextMessageSeq()).isEqualTo(4);
+        assertThat(kept.oldest().frame.getSeq()).isEqualTo(3);
+        assertThat(kept.oldest().suspect).isTrue();
+        assertThat(kept.oldest().left).isTrue();
+        assertThat(kept.oldest().sender).isEqualTo(TASK);
     }
 
     /**
@@ -428,9 +660,13 @@ class DelegationWorkerNextNumberTest {
     }
 
     private static DelegateRequest hello(long seq) {
+        return hello(seq, WORKER);
+    }
+
+    private static DelegateRequest hello(long seq, String worker) {
         return DelegateRequest.newBuilder().setFrameId(UUID.randomUUID().toString()).setSeq(seq)
                 .setSentAt(Timestamps.fromMillis(System.currentTimeMillis()))
-                .setHello(new ControlledTasks().hello()).build();
+                .setHello(new ControlledTasks().hello().toBuilder().setWorkerId(worker)).build();
     }
 
     private Phase phase(String task) {
@@ -447,8 +683,15 @@ class DelegationWorkerNextNumberTest {
     }
 
     private List<String> messages() {
-        return recorded().filter(DelegateRequest::hasTaskMessage)
-                .map(frame -> frame.getTaskMessage().getText()).toList();
+        return texts(PayloadCase.TASK_MESSAGE);
+    }
+
+    private List<String> texts(PayloadCase kind) {
+        return recorded().filter(frame -> frame.getPayloadCase() == kind).map(frame -> switch (kind) {
+            case PROGRESS -> frame.getProgress().getMessage();
+            case CHECKPOINT -> frame.getCheckpoint().getResumeToken();
+            default -> frame.getTaskMessage().getText();
+        }).toList();
     }
 
     private void assertClean() {

@@ -159,6 +159,12 @@ public final class DelegationValidation {
                         + " bytes");
         ValidationChecks.validateEnvelope(frame.getFrameId(), frame.getTaskId(),
                 frame.getSeq(), frame.hasSentAt(), frame.getSentAt());
+        if (frame.hasOpenTask()) {
+            validate(frame.getOpenTask(), "frame.open_task");
+            ValidationChecks.require(frame.hasOffer() && frame.getOpenTask().getTaskId().equals(frame.getTaskId())
+                            && frame.getOpenTask().getAttempt() == frame.getOffer().getAttempt(),
+                    "frame.open_task must be about the attempt that the frame offers");
+        }
         switch (frame.getPayloadCase()) {
             case ADMISSION -> {
                 ValidationChecks.require(frame.getTaskId().isEmpty(),
@@ -331,14 +337,15 @@ public final class DelegationValidation {
         List<OpenTask> open = admission.getResumption().getOpenTasksList();
         ValidationChecks.require(open.size() <= MAX_OPEN_TASKS,
                 "admission.resumption.open_tasks exceeds the maximum of " + MAX_OPEN_TASKS);
-        for (OpenTask task : open) {
-            ValidationChecks.require(Formats.isUuid(task.getTaskId()),
-                    "admission.resumption.open_tasks.task_id must be a uuid");
-            ValidationChecks.validateAttempt(task.getAttempt(), "admission.resumption.open_tasks.attempt");
-            ValidationChecks.require(task.getNextSeq() > 0 && task.getNextMessageSeq() > 0
-                            && task.getNextProgressSeq() > 0 && task.getNextCheckpointSeq() > 0,
-                    "admission.resumption.open_tasks must name the next numbers");
-        }
+        open.forEach(task -> validate(task, "admission.resumption.open_tasks"));
+    }
+
+    private static void validate(OpenTask task, String field) {
+        ValidationChecks.require(Formats.isUuid(task.getTaskId()), field + ".task_id must be a uuid");
+        ValidationChecks.validateAttempt(task.getAttempt(), field + ".attempt");
+        ValidationChecks.require(task.getNextSeq() > 0 && task.getNextMessageSeq() > 0
+                        && task.getNextProgressSeq() > 0 && task.getNextCheckpointSeq() > 0,
+                field + " must name the next numbers");
     }
 
     /** Validates a task offer, including the embedded spec and lease. */

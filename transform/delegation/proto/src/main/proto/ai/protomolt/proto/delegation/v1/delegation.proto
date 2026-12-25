@@ -40,9 +40,8 @@ option java_package = "ai.protomolt.proto.delegation.v1";
 // cancellation ends the attempt. A later offer (next attempt, optionally
 // resuming from a recorded checkpoint) is the only way a task moves again.
 //
-// Mid-task questions, answers, and guidance ride the same stream as
-// non-transitioning task messages: recorded and sequenced like any other
-// frame, but never a lifecycle transition and never a review path.
+// Mid-task questions, answers, and guidance are task messages on the same stream:
+// recorded and sequenced like any frame, but never a transition or a review path.
 //
 // Bounds use both validate.v1 and buf.validate. Sensitivity uses meta.v1.
 // No field has index annotations: transcripts are replayed, not searched.
@@ -249,8 +248,7 @@ message DelegateResponse {
     RevisionRequested revision_requested = 15 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
     // The candidate revision is accepted; terminal for the task.
     CompletionAccepted accepted = 16 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
-    // A non-transitioning structured message: guidance, an answer, or a note.
-    // It is recorded and sequenced but never moves the task lifecycle.
+    // Guidance, an answer, or a note: recorded and sequenced, never a transition.
     TaskMessage task_message = 17 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
     // Durable invocation start; recorded with the initial candidate before review.
     ReviewStarted review_started = 18 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
@@ -259,6 +257,8 @@ message DelegateResponse {
     // Explicit manual-review wait; not a retryable infrastructure failure.
     ReviewDeferred review_deferred = 20 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
   }
+  // With an offer: the worker's next numbers. Only on the delivered frame.
+  OpenTask open_task = 21 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
 }
 
 // The worker's handshake: identity, protocol version, capabilities, and the
