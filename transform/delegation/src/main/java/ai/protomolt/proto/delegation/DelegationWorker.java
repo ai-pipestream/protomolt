@@ -13,8 +13,11 @@ import ai.protomolt.proto.delegation.v1.DelegateRequest.PayloadCase;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Heartbeat;
+import ai.protomolt.proto.delegation.v1.HelloRefusal;
+import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
+import ai.protomolt.proto.delegation.v1.SessionResumption;
 import ai.protomolt.proto.delegation.v1.TaskAccept;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
@@ -53,9 +56,10 @@ import java.util.stream.Collectors;
  * <p>Until the worker is admitted, only its hello is sent. The result of a task waits, and so does
  * its last report of each kind, over as many calls of {@link #start} as it takes.
  *
- * <p>The coordinator does not say which frames it has recorded, and one that is under way when the
- * stream ends is lost. So the client keeps what it has sent, and sends it again as it was once it is
- * admitted again. The coordinator passes over a frame that it knows. When it ends the stream because
+ * <p>A frame that is under way when the stream ends is lost. So the client keeps what it has sent,
+ * and sends it again once it is admitted again. With its admission the coordinator says which numbers
+ * it expects. A frame that it has not recorded gets the next one of them, and the coordinator passes
+ * over a frame that it knows. When it ends the stream because
  * of a frame that it refuses, the attempt of that frame is given up. Everything else goes on.
  */
 public final class DelegationWorker implements AutoCloseable {
@@ -108,9 +112,13 @@ public final class DelegationWorker implements AutoCloseable {
      *
      * <p>That includes a worker whose hello was refused. It may {@code start()} again as soon as
      * {@link #awaitAdmission} has returned. A hello that got no answer, for example because the
-     * connection was lost, may or may not be recorded. The next one uses the same number. If the
-     * coordinator refuses that with {@code INVALID_ARGUMENT}, because the earlier hello is
-     * recorded, the one after it uses the next number.</p>
+     * connection was lost, may or may not be recorded. The next one uses the same number.</p>
+     *
+     * <p>If that number was used before, for example by an earlier program with the same worker id,
+     * the coordinator says which one it expects, and this stream sends the hello once more with
+     * that number. It does not say so while another stream of the worker is connected, and one of an
+     * earlier version never does. Then the stream ends with {@code INVALID_ARGUMENT}, and the
+     * hello of the next {@code start()} uses the next number.</p>
      *
      * <p>Until the coordinator has admitted the worker, nothing else is sent. A message fails then.
      * The results and reports of the tasks wait. An attempt whose lease ends in the meantime is
@@ -282,7 +290,12 @@ public final class DelegationWorker implements AutoCloseable {
             case CANCELLATION -> cancel(task, frame.getCancellation().getReason());
             case REVISION_REQUESTED -> {
                 RevisionRequested revision = frame.getRevisionRequested();
-                if (task == null || task.offer.getAttempt() != revision.getAttempt()) {
+                if (task == null) {
+                    LOG.log(System.Logger.Level.WARNING, "the coordinator asks for a revision of task "
+                            + frame.getTaskId() + ", which is not known here; the attempt ends with its lease");
+                    return;
+                }
+                if (task.offer.getAttempt() != revision.getAttempt()) {
                     throw new IllegalStateException("revision names no active task");
                 }
                 // The renewal that follows says the same, unless the lease lasts longer already.
@@ -315,11 +328,43 @@ public final class DelegationWorker implements AutoCloseable {
         Instant now = DelegationTimes.toInstant(frame.getSentAt());
         List.copyOf(active.values()).stream().filter(task -> task.leaseHasEnded(now)).forEach(this::giveUp);
         kept.removeIf(sent -> sent.sender instanceof ActiveTask task && task.leaseHasEnded(now));
+        if (frame.getAdmission().hasResumption()) {
+            goOnFrom(frame.getAdmission().getResumption());
+        }
         kept.sendAgain(stream::send);
         for (ActiveTask task : active.values()) {
             List<Report> waiting = List.copyOf(task.waiting.values());
             task.waiting.clear();
             waiting.forEach(report -> send(task, report));
+        }
+    }
+
+    /**
+     * Takes over what the coordinator has recorded. An attempt that is not open any more is over,
+     * for example because it was cancelled while this worker was away. Called with the lock.
+     */
+    private void goOnFrom(SessionResumption recorded) {
+        Map<String, OpenTask> open = new HashMap<>();
+        recorded.getOpenTasksList().forEach(task -> open.put(task.getTaskId(), task));
+        List.copyOf(active.values()).stream().filter(task -> !task.isOpen(open)).forEach(this::giveUp);
+        kept.removeIf(sent -> sent.sender instanceof ActiveTask task && !task.isOpen(open));
+        int unknown = 0;
+        for (OpenTask expected : open.values()) {
+            OpenTask next = kept.renumber(expected);
+            sequences.put(scope(next.getTaskId(), 0), next.getNextMessageSeq());
+            sequences.put(scope(next.getTaskId(), next.getAttempt()), next.getNextSeq());
+            ActiveTask task = active.get(next.getTaskId());
+            if (task != null) {
+                task.progress = next.getNextProgressSeq() - 1;
+                task.checkpoints = next.getNextCheckpointSeq() - 1;
+            } else if (next.getNextSeq() == expected.getNextSeq()) {
+                unknown++;
+            }
+        }
+        if (unknown > 0) {
+            LOG.log(System.Logger.Level.INFO, unknown + " open attempt(s) of worker "
+                    + stream.hello.getHello().getWorkerId() + " are not known here, because another program began them"
+                    + " or their offer was lost; each one ends with its lease or its review");
         }
     }
 
@@ -667,7 +712,9 @@ public final class DelegationWorker implements AutoCloseable {
 
     /** One stream, from its hello to its end. The fields are guarded by the lock of the worker. */
     private final class Stream implements StreamObserver<DelegateResponse> {
-        private final DelegateRequest hello;
+        private DelegateRequest hello;
+        /** Whether the coordinator has already told this stream the number of its hello. */
+        private boolean helloCorrected;
         /** Makes the calls to {@link #requests}, one at a time and in the order they were queued. */
         private final SynchronizationContext calls = new SynchronizationContext((thread, failure) -> {
             LOG.log(System.Logger.Level.WARNING, "a call to the stream of the coordinator failed", failure);
@@ -709,7 +756,8 @@ public final class DelegationWorker implements AutoCloseable {
                 if (state == State.HELLO_SENT) {
                     helloUnanswered = true;
                     sequences.put(scope("", 0), hello.getSeq() + 1);
-                    call(observer -> observer.onNext(hello));
+                    DelegateRequest first = hello;
+                    call(observer -> observer.onNext(first));
                 }
             } finally {
                 lock.unlock();
@@ -811,6 +859,10 @@ public final class DelegationWorker implements AutoCloseable {
             Status.Code code = Status.fromThrowable(throwable).getCode();
             lock.lock();
             try {
+                if (state == State.HELLO_SENT && helloUnanswered && saysTheNumber(throwable)) {
+                    calls.executeLater(this::open);
+                    return;
+                }
                 boolean wasAdmitted = state == State.ADMITTED;
                 ended(code, throwable);
                 // A connection that is lost says nothing about the frames.
@@ -819,7 +871,30 @@ public final class DelegationWorker implements AutoCloseable {
                 }
             } finally {
                 lock.unlock();
+                calls.drain();
             }
+        }
+
+        /**
+         * Takes the number that the coordinator expects, so that the hello can be sent again at once.
+         * That happens once for each {@link #start}. If somebody else was faster, the next one uses the
+         * new number. A number that is lower than the last one stays
+         * out: that coordinator misses hellos that another one may have recorded.
+         */
+        private boolean saysTheNumber(Throwable refusal) {
+            long expected = HelloNumbers.refusal(refusal).map(HelloRefusal::getExpectedSeq).orElse(0L);
+            if (expected <= hello.getSeq()) {
+                return false;
+            }
+            if (helloCorrected) {
+                sequences.put(scope("", 0), expected);
+                return false;
+            }
+            helloCorrected = true;
+            helloUnanswered = false;
+            hello = hello.toBuilder().setFrameId(UUID.randomUUID().toString()).setSeq(expected)
+                    .setSentAt(nowTimestamp()).build();
+            return true;
         }
 
         @Override

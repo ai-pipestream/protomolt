@@ -2,6 +2,7 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.v1.DelegateRequest.PayloadCase;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 
 import java.time.Duration;
@@ -41,6 +42,12 @@ final class ActiveTask {
     /** The answer to a heartbeat can be under way, so a lease never gets shorter here. */
     void leaseLastsUntil(Instant end) {
         leaseEnd = end.isAfter(leaseEnd) ? end : leaseEnd;
+    }
+
+    /** Whether the coordinator has this very attempt among the open ones. */
+    boolean isOpen(Map<String, OpenTask> open) {
+        OpenTask task = open.get(taskId);
+        return task != null && task.getAttempt() == offer.getAttempt();
     }
 
     /** Whether the lease has ended for certain at a time on the clock of the coordinator. */

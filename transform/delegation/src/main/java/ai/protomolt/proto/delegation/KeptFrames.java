@@ -1,6 +1,7 @@
 package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.OpenTask;
 
 import java.util.ArrayDeque;
 import java.util.Comparator;
@@ -36,6 +37,14 @@ final class KeptFrames {
             this.sender = sender;
             this.frame = frame;
         }
+
+        /** The same frame with other numbers. Only for one that the coordinator has not recorded. */
+        private Sent renumbered(DelegateRequest.Builder numbers) {
+            Sent moved = new Sent(sender, numbers.build());
+            moved.suspect = suspect;
+            moved.left = left;
+            return moved;
+        }
     }
 
     private final Deque<Sent> frames = new ArrayDeque<>();
@@ -57,13 +66,47 @@ final class KeptFrames {
         frames.clear();
         for (Sent sent : all) {
             if (sent.sender.equals(notSent.sender) && sent.frame.getSeq() > notSent.frame.getSeq()) {
-                Sent moved = new Sent(sent.sender, sent.frame.toBuilder().setSeq(sent.frame.getSeq() - 1).build());
-                moved.suspect = sent.suspect;
-                frames.add(moved);
+                frames.add(sent.renumbered(sent.frame.toBuilder().setSeq(sent.frame.getSeq() - 1)));
             } else if (sent != notSent) {
                 frames.add(sent);
             }
         }
+    }
+
+    /**
+     * Gives the frames about one open task that the coordinator has not recorded the numbers that it
+     * expects, so that a frame that is gone leaves no gap. Of the attempts of the task, only the open
+     * one may have frames here.
+     *
+     * @return the numbers of the frames that come after these
+     */
+    OpenTask renumber(OpenTask expected) {
+        OpenTask.Builder next = expected.toBuilder();
+        List<Sent> all = List.copyOf(frames);
+        frames.clear();
+        for (Sent sent : all) {
+            DelegateRequest.Builder frame = sent.frame.toBuilder();
+            if (frame.getTaskId().equals(expected.getTaskId())) {
+                if (frame.hasTaskMessage()) {
+                    if (frame.getSeq() >= expected.getNextMessageSeq()) {
+                        frame.setSeq(next.getNextMessageSeq());
+                        next.setNextMessageSeq(frame.getSeq() + 1);
+                    }
+                } else if (frame.getSeq() >= expected.getNextSeq()) {
+                    frame.setSeq(next.getNextSeq());
+                    next.setNextSeq(frame.getSeq() + 1);
+                    if (frame.hasProgress()) {
+                        frame.getProgressBuilder().setProgressSeq(next.getNextProgressSeq());
+                        next.setNextProgressSeq(next.getNextProgressSeq() + 1);
+                    } else if (frame.hasCheckpoint()) {
+                        frame.getCheckpointBuilder().setCheckpointSeq(next.getNextCheckpointSeq());
+                        next.setNextCheckpointSeq(next.getNextCheckpointSeq() + 1);
+                    }
+                }
+            }
+            frames.add(sent.renumbered(frame));
+        }
+        return next.build();
     }
 
     void removeIf(Predicate<Sent> condition) {

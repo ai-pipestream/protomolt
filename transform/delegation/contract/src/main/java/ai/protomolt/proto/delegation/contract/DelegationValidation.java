@@ -20,6 +20,7 @@ import ai.protomolt.proto.delegation.v1.FailureReport;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.ModelProfile;
 import ai.protomolt.proto.delegation.v1.ModelProfileCatalog;
+import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.ProgressEvent;
 import ai.protomolt.proto.delegation.v1.RequestBinding;
 import ai.protomolt.proto.delegation.v1.RevisionRequested;
@@ -42,6 +43,7 @@ import ai.protomolt.proto.grpc.workflow.WorkflowValidation;
 import ai.protomolt.proto.formats.Formats;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -65,6 +67,9 @@ public final class DelegationValidation {
 
     /** Maximum entries in one recorded transcript. */
     public static final int MAX_TRANSCRIPT_ENTRIES = 65_536;
+
+    /** Maximum open tasks an admission names. With more of them it names none. */
+    public static final int MAX_OPEN_TASKS = 4_096;
 
     private static final int MAX_CAPABILITIES = 64;
     private static final int MAX_CHECKS = 64;
@@ -323,6 +328,17 @@ public final class DelegationValidation {
                         == Formats.isUuid(admission.getSessionId()),
                 "admission.session_id must be a uuid exactly when the worker is"
                         + " admitted");
+        List<OpenTask> open = admission.getResumption().getOpenTasksList();
+        ValidationChecks.require(open.size() <= MAX_OPEN_TASKS,
+                "admission.resumption.open_tasks exceeds the maximum of " + MAX_OPEN_TASKS);
+        for (OpenTask task : open) {
+            ValidationChecks.require(Formats.isUuid(task.getTaskId()),
+                    "admission.resumption.open_tasks.task_id must be a uuid");
+            ValidationChecks.validateAttempt(task.getAttempt(), "admission.resumption.open_tasks.attempt");
+            ValidationChecks.require(task.getNextSeq() > 0 && task.getNextMessageSeq() > 0
+                            && task.getNextProgressSeq() > 0 && task.getNextCheckpointSeq() > 0,
+                    "admission.resumption.open_tasks must name the next numbers");
+        }
     }
 
     /** Validates a task offer, including the embedded spec and lease. */

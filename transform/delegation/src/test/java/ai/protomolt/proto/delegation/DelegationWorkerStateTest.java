@@ -333,8 +333,9 @@ class DelegationWorkerStateTest {
                 script.say(script.response(TASK).setRevisionRequested(
                         RevisionRequested.newBuilder().setAttempt(1).setRevision(1).setFeedback("once more")));
 
-                assertThat(script.since(before)).as("%s: only an attempt that goes on can be revised", transport)
-                        .isEqualTo(goesOn ? List.of() : List.of("ERROR"));
+                assertThat(script.tasks.running(TASK, 1).events().cancelled())
+                        .as("%s: over", transport).isEqualTo(!goesOn);
+                assertThat(script.since(before)).as("%s: the stream goes on in any case", transport).isEmpty();
             }
         }
     }
