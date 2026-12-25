@@ -205,7 +205,8 @@ class DelegationWorkerRefusedTaskTest {
         network.unsendable = frame -> frame.getTaskMessage().getText().equals("bad");
         worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "before", "", List.of());
         worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "bad", "", List.of());
-        assertThat(worker.streamOpen()).isFalse();
+        // Another thread can still be busy with an earlier frame, and sends the bad one after it.
+        awaitTrue(() -> !worker.streamOpen());
         comeBackUntil(() -> network.connections.size() > 2 && worker.awaitAdmission(PATIENCE));
         for (int i = 0; i < 10; i++) {
             worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "after", "", List.of());

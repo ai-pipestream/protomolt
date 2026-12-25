@@ -29,7 +29,11 @@ final class KeptFrames {
         final DelegateRequest frame;
         /** Whether this frame may have ended an earlier stream. */
         boolean suspect;
-        /** Whether a stream has taken this frame, so that the coordinator may have recorded it. */
+        /**
+         * Whether a stream has taken this frame, so that the coordinator may have recorded it. A call
+         * that throws counts as not taken. Something between that forwards the frame and throws after
+         * that is not noticed: the next message gets its number again, and is refused.
+         */
         volatile boolean left;
 
         Sent(Object sender, DelegateRequest frame) {
