@@ -261,8 +261,10 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   Jena, queries and updates use that one. Such a program has to protect itself. With an optimizer
   that is built on Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
 - Cancellation: a query or update ends soon after its caller has gone or its deadline has passed, and
-  gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
-  one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.
+  gives back its thread and its transaction. Four things run to their end first: the plan that Jena
+  makes for a query, a single `DROP`, one match of a regular expression, and the wait for the server
+  behind a `SERVICE` or `LOAD`. A plan is ready within a few milliseconds as a rule, but it can take
+  seconds for a query of more than 10,000 characters with many lists and `EXISTS`.
   An update that ends early in a transaction of its caller may already have changed something there,
   as after any other failure, so abort that transaction. An update over gRPC without a transaction
   changes everything or nothing. If its caller goes while the answer is on its way, the caller gets
