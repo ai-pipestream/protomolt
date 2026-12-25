@@ -1,0 +1,41 @@
+# The runner image ships a JDK 25. setup-java looks for a Temurin build in the
+# runner's tool cache, which is empty in a fresh job container, and then asks
+# the Adoptium API for a download. When that API is offline, every job failed
+# there although it had a JDK. So: use the JDK of the image, and ask for a
+# download only when there is none.
+name: Java 25
+description: Uses the JDK 25 of the runner image, or installs one if there is none
+
+runs:
+  using: composite
+  steps:
+    - name: Look for a JDK 25
+      id: jdk
+      shell: bash
+      run: |
+        home=${JAVA_HOME:-}
+        if [ -z "$home" ] && command -v javac >/dev/null; then
+          home=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+        fi
+        version=
+        if [ -n "$home" ] && [ -x "$home/bin/java" ] && [ -x "$home/bin/javac" ]; then
+          version=$("$home/bin/javac" -version 2>&1)
+        fi
+        case "$version" in
+          'javac 25' | 'javac 25.'*)
+            echo "Using $version from $home"
+            echo "JAVA_HOME=$home" >> "$GITHUB_ENV"
+            echo "$home/bin" >> "$GITHUB_PATH"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            echo "No JDK 25 in the image (${version:-none}); installing one"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
+
+    - if: steps.jdk.outputs.found != 'true'
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '25'
