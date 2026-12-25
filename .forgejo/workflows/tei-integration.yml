@@ -7,7 +7,9 @@ name: TEI integration
 on:
   push:
     branches: [main]
+  # A pull request into develop is tested with the others, in the one from develop to main.
   pull_request:
+    branches: [main]
     paths:
       - 'search/**'
       - '.forgejo/workflows/tei-integration.yml'

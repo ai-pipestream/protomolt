@@ -152,12 +152,32 @@ production code. Reuse these mature modules and keep expanding their test suites
 - A `BLOCK` means a problem in the code, and the reviewer names it: the file and
   the behaviour that is wrong. CI that has not finished, a reviewer standing aside
   or recusing, and a conflict with main are not a `BLOCK`.
-- Open pull requests are brought together on the `develop` branch to integrate and
-  test them. `develop` reaches main only through the approval gate.
-- Reviews stay on each pull request, not on the `develop` branch.
-- This repository has neither a `develop` branch nor an automated approval gate yet.
-  Until both exist, pull requests reach main as before: the remote, CI and Renovate
-  rules in this file apply. This section is not approval to merge.
+- **A pull request shows its receipts.** Its text names the tests that its author
+  wrote, and the run in which they passed. A `PASS` means that the reviewer has
+  checked that these tests really exercise the change and its edge cases. That
+  the tests are green is not a reason for a `PASS`.
+- **Two ways lead to main.**
+  - **Straight to main:** a pull request with green checks, two real reviews, no
+    open finding and its receipts is merged into main. It needs no second run
+    when the last one is recent and main has hardly changed since.
+  - **Through `develop`:** changes that need to be tested together, or that touch
+    the same code, are merged into `develop`. A pull request into `develop` gets
+    the proto lint and nothing long. The merged state gets two or three review
+    passes, depending on how complex it is, and one full CI run. Then one pull
+    request brings `develop` to main.
+- **A draft may be opened early.** It gets a compile check at most. A reviewer may
+  fix a draft, and says so in a comment on the pull request first.
+- **When one pull request breaks `develop`, take it out** with a revert and let the
+  others go on. It comes back when it is fixed.
+- **An urgent fix goes to main and is then merged back into `develop`,** so that
+  `develop` always contains main.
+- **Whoever merges into `develop` closes the issues** that the pull request solves,
+  with the proof. Work that belongs to the change is finished in it and is not
+  moved to a follow-up issue.
+- To run the full CI on `develop`, push it to both remotes, Forgejo first, and
+  start it once: `gh workflow run ci.yml --ref develop`. Do not start it for each
+  merge.
+- This section is not approval to merge.
 
 ## CI layout (deliberate, 2026-08-02)
 
@@ -174,11 +194,13 @@ production code. Reuse these mature modules and keep expanding their test suites
 - **Forgejo runs no build CI.** Its publishing and opt-in integration workflows are
   `publish-registry.yml` (snapshot publish to the instance's Maven
   registry: consumers like `knn-node` resolve `ai.pipestream.*` from it),
-  `tei-integration.yml`, and `iggy-integration.yml`. Do not add a forgejo ci.yml; the user decided
+  `tei-integration.yml`, and `iggy-integration.yml`. The TEI lane runs on pull requests
+  to main, also on the one from `develop`, and not on those into `develop`. Do not add a forgejo ci.yml; the user decided
   GitHub covers build verification.
 - **Forgejo lints protos before the merge.** `.forgejo/workflows/buf-lint.yml`
   runs the same `buf lint` as GitHub's `build (25)`, with the Buf version read
-  from `apps/console/scripts/proto-stubs.sh`, on every pull request to main.
+  from `apps/console/scripts/proto-stubs.sh`, on every pull request to main or
+  `develop`.
   GitHub first sees a commit in the main forward, after the Forgejo merge, so
   a lint finding that merges blocks every later forward. The job is lint
   only and adds no build. Run `buf lint` locally before opening a PR that
