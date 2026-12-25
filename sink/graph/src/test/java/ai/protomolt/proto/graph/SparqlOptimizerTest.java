@@ -283,7 +283,9 @@ class SparqlOptimizerTest {
         "?s ?p ?o FILTER (?o IN ('ab', 'b')) FILTER EXISTS { %s }",
         "?s ?p ?o FILTER (?o = 'ab' || ?o = 'b') FILTER NOT EXISTS { %s }",
         "{ ?s ?p ?o } UNION { ?o ?p ?s } FILTER EXISTS { %s }",
-        "GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b')"
+        "GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b')",
+        "{ GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b') } UNION { ?s ?p 2 }",
+        "?s ?p ?v OPTIONAL { { GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b') } }"
     })
     void aStepCopiesFewExists(String level) {
         for (int levels : new int[] {4, 8, 12, LEVELS}) {
