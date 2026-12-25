@@ -52,7 +52,7 @@ final class WorkerNetwork implements AutoCloseable {
     final List<String> trace = new CopyOnWriteArrayList<>();
     /** Whether a new connection fails at once, before the call that opens it returns. */
     volatile boolean unreachable;
-    /** Whether the coordinator is one that ends a stream without a word about the frame it refused. */
+    /** Whether the coordinator is one that says nothing about a frame it refused, or about the next numbers. */
     volatile boolean olderCoordinator;
     /** Whether something on the way replaces the name of the refused frame with another one. */
     volatile boolean renamesRefusedFrames;
@@ -137,6 +137,14 @@ final class WorkerNetwork implements AutoCloseable {
             up.execute(this::endUp);
         }
 
+        private static DelegateResponse asFromAnOlderOne(DelegateResponse frame) {
+            DelegateResponse.Builder older = frame.toBuilder().clearOpenTask();
+            if (frame.hasAdmission()) {
+                older.getAdmissionBuilder().clearResumption();
+            }
+            return older.build();
+        }
+
         private void end(Status status, Metadata trailers) {
             if (!downEnded) {
                 client.onClose(status, trailers);
@@ -174,7 +182,7 @@ final class WorkerNetwork implements AutoCloseable {
                 public void onMessage(DelegateResponse frame) {
                     down.execute(() -> {
                         if (!downEnded) {
-                            super.onMessage(frame);
+                            super.onMessage(olderCoordinator ? asFromAnOlderOne(frame) : frame);
                             taken.incrementAndGet();
                         }
                     });

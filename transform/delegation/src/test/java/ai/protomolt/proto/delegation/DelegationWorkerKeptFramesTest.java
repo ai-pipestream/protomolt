@@ -6,6 +6,7 @@ import ai.protomolt.proto.delegation.DelegationWorkerStateTest.State;
 import ai.protomolt.proto.delegation.WorkerNetwork.Transport;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.RevisionRequested;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
@@ -44,6 +45,34 @@ class DelegationWorkerKeptFramesTest {
             assertThat(log.messages).singleElement().asString()
                     .startsWith("2 frame(s) about task " + TASK + " are not sent again")
                     .endsWith(": ACCEPT, COMPLETION");
+        }
+    }
+
+    /**
+     * The connection ends after the result was recorded, before the client hears of its review. A
+     * revision request says that it was recorded, but nothing about the frames of another task that went
+     * out before it on this stream: the coordinator may not have read those.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aResultThatHasToBeRevisedIsNotSentAgain(Transport transport) throws Exception {
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
+             Script script = new Script(transport)) {
+            script.acceptsAAndB();
+            script.step("A", "reports");
+            script.step("B", "ends");
+            script.step("is", "lost");
+            assertThat(script.lastSent()).isEqualTo("A1 A2 B1 B2");
+
+            script.say(script.response(uuid("B")).setRevisionRequested(
+                    RevisionRequested.newBuilder().setAttempt(1).setRevision(1).setFeedback("once more")));
+            script.step("is", "lost");
+            assertThat(script.lastSent()).isEqualTo("A1 A2");
+
+            script.step("is", "lost", "for", "an", "hour");
+            assertThat(log.messages).as("the revision is lost, and the first result does not hide that").hasSize(2)
+                    .anyMatch(line -> line.startsWith("attempt 1 of task " + uuid("B") + " is given up"))
+                    .anyMatch(line -> line.startsWith("attempt 1 of task " + uuid("A") + " is given up"));
         }
     }
 

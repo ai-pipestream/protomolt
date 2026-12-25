@@ -56,11 +56,11 @@ class DelegationWorkerRefusedHelloTest {
         CONNECTION_LOST_BEFORE_THE_HELLO(1), ENDED_WITHOUT_AN_ANSWER(1),
         SAVED_BUT_REPORTED_AS_FAILED(2), CONNECTION_LOST_BEFORE_THE_ANSWER(2);
 
-        /** The number of starts until the worker is admitted, once nothing goes wrong any more. */
-        private final int starts;
+        /** The number of hellos that are stored until the worker is admitted. */
+        private final int hellos;
 
-        Fault(int starts) {
-            this.starts = starts;
+        Fault(int hellos) {
+            this.hellos = hellos;
         }
     }
 
@@ -153,16 +153,11 @@ class DelegationWorkerRefusedHelloTest {
         awaitCandidate();
     }
 
-    /** A new instance does not know how many hellos of its worker are stored, so it counts up. */
+    /** A new instance does not know how many hellos of its worker are stored, but the coordinator does. */
     @Test
-    void aNewInstanceGetsInAfterItHasCountedUp() throws Exception {
+    void aNewInstanceGetsInAtOnce() throws Exception {
         for (int stored = 0; stored < 3; stored++) {
             DelegationWorker instance = worker();
-            for (int attempt = 0; attempt < stored; attempt++) {
-                assertThat(admitted(instance)).isFalse();
-                assertThat(instance.streamFailure()).hasValueSatisfying(failure ->
-                        assertThat(failure).hasMessageContaining("rewinds"));
-            }
             assertThat(admitted(instance)).isTrue();
             instance.close();
         }
@@ -171,7 +166,7 @@ class DelegationWorkerRefusedHelloTest {
 
     /**
      * Without an answer the worker does not know whether its hello is stored. It sends the same
-     * number again. When that hello is stored after all, it goes on with the next number.
+     * number again. When that hello is stored after all, the coordinator says which number is next.
      */
     @ParameterizedTest
     @EnumSource
@@ -186,11 +181,8 @@ class DelegationWorkerRefusedHelloTest {
             coordinator.reloadFromTranscript();
         }
 
-        for (int start = 1; start < before.starts; start++) {
-            assertThat(admitted(worker)).isFalse();
-        }
         assertThat(admitted(worker)).isTrue();
-        assertThat(hellos()).isEqualTo(before.starts == 1 ? List.of(1L, 2L) : List.of(1L, 2L, 3L));
+        assertThat(hellos()).isEqualTo(before.hellos == 1 ? List.of(1L, 2L) : List.of(1L, 2L, 3L));
     }
 
     /** The coordinator ends its side too, so nothing is left to close. */
