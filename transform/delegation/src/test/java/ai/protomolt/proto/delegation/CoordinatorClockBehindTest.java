@@ -5,9 +5,9 @@ import ai.protomolt.proto.delegation.lifecycle.DelegationReducer.Phase;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.RetryCandidateReviewRequest;
 import ai.protomolt.proto.delegation.v1.ReviewFailureCode;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -49,10 +49,7 @@ class CoordinatorClockBehindTest extends CoordinatorReviewFixture {
 
                 // The coordinator is of use at once, and does not have to wait for its clock.
                 late.decisions.add(() -> ReviewDecision.accept("good"));
-                late.api.retryCandidateReview(RetryCandidateReviewRequest.newBuilder().setTaskId(TASK)
-                        .setAttempt(1).setRevision(1)
-                        .setExpectedInvocationId(started.getIdentity().getInvocationId())
-                        .setRetryId(UUID.randomUUID().toString()).build());
+                retry(late, started.getIdentity().getInvocationId());
                 awaitEntry(entry -> entry.getCoordinatorFrame().hasAccepted());
                 ahead.api.reloadFromTranscript();
                 assertThat(ahead.api.state().clean()).isTrue();
@@ -82,22 +79,42 @@ class CoordinatorClockBehindTest extends CoordinatorReviewFixture {
         void run() throws Exception;
     }
 
-    /** The clock is set back during the review, and then the reviewer fails. */
-    @Test
-    void aReviewerFailsAfterTheClockWasSetBack() throws Exception {
+    /**
+     * The clock is set back during the review, and then the reviewer answers. An answer cannot be
+     * earlier than the review either, so it does not count, and the review can be retried at once.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"accepts", "defers", "fails"})
+    void aReviewEndsAlthoughTheClockWasSetBack(String answer) throws Exception {
         try (var runner = new Coordinator("runner", LONG_LEASE)) {
             runner.worker = new Worker(runner.api, WORKER, 1);
             runner.offerAndAccept(TASK, LONG_LEASE);
             runner.complete(TASK, 1);
             awaitCount(runner.reviews, 1);
             runner.clock.instant = START.minusSeconds(1);
-            runner.decisions.add(() -> {
-                throw new IllegalStateException("the reviewer is broken");
+            runner.decisions.add(() -> switch (answer) {
+                case "accepts" -> ReviewDecision.accept("too early");
+                case "defers" -> ReviewDecision.pending();
+                default -> throw new IllegalStateException("the reviewer is broken");
             });
 
-            assertThat(awaitEntry(entry -> entry.getCoordinatorFrame().hasReviewFailed()).getCoordinatorFrame()
-                    .getReviewFailed().getCode()).isEqualTo(ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
+            var failed = awaitEntry(entry -> entry.getCoordinatorFrame().hasReviewFailed()).getCoordinatorFrame()
+                    .getReviewFailed();
+            assertThat(failed.getCode()).isEqualTo(ReviewFailureCode.REVIEW_FAILURE_CODE_INFRASTRUCTURE);
+            assertThat(runner.api.isPublicationFenced()).isFalse();
+
+            runner.decisions.add(() -> ReviewDecision.accept("good"));
+            retry(runner, failed.getIdentity().getInvocationId());
+            assertThat(awaitEntry(entry -> entry.getCoordinatorFrame().hasAccepted()).getCoordinatorFrame()
+                    .getAccepted().getVerdict()).isEqualTo("good");
+            assertThat(runner.api.state().clean()).isTrue();
         }
+    }
+
+    private static void retry(Coordinator coordinator, String failedInvocation) {
+        coordinator.api.retryCandidateReview(RetryCandidateReviewRequest.newBuilder().setTaskId(TASK)
+                .setAttempt(1).setRevision(1).setExpectedInvocationId(failedInvocation)
+                .setRetryId(UUID.randomUUID().toString()).build());
     }
 
     /** The other times in a transcript refuse nothing: an open offer, a lease, and the resume window. */
