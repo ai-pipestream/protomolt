@@ -187,6 +187,10 @@ class SparqlRowsTest {
             s z   ; ?s <urn:q> ?o { <urn:a> <urn:v> ?w OPTIONAL { <urn:m> <urn:n> ?z FILTER (?s != <urn:x>) } } FILTER (?s IN (<urn:a>, <urn:b>)) ; a -, b -
             s z w ; ?s <urn:n> ?z OPTIONAL { <urn:a> <urn:v> ?w FILTER (STR(?z) = '1') } FILTER (?z = 1.0 || ?z = 'x')        ; m 1 ab, n x -
             s z w ; ?s <urn:n> ?z OPTIONAL { { <urn:a> <urn:v> ?w FILTER (!BOUND(?s)) } FILTER (STR(?z) = '1') } FILTER (?z = 1.0) ; m 1 ab
+            s o z ; { VALUES ?s { UNDEF <urn:b> } ?s <urn:n> ?o } UNION { ?s <urn:q> ?o OPTIONAL { { <urn:m> <urn:n> ?z FILTER (!BOUND(?o)) } \
+                    FILTER (?s != <urn:b>) } FILTER (?s = <urn:a>) } ; a b 1, m 1 -, n x -
+            s z w ; { VALUES ?z { UNDEF 5 } <urn:n> ?p ?z . ?s <urn:n> ?z } UNION { ?s <urn:n> ?z OPTIONAL { { <urn:a> <urn:v> ?w FILTER (!BOUND(?s)) } \
+                    FILTER (STR(?z) = '1') } FILTER (?z = 1.0) } ; m 1 ab, n x -
             """)
     void theConditionOfAnOptionalPatternKnowsTheValue(String names, String pattern, String rows) {
         requireRows(names, pattern, rows);
