@@ -253,7 +253,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                         String txnId = resolveTxnId(
                                 header != null ? header.getTxnId() : null, metadataTxnId);
                         GraphWriteSummary summary = sessions.runInOptionalTxn(
-                                txnId, () -> provider.writeGraph(cmd, Cancellation.NONE));
+                                txnId, () -> provider.writeGraph(cmd, observerCancellation(responseObserver)));
                         responseObserver.onNext(WriteRdfResponse.newBuilder()
                                 .setQuadCount(summary.quadCount())
                                 .setPrefixCount(prefixCount)
@@ -543,7 +543,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         return (requestTxnId != null && !requestTxnId.isEmpty()) ? requestTxnId : headerTxnId;
     }
 
-    private static Cancellation observerCancellation(StreamObserver<?> observer) {
+    static Cancellation observerCancellation(StreamObserver<?> observer) {
         if (observer instanceof ServerCallStreamObserver<?> scso) {
             return scso::isCancelled;
         }

@@ -1,5 +1,6 @@
 package ai.protomolt.proto.graph;
 
+import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.graph.spi.GraphProviderException;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -10,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.jena.query.TxnType;
+import org.apache.jena.sparql.core.Transactional.Promote;
 
 /**
  * One remote transaction of {@link JenaGrpcServerSessions}: Jena binds a transaction to the
@@ -23,8 +25,13 @@ final class RemoteTxnWorker {
     private final AtomicInteger inFlight = new AtomicInteger();
     private volatile long lastActivityNanos = System.nanoTime();
 
-    RemoteTxnWorker(JenaGraphProvider provider, TxnType txnType) throws Exception {
+    /** Null as long as the transaction only reads. */
+    private volatile WriterTurn turn;
+
+    /** Waits for its turn if {@code txnType} is a write, as long as {@code caller} is there. */
+    RemoteTxnWorker(JenaGraphProvider provider, TxnType txnType, Cancellation caller) throws Exception {
         this.provider = provider;
+        this.turn = txnType == TxnType.WRITE ? WriterTurn.await(provider.dataset(), caller) : null;
         this.executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "protomolt-jena-grpc-txn");
             t.setDaemon(true);
@@ -35,9 +42,34 @@ final class RemoteTxnWorker {
                 provider.dataset().begin(txnType);
                 return null;
             });
-        } catch (Exception ex) {
+        } catch (Exception | Error ex) {
             executor.shutdownNow();
+            endTurn();
             throw ex;
+        }
+    }
+
+    /** Makes a writer of a transaction that reads. Waits for its turn as long as {@code caller} is there. */
+    boolean promote(Promote mode, Cancellation caller) throws Exception {
+        if (turn == null) {
+            turn = WriterTurn.await(provider.dataset(), caller);
+        }
+        boolean promoted = false;
+        try {
+            promoted = call(() -> provider.dataset().asDatasetGraph().promote(mode));
+            return promoted;
+        } finally {
+            if (!promoted) {
+                endTurn();
+            }
+        }
+    }
+
+    private void endTurn() {
+        WriterTurn ended = turn;
+        turn = null;
+        if (ended != null) {
+            ended.close();
         }
     }
 
@@ -107,6 +139,7 @@ final class RemoteTxnWorker {
             });
         } finally {
             executor.shutdownNow();
+            endTurn();
         }
     }
 
@@ -135,6 +168,7 @@ final class RemoteTxnWorker {
             });
         } finally {
             executor.shutdownNow();
+            endTurn();
         }
     }
 
