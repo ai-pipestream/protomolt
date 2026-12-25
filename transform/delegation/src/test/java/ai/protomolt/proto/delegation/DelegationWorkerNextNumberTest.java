@@ -325,6 +325,9 @@ class DelegationWorkerNextNumberTest {
         coordinator.offer(WORKER, TASK, DelegationFixtures.spec("tests"), LEASE);
         program.tasks.running(TASK, 2);
         program.says("three");
+        awaitTrue(() -> connection.handedOver.stream().filter(DelegateRequest::hasTaskMessage).count() == 3);
+        assertThat(connection.handedOver.stream().filter(DelegateRequest::hasTaskMessage).map(DelegateRequest::getSeq))
+                .containsExactly(1L, 2L, 3L);
         program.loses(connection);
 
         program.admitted();
