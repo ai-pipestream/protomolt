@@ -81,13 +81,16 @@ class DelegationWorkerKeptFramesTest {
     /**
      * The coordinator wants every number of a task's messages. So the later ones move up when one is
      * dropped that was never sent, and the earlier one, which may not have arrived, keeps its number.
-     * If the dropped one was sent before, it may be recorded, and then its number is taken.
+     * If the dropped one was sent before, it may be recorded, and then its number is taken. The frames
+     * of another task keep their numbers in any case, also the higher ones.
      */
     @ParameterizedTest
     @CsvSource({"DIRECT, false", "ASYNCHRONOUS, false", "DIRECT, true", "ASYNCHRONOUS, true"})
     void aMessageThatCannotBeSentLeavesNoGap(Transport transport, boolean sentBefore) throws Exception {
         try (Script script = new Script(transport)) {
             script.acceptsAAndB();
+            script.step("B", "reports");
+            script.step("B", "reports");
             script.step("A", "says");
             List<String> bad = new CopyOnWriteArrayList<>();
             Runnable others = () -> {
@@ -121,7 +124,7 @@ class DelegationWorkerKeptFramesTest {
             }
 
             assertThat(script.worker.streamOpen()).isTrue();
-            assertThat(script.lastSent()).isEqualTo("A1 B1 " + (sentBefore ? "a1 a3 a4" : "a1 a2 a3"));
+            assertThat(script.lastSent()).isEqualTo("A1 B1 B2 B3 " + (sentBefore ? "a1 a3 a4" : "a1 a2 a3"));
             assertThat(script.network.connections.getLast().handedOver).noneMatch(
                     frame -> bad.contains(frame.getFrameId()));
             script.step("A", "says");
