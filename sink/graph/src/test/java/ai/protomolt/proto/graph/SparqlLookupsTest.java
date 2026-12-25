@@ -80,6 +80,7 @@ class SparqlLookupsTest {
         "?s :id ?id ; :name ?n FILTER (?id IN (:id5, :id6) || ?n = 'n7')",
         "?s :score ?c FILTER EXISTS { ?s :type :T } FILTER (?c = 5 || ?c = 7)",
         "?s :name ?n OPTIONAL { { ?x :knows ?k FILTER (?s = ?k) } } FILTER (?s IN (:e5, :e6))",
+        "?s :name ?n OPTIONAL { { ?x :knows ?k FILTER (?s = ?k) } } FILTER (?s = :e5 || ?n = 'n7')",
         "?s :name ?n { SELECT ?s { ?s :score ?c } ORDER BY ?c LIMIT 10 } FILTER (?s IN (:e5, :e6))"
     })
     void anotherConditionTestsTheRowsOfOneTriple(String pattern) {

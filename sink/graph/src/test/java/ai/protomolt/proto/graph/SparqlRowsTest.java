@@ -271,6 +271,7 @@ class SparqlRowsTest {
             w m   ; { SELECT ?w (COUNT(*) AS ?n) { ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w } } GROUP BY ?w } ?m <urn:n> ?w FILTER (STR(?w) = 'x') ; x n
             s m w ; { SELECT ?s ?w { ?s <urn:q> ?o OPTIONAL { SELECT ?s ?w { ?s <urn:v> ?w } ORDER BY ?s LIMIT 2 } } } ?m <urn:n> ?w \
                     FILTER (STR(?w) != 'y') ; b m 1, b n x, c m 1, c n x
+            x     ; ?x <urn:n> 1 FILTER EXISTS { VALUES ?s { UNDEF <urn:x> } { SELECT ?s ?o { ?s <urn:q> ?o } } FILTER (?s != <urn:x>) } ; m
             s o   ; { SELECT ?s (MIN(?v) AS ?o) { ?s <urn:q> ?o } GROUP BY ?s } ?s <urn:q> ?o FILTER (?o != <urn:x>) ; a b, b a, c a
             s o   ; { SELECT ?s ?o { ?s <urn:q> ?o OPTIONAL { ?s <urn:x> ?v } } GROUP BY ?s (?v AS ?o) } ?s <urn:q> ?o \
                     FILTER (?o != <urn:x>) ; a b, b a, c a
@@ -391,6 +392,7 @@ class SparqlRowsTest {
     void eachDifferentValueCountsAsACopy() {
         assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?s = <urn:b> || <urn:a> = ?s || ?o = 'x'"))).isEqualTo(3);
         assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?s = <urn:b> || ?s != ?o || ?o > 1"))).isEqualTo(3);
+        assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a> || ?o = <urn:a>"))).isEqualTo(2);
         assertThat(SparqlLookups.copies(ExprUtils.parse("?s = <urn:a>"))).isEqualTo(1);
     }
 
