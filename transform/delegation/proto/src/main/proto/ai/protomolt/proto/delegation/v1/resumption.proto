@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.delegation.v1;
+
+import "ai/protomolt/proto/meta/v1/metadata.proto";
+import "ai/protomolt/proto/validate/v1/validate.proto";
+import "buf/validate/validate.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.delegation.v1";
+
+// The open tasks of a worker at the moment of its admission. An attempt that is
+// not listed is over, whatever the worker has heard about it.
+//
+// It is only on the admission frame that an admitted worker gets, never on the
+// recorded one. It is unset from an older coordinator, and when the worker has
+// more open tasks than fit: the worker then knows only what it counted itself.
+message SessionResumption {
+  option (ai.protomolt.proto.meta.v1.message) = {
+    description: "Every open task of an admitted worker, with the numbers its next frames must carry."
+    owner: "protomolt"
+    sensitivity: "internal"
+  };
+
+  // Every task whose current attempt is offered to this worker, leased to it, or
+  // under review.
+  repeated OpenTask open_tasks = 1 [
+    (ai.protomolt.proto.validate.v1.field).repeated.max_items = 4096,
+    (buf.validate.field).repeated.max_items = 4096,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+}
+
+// The numbers that the coordinator expects next from the worker about one open
+// task. Everything below them is recorded, and nothing from them on.
+message OpenTask {
+  option (ai.protomolt.proto.meta.v1.message) = {
+    description: "The open attempt of one task and the numbers of the worker's next frames about it."
+    owner: "protomolt"
+    sensitivity: "internal"
+  };
+
+  // The task.
+  string task_id = 1 [
+    (ai.protomolt.proto.validate.v1.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (buf.validate.field) = {
+      required: true
+      string: {uuid: true}
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Its open attempt.
+  int32 attempt = 2 [
+    (ai.protomolt.proto.validate.v1.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
+    (buf.validate.field).int32 = {
+      gte: 1
+      lte: 1024
+    },
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The seq of the next frame about this attempt.
+  int64 next_seq = 3 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 1,
+    (buf.validate.field).int64.gte = 1,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The seq of the next task message. Messages have a scope of their own.
+  int64 next_message_seq = 4 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 1,
+    (buf.validate.field).int64.gte = 1,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The progress_seq of the next progress event of this attempt.
+  int32 next_progress_seq = 5 [
+    (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // The checkpoint_seq of the next checkpoint of this attempt.
+  int32 next_checkpoint_seq = 6 [
+    (ai.protomolt.proto.validate.v1.field).int32.gte = 1,
+    (buf.validate.field).int32.gte = 1,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+}
+
+// Why a hello was refused because of its number, for a program to read. It is the
+// binary trailer "ai.protomolt.proto.delegation.v1.HelloRefusal-bin" of a stream
+// that ends with INVALID_ARGUMENT (the number was used before) or with
+// FAILED_PRECONDITION (this coordinator has not recorded the hellos before it).
+message HelloRefusal {
+  option (ai.protomolt.proto.meta.v1.message) = {
+    description: "The number a refused hello should have carried, unless another stream still holds the worker id."
+    owner: "protomolt"
+    sensitivity: "internal"
+  };
+
+  // The seq that the coordinator expects, or 0 while worker_connected is true.
+  int64 expected_seq = 1 [
+    (ai.protomolt.proto.validate.v1.field).int64.gte = 0,
+    (buf.validate.field).int64.gte = 0,
+    (ai.protomolt.proto.meta.v1.field).sensitivity = "internal"
+  ];
+  // Whether an admitted stream with the same worker id is still connected. A
+  // hello with the right number would push that one out, and if both programs
+  // live, they would go on doing that to each other.
+  bool worker_connected = 2 [(ai.protomolt.proto.meta.v1.field).sensitivity = "internal"];
+}
