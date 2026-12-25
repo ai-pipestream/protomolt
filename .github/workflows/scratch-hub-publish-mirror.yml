@@ -1,0 +1,55 @@
+# Scratch branch only: the publish job up to its build, with no login and no push. Never merge.
+name: Scratch hub publish mirror
+on:
+  push:
+    branches: [scratch/hub-publish-mirror]
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'ai-pipestream/protomolt'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # A Gradle user home cached by key alone starts empty after every change to
+      # a Gradle file, and the build then needs each artifact from Central and the
+      # Plugin Portal at once. The mirror starts from an older cache.
+      - uses: ./.github/actions/public-maven-cache
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: apps/console/package-lock.json
+
+      - name: Build the console
+        run: |
+          cd apps/console
+          npm ci
+          npm run build
+
+      - name: Build the serve distribution
+        run: >-
+          ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/publish-m2"
+          :protomolt-serve:installDist --no-daemon
+
+      - name: Public Maven cache diagnostics on failure
+        if: failure()
+        run: bash .github/actions/public-maven-cache/diagnose.sh
+
+      - name: Save public Maven cache diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: publish-public-maven-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public-maven/server.log
+          if-no-files-found: warn
+          retention-days: 3
+
