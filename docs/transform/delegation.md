@@ -533,8 +533,10 @@ its second connection, however many hellos are recorded. It does not take over
 the work: the offers and unsent results of the earlier program were in its
 memory. Those attempts end with their leases, and the coordinator can offer the
 tasks again. The new program can send messages about the open tasks at once, and
-about any other task when it gets the next offer. The log of `DelegationWorker`
-names each attempt that it gives up as it comes back.
+about any other task when it gets the next offer. When a `DelegationWorker` comes
+back and an attempt is over, its log names it: with a warning if the attempt had
+sent no result or failure yet, because its work is lost, and otherwise in one
+line for all, because the result may well have arrived.
 
 Two programs that run at the same time under one worker id would push each other
 out again and again. So as long as an admitted stream of the worker is connected,

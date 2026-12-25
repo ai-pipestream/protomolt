@@ -12,6 +12,7 @@ import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.TaskMessage;
 import ai.protomolt.proto.delegation.v1.TaskMessageKind;
+import ai.protomolt.proto.delegation.v1.TaskSpec;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import com.google.protobuf.util.Timestamps;
@@ -29,6 +30,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +38,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
@@ -337,11 +341,21 @@ class DelegationWorkerNextNumberTest {
         assertClean();
     }
 
-    /** The work of an attempt is lost with it, so somebody has to be able to see which one that was. */
+    /** What becomes of a result while the worker is away. */
+    private enum Result {
+        WAITS, CANNOT_BE_SENT, SENT_AND_LOST
+    }
+
+    /**
+     * The work of an attempt is lost with it, so somebody has to be able to see which one that was. A
+     * result that went out may have arrived, and then nothing is lost.
+     */
     @ParameterizedTest
-    @CsvSource({"DIRECT, true, false", "DIRECT, false, false", "ASYNCHRONOUS, true, false", "ASYNCHRONOUS, false, false",
-        "DIRECT, true, true", "DIRECT, false, true", "ASYNCHRONOUS, true, true", "ASYNCHRONOUS, false, true"})
-    void aResultThatComesTooLateIsInTheLog(Transport transport, boolean sent, boolean fails) throws Exception {
+    @CsvSource({"DIRECT, WAITS, false", "DIRECT, WAITS, true", "DIRECT, CANNOT_BE_SENT, false",
+        "DIRECT, CANNOT_BE_SENT, true", "DIRECT, SENT_AND_LOST, false", "DIRECT, SENT_AND_LOST, true",
+        "ASYNCHRONOUS, WAITS, false", "ASYNCHRONOUS, WAITS, true", "ASYNCHRONOUS, CANNOT_BE_SENT, false",
+        "ASYNCHRONOUS, CANNOT_BE_SENT, true", "ASYNCHRONOUS, SENT_AND_LOST, false", "ASYNCHRONOUS, SENT_AND_LOST, true"})
+    void aResultThatComesTooLateIsInTheLog(Transport transport, Result result, boolean fails) throws Exception {
         connect(transport);
         Program program = new Program();
         var connection = program.admitted();
@@ -350,13 +364,18 @@ class DelegationWorkerNextNumberTest {
         program.takes(other);
         Exception failure = fails ? new IllegalStateException("broken") : null;
         connection.losesFrames = true;
-        if (sent) {
+        if (result == Result.CANNOT_BE_SENT) {
+            network.unsendable = frame -> frame.hasCompletion() || frame.hasFailed();
+            program.tasks.finish(TASK, 1, failure);
+            awaitTrue(() -> !program.worker.streamOpen());
+            network.unsendable = frame -> false;
+        } else if (result == Result.SENT_AND_LOST) {
             program.tasks.finish(TASK, 1, failure);
             awaitTrue(() -> connection.handedOver.stream().anyMatch(
                     frame -> frame.hasCompletion() || frame.hasFailed()));
         }
         program.loses(connection);
-        if (!sent) {
+        if (result == Result.WAITS) {
             program.tasks.finish(TASK, 1, failure);
         }
         coordinator.cancel(TASK, "not needed");
@@ -365,12 +384,74 @@ class DelegationWorkerNextNumberTest {
             program.admitted();
             program.tasks.finish(other, 1, null);
             awaitTrue(() -> phase(other) == Phase.CANDIDATE);
-            assertThat(log.messages).singleElement().asString()
-                    .startsWith("attempt 1 of task " + TASK + " is given up");
+            if (result == Result.SENT_AND_LOST) {
+                assertThat(log.messages).singleElement().asString().startsWith("1 attempt(s) ended")
+                        .contains("does not know whether").endsWith("attempt 1 of task " + TASK);
+                assertThat(log.levels).containsExactly(Level.INFO);
+            } else {
+                assertThat(log.messages).singleElement().asString()
+                        .startsWith("attempt 1 of task " + TASK + " is given up");
+                assertThat(log.levels).containsExactly(Level.WARNING);
+            }
         }
         assertThat(network.connections).as("nothing about it ends the new one").hasSize(2);
         assertThat(program.worker.streamOpen()).isTrue();
         assertClean();
+    }
+
+    /** The client is not told that a failure was recorded, but it must not call that a loss. */
+    @ParameterizedTest
+    @EnumSource
+    void resultsThatHaveArrivedAreNotCalledLost(Transport transport) throws Exception {
+        connect(transport);
+        Program program = new Program();
+        var connection = program.admitted();
+        List<String> failed = IntStream.range(0, 40).mapToObj(i -> uuid("fails " + i)).toList();
+        String accepted = uuid("accepted");
+        program.takes(accepted);
+        program.tasks.finish(accepted, 1, null);
+        awaitTrue(() -> phase(accepted) == Phase.CANDIDATE);
+        for (String task : failed) {
+            program.takes(task);
+            program.tasks.finish(task, 1, new IllegalStateException("broken"));
+            awaitTrue(() -> phase(task) == Phase.FAILED);
+        }
+        program.loses(connection);
+        coordinator.review(accepted, 1, 1, CandidateReviewer.ReviewDecision.accept("good"));
+
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class)) {
+            program.admitted();
+            assertThat(log.levels).as("one line for all").containsExactly(Level.INFO);
+            assertThat(log.messages).singleElement().asString().startsWith("41 attempt(s) ended")
+                    .contains(accepted).contains(failed).doesNotContain("given up", "lost");
+        }
+    }
+
+    /** The client refuses a frame of more than 1 MiB, so an offer that is almost as large goes without numbers. */
+    @Test
+    void anOfferThatTheNumbersWouldMakeTooLargeGoesWithoutThem() {
+        Answers answers = new Answers();
+        coordinator.delegate(answers).onNext(hello(1));
+        TaskSpec.Builder spec = DelegationFixtures.spec("tests").toBuilder().setObjective("x".repeat(1_000))
+                .clearConstraints().clearAllowedScope()
+                .addAllConstraints(Collections.nCopies(255, "\u00e9".repeat(2_000)))
+                .addAllAllowedScope(Collections.nCopies(40, "y".repeat(512)));
+        coordinator.offer(WORKER, uuid("smaller"), spec.build(), LEASE);
+        DelegateResponse smaller = answers.frames.getLast();
+        assertThat(smaller.hasOpenTask()).isTrue();
+        // The times in the frame can take some bytes more or less. The numbers take about 50.
+        int room = DelegationValidation.MAX_FRAME_BYTES - 20
+                - smaller.toBuilder().clearOpenTask().build().getSerializedSize();
+        assertThat(room).isBetween(0, 15_000);
+
+        coordinator.offer(WORKER, TASK, spec.setObjective("x".repeat(1_000 + room)).build(), LEASE);
+
+        DelegateResponse offer = answers.frames.getLast();
+        assertThat(offer.getTaskId()).isEqualTo(TASK);
+        assertThat(offer.getSerializedSize()).isBetween(
+                DelegationValidation.MAX_FRAME_BYTES - 40, DelegationValidation.MAX_FRAME_BYTES);
+        assertThat(offer.hasOpenTask()).isFalse();
+        DelegationValidation.validate(offer);
     }
 
     /** The task is open, but not this attempt of it. */

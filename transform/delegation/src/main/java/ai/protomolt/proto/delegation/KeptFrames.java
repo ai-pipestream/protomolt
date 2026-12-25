@@ -136,6 +136,12 @@ final class KeptFrames {
                 .map(ActiveTask.class::cast).distinct().toList();
     }
 
+    /** The result or failure of an attempt, if it is still here. */
+    Optional<Sent> lastResultOf(ActiveTask attempt) {
+        return of(attempt).stream().filter(sent -> sent.frame.hasCompletion() || sent.frame.hasFailed())
+                .reduce((earlier, last) -> last);
+    }
+
     Optional<Sent> withId(String frameId) {
         return frames.stream().filter(sent -> sent.frame.getFrameId().equals(frameId)).findFirst();
     }

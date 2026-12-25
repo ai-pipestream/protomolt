@@ -342,16 +342,27 @@ public final class DelegationWorker implements AutoCloseable {
 
     /**
      * Gives up attempts that ended while this worker was away. That includes attempts that failed
-     * here and whose last frames may not have arrived. Called with the lock.
+     * here and whose last frames may not have arrived. Nobody tells the client that a result has
+     * arrived, so only a result that has not gone out is certain to be lost. Called with the lock.
      */
     private void giveUpEach(Predicate<ActiveTask> condition, String reason) {
         Set<ActiveTask> over = new LinkedHashSet<>(active.values());
         over.addAll(kept.attempts());
         over.removeIf(condition.negate());
+        List<String> reported = new ArrayList<>();
         for (ActiveTask task : over) {
-            LOG.log(System.Logger.Level.WARNING, "attempt " + task.offer.getAttempt() + " of task " + task.taskId
-                    + " is given up, because " + reason + "; what the coordinator has not recorded of it is lost");
+            String name = "attempt " + task.offer.getAttempt() + " of task " + task.taskId;
+            if (kept.lastResultOf(task).map(result -> result.left).orElse(task.inReview)) {
+                reported.add(name);
+            } else {
+                LOG.log(System.Logger.Level.WARNING, name + " is given up, because " + reason
+                        + "; what the coordinator has not recorded of it is lost");
+            }
             giveUp(task);
+        }
+        if (!reported.isEmpty()) {
+            LOG.log(System.Logger.Level.INFO, reported.size() + " attempt(s) ended after their results or failures"
+                    + " were sent, and this worker does not know whether those arrived: " + String.join(", ", reported));
         }
     }
 
