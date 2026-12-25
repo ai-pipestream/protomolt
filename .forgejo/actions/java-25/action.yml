@@ -19,7 +19,7 @@ runs:
         fi
         version=
         if [ -n "$home" ] && [ -x "$home/bin/java" ] && [ -x "$home/bin/javac" ]; then
-          version=$("$home/bin/javac" -version 2>&1)
+          version=$("$home/bin/javac" -version 2>/dev/null)
         fi
         case "$version" in
           'javac 25' | 'javac 25.'*)

@@ -165,12 +165,15 @@ production code. Reuse these mature modules and keep expanding their test suites
     the proto lint and nothing long. The merged state gets two or three review
     passes, depending on how complex it is, and one full CI run. Then one pull
     request brings `develop` to main.
-- **A draft may be opened early.** It gets a compile check at most. A reviewer may
-  fix a draft, and says so in a comment on the pull request first.
+- **A draft may be opened early.** It gets short checks only, never a long run. A
+  reviewer may fix a draft, and says so in a comment on the pull request first.
 - **When one pull request breaks `develop`, take it out** with a revert and let the
-  others go on. It comes back when it is fixed.
-- **An urgent fix goes to main and is then merged back into `develop`,** so that
-  `develop` always contains main.
+  others go on. It comes back when it is fixed. Before that, merge `develop` into
+  its branch and revert the revert there: git counts the old commits as merged, so
+  otherwise only the repair would arrive, and the change itself would be missing
+  without a red test.
+- **After every merge into main, main is merged into `develop`,** also after an
+  urgent fix, so that `develop` always contains main.
 - **Whoever merges into `develop` closes the issues** that the pull request solves,
   with the proof. Work that belongs to the change is finished in it and is not
   moved to a follow-up issue.

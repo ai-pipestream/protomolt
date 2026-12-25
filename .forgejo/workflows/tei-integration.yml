@@ -10,6 +10,7 @@ on:
   # A pull request into develop is tested with the others, in the one from develop to main.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'search/**'
       - '.forgejo/workflows/tei-integration.yml'
@@ -34,6 +35,8 @@ concurrency:
 
 jobs:
   tei-integration:
+    # A draft gets no long run; it starts when the pull request is ready.
+    if: github.event.pull_request.draft != true
     # Repository variables select a Docker-capable runner and persistent cache path.
     runs-on: ${{ vars.PROTOMOLT_TEI_RUNNER || 'ubuntu-latest' }}
     env:
