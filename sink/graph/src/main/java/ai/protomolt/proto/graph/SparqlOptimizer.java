@@ -92,7 +92,7 @@ final class SparqlOptimizer extends OptimizerStd {
     @Override
     protected Op transformFilterDisjunction(Op op) {
         return withFewCopies(new SparqlLookups.Disjunction(), Math.max(FEW, existsInQuery), MANY,
-                apply(new SparqlLookups.LeadingOptionals(), op));
+                apply(new SparqlLookups.LeadingOptionals(filtersInsideExists(op)), op));
     }
 
     /** Copies a filter into each branch of a {@code UNION} and to both sides of a join. */
@@ -133,6 +133,21 @@ final class SparqlOptimizer extends OptimizerStd {
         SparqlDatasetAuthorizer.forEachExists(query, pattern -> OpWalker.walk(pattern, visitor));
     }
 
+    private static Set<OpFilter> filtersInsideExists(Op query) {
+        Set<OpFilter> filters = Collections.newSetFromMap(new IdentityHashMap<>());
+        forEachStepInsideExists(query, forEachFilter(filters::add));
+        return filters;
+    }
+
+    private static OpVisitor forEachFilter(Consumer<OpFilter> action) {
+        return new OpVisitorBase() {
+            @Override
+            public void visit(OpFilter filter) {
+                action.accept(filter);
+            }
+        };
+    }
+
     /**
      * Applies a step to one filter after the other, but copies no {@code EXISTS} of a filter that has
      * more than {@code few} of them, with those inside others. A filter can only have more than the
@@ -146,7 +161,7 @@ final class SparqlOptimizer extends OptimizerStd {
     private static final class FewCopies extends TransformWrapper {
         private final int few;
         private final int many;
-        private final Set<OpFilter> insideExists = Collections.newSetFromMap(new IdentityHashMap<>());
+        private Set<OpFilter> insideExists = Set.of();
 
         /** The filters whose pattern is just worked on, as they are in the query. */
         private final Deque<OpFilter> filters = new ArrayDeque<>();
@@ -158,17 +173,8 @@ final class SparqlOptimizer extends OptimizerStd {
         }
 
         private Op rewrite(Op query) {
-            forEachStepInsideExists(query, forEachFilter(insideExists::add));
+            insideExists = filtersInsideExists(query);
             return Transformer.transformSkipService(this, null, query, forEachFilter(filters::push), null);
-        }
-
-        private static OpVisitor forEachFilter(Consumer<OpFilter> action) {
-            return new OpVisitorBase() {
-                @Override
-                public void visit(OpFilter filter) {
-                    action.accept(filter);
-                }
-            };
         }
 
         @Override

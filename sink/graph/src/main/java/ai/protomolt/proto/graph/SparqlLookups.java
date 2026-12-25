@@ -5,12 +5,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import org.apache.jena.graph.Node;
+import org.apache.jena.graph.Triple;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpLib;
 import org.apache.jena.sparql.algebra.OpVars;
 import org.apache.jena.sparql.algebra.TransformCopy;
+import org.apache.jena.sparql.algebra.Transformer;
 import org.apache.jena.sparql.algebra.op.Op2;
 import org.apache.jena.sparql.algebra.op.OpAssign;
 import org.apache.jena.sparql.algebra.op.OpBGP;
@@ -26,8 +29,10 @@ import org.apache.jena.sparql.algebra.op.OpSequence;
 import org.apache.jena.sparql.algebra.op.OpTable;
 import org.apache.jena.sparql.algebra.op.OpUnion;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterEquality;
+import org.apache.jena.sparql.core.BasicPattern;
 import org.apache.jena.sparql.core.Var;
 import org.apache.jena.sparql.core.VarExprList;
+import org.apache.jena.sparql.engine.binding.BindingFactory;
 import org.apache.jena.sparql.expr.E_Equals;
 import org.apache.jena.sparql.expr.E_LogicalNot;
 import org.apache.jena.sparql.expr.E_LogicalOr;
@@ -57,17 +62,21 @@ final class SparqlLookups {
             var tests = new ExprList();
             var others = new ExprList();
             boolean lookups = false;
+            Op prepared = pattern;
             for (Expr condition : filter.getExprs()) {
                 Lookup lookup = Lookup.of(condition);
                 boolean possible = lookup != null && canLookUp(scopes, pattern, lookup.variable);
-                lookups |= possible;
+                if (possible) {
+                    prepared = lookup.inConditionsOf(prepared, scopes);
+                    lookups = true;
+                }
                 (lookup == null || possible ? others : tests).add(condition);
             }
-            if (tests.isEmpty()) {
+            if (tests.isEmpty() && prepared == pattern) {
                 return super.transform(filter, pattern);
             }
             return lookups
-                    ? OpFilter.filterBy(tests, super.transform(OpFilter.filterDirect(others, pattern), pattern))
+                    ? OpFilter.filterBy(tests, super.transform(OpFilter.filterDirect(others, prepared), prepared))
                     : filter;
         }
     }
@@ -112,7 +121,7 @@ final class SparqlLookups {
                         left == null ? OpFilter.filterDirect(condition, union.getLeft()) : left,
                         right == null ? OpFilter.filterDirect(condition, union.getRight()) : right);
             }
-            Alternatives alternatives = Alternatives.of(condition, pattern, canLookUp);
+            Alternatives alternatives = Alternatives.of(condition, pattern, scopes, canLookUp);
             if (alternatives.others.isEmpty()) {
                 return alternatives.lookUp();
             }
@@ -120,7 +129,7 @@ final class SparqlLookups {
                 // The values may not go into the second part, but the first one can have them for each row.
                 var join = (Op2) pattern;
                 Alternatives first = Alternatives.of(
-                        condition, join.getLeft(), variable -> scopes.canPutInto(join.getLeft(), variable));
+                        condition, join.getLeft(), scopes, variable -> scopes.canPutInto(join.getLeft(), variable));
                 if (first.others.isEmpty() && !canPutInto(pattern, first)) {
                     return join.copy(first.lookUp(), join.getRight());
                 }
@@ -142,12 +151,14 @@ final class SparqlLookups {
      * @param others the alternatives for which each row has to be tested
      */
     private record Alternatives(Map<Var, Map<Node, Op>> found, List<Expr> others) {
-        private static Alternatives of(Expr condition, Op pattern, Predicate<Var> canLookUp) {
+        private static Alternatives of(
+                Expr condition, Op pattern, SparqlScopes scopes, Predicate<Var> canLookUp) {
             var found = new LinkedHashMap<Var, Map<Node, Op>>();
             var others = new ArrayList<Expr>();
             for (Expr alternative : alternativesOf(condition)) {
                 Lookup lookup = Lookup.of(alternative);
-                Op rows = lookup == null || !canLookUp.test(lookup.variable) ? null : lookup.in(pattern);
+                Op rows = lookup == null || !canLookUp.test(lookup.variable) ? null
+                        : lookup.in(lookup.inConditionsOf(pattern, scopes));
                 if (rows == null) {
                     others.add(alternative);
                 } else {
@@ -198,9 +209,16 @@ final class SparqlLookups {
         /** Each one is copied for all that come after it. */
         private static final int MOST = 10;
 
+        private final Set<OpFilter> insideExists;
+
+        /** Not for the filters in an {@code EXISTS}, where the tested row can give the variable its value. */
+        LeadingOptionals(Set<OpFilter> insideExists) {
+            this.insideExists = insideExists;
+        }
+
         @Override
         public Op transform(OpFilter filter, Op pattern) {
-            List<OpLeftJoin> optionals = leadingOptionals(pattern);
+            List<OpLeftJoin> optionals = insideExists.contains(filter) ? List.of() : leadingOptionals(pattern);
             if (!optionals.isEmpty()) {
                 var others = new ExprList();
                 Op found = null;
@@ -349,6 +367,24 @@ final class SparqlLookups {
         private Op in(Op pattern) {
             Op found = new TransformFilterEquality().transform(OpFilter.filterDirect(test, pattern), pattern);
             return found instanceof OpFilter filter && filter.getSubOp() == pattern ? null : found;
+        }
+
+        /**
+         * Returns {@code pattern} with the value in the condition of each {@code OPTIONAL}. Jena puts it into the
+         * patterns only, and then such a condition finds no value for the variable any more.
+         */
+        private Op inConditionsOf(Op pattern, SparqlScopes scopes) {
+            var anyRow = new OpBGP(BasicPattern.wrap(List.of(Triple.create(variable, variable, variable))));
+            boolean number = in(anyRow) == null;
+            return number ? pattern : Transformer.transform(new TransformCopy() {
+                @Override
+                public Op transform(OpLeftJoin join, Op left, Op right) {
+                    return join.getExprs() == null || !scopes.isInEachRow(join.getLeft(), variable)
+                            ? super.transform(join, left, right)
+                            : OpLeftJoin.create(left, right,
+                                    join.getExprs().copySubstitute(BindingFactory.binding(variable, value)));
+                }
+            }, pattern);
         }
     }
 }

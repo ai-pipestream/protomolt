@@ -48,10 +48,14 @@ final class SparqlScopes {
     private record Scope(Set<Var> inEachRow, Set<Var> closed) {
     }
 
+    /** Whether each row of the pattern has a value for {@code variable}. */
+    boolean isInEachRow(Op pattern, Var variable) {
+        return of(pattern).inEachRow.contains(variable);
+    }
+
     /** Whether the rows with a value for {@code variable} are those of the pattern with this value in it. */
     boolean canPutInto(Op pattern, Var variable) {
-        Scope scope = of(pattern);
-        return scope.inEachRow.contains(variable) && !scope.closed.contains(variable);
+        return isInEachRow(pattern, variable) && !of(pattern).closed.contains(variable);
     }
 
     /** Whether the values of each row of {@code first} can be put into {@code second} to join the two. */

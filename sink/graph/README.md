@@ -265,7 +265,8 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
 - Rows that are still wrong with Jena: `OPTIONAL { ... FILTER (?x = ?y) }`, if `?y` comes from another
   `OPTIONAL` and has no value, and a `SELECT DISTINCT` in a group, which joins equal rows in front of
   it only once. An `UNFOLD` fails on a TDB2 store if it has an `EXISTS`. `?x <p>* ?y FILTER (?y = <a>)`
-  gives `<a>` as a row also if no triple has it.
+  gives `<a>` as a row also if no triple has it. On a TDB2 store, a `GRAPH ?g { }` with nothing in it
+  loses the rows of the patterns next to it.
 - Slow filters: `FILTER (?s = <a>)` looks the value up, but it has to test each row if a value in
   the pattern could give other rows. That is so if `?s`
   - comes out of a group with a `LIMIT`,
