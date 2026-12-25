@@ -21,6 +21,7 @@ service workspaces, validating interceptors and authorization.
 | `:protomolt-grpc-workflow` | `surface/grpc/workflow` | Descriptor-grounded workflow, artifact and run-evidence contracts |
 | `:protomolt-grpc-validation` | `surface/grpc/validation` | Validating gRPC interceptors, server and client side |
 | `:protomolt-grpc-validation-micrometer` | `surface/grpc/validation-micrometer` | Micrometer binding for the gRPC validation metrics SPI |
+| `:protomolt-http-client` | `surface/http/client` | What every request with the JDK `HttpClient` needs, no dependencies |
 | `:protomolt-http-json` | `surface/http/json` | Protobuf and JSON transcoding, typed and dynamic |
 | `:protomolt-http-rest` | `surface/http/rest` | The framework-agnostic REST gateway |
 | `:protomolt-http-connect` | `surface/http/connect` | The Connect protocol, binary protobuf only, over in-process gRPC services on the JDK `HttpServer` |

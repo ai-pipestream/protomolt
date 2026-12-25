@@ -244,13 +244,22 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   is refused with `PERMISSION_DENIED`, also with `SILENT`, unless the provider declares
   `GRAPH_CAPABILITY_SPARQL_LOAD`. The default capabilities do not declare it, and
   `GRAPH_CAPABILITY_SPARQL_FEDERATION` does not include it. Add it only where every caller that
-  may send updates may also read what the server can reach.
+  may send updates may also read what the server can reach. A file needs its full path. A name that
+  would start in the working directory of the server, such as `FILE:x.ttl`, fails with
+  `INVALID_ARGUMENT`.
 - Relative IRIs: where Jena would take the working directory of the server, a query or update
   takes the made-up directory `file:///relative-iri.invalid/`. That is the case without a base, and
   with a `file:` base that has no absolute path, such as `file:data/`. Everything else resolves as
   usual, for example `file:/data/` to `file:///data/`. Jena keeps its default base for the whole
   process, so creating a `JenaGraphProvider` changes it for any other use of Jena in that process
-  too. A process that uses only `GrpcGraphProvider` keeps it.
+  too. A process that uses only `GrpcGraphProvider` keeps it. If the program that runs the provider
+  gave Jena a default base that is not a `file:` address, queries and updates take that one. The
+  client cannot know it, so use full names for the graphs of such a server.
+- Optimizer: `SparqlOptimizer` is Jena's own one, except for `EXISTS`: a query with 30 of them inside
+  each other would keep a thread busy for minutes. If the program that runs the provider has set an
+  optimizer, with `Optimize.setFactory` or as `ARQConstants.sysOptimizerFactory` in the settings of
+  Jena, queries and updates use that one. Such a program has to protect itself. With an optimizer
+  that is built on Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
 - Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
   the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
   Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are

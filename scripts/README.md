@@ -19,6 +19,7 @@ part of the contributor workflow.
 | `check-deployment-statics.sh` | Static checks for the deployment package: shell syntax, YAML, secret placeholders, Dockerfile layout, no em dashes. |
 | `prepull-redpanda-image.sh` | Verifies the pinned Redpanda image tag agrees across the version catalog, Compose stack, and Java tests, and pre-pulls it with bounded retries and Registry V2 HTTP diagnostics. |
 | `ci-images.sh` | Copies the Docker Hub images that CI starts (`.github/ci-images.txt`) to GHCR once, pulls a job's images from there, and checks that the list is complete. |
+| `check-http-requests.sh` | Refuses two traps of the JDK HTTP client in production Java sources: `HttpRequest.newBuilder`, which asks for an upgrade to HTTP/2 on an `http` URL, and `ofString()` and `ofByteArray()` of `BodyHandlers` and `BodySubscribers`, which wait without a limit for an answer that stops in the middle. Part of `./gradlew check`. |
 | `check-buf-pin.sh` | Verify the Buf CLI pins and installed version. |
 | `check-proto-compatibility.sh` | `buf breaking` against a baseline git ref. |
 | `check-stale-build-output.sh` | Finds `build/` output and `.class` files orphaned by module or package renames. |

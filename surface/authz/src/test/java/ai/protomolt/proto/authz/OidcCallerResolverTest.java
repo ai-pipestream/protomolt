@@ -5,13 +5,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.http.client.StallingServer;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * The IdP-backed caller store against a fake RFC 7662 introspection endpoint (plain JDK
@@ -127,6 +132,31 @@ class OidcCallerResolverTest {
         assertThatThrownBy(() -> resolver.resolve("boom"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("HTTP 500");
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var keycloak = new StallingServer("{\"active\": true}"); HttpClient client = HttpClient.newHttpClient()) {
+            var resolver = new OidcCallerResolver(
+                    URI.create(keycloak.baseUrl()), "id", "secret", client, Duration.ofMillis(300));
+            assertThatThrownBy(() -> resolver.resolve("token"))
+                    .isInstanceOf(IllegalStateException.class).rootCause().hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+        }
+    }
+
+    @Test
+    void theClaimsArriveWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var keycloak = new UpgradeThenCloseServer(
+                        "{\"active\": true, \"username\": \"whole\", \"protomolt_scopes\": [\"search-query\"]}");
+                HttpClient shared = HttpClient.newHttpClient()) {
+            URI introspect = URI.create(keycloak.baseUrl() + "/introspect");
+            for (OidcCallerResolver resolver : List.of(
+                    new OidcCallerResolver(introspect, "id", "secret"),
+                    new OidcCallerResolver(introspect, "id", "secret", shared, Duration.ofSeconds(10)))) {
+                assertThat(resolver.resolve("token").orElseThrow().name()).isEqualTo("whole");
+            }
+        }
     }
 
     @Test

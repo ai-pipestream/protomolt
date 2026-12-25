@@ -1,5 +1,7 @@
 package ai.protomolt.proto.search.rerank.ovms;
 
+import ai.protomolt.proto.http.client.StallingServer;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import ai.protomolt.proto.search.rerank.RerankProvider;
 import ai.protomolt.proto.search.rerank.RerankProviders;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,9 +14,12 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -101,6 +106,33 @@ class OvmsRerankProviderTest {
 
         assertThat(fake.requests).singleElement().satisfies(
                 request -> assertThat(request.path()).isEqualTo("/v3/rerank"));
+    }
+
+    @Test
+    void theScoresArriveWholeWhereAnUpgradedAnswerIsCutOff() throws IOException {
+        try (var ovms = new UpgradeThenCloseServer(
+                        "{\"results\":[{\"index\":1,\"relevance_score\":0.5},{\"index\":0,\"relevance_score\":0.25}]}");
+                HttpClient shared = HttpClient.newHttpClient()) {
+            for (OvmsRerankProvider provider : List.of(
+                    new OvmsRerankProvider(ovms.baseUrl(), MODEL),
+                    new OvmsRerankProvider(ovms.baseUrl(), MODEL, shared))) {
+                assertThat(provider.score("bamboo", List.of("a", "bb"))).containsExactly(0.25, 0.5);
+            }
+            assertThat(ovms.requestLines()).containsExactly("POST /v3/rerank", "POST /v3/rerank");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws IOException {
+        try (var ovms = new StallingServer("{\"results\":[{\"index\":0,\"relevance_score\":0.25}]}");
+                HttpClient client = HttpClient.newHttpClient()) {
+            OvmsRerankProvider provider =
+                    new OvmsRerankProvider(ovms.baseUrl(), MODEL, client, Duration.ofMillis(300));
+            assertThatThrownBy(() -> provider.score("bamboo", List.of("a")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContainingAll(ovms.baseUrl(), MODEL, "nothing more of it arrived for 300 milliseconds");
+        }
     }
 
     @Test

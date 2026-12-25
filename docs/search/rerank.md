@@ -71,7 +71,7 @@ rerank endpoint, not gRPC: the OVMS rerank servable's graph expects an HTTP
 payload packet, so the gRPC ModelInfer path answers "ovms::HttpPayload was
 requested" on these servables. The client is a plain `java.net.http`
 `HttpClient` with a 10 second connect timeout and a 30 second request
-timeout.
+timeout. The request timeout is also the longest pause in the answer.
 
 | Property | Environment variable | Example |
 |---|---|---|

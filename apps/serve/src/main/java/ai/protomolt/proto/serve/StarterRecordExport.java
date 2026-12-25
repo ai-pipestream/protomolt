@@ -1,5 +1,6 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.receipt.RecordVerifier;
 import ai.protomolt.proto.receipt.TrustSnapshot;
 import ai.protomolt.proto.receipt.WorkRecords;
@@ -36,7 +37,7 @@ public final class StarterRecordExport {
         String taskId = UUID.fromString(args[0]).toString();
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         String token = Files.readString(Path.of("/run/console/token")).strip();
-        HttpResponse<InputStream> login = client.send(HttpRequest.newBuilder(
+        HttpResponse<InputStream> login = client.send(HttpRequests.newBuilder(
                         URI.create("http://127.0.0.1:8080/api/task-session"))
                 .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.createObjectNode().put("token", token).toString()))
@@ -49,7 +50,7 @@ public final class StarterRecordExport {
         int parameter = setCookie.indexOf(';');
         String cookie = parameter < 0 ? setCookie : setCookie.substring(0, parameter);
         try {
-            HttpResponse<InputStream> response = client.send(HttpRequest.newBuilder(
+            HttpResponse<InputStream> response = client.send(HttpRequests.newBuilder(
                             URI.create("http://127.0.0.1:8080/api/tasks/" + taskId + "/record"))
                     .timeout(Duration.ofSeconds(30)).header("Cookie", cookie)
                     .POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
@@ -64,7 +65,7 @@ public final class StarterRecordExport {
                         Path.of("/data/evidence"), System.out);
             }
         } finally {
-            client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:8080/api/task-session"))
+            client.send(HttpRequests.newBuilder(URI.create("http://127.0.0.1:8080/api/task-session"))
                             .timeout(Duration.ofSeconds(10)).header("Cookie", cookie).DELETE().build(),
                     HttpResponse.BodyHandlers.discarding());
         }

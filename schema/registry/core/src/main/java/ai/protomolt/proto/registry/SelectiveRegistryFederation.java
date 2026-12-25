@@ -225,7 +225,8 @@ public final class SelectiveRegistryFederation {
      * @param source      source registry peer
      * @param destination destination registry peer
      * @param subjects    non-empty explicit set of source subject names to mirror 1:1
-     * @return detailed synchronization report
+     * @return detailed synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SyncReport#hasConflicts()}
      */
     public static SyncReport mirrorSelected(
             FederationPeer source,
@@ -241,7 +242,8 @@ public final class SelectiveRegistryFederation {
      * @param source      source registry peer
      * @param destination destination registry peer
      * @param options     selection, mapping, and compatibility options
-     * @return detailed synchronization report
+     * @return detailed synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SyncReport#hasConflicts()}
      */
     public static SyncReport mirror(
             FederationPeer source,
