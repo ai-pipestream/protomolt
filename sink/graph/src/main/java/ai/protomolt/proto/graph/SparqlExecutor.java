@@ -100,7 +100,7 @@ final class SparqlExecutor {
         }
         List<Node> predicates = triples.getList().stream().map(Triple::getPredicate)
                 .filter(predicate -> !predicate.isURI()).toList();
-        if (predicates.isEmpty() || input.isJoinIdentity() && predicates.stream().allMatch(Var::isVar)) {
+        if (predicates.isEmpty()) {
             return input;
         }
         return new QueryIterProcessBinding(input, execution) {
