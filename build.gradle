@@ -83,9 +83,16 @@ tasks.register('checkZeroRegex', Exec) {
     commandLine 'bash', 'scripts/check-zero-regex.sh'
 }
 
+tasks.register('checkHttpRequests', Exec) {
+    group = 'verification'
+    description = 'Refuse requests that ask for a cleartext HTTP/2 upgrade in production Java sources (#1444)'
+    workingDir = rootDir
+    commandLine 'bash', 'scripts/check-http-requests.sh'
+}
+
 tasks.register('check') {
     group = 'verification'
-    dependsOn('bufLint', 'checkTestNaming', 'checkZeroRegex')
+    dependsOn('bufLint', 'checkTestNaming', 'checkZeroRegex', 'checkHttpRequests')
 }
 
 // Central Portal validates license, developers, and scm on every pom.
@@ -253,6 +260,7 @@ subprojects {
             dependsOn integrationTest
             dependsOn rootProject.tasks.named('checkTestNaming')
             dependsOn rootProject.tasks.named('checkZeroRegex')
+            dependsOn rootProject.tasks.named('checkHttpRequests')
         }
 
         // Generated protobuf sources have no javadoc tags; keep doclint useful but quiet.

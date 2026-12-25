@@ -18,6 +18,7 @@ dependencies {
     implementation project(':protomolt-config')
     implementation project(':protomolt-config-registry')
 
+    implementation project(':protomolt-http-client')
     implementation project(':protomolt-http-json')
     implementation project(':protomolt-mcp')
     implementation project(':protomolt-workflow')
@@ -52,6 +53,7 @@ dependencies {
 
     runtimeOnly libs.slf4j.simple
 
+    testImplementation testFixtures(project(':protomolt-http-client'))
     testImplementation project(':protomolt-grpc-invoke')
     testImplementation project(':protomolt-record-verifier')
     testImplementation libs.grpc.inprocess

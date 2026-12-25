@@ -1,5 +1,6 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 
@@ -36,11 +37,17 @@ final class ApiProxyHandler implements HttpHandler {
     private final String prefix;
     private final IntSupplier targetPort;
     private final String unavailableMessage;
+    private final Duration requestTimeout;
 
     ApiProxyHandler(String prefix, IntSupplier targetPort, String unavailableMessage) {
+        this(prefix, targetPort, unavailableMessage, Duration.ofSeconds(60));
+    }
+
+    ApiProxyHandler(String prefix, IntSupplier targetPort, String unavailableMessage, Duration requestTimeout) {
         this.prefix = prefix;
         this.targetPort = targetPort;
         this.unavailableMessage = unavailableMessage;
+        this.requestTimeout = requestTimeout;
     }
 
     @Override
@@ -84,8 +91,8 @@ final class ApiProxyHandler implements HttpHandler {
                 exchange.getResponseBody().write(body);
                 return;
             }
-            HttpRequest.Builder request = HttpRequest.newBuilder(target)
-                    .timeout(Duration.ofSeconds(60))
+            HttpRequest.Builder request = HttpRequests.newBuilder(target)
+                    .timeout(requestTimeout)
                     .method(exchange.getRequestMethod(),
                             HttpRequest.BodyPublishers.ofByteArray(requestBody));
             for (String header : FORWARDED) {
@@ -96,7 +103,7 @@ final class ApiProxyHandler implements HttpHandler {
             }
             HttpResponse<byte[]> response;
             try {
-                response = CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                response = HttpRequests.sendForBytes(CLIENT, request.build());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 exchange.sendResponseHeaders(502, -1);

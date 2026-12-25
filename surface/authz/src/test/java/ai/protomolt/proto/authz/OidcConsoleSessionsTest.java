@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ai.protomolt.proto.actions.Scopes;
 import ai.protomolt.proto.authz.OidcConsoleSessions.LoginResult;
 import ai.protomolt.proto.authz.OidcConsoleSessions.LoginStart;
+import ai.protomolt.proto.http.client.StallingServer;
+import ai.protomolt.proto.http.client.UpgradeThenCloseServer;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,6 +18,7 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * The OIDC console session store against the fake provider: discovery at construction, the
@@ -230,5 +233,44 @@ class OidcConsoleSessionsTest {
         assertThat(OidcConsoleSessions.cookie(RequestHeaders.of(Map.of("cookie",
                 List.of("a=1", OidcConsoleSessions.LOGIN_COOKIE + "=st; b=2"))), OidcConsoleSessions.LOGIN_COOKIE))
                 .isEqualTo("st");
+    }
+
+    @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsEachStep() throws Exception {
+        Duration limit = Duration.ofMillis(300);
+        try (var keycloak = new StallingServer("{\"active\": true}"); HttpClient http = HttpClient.newHttpClient()) {
+            URI base = URI.create(keycloak.baseUrl());
+            var settings = new OidcConsoleSettings(base, "id", "secret", REDIRECT, Duration.ofHours(1));
+            assertThatThrownBy(() -> OidcConsoleSessions.discover(settings, http, limit))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+
+            var signIn = new OidcConsoleSessions(settings, new OidcConsoleSessions.Provider(
+                    base.resolve("/authorize"), base.resolve("/token"), base.resolve("/introspect")), http, clock, limit);
+            LoginStart start = signIn.beginLogin(RETURN);
+            assertThatThrownBy(() -> signIn.completeLogin(start.state(), Map.of("state", start.state(), "code", "c")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContainingAll("the token endpoint", "nothing more of it arrived for 300 milliseconds");
+        }
+    }
+
+    /** The answer names another issuer and no token. Each step refuses it for that, so it has read it. */
+    @Test
+    void theAnswersArriveWholeWhereUpgradedOnesAreCutOff() throws Exception {
+        try (var keycloak = new UpgradeThenCloseServer("{\"scope\": \"openid\", \"issuer\": \"http://another.test\"}");
+                HttpClient http = HttpClient.newHttpClient()) {
+            URI base = URI.create(keycloak.baseUrl());
+            var settings = new OidcConsoleSettings(base, "id", "secret", REDIRECT, Duration.ofHours(1));
+            assertThatThrownBy(() -> OidcConsoleSessions.discover(settings, http))
+                    .hasMessageContaining("names issuer 'http://another.test'");
+
+            var signIn = new OidcConsoleSessions(settings, new OidcConsoleSessions.Provider(
+                    base.resolve("/authorize"), base.resolve("/token"), base.resolve("/introspect")), http, clock);
+            LoginStart start = signIn.beginLogin(RETURN);
+            LoginResult result = signIn.completeLogin(start.state(), Map.of("state", start.state(), "code", "c"));
+            assertThat(result.failure()).isEqualTo(SignInFailure.SIGN_IN_FAILURE_TOKEN_EXCHANGE_FAILED);
+            assertThat(keycloak.requestLines()).containsExactly(
+                    "GET /.well-known/openid-configuration", "POST /token");
+        }
     }
 }

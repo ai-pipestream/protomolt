@@ -1,9 +1,9 @@
 package ai.protomolt.proto.search.index.solr;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.mapper.MappingException;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import ai.protomolt.proto.search.index.spi.ChunkEvidences;
-import ai.protomolt.proto.search.index.spi.EngineHttpRequests;
 import ai.protomolt.proto.search.index.spi.IndexMapping;
 import ai.protomolt.proto.search.index.spi.VectorSimilarity;
 import com.fasterxml.jackson.core.JsonGenerator;
@@ -46,6 +46,7 @@ public final class SolrSink implements AutoCloseable {
     private final String baseUrl;
     private final HttpClient client;
     private final boolean ownsClient;
+    private final Duration requestTimeout;
 
     /**
      * Creates a sink for {@code baseUrl} (for example {@code http://localhost:8983/solr})
@@ -57,7 +58,8 @@ public final class SolrSink implements AutoCloseable {
         this(
                 Objects.requireNonNull(baseUrl, "baseUrl"),
                 HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(),
-                true);
+                true,
+                REQUEST_TIMEOUT);
     }
 
     /**
@@ -67,14 +69,15 @@ public final class SolrSink implements AutoCloseable {
      * @param client caller-supplied HTTP client
      */
     public SolrSink(String baseUrl, HttpClient client) {
-        this(baseUrl, client, false);
+        this(baseUrl, client, false, REQUEST_TIMEOUT);
     }
 
-    private SolrSink(String baseUrl, HttpClient client, boolean ownsClient) {
+    SolrSink(String baseUrl, HttpClient client, boolean ownsClient, Duration requestTimeout) {
         String url = Objects.requireNonNull(baseUrl, "baseUrl");
         this.baseUrl = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
         this.client = Objects.requireNonNull(client, "client");
         this.ownsClient = ownsClient;
+        this.requestTimeout = requestTimeout;
     }
 
     /**
@@ -439,8 +442,8 @@ public final class SolrSink implements AutoCloseable {
     }
 
     private HttpResponse<String> send(String method, String path, String body) throws IOException {
-        HttpRequest.Builder builder = EngineHttpRequests.newBuilder(URI.create(baseUrl + path))
-                .timeout(REQUEST_TIMEOUT);
+        HttpRequest.Builder builder = HttpRequests.newBuilder(URI.create(baseUrl + path))
+                .timeout(requestTimeout);
         if (body != null) {
             builder.header("Content-Type", "application/json");
         }
@@ -448,7 +451,7 @@ public final class SolrSink implements AutoCloseable {
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body));
         try {
-            return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            return HttpRequests.sendForString(client, builder.build());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted during " + method + " " + path, e);

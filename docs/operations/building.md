@@ -30,6 +30,16 @@ to it.
   module checks also depend on it, so CI's `build` runs it. Helpers without
   test methods are not suites.
 
+Production code that sends requests with the JDK `HttpClient` starts them with
+`HttpRequests.newBuilder(uri)` of `protomolt-http-client`, not with
+`HttpRequest.newBuilder`. The JDK's own builder asks for an upgrade to HTTP/2 on
+an `http` URL, which can lose the answer or the body of the request. A whole
+answer is read with `HttpRequests.sendForString` or `sendForBytes`, not with
+`BodyHandlers.ofString()` or `ofByteArray()`. The timeout of a request ends with
+the headers of the answer, so without them a server that stops in the middle
+holds the caller. `scripts/check-http-requests.sh`, wired into root and module
+`check` as `checkHttpRequests`, refuses the JDK's own ways.
+
 ## Building from a clone
 
 ```shell

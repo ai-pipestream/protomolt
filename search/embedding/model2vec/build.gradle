@@ -4,6 +4,7 @@ dependencies {
     api project(':protomolt-search-embedding')
     implementation libs.opennlp.embeddings
 
+    testImplementation project(':protomolt-http-client')
     testImplementation project(':protomolt-search-index-opensearch')
     testImplementation project(':protomolt-protobuf-metadata')
     testImplementation libs.jackson.databind

@@ -5,6 +5,8 @@ dependencies {
     api project(':protomolt-search-proto')
     api project(':protomolt-mapper')
 
+    implementation project(':protomolt-http-client')
+
     // OpenSearchSink builds request bodies and parses bulk responses with Jackson.
     implementation libs.jackson.databind
 
@@ -14,7 +16,7 @@ dependencies {
 
     testImplementation libs.opensearch.testcontainers
     testImplementation libs.testcontainers.junit.jupiter
-    testImplementation testFixtures(project(':protomolt-search-index-spi'))
+    testImplementation testFixtures(project(':protomolt-http-client'))
     testImplementation project(':protomolt-protobuf-metadata')
     // The live TEI lane exercises the orchestration against the real providers.
     testImplementation project(':protomolt-search-embedding-tei')
