@@ -35,7 +35,7 @@ final class JenaDefaultBase {
     private static void replaceDefaultBase() {
         String workingDirectory = IRIs.getBaseStr();
         IRIProvider provider = SystemIRIx.getProvider();
-        SystemIRIx.setProvider(new IRIProvider() {
+        var withoutWorkingDirectory = new IRIProvider() {
             @Override
             public IRIx create(String iri) {
                 return provider.create(iri.equals(workingDirectory) ? SparqlText.DEFAULT_BASE : iri);
@@ -55,10 +55,14 @@ final class JenaDefaultBase {
             public boolean isStrictMode(String scheme) {
                 return provider.isStrictMode(scheme);
             }
-        });
-        SystemIRIx.setProvider(provider);
+        };
+        try {
+            SystemIRIx.setProvider(withoutWorkingDirectory);
+        } finally {
+            SystemIRIx.setProvider(provider);
+        }
         if (!SparqlText.DEFAULT_BASE.equals(IRIs.getBaseStr())) {
-            throw new IllegalStateException("Jena kept the working directory as its default base IRI");
+            throw new IllegalStateException("Jena did not take " + SparqlText.DEFAULT_BASE + " as its default base IRI");
         }
     }
 }
