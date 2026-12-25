@@ -11,10 +11,13 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -429,6 +432,36 @@ class SelectiveRegistryFederationTest {
         assertThat(destination.subjects()).isEmpty();
     }
 
+    @Test
+    void aSubjectThatCannotBeWrittenLeavesTheOthersAlone() {
+        for (boolean ruleFails : List.of(true, false)) {
+            FakePeer source = new FakePeer("source");
+            FakePeer destination = new FakePeer("destination");
+            for (String subject : List.of("before", "broken", "after")) {
+                source.addVersion(subject, ORDERS_V1);
+                source.addVersion(subject, ORDERS_V2);
+                destination.addVersion(subject, ORDERS_V1);
+            }
+            destination.unreadableRule = ruleFails ? "broken" : null;
+            destination.unwritableSubject = ruleFails ? null : "broken";
+
+            SyncReport report = SelectiveRegistryFederation.mirrorSelected(
+                    source, destination, List.of("before", "broken", "after"));
+
+            assertThat(report.hasConflicts()).as("the run has failed").isTrue();
+            assertThat(report.subjects()).satisfiesExactlyInAnyOrder(
+                    before -> assertThat(before.conflicts()).isEmpty(),
+                    broken -> assertThat(broken.conflicts()).singleElement().asString()
+                            .isEqualTo("v2: failed to write to target 'broken' in destination: "
+                                    + (ruleFails ? "no rule for broken: HTTP 503"
+                                    : "transport down for broken: connection lost: ClosedChannelException")),
+                    after -> assertThat(after.conflicts()).isEmpty());
+            assertThat(destination.history("before")).hasSize(2);
+            assertThat(destination.history("broken")).hasSize(1);
+            assertThat(destination.history("after")).hasSize(2);
+        }
+    }
+
     private static DescriptorRegistrationResult.Artifact artifact(String entryFile, ByteString bytes) {
         String digest = DescriptorSetArtifacts.sha256(bytes);
         return new DescriptorRegistrationResult.Artifact(entryFile, digest, digest, bytes);
@@ -519,6 +552,8 @@ class SelectiveRegistryFederationTest {
         private final Map<String, List<FederatedVersion>> histories = new LinkedHashMap<>();
         private boolean failHistory;
         private String conflictSubject;
+        private String unreadableRule;
+        private String unwritableSubject;
 
         private FakePeer(String target) {
             this.target = target;
@@ -578,8 +613,21 @@ class SelectiveRegistryFederationTest {
         }
 
         @Override
+        public Optional<String> compatibilityMode(String subject) {
+            if (subject.equals(unreadableRule)) {
+                throw new RegistryStoreException(
+                        "no rule for " + subject + ": HTTP 503", new IOException("HTTP 503"));
+            }
+            return Optional.empty();
+        }
+
+        @Override
         public RegisteredVersion registerTextVersion(
                 String subject, String schemaText, List<FederatedReference> references) {
+            if (subject.equals(unwritableSubject)) {
+                throw new RegistryStoreException("transport down for " + subject,
+                        new IOException("connection lost", new ClosedChannelException()));
+            }
             if (subject.equals(conflictSubject)) {
                 throw new ConcurrentRegistrationConflictException(
                         "compare-and-swap lost for " + subject, new IllegalStateException("head moved"));

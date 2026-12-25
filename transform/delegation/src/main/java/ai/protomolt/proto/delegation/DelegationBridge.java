@@ -108,8 +108,10 @@ public final class DelegationBridge implements AutoCloseable {
     /**
      * Opens a worker session: a real delegation stream, a validated hello, and the
      * coordinator's admission decision. One live stream per worker id: a second
-     * registration while the current stream is still open fails fast, because two
-     * live senders would race the transcript's sequence scopes.
+     * registration while an admitted stream is still open fails fast, because two
+     * live senders would race the transcript's sequence scopes. A worker that was
+     * refused may register again. The answer to a refused hello is the refusal with its
+     * reason, also when the coordinator does not record it.
      *
      * <p>A worker whose previous stream failed or completed re-registers as a
      * replacement: the new stream seeds its per-scope frame, progress, and
@@ -133,7 +135,7 @@ public final class DelegationBridge implements AutoCloseable {
         try {
             requireOpen();
             WorkerStream previous = streams.get(hello.getWorkerId());
-            if (previous != null && previous.open && previous.failure == null) {
+            if (previous != null && previous.holdsWorkerId()) {
                 throw new IllegalStateException(
                         "worker is already registered: " + hello.getWorkerId());
             }
@@ -141,9 +143,7 @@ public final class DelegationBridge implements AutoCloseable {
                 previous.complete();
             }
             streams.remove(hello.getWorkerId());
-            WorkerRegistration registration = openWorker(hello, false);
-            streams.get(hello.getWorkerId()).registrationBinding = binding;
-            return registration;
+            return openWorker(hello, false, binding);
         } finally {
             lock.unlock();
         }
@@ -159,8 +159,7 @@ public final class DelegationBridge implements AutoCloseable {
         try {
             requireOpen();
             WorkerStream stream = streams.get(workerId);
-            if (stream == null || stream.registrationBinding == null || !stream.open
-                    || stream.failure != null || !stream.admitted
+            if (stream == null || stream.registrationBinding == null || !stream.holdsWorkerId()
                     || !coordinator.ownsCurrentSession(workerId, stream.responses)) {
                 return Optional.empty();
             }
@@ -179,27 +178,27 @@ public final class DelegationBridge implements AutoCloseable {
         try {
             requireOpen();
             WorkerStream previous = streams.get(hello.getWorkerId());
-            if (previous != null && previous.open && previous.failure == null
-                    && !previous.hello.equals(hello)) {
+            boolean held = previous != null && previous.holdsWorkerId();
+            if (held && !previous.hello.equals(hello)) {
                 throw new WorkerRegistrationConflictException();
             }
-            if (previous != null && previous.open && previous.failure == null
-                    && previous.admitted && coordinator.ownsCurrentSession(
-                            hello.getWorkerId(), previous.responses)) {
+            if (held && coordinator.ownsCurrentSession(
+                    hello.getWorkerId(), previous.responses)) {
                 return registration(previous);
             }
             if (previous != null) previous.complete();
             streams.remove(hello.getWorkerId());
-            return openWorker(hello, true);
+            return openWorker(hello, true, null);
         } finally {
             lock.unlock();
         }
     }
 
     /** Caller holds the bridge lock through the admission decision. */
-    private WorkerRegistration openWorker(WorkerHello hello, boolean conditional) {
+    private WorkerRegistration openWorker(WorkerHello hello, boolean conditional, RequestBinding binding) {
         WorkerStream stream = new WorkerStream(hello, coordinator.publicationLock());
-        stream.seed(coordinator.workerResumption(hello.getWorkerId()));
+        stream.registrationBinding = binding;
+        stream.seed();
         CountDownLatch admission = new CountDownLatch(1);
         stream.responses = new StreamObserver<>() {
             @Override
@@ -235,9 +234,15 @@ public final class DelegationBridge implements AutoCloseable {
             try {
                 stream.send("", 0, DelegateRequest.newBuilder().setHello(hello));
             } catch (RuntimeException failure) {
-                if (stream.failure != null
-                        && Status.fromThrowable(stream.failure).getCode() == Status.Code.ALREADY_EXISTS) {
+                Status.Code code = stream.failure == null
+                        ? Status.Code.UNKNOWN : Status.fromThrowable(stream.failure).getCode();
+                if (code == Status.Code.ALREADY_EXISTS) {
                     throw new WorkerRegistrationConflictException();
+                }
+                if (code == Status.Code.PERMISSION_DENIED) {
+                    // Refused and not recorded. The stream has ended, so there is nothing to keep.
+                    return new WorkerRegistration(hello.getWorkerId(), false, "",
+                            Status.fromThrowable(stream.failure).getDescription());
                 }
                 throw failure;
             }
@@ -258,7 +263,12 @@ public final class DelegationBridge implements AutoCloseable {
                 throw new IllegalStateException(
                         "worker stream failed during admission: " + failureMessage(stream.failure));
             }
-            streams.put(hello.getWorkerId(), stream);
+            if (stream.admitted) {
+                streams.put(hello.getWorkerId(), stream);
+            } else {
+                // The coordinator leaves a refused stream open, and it is of no use.
+                stream.complete();
+            }
             return registration(stream);
         } catch (RuntimeException | Error failure) {
             // A failed or ambiguous admission must not strand a connected session
@@ -284,20 +294,18 @@ public final class DelegationBridge implements AutoCloseable {
 
     /** The worker takes the open offer under a selected {@code profileId}. */
     public void accept(String workerId, String taskId, int attempt, String profileId) {
-        WorkerStream stream = requireStream(workerId);
         TaskAccept.Builder accept = TaskAccept.newBuilder().setAttempt(attempt);
         if (profileId != null && !profileId.isEmpty()) {
             accept.setProfileId(profileId);
         }
-        stream.sendChecked(taskId, attempt, DelegateRequest.newBuilder().setAccept(accept));
+        sendFrame(workerId, taskId, attempt, DelegateRequest.newBuilder().setAccept(accept));
     }
 
     /** Declines only the addressed open offer, recording a terminal rejected attempt. */
     public void reject(String workerId, String taskId, int attempt, String reason,
                        boolean retryable) {
         Objects.requireNonNull(reason, "reason");
-        WorkerStream stream = requireStream(workerId);
-        stream.sendChecked(taskId, attempt, DelegateRequest.newBuilder()
+        sendFrame(workerId, taskId, attempt, DelegateRequest.newBuilder()
                 .setReject(TaskReject.newBuilder().setAttempt(attempt)
                         .setReason(reason).setRetryable(retryable)));
     }
@@ -309,8 +317,8 @@ public final class DelegationBridge implements AutoCloseable {
      */
     public int progress(String workerId, String taskId, int attempt, String message) {
         Objects.requireNonNull(message, "message");
-        WorkerStream stream = requireStream(workerId);
-        return stream.sendProgress(taskId, attempt, message);
+        return coordinator.confirmRefusal(
+                () -> requireStream(workerId).sendProgress(taskId, attempt, message));
     }
 
     /**
@@ -321,8 +329,8 @@ public final class DelegationBridge implements AutoCloseable {
     public int checkpoint(String workerId, String taskId, int attempt, String resumeToken,
                           String note, ArtifactReference state) {
         Objects.requireNonNull(resumeToken, "resumeToken");
-        WorkerStream stream = requireStream(workerId);
-        return stream.sendCheckpoint(taskId, attempt, resumeToken, note, state);
+        return coordinator.confirmRefusal(() -> requireStream(workerId)
+                .sendCheckpoint(taskId, attempt, resumeToken, note, state));
     }
 
     /** Submits one revision of completion evidence for review. */
@@ -334,12 +342,11 @@ public final class DelegationBridge implements AutoCloseable {
     public void submitCandidate(String workerId, String taskId, CompletionCandidate candidate,
                                 TaskSettlement settlement) {
         Objects.requireNonNull(candidate, "candidate");
-        WorkerStream stream = requireStream(workerId);
         DelegateRequest.Builder builder = DelegateRequest.newBuilder().setCompletion(candidate);
         if (settlement != null) {
             builder.setSettlement(settlement);
         }
-        stream.sendChecked(taskId, candidate.getAttempt(), builder);
+        sendFrame(workerId, taskId, candidate.getAttempt(), builder);
     }
 
     /** Payload of a non-transitioning worker-to-coordinator message with optional settlement. */
@@ -369,7 +376,6 @@ public final class DelegationBridge implements AutoCloseable {
     public TaskMessage sendWorkerMessage(String workerId, WorkerMessageDraft draft,
                                          TaskSettlement settlement) {
         Objects.requireNonNull(draft, "draft");
-        WorkerStream stream = requireStream(workerId);
         TaskMessage.Builder builder = TaskMessage.newBuilder()
                 .setMessageId(UUID.randomUUID().toString())
                 .setSender(workerId)
@@ -385,9 +391,16 @@ public final class DelegationBridge implements AutoCloseable {
         }
         TaskMessage message = builder.build();
         // Messages sequence in the task's attempt-0 scope on both lanes.
-        stream.sendChecked(draft.taskId(), 0,
-                DelegateRequest.newBuilder().setTaskMessage(message));
+        sendFrame(workerId, draft.taskId(), 0, DelegateRequest.newBuilder().setTaskMessage(message));
         return message;
+    }
+
+    /** Sends one frame on the worker's stream, after a refusal once more on what is stored then. */
+    private void sendFrame(String workerId, String taskId, int attempt, DelegateRequest.Builder payload) {
+        coordinator.confirmRefusal(() -> {
+            requireStream(workerId).sendChecked(taskId, attempt, payload);
+            return null;
+        });
     }
 
     /** Offers a new task attempt to an admitted worker; see the coordinator. */
@@ -507,7 +520,7 @@ public final class DelegationBridge implements AutoCloseable {
     }
 
     /** One open worker stream plus its per-scope sequence counters. */
-    private static final class WorkerStream {
+    private final class WorkerStream {
         /**
          * The coordinator's publication lock. A keyed request already holds it when it sends, so
          * a lock of the stream's own would be taken in the opposite order by an unkeyed one.
@@ -527,6 +540,8 @@ public final class DelegationBridge implements AutoCloseable {
         private volatile boolean open = true;
         /** The keyed registration request that opened this stream, if any. */
         private volatile RequestBinding registrationBinding;
+        /** The coordinator's {@code reloads()} that the counters come from. */
+        private long seededAt;
 
         private WorkerStream(WorkerHello hello, ReentrantLock publicationLock) {
             this.streamLock = publicationLock;
@@ -539,9 +554,11 @@ public final class DelegationBridge implements AutoCloseable {
          * the stream sends its first frame, so a replacement stream continues the
          * recorded scopes instead of rewinding them.
          */
-        private void seed(InProcessDelegationCoordinator.WorkerResumption resumption) {
+        private void seed() {
             streamLock.lock();
             try {
+                seededAt = coordinator.reloads();
+                var resumption = coordinator.workerResumption(workerId);
                 resumption.sequences().forEach((scope, last) ->
                         sequences.put(scope(scope.taskId(), scope.attempt()), last));
                 resumption.progressSequences().forEach((scope, last) ->
@@ -553,9 +570,25 @@ public final class DelegationBridge implements AutoCloseable {
             }
         }
 
+        /**
+         * Another coordinator can have recorded frames of this worker. They are in the transcript
+         * that this coordinator took over, so the counters go on behind them. Callers hold the lock.
+         */
+        private void seedAfterReload() {
+            if (seededAt != coordinator.reloads() && !coordinator.isPublicationFenced()) {
+                seed();
+            }
+        }
+
+        /** Whether the stream is still open. Only an admitted one is kept, so it holds its worker id. */
+        private boolean holdsWorkerId() {
+            return open && failure == null;
+        }
+
         private int sendProgress(String taskId, int attempt, String message) {
             streamLock.lock();
             try {
+                seedAfterReload();
                 int progressSeq = progressSequences.getOrDefault(scope(taskId, attempt), 0) + 1;
                 send(taskId, attempt, DelegateRequest.newBuilder()
                         .setProgress(ProgressEvent.newBuilder()
@@ -573,6 +606,7 @@ public final class DelegationBridge implements AutoCloseable {
                                    String note, ArtifactReference state) {
             streamLock.lock();
             try {
+                seedAfterReload();
                 int checkpointSeq = checkpointSequences.getOrDefault(scope(taskId, attempt), 0) + 1;
                 Checkpoint.Builder checkpoint = Checkpoint.newBuilder()
                         .setAttempt(attempt)
@@ -594,6 +628,7 @@ public final class DelegationBridge implements AutoCloseable {
                                  DelegateRequest.Builder payload) {
             streamLock.lock();
             try {
+                seedAfterReload();
                 send(taskId, attempt, payload);
             } finally {
                 streamLock.unlock();
@@ -611,6 +646,9 @@ public final class DelegationBridge implements AutoCloseable {
                     throw new IllegalStateException("worker stream failed for " + workerId
                             + ": " + failureMessage(failure));
                 }
+                if (!payload.hasHello()) {
+                    coordinator.requireStillOpenFor(workerId, responses, taskId, payload);
+                }
                 // Validation runs before the sequence commits: a malformed tool call fails
                 // the call and leaves the scope's next sequence untouched.
                 long seq = sequences.getOrDefault(scope(taskId, attempt), 0L) + 1;
@@ -620,7 +658,7 @@ public final class DelegationBridge implements AutoCloseable {
                         .setSeq(seq)
                         .setSentAt(nowTimestamp())
                         .build();
-                DelegationValidation.validate(frame);
+                InvalidContentsException.check(() -> DelegationValidation.validate(frame));
                 sequences.put(scope(taskId, attempt), seq);
                 requests.onNext(frame);
                 if (failure != null) {

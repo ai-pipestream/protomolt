@@ -15,6 +15,7 @@ dependencies {
     // The structured-output schema is rendered from the request descriptors
     // rather than hand-written, so prompt and validator cannot disagree.
     implementation project(':protomolt-http-jsonschema')
+    implementation project(':protomolt-http-client')
     implementation libs.jackson.databind
     implementation libs.protobuf.java
     implementation libs.protobuf.java.util
@@ -22,6 +23,7 @@ dependencies {
 
     testImplementation project(':protomolt-serve')
     testImplementation project(':samples')
+    testImplementation testFixtures(project(':protomolt-http-client'))
 }
 
 application {

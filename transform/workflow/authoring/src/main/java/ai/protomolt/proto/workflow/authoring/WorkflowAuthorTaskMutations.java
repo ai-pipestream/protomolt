@@ -56,7 +56,7 @@ public final class WorkflowAuthorTaskMutations {
         lock.lock();
         try {
             if (bridge.coordinator().workers().stream().anyMatch(worker ->
-                    worker.workerId().equals(caller.name()) && worker.connected())) {
+                    worker.workerId().equals(caller.name()) && worker.connected() && worker.admitted())) {
                 throw failure(Kind.CONFLICT, "Worker is already connected");
             }
             try {

@@ -47,8 +47,8 @@ class ApicurioDescriptorLoaderBulkTest {
         List<FileDescriptor> descriptors = loader.loadDescriptors();
 
         assertThat(descriptors).hasSize(150);
-        // Page size is 100: exactly two search requests (offsets 0 and 100).
-        assertThat(adapter.searchOffsets).containsExactly(0, 100);
+        // Page size is 100, and the second page begins with the last tenth of the first one.
+        assertThat(adapter.searchOffsets).containsExactly(0, 90);
         assertThat(adapter.searchGroupIds).containsOnly(GROUP);
     }
 

@@ -205,7 +205,8 @@ public final class RegistryFederation {
      *
      * @param remoteName configured remote name
      * @param subjects   non-empty explicit set of subject names to pull
-     * @return selective synchronization report
+     * @return selective synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SelectiveRegistryFederation.SyncReport#hasConflicts()}
      */
     public SelectiveRegistryFederation.SyncReport pullSelected(
             String remoteName,
@@ -219,7 +220,8 @@ public final class RegistryFederation {
      *
      * @param remoteName configured remote name
      * @param options    selection, mapping, and compatibility options
-     * @return selective synchronization report
+     * @return selective synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SelectiveRegistryFederation.SyncReport#hasConflicts()}
      */
     public SelectiveRegistryFederation.SyncReport pullSelected(
             String remoteName,
@@ -236,7 +238,8 @@ public final class RegistryFederation {
      *
      * @param remoteName configured remote name
      * @param subjects   non-empty explicit set of local subject names to push
-     * @return selective synchronization report
+     * @return selective synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SelectiveRegistryFederation.SyncReport#hasConflicts()}
      */
     public SelectiveRegistryFederation.SyncReport pushSelected(
             String remoteName,
@@ -257,7 +260,8 @@ public final class RegistryFederation {
      *
      * @param remoteName configured remote name
      * @param options    selection, mapping, and compatibility options
-     * @return selective synchronization report
+     * @return selective synchronization report; it also holds the writes that failed, so ask it for
+     *         {@link SelectiveRegistryFederation.SyncReport#hasConflicts()}
      */
     public SelectiveRegistryFederation.SyncReport pushSelected(
             String remoteName,

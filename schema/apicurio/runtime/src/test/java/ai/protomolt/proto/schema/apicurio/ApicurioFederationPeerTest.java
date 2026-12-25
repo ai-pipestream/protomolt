@@ -20,18 +20,15 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * Unit tests for {@link ApicurioFederationPeer}: shared outbound policy enforcement, URI
@@ -41,6 +38,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class ApicurioFederationPeerTest {
 
     private static final String ARTIFACT_RULE = "/groups/fed-unit/artifacts/orders/rules/COMPATIBILITY";
+    private static final String GROUP_RULE = "/groups/fed-unit/rules/COMPATIBILITY";
     private static final String GLOBAL_RULE = "/admin/rules/COMPATIBILITY";
     private static final String VERSIONS = "/groups/fed-unit/artifacts/orders/versions";
     private static final String ARTIFACTS = "/search/artifacts";
@@ -184,6 +182,13 @@ class ApicurioFederationPeerTest {
         "artifact | []",
         "artifact | not json",
         "artifact | EMPTY",
+        "artifact | {\"ruleType\":\"VALIDITY\",\"config\":\"FULL\"}",
+        "artifact | {\"ruleType\":\"SOMETHING\",\"config\":\"FULL\"}",
+        "artifact | {\"config\":\"FULL\"}",
+        "group | {\"ruleType\":\"COMPATIBILITY\",\"config\":\"SIDEWAYS\"}",
+        "group | {\"ruleType\":\"VALIDITY\",\"config\":\"FULL\"}",
+        "group | EMPTY",
+        "global | {\"ruleType\":\"VALIDITY\",\"config\":\"FULL\"}",
         "global | {\"ruleType\":\"COMPATIBILITY\",\"config\":\"SIDEWAYS\"}",
         "global | {\"ruleType\":\"COMPATIBILITY\",\"config\":\"\"}",
         "global | {\"ruleType\":\"COMPATIBILITY\"}",
@@ -195,41 +200,42 @@ class ApicurioFederationPeerTest {
         try (StubApicurio registry = new StubApicurio();
              InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
             registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
-            boolean artifact = "artifact".equals(scope);
-            registry.answers(artifact ? ARTIFACT_RULE : GLOBAL_RULE, body == null ? "" : body);
-            if (artifact) {
+            boolean global = "global".equals(scope);
+            registry.answers(ruleOf(scope), body == null ? "" : body);
+            if (!global) {
                 registry.answers(GLOBAL_RULE, FULL_RULE);
             }
             local.register("orders", ORDER_V1, List.of());
             local.register("orders", ORDER_V2, List.of());
             ApicurioFederationPeer peer = registry.peer("fed-unit");
 
-            Throwable stopped = catchThrowable(() -> SelectiveRegistryFederation.mirror(
+            SyncReport report = SelectiveRegistryFederation.mirror(
                     StoreFederationPeer.of(local), peer,
-                    Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE")));
+                    Options.forSubjects(List.of("orders")).withFallbackCompatibilityMode("NONE"));
 
             assertThat(registry.registrations()).isEmpty();
-            assertThat(stopped).isInstanceOf(RegistryStoreException.class)
-                    .hasMessageContaining(scope)
-                    .hasMessageContaining("compatibility rule");
-            assertThatThrownBy(() -> peer.compatibilityMode("orders")).hasMessage(stopped.getMessage());
+            String conflict = report.subjects().getFirst().conflicts().getFirst();
+            assertThat(conflict).contains(scope).contains("compatibility rule");
+            assertThatThrownBy(() -> peer.compatibilityMode("orders"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .satisfies(e -> assertThat(conflict).contains(": " + e.getMessage()));
             assertThat(registry.requests).contains("GET " + ARTIFACT_RULE);
-            if (artifact) {
+            if (!global) {
                 assertThat(registry.requests)
-                        .as("a broken artifact rule must not read as the global one")
+                        .as("a broken rule must not read as the global one")
                         .doesNotContain("GET " + GLOBAL_RULE);
             }
         }
     }
 
     @ParameterizedTest(name = "{0} rule")
-    @CsvSource({"artifact", "global", "no"})
+    @CsvSource({"artifact", "group", "global", "no"})
     void aModeOrNoRuleAtAllLetsTheSameMirrorRegister(String scope) throws Exception {
         try (StubApicurio registry = new StubApicurio();
              InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
             registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
             if (!"no".equals(scope)) {
-                registry.answers("artifact".equals(scope) ? ARTIFACT_RULE : GLOBAL_RULE, FULL_RULE);
+                registry.answers(ruleOf(scope), FULL_RULE);
             }
             local.register("orders", ORDER_V1, List.of());
             local.register("orders", ORDER_V2, List.of());
@@ -241,6 +247,51 @@ class ApicurioFederationPeerTest {
             assertThat(registry.registrations())
                     .containsExactly("POST /groups/fed-unit/artifacts");
         }
+    }
+
+    /** The rule of the artifact comes before the one of its group, and that before the global one. */
+    @ParameterizedTest(name = "artifact {0}, group {1}, global {2}")
+    @CsvSource({
+        "FULL, -, -, false",
+        "-, FULL, -, false",
+        "-, -, FULL, false",
+        "FULL, NONE, NONE, false",
+        "-, FULL, NONE, false",
+        "NONE, FULL, FULL, true",
+        "-, NONE, FULL, true"
+    })
+    void theNearestRuleDecidesAboutAnIncompatibleSchema(
+            String artifact, String group, String global, boolean registers) throws Exception {
+        try (StubApicurio registry = new StubApicurio();
+             InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
+            registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
+            Map.of(ARTIFACT_RULE, artifact, GROUP_RULE, group, GLOBAL_RULE, global).forEach((path, mode) -> {
+                if (!"-".equals(mode)) {
+                    registry.answers(path, FULL_RULE.replace("FULL", mode));
+                }
+            });
+            local.register("orders", ORDER_V1, List.of());
+            local.register("orders", INCOMPATIBLE_ORDER, List.of());
+
+            SyncReport report = SelectiveRegistryFederation.mirror(
+                    StoreFederationPeer.of(local), registry.peer("fed-unit"),
+                    Options.forSubjects(List.of("orders"))
+                            .withFallbackCompatibilityMode(registers ? "FULL" : "NONE"));
+
+            if (registers) {
+                assertThat(report.hasConflicts()).as("%s", report).isFalse();
+                assertThat(registry.registrations()).containsExactly("POST /groups/fed-unit/artifacts");
+            } else {
+                assertThat(registry.registrations()).isEmpty();
+                assertThat(report.subjects()).singleElement().satisfies(outcome ->
+                        assertThat(outcome.conflicts()).singleElement().asString()
+                                .contains("incompatible with target 'orders'"));
+            }
+        }
+    }
+
+    private static String ruleOf(String scope) {
+        return Map.of("artifact", ARTIFACT_RULE, "group", GROUP_RULE, "global", GLOBAL_RULE).get(scope);
     }
 
     @ParameterizedTest(name = "[{index}] versions answered with {0}")
@@ -255,7 +306,17 @@ class ApicurioFederationPeerTest {
         "{\"versions\":[]}",
         "{\"count\":1,\"versions\":[]}",
         "{\"count\":-1,\"versions\":[]}",
-        "{\"count\":-1,\"versions\":[{\"version\":\"1\",\"globalId\":1}]}"
+        "{\"count\":-1,\"versions\":[{\"version\":\"1\",\"globalId\":1}]}",
+        "{\"count\":0.5,\"versions\":[]}",
+        "{\"count\":-0.5,\"versions\":[]}",
+        "{\"count\":1.5,\"versions\":[{\"version\":\"1\",\"globalId\":1}]}",
+        "{\"count\":\"1\",\"versions\":[{\"version\":\"1\",\"globalId\":1}]}",
+        "{\"count\":2,\"versions\":[{\"version\":\"1\",\"globalId\":1}]}",
+        "{\"count\":2,\"versions\":[{\"version\":\"1\"},{\"version\":\"1\"}]}",
+        "{\"count\":0,\"versions\":[{\"version\":\"1\",\"globalId\":1}]}",
+        "{\"count\":1,\"versions\":[{\"globalId\":1}]}",
+        "{\"count\":1,\"versions\":[{\"version\":\" \",\"globalId\":1}]}",
+        "{\"count\":1,\"versions\":[null]}"
     })
     void aSubjectWhoseVersionsCannotBeReadIsNotANewOne(String body) throws Exception {
         try (StubApicurio registry = new StubApicurio();
@@ -313,7 +374,17 @@ class ApicurioFederationPeerTest {
         "{\"artifacts\":[]}",
         "{\"count\":1,\"artifacts\":[]}",
         "{\"count\":-1,\"artifacts\":[]}",
-        "{\"count\":-1,\"artifacts\":[{\"artifactId\":\"orders\"}]}"
+        "{\"count\":-1,\"artifacts\":[{\"artifactId\":\"orders\"}]}",
+        "{\"count\":0.5,\"artifacts\":[]}",
+        "{\"count\":-0.5,\"artifacts\":[]}",
+        "{\"count\":1.5,\"artifacts\":[{\"artifactId\":\"orders\"}]}",
+        "{\"count\":\"1\",\"artifacts\":[{\"artifactId\":\"orders\"}]}",
+        "{\"count\":2,\"artifacts\":[{\"artifactId\":\"orders\"}]}",
+        "{\"count\":2,\"artifacts\":[{\"artifactId\":\"orders\"},{\"artifactId\":\"orders\"}]}",
+        "{\"count\":0,\"artifacts\":[{\"artifactId\":\"orders\"}]}",
+        "{\"count\":1,\"artifacts\":[{\"id\":\"orders\",\"type\":\"PROTOBUF\"}]}",
+        "{\"count\":1,\"artifacts\":[{\"artifactId\":\" \"}]}",
+        "{\"count\":1,\"artifacts\":[null]}"
     })
     void aGroupWhoseArtifactsCannotBeListedIsNotAnEmptyOne(String body) throws Exception {
         try (StubApicurio registry = new StubApicurio();
@@ -338,17 +409,54 @@ class ApicurioFederationPeerTest {
         }
     }
 
+    @Test
+    void subjectsAsksOnlyForTheProtobufArtifactsOfItsGroup() throws Exception {
+        try (StubApicurio registry = new StubApicurio()) {
+            registry.answers(ARTIFACTS, "{\"count\":1,\"artifacts\":[{\"artifactId\":\"orders\"}]}");
+
+            assertThat(registry.peer("fed-unit").subjects()).containsExactly("orders");
+            assertThat(registry.queries).singleElement().satisfies(query ->
+                    assertThat(query.substring(query.indexOf('?') + 1).split("&"))
+                            .contains("groupId=fed-unit", "artifactType=PROTOBUF"));
+        }
+    }
+
+    /** Without an order Apicurio takes the name or the creation time, which entries can share. */
+    @Test
+    void everyPageIsAskedForInAnOrderWithoutEqualEntries() throws Exception {
+        try (StubApicurio registry = new StubApicurio()) {
+            registry.lists(ARTIFACTS, offset -> json(
+                    "{'count':101,LIST:[" + entries(Math.min(100, 101 - offset)) + "]}",
+                    "'artifacts'", "{'artifactId':'N'}", offset + 1));
+            registry.lists(VERSIONS, offset -> json(
+                    "{'count':101,LIST:[" + entries(Math.min(100, 101 - offset)) + "]}",
+                    "'versions'", "{'version':'N'}", offset + 1));
+            for (int version = 1; version <= 101; version++) {
+                registry.answers(VERSIONS + "/" + version + "/content", ORDER_V1);
+                registry.answers(VERSIONS + "/" + version + "/references", "[]");
+            }
+
+            assertThat(registry.peer("fed-unit").subjects()).hasSize(101);
+            assertThat(registry.queries).hasSize(2).allMatch(query -> query.contains("orderby=artifactId"));
+            registry.queries.clear();
+            assertThat(registry.peer("fed-unit").history("orders")).hasSize(101);
+            assertThat(registry.queries).hasSize(2).allMatch(query -> query.contains("orderby=globalId"));
+        }
+    }
+
     /**
      * Listings of two pages: the count of the first one, the second one, and the number of entries
-     * that are read, or none if the read fails. The first page holds 100 entries. The count may go
-     * down before the second one is read, but it may not get lost.
+     * that are read, or none if the read fails. The first page holds 100 entries. The second one is
+     * asked for from entry 91 on: SAME stands for the entries 91 to 100, and ENTRY for a new one.
+     * The count may go down before the second one is read, but it may not get lost.
      */
     static Stream<Arguments> laterPages() {
         return Stream.of(ARTIFACTS, VERSIONS).flatMap(path -> Stream.of(
-                Arguments.of(path, "101", "{'count':101,LIST:[ENTRY]}", 101),
-                Arguments.of(path, "101", "{'count':100,LIST:[]}", 100),
-                Arguments.of(path, "null", "{LIST:[ENTRY]}", 101),
-                Arguments.of(path, "null", "{LIST:[]}", 100),
+                Arguments.of(path, "101", "{'count':101,LIST:[SAME,ENTRY]}", 101),
+                Arguments.of(path, "101", "{'count':100,LIST:[SAME]}", 100),
+                Arguments.of(path, "150", "{'count':100,LIST:[SAME]}", 100),
+                Arguments.of(path, "null", "{LIST:[SAME,ENTRY]}", 101),
+                Arguments.of(path, "null", "{LIST:[SAME]}", 100),
                 Arguments.of(path, "100", "{}", 100),
                 Arguments.of(path, "101", "", null),
                 Arguments.of(path, "101", NOT_FOUND, null),
@@ -356,13 +464,25 @@ class ApicurioFederationPeerTest {
                 Arguments.of(path, "101", "{}", null),
                 Arguments.of(path, "101", "{'count':101}", null),
                 Arguments.of(path, "101", "{'count':101,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':-1,LIST:[]}", null),
-                Arguments.of(path, "101", "{LIST:[]}", null),
-                Arguments.of(path, "101", "{LIST:[ENTRY]}", null),
-                Arguments.of(path, "101", "{'count':null,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':'101',LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':true,LIST:[]}", null),
-                Arguments.of(path, "101", "{'count':3000000000,LIST:[]}", null)));
+                Arguments.of(path, "101", "{'count':101,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':101,LIST:[ENTRY]}", null),
+                Arguments.of(path, "150", "{'count':90,LIST:[]}", null),
+                Arguments.of(path, "null", "{LIST:[]}", null),
+                Arguments.of(path, "101", "{'count':-1,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':null,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':'101',LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':true,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':3000000000,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "101", "{'count':100.5,LIST:[SAME]}", null),
+                Arguments.of(path, "0", "{'count':0,LIST:[]}", null),
+                Arguments.of(path, "99", "{'count':99,LIST:[SAME]}", null),
+                Arguments.of(path, "101", "{'count':100,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "102", "{'count':102,LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "'101'", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "true", "{LIST:[SAME,ENTRY]}", null),
+                Arguments.of(path, "3000000000", "{LIST:[SAME,ENTRY]}", null)));
     }
 
     @ParameterizedTest(name = "{0}, count {1}, then {2}")
@@ -371,14 +491,19 @@ class ApicurioFederationPeerTest {
             String path, String count, String second, Integer entries) throws Exception {
         boolean artifacts = path.equals(ARTIFACTS);
         String list = artifacts ? "'artifacts'" : "'versions'";
-        String entry = artifacts ? "{'artifactId':'orders'}" : "{'version':'1','globalId':1}";
-        String first = "{'count':" + count + ",LIST:[" + String.join(",", Collections.nCopies(100, "ENTRY")) + "]}";
+        String entry = artifacts ? "{'artifactId':'N'}" : "{'version':'N','globalId':N}";
+        String first = "{'count':" + count + ",LIST:[" + entries(100) + "]}";
         try (StubApicurio registry = new StubApicurio();
              InMemorySchemaRegistryStore local = new InMemorySchemaRegistryStore()) {
             registry.holdsVersion("fed-unit", "orders", ORDER_V1, "[]");
-            registry.answers(path, json(first, list, entry));
+            for (int version = 2; version <= 101; version++) {
+                registry.answers(VERSIONS + "/" + version + "/content", ORDER_V1);
+                registry.answers(VERSIONS + "/" + version + "/references", "[]");
+            }
+            registry.answers(path, json(first, list, entry, 1));
             if (!second.equals(NOT_FOUND)) {
-                registry.answers(path + "?offset=100", json(second, list, entry));
+                registry.answers(path + "?offset=90", json(
+                        second.replace("SAME", entries(10)), list, entry, second.contains("SAME") ? 91 : 101));
             }
             ApicurioFederationPeer peer = registry.peer("fed-unit");
 
@@ -403,8 +528,17 @@ class ApicurioFederationPeerTest {
         }
     }
 
-    private static String json(String page, String list, String entry) {
-        return page.replace("LIST", list).replace("ENTRY", entry).replace('\'', '"');
+    private static String entries(int count) {
+        return String.join(",", Collections.nCopies(count, "ENTRY"));
+    }
+
+    /** Fills in the list and its entries, which are numbered from {@code number} on. */
+    private static String json(String page, String list, String entry, int number) {
+        StringBuilder filled = new StringBuilder(page.replace("LIST", list));
+        for (int at = filled.indexOf("ENTRY"); at >= 0; at = filled.indexOf("ENTRY")) {
+            filled.replace(at, at + "ENTRY".length(), entry.replace("N", Integer.toString(number++)));
+        }
+        return filled.toString().replace('\'', '"');
     }
 
     @ParameterizedTest(name = "peer group {0}, reference group {1}")
@@ -481,79 +615,5 @@ class ApicurioFederationPeerTest {
     private static String tagReference(String groupJson) {
         return "[{\"groupId\":" + groupJson
                 + ",\"artifactId\":\"tag\",\"version\":\"1\",\"name\":\"tag.proto\"}]";
-    }
-
-    /**
-     * An Apicurio v3 endpoint with fixed answers. It records every request, answers 404 for what it
-     * does not hold, and accepts every registration, so an unwanted one is seen and not refused.
-     */
-    private static final class StubApicurio implements AutoCloseable {
-        private static final String API = "/apis/registry/v3";
-
-        private final Map<String, String> answers = new ConcurrentHashMap<>();
-        private final List<String> requests = new CopyOnWriteArrayList<>();
-        private final HttpServer server;
-
-        StubApicurio() throws IOException {
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/", exchange -> {
-                exchange.getRequestBody().readAllBytes();
-                String path = exchange.getRequestURI().getPath();
-                path = path.startsWith(API) ? path.substring(API.length()) : path;
-                requests.add(exchange.getRequestMethod() + " " + path);
-                String answer = "POST".equals(exchange.getRequestMethod())
-                        ? "{\"version\":{\"version\":\"2\",\"globalId\":2}}"
-                        : answers.get(path + laterPage(exchange.getRequestURI()));
-                byte[] body = (answer == null ? "{\"status\":404}" : answer)
-                        .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(
-                        answer == null ? 404 : 200, body.length == 0 ? -1 : body.length);
-                try (OutputStream out = exchange.getResponseBody()) {
-                    out.write(body);
-                }
-            });
-            server.start();
-        }
-
-        /** {@code ?offset=N} for a page after the first one, else empty. */
-        private static String laterPage(URI uri) {
-            String query = uri.getQuery() == null ? "" : uri.getQuery();
-            return Stream.of(query.split("&"))
-                    .filter(part -> part.startsWith("offset=") && !part.equals("offset=0"))
-                    .map("?"::concat).findFirst().orElse("");
-        }
-
-        /** Answers a path, or a later page of it when {@code path} ends with {@code ?offset=N}. */
-        void answers(String path, String body) {
-            answers.put(path, body);
-        }
-
-        /** Holds version 1 of an artifact with this text and this JSON list of references. */
-        void holdsVersion(String group, String artifact, String text, String references) {
-            String versions = "/groups/" + group + "/artifacts/" + artifact + "/versions";
-            answers(versions, "{\"count\":1,\"versions\":[{\"version\":\"1\",\"globalId\":1,"
-                    + "\"artifactType\":\"PROTOBUF\"}]}");
-            answers(versions + "/branch=latest", "{\"version\":\"1\",\"globalId\":1}");
-            answers(versions + "/1/content", text);
-            answers(versions + "/1/references", references);
-        }
-
-        List<String> registrations() {
-            return requests.stream().filter(request -> !request.startsWith("GET ")).toList();
-        }
-
-        ApicurioFederationPeer peer(String group) {
-            return ApicurioFederationPeer.builder()
-                    .registryUrl("http://127.0.0.1:" + server.getAddress().getPort())
-                    .groupId(group)
-                    .outboundPolicy(OutboundAllowedCidrs.policy("127.0.0.0/8,::1/128", "test"))
-                    .build();
-        }
-
-        @Override
-        public void close() {
-            server.stop(0);
-        }
     }
 }

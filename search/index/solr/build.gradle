@@ -6,12 +6,13 @@ dependencies {
     api project(':protomolt-mapper')
 
     implementation libs.jackson.databind
+    implementation project(':protomolt-http-client')
     implementation project(':protomolt-search-embedding')
     implementation project(':protomolt-search-rerank')
 
     testImplementation libs.testcontainers.solr
     testImplementation libs.testcontainers.junit.jupiter
-    testImplementation testFixtures(project(':protomolt-search-index-spi'))
+    testImplementation testFixtures(project(':protomolt-http-client'))
     // Canonical range types for the range-resolution tests.
     testImplementation project(':protomolt-protobuf-types')
 }

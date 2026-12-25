@@ -1,11 +1,13 @@
 package ai.protomolt.proto.agenthost;
 
+import ai.protomolt.proto.http.client.StallingServer;
 import ai.protomolt.proto.serve.ProtoMoltServe;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +18,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -138,6 +141,30 @@ class McpHttpClientTest {
     }
 
     @Test
+    @Timeout(20)
+    void anAnswerThatStopsInTheMiddleEndsTheCall() throws Exception {
+        try (var coordinator = new StallingServer("{\"result\":{\"protocolVersion\":\"2025-06-18\"}}");
+                McpHttpClient client = new McpHttpClient(URI.create(coordinator.baseUrl()), () -> null,
+                        Duration.ofMinutes(5), Duration.ofMillis(300))) {
+            for (McpHttpClient each : List.of(client, client.fork())) {
+                assertThatThrownBy(() -> each.callTool("some-tool", MAPPER.createObjectNode()))
+                        .isInstanceOf(AgentHostException.class).hasMessageContaining("nothing more of it arrived for 300 milliseconds");
+            }
+        }
+    }
+
+    /** Java's client can lose a part of an answer that comes while it upgrades the connection. */
+    @Test
+    void noRequestAsksForAnUpgradeOfTheConnection() throws Exception {
+        try (CannedServer server = new CannedServer("no-such-tool", 200, "");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            client.callTool("some-tool", MAPPER.createObjectNode());
+            assertThat(server.requests).hasValue(3);
+            assertThat(server.upgrades).hasValue(0);
+        }
+    }
+
+    @Test
     void anEndpointThatIsAwayHasNotRefusedAnything() throws Exception {
         URI endpoint;
         try (CannedServer server = new CannedServer(200, "")) {
@@ -199,7 +226,7 @@ class McpHttpClientTest {
 
     /** Only an answer of the tool shows that it works on the new session. */
     @ParameterizedTest
-    @ValueSource(strings = {"{\"error\":{\"code\":-32603,\"message\":\"m\"}}", "no JSON"})
+    @ValueSource(strings = {"{\"error\":{\"code\":-32603,\"message\":\"m\"}}", "no JSON", "{\"result\":{}}"})
     void anAnswerThatIsNotTheToolsDoesNotAllowAnotherSession(String body) throws Exception {
         try (CannedServer server = new CannedServer(200, body);
              McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
@@ -258,6 +285,24 @@ class McpHttpClientTest {
         }
     }
 
+    /** A tool that refuses the call has answered as well. */
+    @ParameterizedTest
+    @ValueSource(strings = {"permission-denied", "resource-exhausted"})
+    void aNewSessionOnWhichTheToolHasFailedCanBeReplacedAgain(String code) throws Exception {
+        try (CannedServer server = new CannedServer(200,
+                "{\"result\":{\"isError\":true,\"structuredContent\":{\"error\":\"" + code + "\"}}}");
+             McpHttpClient client = new McpHttpClient(server.endpoint(), () -> null)) {
+            for (int session = 1; session <= 3; session++) {
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("MCP tool 'some-tool' failed");
+                assertThat(server.sessions).hasValue(session);
+                server.foreign = session;
+                assertThatThrownBy(() -> client.callTool("some-tool", MAPPER.createObjectNode()))
+                        .hasMessageContaining("HTTP 403");
+            }
+        }
+    }
+
     /** The server can also close a session that was opened for this very call. */
     @ParameterizedTest
     @CsvSource({"-32600, 3", "-32602, 3", "-32603, 1", "-32000, 1"})
@@ -275,6 +320,8 @@ class McpHttpClientTest {
     /** Answers every request of one method, or call of one tool, the same way, and grants the others. */
     private static final class CannedServer implements AutoCloseable {
         final AtomicInteger sessions = new AtomicInteger();
+        final AtomicInteger requests = new AtomicInteger();
+        final AtomicInteger upgrades = new AtomicInteger();
         /** The number of a session that belongs to another credential. */
         volatile int foreign;
         private final HttpServer server;
@@ -288,6 +335,10 @@ class McpHttpClientTest {
             server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             server.createContext("/mcp", exchange -> {
                 try (exchange) {
+                    requests.incrementAndGet();
+                    if (exchange.getRequestHeaders().containsKey("Upgrade")) {
+                        upgrades.incrementAndGet();
+                    }
                     JsonNode request = MAPPER.readTree(exchange.getRequestBody());
                     String method = request.path("method").asText();
                     if ("tools/call".equals(method) && ("session-" + foreign).equals(

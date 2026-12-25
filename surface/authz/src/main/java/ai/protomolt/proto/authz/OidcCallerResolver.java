@@ -2,6 +2,7 @@ package ai.protomolt.proto.authz;
 
 import ai.protomolt.proto.actions.Caller;
 import ai.protomolt.proto.actions.Scopes;
+import ai.protomolt.proto.http.client.HttpRequests;
 import com.google.protobuf.ListValue;
 import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
@@ -171,7 +172,7 @@ public final class OidcCallerResolver implements CallerResolver {
 
     private Struct introspect(String credential) {
         String body = "token=" + URLEncoder.encode(credential, StandardCharsets.UTF_8);
-        HttpRequest request = HttpRequest.newBuilder(introspectionEndpoint)
+        HttpRequest request = HttpRequests.newBuilder(introspectionEndpoint)
                 .timeout(requestTimeout)
                 .header("Authorization", "Basic " + basicCredentials)
                 .header("Content-Type", "application/x-www-form-urlencoded")
@@ -180,7 +181,7 @@ public final class OidcCallerResolver implements CallerResolver {
                 .build();
         HttpResponse<String> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(http, request);
         } catch (IOException e) {
             throw new IllegalStateException("introspection endpoint unreachable", e);
         } catch (InterruptedException e) {

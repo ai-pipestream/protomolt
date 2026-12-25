@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 abstract class CoordinatorReviewFixture extends CoordinatorLeaseFixture {
     static final Duration REVIEW_WINDOW = Duration.ofSeconds(3);
     static final Duration SAVE_TIMEOUT = Duration.ofSeconds(3);
+    static final AdmissionPolicy REFUSE = hello -> AdmissionPolicy.Decision.reject("not allowed any more");
 
     /** One coordinator, all of whose timers are on. */
     final class Coordinator implements AutoCloseable {
@@ -35,6 +36,7 @@ abstract class CoordinatorReviewFixture extends CoordinatorLeaseFixture {
         /** How many reviews the reviewer has begun. */
         final AtomicInteger reviews = new AtomicInteger();
         final InProcessDelegationCoordinator api;
+        volatile AdmissionPolicy policy = AdmissionPolicy.allowAll();
         Worker worker;
 
         Coordinator(String name) {
@@ -43,7 +45,7 @@ abstract class CoordinatorReviewFixture extends CoordinatorLeaseFixture {
 
         Coordinator(String name, Duration reviewWindow) {
             this.name = name;
-            api = new InProcessDelegationCoordinator(AdmissionPolicy.allowAll(),
+            api = new InProcessDelegationCoordinator(hello -> policy.admit(hello),
                     context -> {
                         reviews.incrementAndGet();
                         return decisions.take().call();
@@ -53,6 +55,13 @@ abstract class CoordinatorReviewFixture extends CoordinatorLeaseFixture {
         void offerAndAccept(String task, Duration lease) {
             api.offer(WORKER, task, DelegationFixtures.spec("tests"), lease);
             worker.accept(task, 1);
+        }
+
+        /** The worker comes back, and the policy refuses it. */
+        void refuseWorker(long helloSequence) {
+            worker.disconnect();
+            policy = REFUSE;
+            new Worker(api, WORKER, helloSequence);
         }
 
         void complete(String task, int revision) {

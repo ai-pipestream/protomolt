@@ -1,5 +1,6 @@
 package ai.protomolt.proto.inference.openvino;
 
+import ai.protomolt.proto.http.client.HttpRequests;
 import ai.protomolt.proto.inference.spi.ChunkObserver;
 import ai.protomolt.proto.inference.spi.CredentialResolver;
 import ai.protomolt.proto.inference.spi.EnvCredentialResolver;
@@ -129,7 +130,7 @@ public final class OpenAiChatTransport {
     public void generateStream(ModelEntry model, GenerateStreamRequest request, ChunkObserver observer) {
         ObjectNode body = chatBody(model, request.getMessagesList(), request.getTemperature(),
                 request.getTopP(), request.getMaxOutputTokens(), true, null);
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(chatUri(model))
+        HttpRequest.Builder requestBuilder = HttpRequests.newBuilder(chatUri(model))
                 .timeout(requestTimeout)
                 .header("Content-Type", "application/json");
         authorize(model, requestBuilder);
@@ -273,7 +274,7 @@ public final class OpenAiChatTransport {
     }
 
     private JsonNode post(ModelEntry model, ObjectNode body, boolean stream) {
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(chatUri(model))
+        HttpRequest.Builder requestBuilder = HttpRequests.newBuilder(chatUri(model))
                 .timeout(requestTimeout)
                 .header("Content-Type", "application/json");
         authorize(model, requestBuilder);
@@ -282,7 +283,7 @@ public final class OpenAiChatTransport {
                 .build();
         HttpResponse<String> response;
         try {
-            response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            response = HttpRequests.sendForString(client, httpRequest);
         } catch (IOException e) {
             throw new InferenceException("call to " + model.getId() + " at " + model.getEndpoint()
                     + " failed: " + e.getMessage(), e);

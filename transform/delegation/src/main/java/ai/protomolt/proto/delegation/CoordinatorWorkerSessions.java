@@ -2,11 +2,13 @@ package ai.protomolt.proto.delegation;
 
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.Session;
 import ai.protomolt.proto.delegation.DelegationCoordinatorState.TaskRuntime;
+import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.Scope;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerResumption;
 import ai.protomolt.proto.delegation.InProcessDelegationCoordinator.WorkerView;
 import ai.protomolt.proto.delegation.contract.DelegationValidation;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReducer;
 import ai.protomolt.proto.delegation.lifecycle.DelegationReviewBindings;
+import ai.protomolt.proto.delegation.lifecycle.TranscriptConflictException;
 import ai.protomolt.proto.delegation.v1.AdmissionDecision;
 import ai.protomolt.proto.delegation.v1.Checkpoint;
 import ai.protomolt.proto.delegation.v1.CheckpointReference;
@@ -14,6 +16,7 @@ import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
+import ai.protomolt.proto.delegation.v1.SessionResumption;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.ByteString;
@@ -106,44 +109,168 @@ final class CoordinatorWorkerSessions {
         }
     }
 
-    private Session openSession(WorkerHello hello,
-            StreamObserver<DelegateResponse> responses, boolean conditionalOpen) {
+    /**
+     * Checks one hello, asks the admission policy about it, and stores it with the answer, in one
+     * save. Nothing else is stored before that, so a refused hello, or one that cannot be saved,
+     * leaves the worker's current session as it is. That includes a hello that the policy refuses
+     * while an admitted worker is connected under the same id: storing the refusal would shut
+     * that worker out. A stream that was refused earlier and is still open does not hold the id.
+     *
+     * <p>Only the first refusal of a worker after an admission is stored. A worker that keeps
+     * trying would fill the transcript with the others.
+     *
+     * <p>A frame id or a number that is wrong counts before the policy does, because a refusal
+     * tells the worker that its number is still free.
+     *
+     * @throws HelloRefusedException if the hello is refused and not stored
+     * @throws HelloUsedException if the hello is not stored because its number is too low
+     * @throws HelloAheadException if the hello is not stored because its number is too high
+     */
+    private DelegateResponse recordHello(Session session, DelegateRequest frame, boolean conditionalOpen) {
         DelegationCoordinatorState state = publication.state();
-        Session current = state.sessions.get(hello.getWorkerId());
-        if (conditionalOpen && current != null && current.connected) {
+        Session current = state.sessions.get(session.workerId);
+        boolean live = current != null && current.connected && current.admitted;
+        if (conditionalOpen && live) {
             throw new WorkerRegistrationConflictException();
         }
-        AdmissionPolicy.Decision decision = admissionPolicy.admit(hello);
-        Session session = new Session(hello, responses);
-        session.admitted = decision.admitted();
-        Session previous = state.sessions.put(hello.getWorkerId(), session);
+        ByteString bytes = frame.toByteString();
+        if (isRecorded(frame, bytes)) {
+            throw new IllegalArgumentException(
+                    "this hello was already recorded; a new stream needs a new hello");
+        }
+        requireNextNumber(session.workerId, frame.getSeq(), live);
+        // After a restart, the leases of a worker have no timer until its next hello.
+        leaseSchedule.armRestoredLeases(session.workerId);
+        AdmissionPolicy.Decision decision = decide(session.hello);
+        DelegationReplay.restoreCoordinatorSequences(state, session);
+        DelegateResponse answer = admissionFrame(session, decision);
+        if (!decision.admitted() && live) {
+            LOG.log(System.Logger.Level.WARNING, "refused a second stream for worker "
+                    + session.workerId + ", which stays connected: " + decision.reason());
+            throw new HelloRefusedException(decision.reason());
+        }
+        if (!decision.admitted() && current != null && current.refused) {
+            LOG.log(System.Logger.Level.INFO, "refused worker " + session.workerId
+                    + " again: " + decision.reason());
+            throw new HelloRefusedException(decision.reason());
+        }
+        publication.appendAll(List.of(workerEntry(session.workerId, frame),
+                CoordinatorPublication.entry(session, answer)));
+        state.workerFrames.put(frame.getFrameId(), bytes);
+        session.commitCoordinatorSeq("", 0, answer.getSeq());
+        session.answered(decision.admitted());
+        return answer;
+    }
+
+    private void requireNextNumber(String workerId, long number, boolean live) {
+        long expected = 1 + DelegationReplay.workerResumption(publication.state().entries, workerId)
+                .lastSequence(new Scope("", 0));
+        if (number > expected) {
+            throw new HelloAheadException(number, expected, live);
+        }
+        if (number < expected) {
+            throw new HelloUsedException(number, expected, live);
+        }
+    }
+
+    /** An argument that the policy cannot handle says nothing against the hello or its number. */
+    private AdmissionPolicy.Decision decide(WorkerHello hello) {
+        try {
+            return admissionPolicy.admit(hello);
+        } catch (IllegalArgumentException failure) {
+            throw new IllegalStateException("the admission policy failed: " + failure.getMessage(), failure);
+        }
+    }
+
+    private DelegateResponse admissionFrame(Session session, AdmissionPolicy.Decision decision) {
+        try {
+            return publication.nextFrame(session, "", 0, DelegateResponse.newBuilder()
+                    .setAdmission(AdmissionDecision.newBuilder()
+                            .setAdmitted(decision.admitted())
+                            .setReason(decision.reason())
+                            .setSessionId(decision.admitted() ? UUID.randomUUID().toString() : "")));
+        } catch (IllegalArgumentException invalid) {
+            LOG.log(System.Logger.Level.WARNING, "the admission decision for worker "
+                    + session.workerId + " cannot be stored", invalid);
+            throw new HelloRefusedException(
+                    "the admission decision cannot be stored: " + invalid.getMessage());
+        }
+    }
+
+    /**
+     * Makes {@code session}, whose hello and answer are stored, the current session of its worker,
+     * sends the answer, and resumes the tasks that waited for the worker. A refused worker may never
+     * return, so its leases are left to their timers.
+     */
+    private void openSession(Session session, DelegateResponse answer) {
+        Session previous = publication.state().sessions.put(session.workerId, session);
         if (previous != null) {
             previous.connected = false;
         }
-        AdmissionDecision.Builder admission = AdmissionDecision.newBuilder()
-                .setAdmitted(decision.admitted())
-                .setReason(decision.reason());
-        if (decision.admitted()) {
-            admission.setSessionId(UUID.randomUUID().toString());
-            routing.recordWorkerProfiles(hello);
+        if (session.admitted) {
+            routing.recordWorkerProfiles(session.hello);
         }
-        DelegationReplay.restoreCoordinatorSequences(state, session);
-        // The hello is recorded by the caller before task handling. Admission must
-        // therefore be emitted after recordWorkerFrame returns. A pending response is
-        // held on the session for that ordering.
-        session.pendingAdmission = admission.build();
-        return session;
+        publication.deliver(session, withNextNumbers(session, answer));
+        if (session.admitted) {
+            leaseSchedule.resumeRestoredLeases(session);
+            checkpointReoffer.reofferPendingForConnectedWorker(session);
+        }
+    }
+
+    /**
+     * Adds what the worker needs to go on: its open tasks, and the numbers of its next frames. That
+     * goes to the stream alone. The transcript has it already, and a coordinator of an earlier
+     * version refuses to load fields that it does not know.
+     */
+    private DelegateResponse withNextNumbers(Session session, DelegateResponse answer) {
+        if (!session.admitted) {
+            return answer;
+        }
+        DelegationCoordinatorState state = publication.state();
+        List<TaskRuntime> open = state.tasks.values().stream()
+                .filter(task -> task.workerId.equals(session.workerId) && isOpen(task.phase)).toList();
+        if (open.size() > DelegationValidation.MAX_OPEN_TASKS) {
+            // A part of them would tell the worker that the others are over.
+            return answer;
+        }
+        WorkerResumption recorded = DelegationReplay.workerResumption(state.entries, session.workerId);
+        SessionResumption.Builder resumption = SessionResumption.newBuilder();
+        for (TaskRuntime task : open) {
+            resumption.addOpenTasks(DelegationReplay.nextNumbers(recorded, task.taskId, task.attempt));
+        }
+        return answer.toBuilder()
+                .setAdmission(answer.getAdmission().toBuilder().setResumption(resumption)).build();
+    }
+
+    private static boolean isOpen(DelegationReducer.Phase phase) {
+        return switch (phase) {
+            case OFFERED, LEASED, CANDIDATE -> true;
+            case REJECTED, BLOCKED, FAILED, CANCELLED, EXPIRED, ACCEPTED -> false;
+        };
+    }
+
+    /** Whether this very frame is stored. Refuses another frame that uses its id. */
+    private boolean isRecorded(DelegateRequest frame, ByteString bytes) {
+        ByteString prior = publication.state().workerFrames.get(frame.getFrameId());
+        if (prior != null && !prior.equals(bytes)) {
+            throw new IllegalArgumentException(
+                    "frame id was already used with a different payload");
+        }
+        return prior != null;
+    }
+
+    private static TranscriptEntry workerEntry(String workerId, DelegateRequest frame) {
+        return TranscriptEntry.newBuilder()
+                .setWorkerId(workerId)
+                .setLane(Lane.LANE_WORKER)
+                .setWorkerFrame(frame)
+                .build();
     }
 
     private boolean recordWorkerFrame(String workerId, DelegateRequest frame) {
         DelegationCoordinatorState state = publication.state();
         ByteString bytes = frame.toByteString();
-        ByteString prior = state.workerFrames.get(frame.getFrameId());
-        if (prior != null) {
-            if (!prior.equals(bytes)) {
-                throw new IllegalArgumentException(
-                        "frame id was already used with a different payload");
-            }
+        if (isRecorded(frame, bytes)) {
             return false;
         }
         // The reducer accepts a task message or a cancelled notice from any admitted worker,
@@ -172,11 +299,7 @@ final class CoordinatorWorkerSessions {
                 routing.verifyAcceptance(activeSession, task, frame.getAccept());
             }
         }
-        TranscriptEntry workerEntry = TranscriptEntry.newBuilder()
-                .setWorkerId(workerId)
-                .setLane(Lane.LANE_WORKER)
-                .setWorkerFrame(frame)
-                .build();
+        TranscriptEntry workerEntry = workerEntry(workerId, frame);
         if (frame.hasCompletion()) {
             recordCompletion(workerId, frame, bytes, task, publication.bind(workerEntry));
             return true;
@@ -199,12 +322,7 @@ final class CoordinatorWorkerSessions {
         ReviewStarted started = reviewRuntime.newReviewStart(identity, "", "");
         long seq = session.peekNextCoordinatorSeq(task.taskId, task.attempt);
         DelegateResponse startFrame = reviewRuntime.reviewStartFrame(task, seq, started);
-        TranscriptEntry startEntry = TranscriptEntry.newBuilder()
-                .setWorkerId(workerId)
-                .setLane(Lane.LANE_COORDINATOR)
-                .setCoordinatorFrame(startFrame)
-                .build();
-        publication.appendAll(List.of(workerEntry, startEntry));
+        publication.appendAll(List.of(workerEntry, CoordinatorPublication.entry(session, startFrame)));
         session.commitCoordinatorSeq(task.taskId, task.attempt, seq);
         state.workerFrames.put(frame.getFrameId(), bytes);
         task.phase = DelegationReducer.Phase.CANDIDATE;
@@ -215,16 +333,6 @@ final class CoordinatorWorkerSessions {
 
     private CoordinatorReviewRuntime.ReviewDispatch handleWorkerFrame(Session session,
             DelegateRequest frame) {
-        if (frame.hasHello()) {
-            publication.emit(session, "", 0, DelegateResponse.newBuilder()
-                    .setAdmission(session.pendingAdmission));
-            session.pendingAdmission = null;
-            leaseSchedule.resumeRestoredLeases(session);
-            if (session.admitted) {
-                checkpointReoffer.reofferPendingForConnectedWorker(session);
-            }
-            return null;
-        }
         if (!session.admitted) {
             throw new IllegalArgumentException("worker was not admitted");
         }
@@ -296,6 +404,7 @@ final class CoordinatorWorkerSessions {
 
         private final StreamObserver<DelegateResponse> responseObserver;
         private final boolean conditionalOpen;
+        private String workerId = "";
         private Session session;
         private boolean ended;
 
@@ -310,10 +419,12 @@ final class CoordinatorWorkerSessions {
             if (ended) {
                 return;
             }
+            boolean unread = false;
             try {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch;
                 publication.lock().lock();
                 try {
+                    unread = publication.state().publicationFenced();
                     dispatch = acceptFrame(frame);
                 } finally {
                     publication.lock().unlock();
@@ -326,11 +437,23 @@ final class CoordinatorWorkerSessions {
                 responseObserver.onError(Status.ALREADY_EXISTS
                         .withDescription("worker already has a connected session")
                         .asRuntimeException());
+            } catch (HelloRefusedException e) {
+                ended = true;
+                responseObserver.onError(Status.PERMISSION_DENIED
+                        .withDescription(e.getMessage()).asRuntimeException());
+            } catch (HelloAheadException e) {
+                ended = true;
+                responseObserver.onError(Status.FAILED_PRECONDITION.withDescription(e.getMessage())
+                        .asRuntimeException(HelloNumbers.trailers(e.refusal())));
+            } catch (HelloUsedException e) {
+                ended = true;
+                responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(e.getMessage())
+                        .asRuntimeException(HelloNumbers.trailers(e.refusal())));
             } catch (IllegalArgumentException e) {
                 ended = true;
                 disconnectSession();
-                responseObserver.onError(Status.INVALID_ARGUMENT
-                        .withDescription(e.getMessage()).asRuntimeException());
+                responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(e.getMessage())
+                        .asRuntimeException(e instanceof RefusedFrameException refused ? refused.trailers() : null));
             } catch (RuntimeException e) {
                 ended = true;
                 disconnectSession();
@@ -339,14 +462,15 @@ final class CoordinatorWorkerSessions {
                     cause += ": " + e.getMessage();
                 }
                 LOG.log(System.Logger.Level.WARNING,
-                        session == null
-                                ? "worker stream failed before a session opened: " + cause
-                                : "worker stream failed for worker " + session.workerId
-                                        + ": " + cause,
+                        workerId.isEmpty()
+                                ? "worker stream failed before its hello: " + cause
+                                : "worker stream failed for worker " + workerId + ": " + cause,
                         e);
                 responseObserver.onError(Status.INTERNAL
                         .withDescription("delegation coordinator failed: " + cause)
-                        .withCause(e).asRuntimeException());
+                        .withCause(e).asRuntimeException(unread || e instanceof TranscriptConflictException conflict
+                                && !CoordinatorPublication.isRefusedForGood(conflict)
+                                ? RefusedFrameException.noFrameToBlame() : null));
             }
         }
 
@@ -359,19 +483,36 @@ final class CoordinatorWorkerSessions {
                     throw new IllegalArgumentException(
                             "the first worker frame must be hello");
                 }
-                session = openSession(frame.getHello(), responseObserver, conditionalOpen);
-            } else if (frame.hasHello()) {
+                workerId = frame.getHello().getWorkerId();
+                Session opened = new Session(frame.getHello(), responseObserver);
+                try {
+                    DelegateResponse answer = recordHello(opened, frame, conditionalOpen);
+                    session = opened;
+                    openSession(session, answer);
+                } finally {
+                    leaseSchedule.wakeTimers();
+                }
+                return null;
+            }
+            if (frame.hasHello()) {
                 throw new IllegalArgumentException(
                         "hello may only be the first frame on a stream");
             }
             // A later hello can replace this stream's session. Reject an
             // old sender before recording even a valid next-sequence frame;
             // closing the old stream must not disconnect its replacement.
-            if (!frame.hasHello() && (state.sessions.get(session.workerId) != session
-                    || !session.connected || !session.admitted)) {
-                throw new IllegalArgumentException(
-                        "worker stream is superseded or not admitted");
+            if (state.sessions.get(session.workerId) != session
+                    || !session.connected || !session.admitted) {
+                throw new RefusedFrameException("", "worker stream is superseded or not admitted", null);
             }
+            try {
+                return takeFrame(frame);
+            } catch (IllegalArgumentException refused) {
+                throw new RefusedFrameException(frame.getFrameId(), refused.getMessage(), refused);
+            }
+        }
+
+        private CoordinatorReviewRuntime.ReviewDispatch takeFrame(DelegateRequest frame) {
             if (recordWorkerFrame(session.workerId, frame)) {
                 CoordinatorReviewRuntime.ReviewDispatch dispatch = handleWorkerFrame(session, frame);
                 switch (frame.getPayloadCase()) {
