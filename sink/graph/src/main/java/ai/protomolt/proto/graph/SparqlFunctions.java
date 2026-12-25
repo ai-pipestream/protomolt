@@ -151,7 +151,8 @@ final class SparqlFunctions {
     /**
      * The settings that run one query or update over {@code dataset}: Jena's own, with these
      * functions, with a {@code NOW()} in UTC instead of the time zone of the process, and with
-     * {@link SparqlOptimizer}, unless the program that runs the provider has set an optimizer.
+     * {@link SparqlOptimizer} and {@link SparqlExecutor}, unless the program that runs the provider
+     * has set its own.
      */
     static Context contextFor(DatasetGraph dataset) {
         Context context = Context.setupContextForDataset(ARQ.getContext(), dataset);
@@ -164,6 +165,7 @@ final class SparqlFunctions {
             RewriteFactory optimizer = SparqlOptimizer::new;
             context.set(ARQConstants.sysOptimizerFactory, optimizer);
         }
+        SparqlExecutor.use(context);
         context.set(ARQConstants.sysCurrentTime, NodeFactoryExtra.nowUTC());
         return context;
     }

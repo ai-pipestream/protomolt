@@ -260,6 +260,13 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   optimizer, with `Optimize.setFactory` or as `ARQConstants.sysOptimizerFactory` in the settings of
   Jena, queries and updates use that one. Such a program has to protect itself. With an optimizer
   that is built on Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
+- Cancellation: a query or update ends soon after its caller has gone or its deadline has passed, and
+  gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
+  one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.
+  An update that ends early in a transaction of its caller may already have changed something there,
+  as after any other failure, so abort that transaction. If the program that runs the provider has set
+  an executor with `QC.setFactory` in the settings of Jena, queries and updates use that one, and a
+  long path or list runs to its end, too.
 - Functions: `SparqlFunctions` lists the functions a query or update may call by IRI. They are all
   the casts, `fn:`, `math:`, `sparql:` and `cdt:` functions, aggregates and property functions of
   Jena, and those of its `afn:` and Leviathan libraries that only compute. Left out are

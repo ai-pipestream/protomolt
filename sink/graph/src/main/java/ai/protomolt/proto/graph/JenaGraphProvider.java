@@ -151,7 +151,8 @@ public final class JenaGraphProvider implements GraphProvider {
         executeTxn(ReadWrite.WRITE, () -> {
             cancellation.check();
             try {
-                JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), updateRequest);
+                JenaDatasetOperations.executeUpdateInActiveTxn(
+                        dataset.asDatasetGraph(), updateRequest, cancellation);
             } catch (UpdateException ex) {
                 throw GraphProviderException.invalidArgument("SPARQL Update failed: " + ex.getMessage(), ex);
             }
@@ -264,11 +265,15 @@ public final class JenaGraphProvider implements GraphProvider {
                     capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
             cancellation.check();
             UpdateRequest req = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
-            JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), req);
+            JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), req, cancellation);
             return 1L;
         }
     }
 
+    /**
+     * Ends the transaction without the interrupt of the thread, and gives it back afterwards. TDB2 would
+     * close its files and never let another writer in.
+     */
     private <T> T executeTxn(ReadWrite mode, Supplier<T> body) {
         if (dataset.isInTransaction()) {
             if (mode == ReadWrite.WRITE && dataset.transactionMode() == ReadWrite.READ) {
@@ -279,14 +284,17 @@ public final class JenaGraphProvider implements GraphProvider {
         }
         dataset.begin(mode);
         Throwable primary = null;
+        boolean interrupted = false;
         try {
             T result = body.get();
+            interrupted = Thread.interrupted();
             if (mode == ReadWrite.WRITE) {
                 dataset.commit();
             }
             return result;
         } catch (Throwable failure) {
             primary = failure;
+            interrupted |= Thread.interrupted();
             try {
                 dataset.abort();
             } catch (Throwable abortErr) {
@@ -311,6 +319,10 @@ public final class JenaGraphProvider implements GraphProvider {
                 } else {
                     throw new GraphProviderException(
                             io.grpc.Status.Code.INTERNAL, "Jena transaction end failed", endErr);
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }

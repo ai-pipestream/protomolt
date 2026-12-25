@@ -29,7 +29,10 @@ import java.util.function.Function;
  */
 public interface GraphProvider extends AutoCloseable {
 
-    /** Cooperative cancellation signal checked before and during streaming operations. */
+    /**
+     * Cooperative cancellation signal checked before and during an operation. The provider may ask it
+     * from another thread than the one that started the operation.
+     */
     @FunctionalInterface
     interface Cancellation {
         /** Uncancelled signal instance. */

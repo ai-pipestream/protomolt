@@ -284,7 +284,7 @@ public final class GrpcGraphProvider implements GraphProvider {
         }
 
         Context.CancellableContext callCtx = Context.current().withCancellation();
-        try {
+        try (CallerWatch caller = new CallerWatch(cancellation, () -> callCtx.cancel(null))) {
             var prefixes = new LinkedHashMap<String, String>();
             var triples = new ArrayList<RdfTriple>();
             var quads = new ArrayList<RdfQuad>();
@@ -431,7 +431,7 @@ public final class GrpcGraphProvider implements GraphProvider {
         ExecuteQueryRequest request = req.build();
         GraphCapabilityGuards.requireRequestBudget(capabilities, request.getSerializedSize());
         Context.CancellableContext callCtx = Context.current().withCancellation();
-        try {
+        try (CallerWatch caller = new CallerWatch(cancellation, () -> callCtx.cancel(null))) {
             Iterator<ExecuteQueryResponse> stream = callCtx.call(
                     () -> blockingWithDeadline().executeQuery(request));
             List<String> selectVars = null;
