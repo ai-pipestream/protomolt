@@ -2,6 +2,7 @@ package ai.protomolt.proto.graph;
 
 import ai.protomolt.proto.descriptors.MessageFingerprints;
 import ai.protomolt.proto.formats.Rfc3986;
+import ai.protomolt.proto.graph.spi.GraphProvider.Cancellation;
 import ai.protomolt.proto.repo.admission.DocumentConcepts;
 import ai.protomolt.proto.repo.admission.DocumentRetainedConcepts;
 import ai.protomolt.proto.repo.v1.NodeAddress;
@@ -608,6 +609,12 @@ public final class SnapshotProjector {
     /** One abortable WRITE transaction around the guard check and graph mutation; nothing survives a failure. */
     private Result write(Supplier<Result> body) {
         if (dataset.isInTransaction()) throw new IllegalStateException("Projector must own its transaction");
+        try (var turn = WriterTurn.await(dataset, Cancellation.NONE)) {
+            return writeInTurn(body);
+        }
+    }
+
+    private Result writeInTurn(Supplier<Result> body) {
         dataset.begin(ReadWrite.WRITE);
         Throwable primaryFailure = null;
         try {

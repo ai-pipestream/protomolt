@@ -265,6 +265,9 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   makes for a query, a single `DROP`, one match of a regular expression, and the wait for the server
   behind a `SERVICE` or `LOAD`. A plan is ready within a few milliseconds as a rule, but it can take
   seconds for a query of more than 10,000 characters with many lists and `EXISTS`.
+  An update or a write that waits for another writer leaves the line, and changes nothing. That does
+  not hold for a writer that a program begins on `JenaGraphProvider.dataset()` itself: the next one
+  waits for its end. `inWriteTransaction` is the way that takes part in the line.
   An update that ends early in a transaction of its caller may already have changed something there,
   as after any other failure, so abort that transaction. An update over gRPC without a transaction
   changes everything or nothing. If its caller goes while the answer is on its way, the caller gets

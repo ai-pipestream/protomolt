@@ -114,6 +114,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
     StreamObserver<TransactionRequest> openTransactionStream(
             StreamObserver<TransactionResponse> responseObserver) {
         return new StreamObserver<>() {
+            private final Cancellation caller = JenaGrpcDatasetService.observerCancellation(responseObserver);
             private String boundTxnId;
             private RemoteTxnWorker worker;
             private boolean finished;
@@ -140,7 +141,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                             }
                             String id = UUID.randomUUID().toString();
                             RemoteTxnWorker created = new RemoteTxnWorker(
-                                    provider, decodeTxnType(request.getTxnType()));
+                                    provider, decodeTxnType(request.getTxnType()), caller);
                             activeTransactions.put(id, created);
                             boundTxnId = id;
                             worker = created;
@@ -155,8 +156,7 @@ final class JenaGrpcServerSessions implements AutoCloseable {
                             Promote mode = request.getPromoteMode() == PromoteMode.PROMOTE_MODE_READ_COMMITTED
                                     ? Promote.READ_COMMITTED
                                     : Promote.ISOLATED;
-                            boolean promoted = active.call(
-                                    () -> provider.dataset().asDatasetGraph().promote(mode));
+                            boolean promoted = active.promote(mode, caller);
                             responseObserver.onNext(TransactionResponse.newBuilder()
                                     .setCommand(TransactionCommand.TRANSACTION_COMMAND_PROMOTE)
                                     .setTxnId(boundTxnId)

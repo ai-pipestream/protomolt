@@ -119,6 +119,14 @@ final class SparqlRoutes implements AutoCloseable {
                 : client.query(call, cancellation));
     }
 
+    /** Runs {@code work} on this thread while it holds the only writer of the store. */
+    void whileWriting(Runnable work) {
+        backing.inWriteTransaction(session -> {
+            work.run();
+            return null;
+        }, Cancellation.NONE);
+    }
+
     /** Whether the server still works for a call, also for one whose caller has gone. */
     boolean serverIsBusy() {
         return ((ThreadPoolExecutor) serverThreads).getActiveCount() > 0;
@@ -166,7 +174,7 @@ final class SparqlRoutes implements AutoCloseable {
     }
 
     /** The remote client declares every capability, so that a refusal can only be the server's. */
-    private GraphProvider client(Route route, Duration deadline) {
+    GraphProvider client(Route route, Duration deadline) {
         return route.remote
                 ? new GrpcGraphProvider(capabilities(GraphCapability.GRAPH_CAPABILITY_SPARQL_FEDERATION,
                         GraphCapability.GRAPH_CAPABILITY_SPARQL_LOAD), channel, false, deadline)
