@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -56,7 +57,7 @@ final class CoordinatorLeaseSchedule {
     private final ExecutorService runtimeTasks;
     private final CoordinatorFrames frames;
     private final CoordinatorReviewRuntime reviews;
-    private Consumer<TaskRuntime> onLeaseExpired = task -> { };
+    private BiConsumer<TaskRuntime, Instant> onLeaseExpired = (task, now) -> { };
     private Consumer<TranscriptConflictException> onConflict = conflict -> { };
     private Runnable onLook = () -> { };
     /** The timers that are not done yet, each with the condition that wakes it. */
@@ -69,6 +70,8 @@ final class CoordinatorLeaseSchedule {
     private final NavigableSet<Instant> looks = new TreeSet<>();
     private final Condition looksChanged;
     private boolean looking;
+    /** Whether a timer is at work, which can lift the fence that its own save has caused. */
+    private boolean acting;
 
     CoordinatorLeaseSchedule(ReentrantLock lock, DelegationCoordinatorState state, Clock clock,
             java.time.Duration saveTimeout, boolean scheduleLeaseExpiries,
@@ -90,8 +93,11 @@ final class CoordinatorLeaseSchedule {
         this.reviews = Objects.requireNonNull(reviews, "reviews");
     }
 
-    /** Registers a callback run under the coordinator lock immediately after a lease expires. */
-    void onLeaseExpired(Consumer<TaskRuntime> listener) {
+    /**
+     * Registers a callback run under the coordinator lock immediately after a lease expires. It gets
+     * the task and the time of that decision.
+     */
+    void onLeaseExpired(BiConsumer<TaskRuntime, Instant> listener) {
         this.onLeaseExpired = Objects.requireNonNull(listener, "listener");
     }
 
@@ -168,7 +174,7 @@ final class CoordinatorLeaseSchedule {
         for (TaskRuntime task : state.tasks.values()) {
             if (task.phase == DelegationReducer.Phase.LEASED
                     && !task.expiry.isAfter(now)) {
-                expire(task, "lease deadline elapsed");
+                expire(task, "lease deadline elapsed", clock.instant());
                 expired++;
             }
         }
@@ -177,28 +183,29 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
-     * Emits the lease-expired frame for one task and settles its attempt. Callers hold
-     * the coordinator monitor.
+     * Emits the lease-expired frame for one task, with the time {@code now}, and settles its
+     * attempt. Callers hold the coordinator monitor.
      */
-    void expire(TaskRuntime task, String reason) {
+    private void expire(TaskRuntime task, String reason, Instant now) {
         LeaseExpired expired = LeaseExpired.newBuilder()
                 .setAttempt(task.attempt)
                 .setReason(reason)
                 .build();
         frames.emit(state.workerOf(task), task.taskId, task.attempt,
-                DelegateResponse.newBuilder().setExpired(expired), () -> {
+                DelegateResponse.newBuilder().setSentAt(DelegationTimes.toTimestamp(now))
+                        .setExpired(expired), () -> {
                     task.phase = DelegationReducer.Phase.EXPIRED;
                     task.leaseGeneration++;
                 });
-        offerAgain(task);
+        offerAgain(task, now);
     }
 
     /**
      * Offers an expired task again if that is possible here. If not, another coordinator can still
      * do it until the resume window ends, so this one looks then.
      */
-    private void offerAgain(TaskRuntime task) {
-        onLeaseExpired.accept(task);
+    private void offerAgain(TaskRuntime task, Instant now) {
+        onLeaseExpired.accept(task, now);
         lookAfterResumeWindow(task);
     }
 
@@ -217,9 +224,9 @@ final class CoordinatorLeaseSchedule {
             if (!task.workerId.equals(session.workerId) || !isLeasedOrOffered(task)) {
                 continue;
             }
-            if (task.phase == DelegationReducer.Phase.LEASED
-                    && !task.expiry.isAfter(clock.instant())) {
-                expire(task, "lease deadline elapsed while the coordinator was offline");
+            Instant now = clock.instant();
+            if (task.phase == DelegationReducer.Phase.LEASED && !task.expiry.isAfter(now)) {
+                expire(task, "lease deadline elapsed while the coordinator was offline", now);
             } else {
                 scheduleExpiry(task);
             }
@@ -364,6 +371,18 @@ final class CoordinatorLeaseSchedule {
                 wake.signal();
             }
         });
+    }
+
+    /**
+     * Ends all timers and the looking when publication is fenced, because they can do nothing until
+     * a reload, which arms the tasks again. After a refused save of a timer that happens only when
+     * the timer has not lifted the fence, so that such a refusal does not wake all the others.
+     * Callers hold the coordinator monitor.
+     */
+    void endWaiting() {
+        if (acting) return;
+        wakeTimers();
+        looksChanged.signal();
     }
 
     /**
@@ -551,9 +570,10 @@ final class CoordinatorLeaseSchedule {
         lock.lock();
         try {
             Conflicts conflicts = new Conflicts();
+            Instant now;
             do {
-                awaitTurn(timer, conflicts);
-            } while (attempt(timer, conflicts));
+                now = awaitTurn(timer, conflicts);
+            } while (act(timer, conflicts, now));
         } finally {
             armed.remove(timer);
             lock.unlock();
@@ -561,19 +581,38 @@ final class CoordinatorLeaseSchedule {
     }
 
     /**
+     * Makes one attempt, and ends the other timers when it has fenced publication. If publication
+     * was fenced before, they have been woken already.
+     */
+    private boolean act(DeadlineTimer timer, Conflicts conflicts, Instant now) {
+        boolean fencedBefore = state.publicationFenced();
+        acting = true;
+        try {
+            return attempt(timer, conflicts, now);
+        } finally {
+            acting = false;
+            if (!fencedBefore && state.publicationFenced()) {
+                endWaiting();
+            }
+        }
+    }
+
+    /**
      * Waits for the pause after a refused save, and until the timer is due. An expired task waits
      * only for the pause, and a timer that no longer applies waits for nothing. The wait is worked
      * out again after every wake-up, so a wake-up does not shorten the pause, and a clock that was
-     * set back counts.
+     * set back counts. Returns the time at which the wait was over. Everything until the save is
+     * decided at that time, so that a clock that is set back meanwhile changes nothing.
      */
-    private void awaitTurn(DeadlineTimer timer, Conflicts conflicts) throws InterruptedException {
+    private Instant awaitTurn(DeadlineTimer timer, Conflicts conflicts) throws InterruptedException {
         long pauseEnd = System.nanoTime() + conflictPause(conflicts.count).toNanos();
         Instant now;
         while (stillApplies(timer, state.tasks.get(timer.taskId()), now = clock.instant())) {
             long wait = Math.max(pauseEnd - System.nanoTime(), nanosToDue(timer, now));
-            if (wait <= 0) return;
+            if (wait <= 0) return now;
             armed.get(timer).await(wait, TimeUnit.NANOSECONDS);
         }
+        return now;
     }
 
     /**
@@ -581,10 +620,10 @@ final class CoordinatorLeaseSchedule {
      * already stored: another coordinator may have saved it without a worker to offer the task
      * to, and no other timer is left for the task. Returns whether the timer has to try again.
      */
-    private boolean attempt(DeadlineTimer timer, Conflicts conflicts) {
+    private boolean attempt(DeadlineTimer timer, Conflicts conflicts, Instant now) {
         TaskRuntime task = state.tasks.get(timer.taskId());
-        if (!stillApplies(timer, task, clock.instant())) {
-            end(timer, conflicts);
+        if (!stillApplies(timer, task, now)) {
+            end(timer, conflicts, now);
             return false;
         }
         if (task.phase == DelegationReducer.Phase.OFFERED) {
@@ -594,23 +633,23 @@ final class CoordinatorLeaseSchedule {
         }
         try {
             if (timer instanceof ReviewTimer) {
-                // Not settled when the clock was set back just now. Then there is time to wait for again.
-                return !reviews.settleExpiredReview(task);
+                reviews.settleExpiredReview(task, now);
             } else if (task.phase == DelegationReducer.Phase.EXPIRED) {
-                offerAgain(task);
+                offerAgain(task, now);
             } else {
-                expire(task, "lease deadline elapsed");
+                expire(task, "lease deadline elapsed", now);
             }
         } catch (TranscriptConflictException conflict) {
             conflicts.onReoffer = task.phase == DelegationReducer.Phase.EXPIRED;
             onConflict.accept(conflict);
-            if (stillApplies(timer, state.tasks.get(timer.taskId()), clock.instant())) {
+            now = clock.instant(); // The load took time.
+            if (stillApplies(timer, state.tasks.get(timer.taskId()), now)) {
                 conflicts.count++;
                 logConflict(timer, task.attempt, conflicts);
                 return true;
             }
         }
-        end(timer, conflicts);
+        end(timer, conflicts, now);
         return false;
     }
 
@@ -619,7 +658,7 @@ final class CoordinatorLeaseSchedule {
      * have offered it again, so this one looks after the resume window. Only a re-offer that was
      * tried and refused is worth a warning.
      */
-    private void end(DeadlineTimer timer, Conflicts conflicts) {
+    private void end(DeadlineTimer timer, Conflicts conflicts, Instant now) {
         TaskRuntime task = state.tasks.get(timer.taskId());
         if (!isOfTimer(timer, task) || task.phase != DelegationReducer.Phase.EXPIRED) return;
         lookAfterResumeWindow(task);
@@ -627,7 +666,7 @@ final class CoordinatorLeaseSchedule {
             LOG.log(System.Logger.Level.WARNING, "the re-offer of task " + timer.taskId()
                     + " attempt " + task.attempt + " was not saved, and it is not possible now;"
                     + " the task stays expired until "
-                    + (CoordinatorCheckpointReoffer.canAutoReoffer(task, clock.instant())
+                    + (CoordinatorCheckpointReoffer.canAutoReoffer(task, now)
                             ? "a worker registers or " : "") + "someone offers it");
         }
     }

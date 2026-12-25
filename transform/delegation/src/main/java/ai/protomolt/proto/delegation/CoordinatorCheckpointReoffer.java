@@ -54,9 +54,11 @@ final class CoordinatorCheckpointReoffer {
      * Re-offers {@code task} from its latest valid checkpoint when it is expired, carries a
      * checkpoint for the expired attempt, and an eligible worker stream is currently connected.
      * Callers hold the coordinator monitor.
+     *
+     * @param now the time that decides whether the resume window is still open
      */
-    boolean reofferIfEligible(TaskRuntime task) {
-        if (!canAutoReoffer(task, publication.clock().instant())) {
+    boolean reofferIfEligible(TaskRuntime task, Instant now) {
+        if (!canAutoReoffer(task, now)) {
             return false;
         }
         var recordedLease = task.offer.getLeaseDuration();
@@ -94,7 +96,7 @@ final class CoordinatorCheckpointReoffer {
         }
         int reoffered = 0;
         for (TaskRuntime task : publication.state().tasks.values()) {
-            if (reofferIfEligible(task)) {
+            if (reofferIfEligible(task, publication.clock().instant())) {
                 reoffered++;
             }
         }

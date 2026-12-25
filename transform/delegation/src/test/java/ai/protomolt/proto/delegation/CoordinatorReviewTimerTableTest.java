@@ -11,6 +11,7 @@ import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskReject;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -34,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * has taken over the transcript while the review ran ("adopted"). The one without the timer brings
  * the task into its state.
  */
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class CoordinatorReviewTimerTableTest {
 
     /**

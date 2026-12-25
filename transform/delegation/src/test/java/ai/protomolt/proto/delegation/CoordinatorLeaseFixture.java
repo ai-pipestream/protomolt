@@ -15,6 +15,7 @@ import ai.protomolt.proto.delegation.v1.WorkerCapability;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.Timestamp;
 import io.grpc.stub.StreamObserver;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -49,7 +50,12 @@ import static ai.protomolt.proto.delegation.DelegationFixtures.uuid;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Coordinators on one shared transcript, their workers, and a clock that the test moves. */
+/**
+ * Coordinators on one shared transcript, their workers, and a clock that the test moves. A timer
+ * that goes wrong can keep the coordinator lock for good, and waiting for a lock cannot be
+ * interrupted. So each test runs on its own thread, which is left behind when the time is up.
+ */
+@Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 abstract class CoordinatorLeaseFixture {
     /** As precise as a real clock, and so more precise than the milliseconds of the transcript. */
     static final Instant START = Instant.parse("2026-12-10T06:00:00.123456789Z");
