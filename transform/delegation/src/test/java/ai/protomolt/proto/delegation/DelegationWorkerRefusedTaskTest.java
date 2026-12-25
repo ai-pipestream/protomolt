@@ -195,6 +195,32 @@ class DelegationWorkerRefusedTaskTest {
         assertThat(worker.streamOpen()).isTrue();
     }
 
+    /** Only the bad message is lost. The others arrive, whether they came before it or after it. */
+    @ParameterizedTest
+    @EnumSource
+    void aMessageThatTheClientCannotSendHoldsNoOtherOneUp(Transport transport) throws Exception {
+        connect(transport);
+        offer(TASK);
+        network.connections.getLast().losesFrames = true;
+        network.unsendable = frame -> frame.getTaskMessage().getText().equals("bad");
+        worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "before", "", List.of());
+        worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "bad", "", List.of());
+        // Another thread can still be busy with an earlier frame, and sends the bad one after it.
+        awaitTrue(() -> !worker.streamOpen());
+        comeBackUntil(() -> network.connections.size() > 2 && worker.awaitAdmission(PATIENCE));
+        for (int i = 0; i < 10; i++) {
+            worker.sendMessage(TASK, TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "after", "", List.of());
+        }
+        finish(List.of(TASK));
+
+        awaitTrue(() -> arrived(List.of(TASK)));
+        assertThat(recorded().filter(DelegateRequest::hasTaskMessage).map(frame -> frame.getTaskMessage().getText()))
+                .hasSize(11).startsWith("before").doesNotContain("bad");
+        assertThat(network.connections).hasSize(3);
+        assertThat(worker.streamOpen()).isTrue();
+        assertRecordedOnce();
+    }
+
     /**
      * An older coordinator says only that it refused something, and a name that the client does not
      * know says no more. The client gives nothing up that may be good, and it still gets everything
