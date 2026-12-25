@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -236,6 +237,8 @@ abstract class CoordinatorLeaseFixture {
     static final class CoordinatorWarnings extends Handler implements AutoCloseable {
         final Logger logger;
         final List<String> messages = new CopyOnWriteArrayList<>();
+        /** The level of each message. */
+        final List<Level> levels = new CopyOnWriteArrayList<>();
         final BlockingQueue<Throwable> failure = new LinkedBlockingQueue<>();
         volatile Consumer<String> onMessage = message -> { };
 
@@ -250,6 +253,7 @@ abstract class CoordinatorLeaseFixture {
 
         @Override
         public void publish(LogRecord record) {
+            levels.add(record.getLevel());
             messages.add(record.getMessage());
             onMessage.accept(record.getMessage());
             if (record.getThrown() != null) {

@@ -12,6 +12,8 @@ import ai.protomolt.proto.delegation.v1.ReviewFailed;
 import ai.protomolt.proto.delegation.v1.ReviewFailureCode;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
+import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.Timestamps;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -37,6 +39,9 @@ import java.util.stream.Collectors;
  * review frame is due, never how a frame becomes durable.
  */
 final class CoordinatorReviewRuntime {
+
+    private static final System.Logger LOG =
+            System.getLogger(InProcessDelegationCoordinator.class.getName());
 
     private final ReentrantLock lock;
     private final DelegationCoordinatorState state;
@@ -199,11 +204,23 @@ final class CoordinatorReviewRuntime {
         return !DelegationTimes.toInstant(started.getDeadline()).isAfter(now);
     }
 
-    /** Emits the review-failed frame for one started invocation. Callers hold the monitor. */
+    /**
+     * Emits the review-failed frame for one started invocation. A review cannot end before it began,
+     * so when the clock is behind the one that started it, the failure carries the time of the start.
+     * Callers hold the monitor.
+     */
     private void recordReviewFailure(TaskRuntime task, ReviewStarted started, ReviewFailureCode code,
             Instant now) {
+        Timestamp failedAt = DelegationTimes.toTimestamp(now);
+        if (Timestamps.compare(failedAt, started.getStartedAt()) < 0) {
+            LOG.log(System.Logger.Level.WARNING, "the clock " + Timestamps.toString(failedAt)
+                    + " is behind the coordinator that started the review of task " + task.taskId + " at "
+                    + Timestamps.toString(started.getStartedAt())
+                    + "; the failure of the review is recorded with the time of its start");
+            failedAt = started.getStartedAt();
+        }
         frames.emit(state.workerOf(task), task.taskId, task.attempt,
-                DelegateResponse.newBuilder().setSentAt(DelegationTimes.toTimestamp(now)).setReviewFailed(
+                DelegateResponse.newBuilder().setSentAt(failedAt).setReviewFailed(
                         ReviewFailed.newBuilder().setIdentity(started.getIdentity())
                                 .setCode(code)));
         wakeTimers.run();

@@ -16,6 +16,7 @@ import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
 import ai.protomolt.proto.delegation.v1.ReviewStarted;
+import ai.protomolt.proto.delegation.v1.SessionResumption;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import com.google.protobuf.ByteString;
@@ -122,6 +123,7 @@ final class CoordinatorWorkerSessions {
      * tells the worker that its number is still free.
      *
      * @throws HelloRefusedException if the hello is refused and not stored
+     * @throws HelloUsedException if the hello is not stored because its number is too low
      * @throws HelloAheadException if the hello is not stored because its number is too high
      */
     private DelegateResponse recordHello(Session session, DelegateRequest frame, boolean conditionalOpen) {
@@ -136,7 +138,7 @@ final class CoordinatorWorkerSessions {
             throw new IllegalArgumentException(
                     "this hello was already recorded; a new stream needs a new hello");
         }
-        requireNextNumber(session.workerId, frame.getSeq());
+        requireNextNumber(session.workerId, frame.getSeq(), live);
         // After a restart, the leases of a worker have no timer until its next hello.
         leaseSchedule.armRestoredLeases(session.workerId);
         AdmissionPolicy.Decision decision = decide(session.hello);
@@ -160,16 +162,14 @@ final class CoordinatorWorkerSessions {
         return answer;
     }
 
-    private void requireNextNumber(String workerId, long number) {
+    private void requireNextNumber(String workerId, long number, boolean live) {
         long expected = 1 + DelegationReplay.workerResumption(publication.state().entries, workerId)
                 .lastSequence(new Scope("", 0));
         if (number > expected) {
-            throw new HelloAheadException(number, expected);
+            throw new HelloAheadException(number, expected, live);
         }
         if (number < expected) {
-            throw new IllegalArgumentException("frame seq " + number
-                    + " rewinds the scope's next expected seq " + expected
-                    + "; a hello with this number was already recorded");
+            throw new HelloUsedException(number, expected, live);
         }
     }
 
@@ -210,11 +210,43 @@ final class CoordinatorWorkerSessions {
         if (session.admitted) {
             routing.recordWorkerProfiles(session.hello);
         }
-        publication.deliver(session, answer);
+        publication.deliver(session, withNextNumbers(session, answer));
         if (session.admitted) {
             leaseSchedule.resumeRestoredLeases(session);
             checkpointReoffer.reofferPendingForConnectedWorker(session);
         }
+    }
+
+    /**
+     * Adds what the worker needs to go on: its open tasks, and the numbers of its next frames. That
+     * goes to the stream alone. The transcript has it already, and a coordinator of an earlier
+     * version refuses to load fields that it does not know.
+     */
+    private DelegateResponse withNextNumbers(Session session, DelegateResponse answer) {
+        if (!session.admitted) {
+            return answer;
+        }
+        DelegationCoordinatorState state = publication.state();
+        List<TaskRuntime> open = state.tasks.values().stream()
+                .filter(task -> task.workerId.equals(session.workerId) && isOpen(task.phase)).toList();
+        if (open.size() > DelegationValidation.MAX_OPEN_TASKS) {
+            // A part of them would tell the worker that the others are over.
+            return answer;
+        }
+        WorkerResumption recorded = DelegationReplay.workerResumption(state.entries, session.workerId);
+        SessionResumption.Builder resumption = SessionResumption.newBuilder();
+        for (TaskRuntime task : open) {
+            resumption.addOpenTasks(DelegationReplay.nextNumbers(recorded, task.taskId, task.attempt));
+        }
+        return answer.toBuilder()
+                .setAdmission(answer.getAdmission().toBuilder().setResumption(resumption)).build();
+    }
+
+    private static boolean isOpen(DelegationReducer.Phase phase) {
+        return switch (phase) {
+            case OFFERED, LEASED, CANDIDATE -> true;
+            case REJECTED, BLOCKED, FAILED, CANCELLED, EXPIRED, ACCEPTED -> false;
+        };
     }
 
     /** Whether this very frame is stored. Refuses another frame that uses its id. */
@@ -411,8 +443,12 @@ final class CoordinatorWorkerSessions {
                         .withDescription(e.getMessage()).asRuntimeException());
             } catch (HelloAheadException e) {
                 ended = true;
-                responseObserver.onError(Status.FAILED_PRECONDITION
-                        .withDescription(e.getMessage()).asRuntimeException());
+                responseObserver.onError(Status.FAILED_PRECONDITION.withDescription(e.getMessage())
+                        .asRuntimeException(HelloNumbers.trailers(e.refusal())));
+            } catch (HelloUsedException e) {
+                ended = true;
+                responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(e.getMessage())
+                        .asRuntimeException(HelloNumbers.trailers(e.refusal())));
             } catch (IllegalArgumentException e) {
                 ended = true;
                 disconnectSession();

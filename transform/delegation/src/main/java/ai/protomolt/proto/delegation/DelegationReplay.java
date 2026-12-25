@@ -11,6 +11,7 @@ import ai.protomolt.proto.delegation.v1.CheckpointReference;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
 import ai.protomolt.proto.delegation.v1.DelegateResponse;
 import ai.protomolt.proto.delegation.v1.Lane;
+import ai.protomolt.proto.delegation.v1.OpenTask;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.Transcript;
 import ai.protomolt.proto.delegation.v1.TranscriptEntry;
@@ -135,6 +136,19 @@ final class DelegationReplay {
             }
         }
         return new WorkerResumption(sequences, progress, checkpoints);
+    }
+
+    /** The numbers that a worker's next frames about one attempt must carry. */
+    static OpenTask nextNumbers(WorkerResumption recorded, String taskId, int attempt) {
+        Scope scope = new Scope(taskId, attempt);
+        return OpenTask.newBuilder()
+                .setTaskId(taskId)
+                .setAttempt(attempt)
+                .setNextSeq(recorded.lastSequence(scope) + 1)
+                .setNextMessageSeq(recorded.lastSequence(new Scope(taskId, 0)) + 1)
+                .setNextProgressSeq(recorded.lastProgressSequence(scope) + 1)
+                .setNextCheckpointSeq(recorded.lastCheckpointSequence(scope) + 1)
+                .build();
     }
 
     /**

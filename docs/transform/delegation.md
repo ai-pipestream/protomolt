@@ -50,7 +50,7 @@ The answer tells the worker what became of its hello:
 | Admission decision | The hello and the decision are recorded | The next one |
 | `PERMISSION_DENIED` and the reason | Refused and not recorded: an admitted worker is connected under that identity, the last recorded answer is a refusal too, or the decision cannot be recorded | The same one |
 | `FAILED_PRECONDITION` | The number is higher than the one that this coordinator expects. If the worker counted right, the coordinator has not read the last hellos yet, which another coordinator recorded | The same one, until the coordinator has read them. A hello does not make it read them: it does so when it next looks after a lease, or on a reload |
-| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before. `DelegationWorker` goes one further with each `start()` |
+| `INVALID_ARGUMENT` | The hello itself is wrong, for example its number was used before, or it was already recorded | The expected one, which the error names if the number was used before, also [for a program to read](#the-coordinator-tells-the-worker-the-next-numbers). `DelegationWorker` takes it at once |
 | Any other error | The hello may or may not be recorded, for example because the admission policy failed or the save did | Try the same one first |
 
 The frame id and the number are checked before the admission policy is asked. A
@@ -332,7 +332,9 @@ what the other one wrote. A verdict in the last moment is safe while the time
 that its save takes and the difference between the two clocks together stay
 below the `saveTimeout()`. Otherwise the other coordinator can end the review
 first, and the verdict is refused. A reload by the operator does not wait: it fails
-every review that is still running as interrupted.
+every review that is still running as interrupted, and so does a coordinator that
+starts. When its clock is behind the start of the review, the failure carries the
+time of that start, and the log has a warning with both times.
 
 A load that fails does not fence the coordinator. It is tried again after a
 pause, eight times in a row at most. Calls do not wait for these loads. After
@@ -508,22 +510,62 @@ scopes while the coordinator still holds the transcript. Only a frame that
 passes the contract checks takes its numbers. A message, progress event,
 checkpoint, or heartbeat that the client refuses throws to its caller, and the
 next one is sent as if it had never been asked for. Several threads may send at
-the same time. Three boundaries stay loud rather than silently repaired:
+the same time. Two boundaries stay loud rather than silently repaired:
 
 - a coordinator that lost the transcript entirely (the in-memory store across
   a restart) rejects the continued hello as a sequence gap. Run the durable
-  store, or restart the workers when the server restarts;
-- a cancellation that is recorded while the worker is away is not sent to it
-  later. The task goes on until the worker sends something about it. The
-  coordinator refuses that and ends the stream, and `DelegationWorker` gives the
-  attempt up; and
-- a frame that the coordinator refuses for another reason, such as a candidate
-  that violates its contract, ends its attempt in the same way.
+  store, or restart the workers when the server restarts; and
+- a frame that the coordinator refuses, such as a candidate that violates its
+  contract, ends the stream, and `DelegationWorker` gives its attempt up.
+
+### The coordinator tells the worker the next numbers
+
+A worker does not have to try out which number comes next. It hears it three times:
+
+| When | What the worker gets | What `DelegationWorker` does |
+|---|---|---|
+| Its hello has a wrong number | The status as always, and a `HelloRefusal` in the binary trailer `ai.protomolt.proto.delegation.v1.HelloRefusal-bin` with the `expected_seq` | It sends the hello again at once with that number, within the same `start()`. It does that once for each `start()` |
+| It is admitted | `resumption` in the admission: every open task (offered, leased, or under review) with its attempt and the numbers of the next frame, message, progress event, and checkpoint | It gives up every attempt that is not open any more, for example because it was cancelled meanwhile. What it still has and the coordinator does not gets the expected numbers, so a frame that is gone leaves no gap |
+| It gets an offer | The same numbers for the offered attempt, as `open_task` of the frame. The messages of a task are counted over all its attempts, and the earlier ones may be over since long before the admission | It goes on with the number of the next message, unless it has counted further itself |
+
+So a new program that takes over the worker id of an earlier one is admitted on
+its second connection, however many hellos are recorded. It does not take over
+the work: the offers and unsent results of the earlier program were in its
+memory. Those attempts end with their leases, and the coordinator can offer the
+tasks again. The new program can send messages about the open tasks at once, and
+about any other task when it gets the next offer. When a `DelegationWorker` comes
+back and an attempt is over, its log names it: with a warning if the attempt had
+sent no result or failure yet, because its work is lost, and otherwise in one
+line for all, because the result may well have arrived.
+
+Two programs that run at the same time under one worker id would push each other
+out again and again. So as long as an admitted stream of the worker is connected,
+the coordinator does not give the number away. `HelloRefusal` then has
+`worker_connected` instead, and the error text says that the worker is still
+connected. The client then moves on by one number for each `start()`, as it did
+before there was a `HelloRefusal`. That still gets it in after enough tries, for
+example when a machine went down and the coordinator has not noticed yet. The
+program that is pushed out keeps its results and sends them when it is admitted
+again. Give each program a worker id of its own. With two coordinators on one
+store, each one knows only its own streams, so the second one gives the number
+away while the worker is connected to the first one.
+
+A number that is lower than the last one is not taken over. That coordinator has
+not recorded all hellos, but another one may have.
+
+Both sides work with an earlier version of the other. An earlier client ignores
+the new fields. An earlier coordinator does not send them, and then the client
+counts up, one number for each `start()`, and learns of a cancellation only when
+the coordinator refuses its next frame about the task. The numbers are not
+stored with the admission or the offer, so an earlier coordinator can still load the
+transcript. A worker with more than 4,096 open tasks gets no `resumption`.
+
+### Frames that were lost
 
 A frame can be lost with its stream before the coordinator recorded it, and the
 coordinator reads nothing behind a frame that it refuses. The worker cannot see
 either of that. So `DelegationWorker` keeps what it has sent, up to the last
-1,000 frames, and sends it again as it was after the next admission. When there
+1,000 frames, and sends it again after the next admission. When there
 are more, the oldest frame goes, because it has most likely arrived, and the log
 of the worker names every result that goes. The coordinator passes over the frames
 that it has recorded. The start of the review of a candidate shows that
@@ -552,15 +594,16 @@ written, or a frame that came while the coordinator waited for its reload after
 a failed save: then everything is sent again, however often that happens. When
 the call that sends a frame fails on the worker's own side, `DelegationWorker`
 knows which frame that is. It sends it once more behind the others, and then not
-again, and the log says so. No other task loses anything. A frame that gRPC
-refuses only after that call, because the stub has a limit for outbound
-messages, is not named, and counts like an error without a name.
+again, and the log says so. No other task loses anything, and if the frame was a
+message that never went out, the other messages of its task still arrive. A
+frame that gRPC refuses only after that call, because the stub has a limit for
+outbound messages, is not named, and counts like an error without a name.
 
 A hello that got no answer does not leave a gap. The next `start()` sends the
 same number again. If the earlier hello was recorded after all, the coordinator
-refuses that number with `INVALID_ARGUMENT`, and the `start()` after it uses the
-next one. A `DelegationWorker` that was refused can call `start()` again as soon
-as `awaitAdmission` has returned.
+refuses that number and says which one is next, as described above. A
+`DelegationWorker` that was refused can call `start()` again as soon as
+`awaitAdmission` has returned.
 
 Until the coordinator has admitted the worker, `DelegationWorker` sends nothing
 but the hello, however many calls of `start()` that takes. Meanwhile the tasks go
@@ -574,10 +617,16 @@ on:
 | The lease of an attempt ends | The attempt is given up, because the coordinator would refuse everything about it and end the new stream. The task can come back as a new attempt |
 | Somebody calls `close()` | Nothing waits any more, and nothing is sent |
 
-A fresh worker process that takes over an existing worker id does not know the
-number that its hello must carry. It begins at 1 and is refused with
-`INVALID_ARGUMENT`, one number further with each `start()`, until it has counted
-past the recorded hellos of that id. A new identity starts clean.
+### What a worker can still lose
+
+- A program that ends takes its results that did not arrive with it. The task
+  comes back as a new attempt when the lease has ended.
+- When more than 1,000 frames wait, the oldest ones go. The later ones still
+  arrive, but a result that had to go is lost, and the log names it.
+- A verdict that the coordinator records while the worker is away is not sent to
+  it later. After an acceptance the task is not open any more, which the worker
+  learns with its admission. After a revision request the attempt ends with its
+  lease.
 
 ## Security boundary
 

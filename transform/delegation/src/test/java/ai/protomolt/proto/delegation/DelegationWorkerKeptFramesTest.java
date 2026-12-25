@@ -6,6 +6,8 @@ import ai.protomolt.proto.delegation.DelegationWorkerStateTest.State;
 import ai.protomolt.proto.delegation.WorkerNetwork.Transport;
 import ai.protomolt.proto.delegation.v1.CompletionCandidate;
 import ai.protomolt.proto.delegation.v1.DelegateRequest;
+import ai.protomolt.proto.delegation.v1.RevisionRequested;
+import ai.protomolt.proto.delegation.v1.TaskMessageKind;
 import ai.protomolt.proto.delegation.v1.TaskOffer;
 import ai.protomolt.proto.delegation.v1.WorkerHello;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,34 @@ class DelegationWorkerKeptFramesTest {
     }
 
     /**
+     * The connection ends after the result was recorded, before the client hears of its review. A
+     * revision request says that it was recorded, but nothing about the frames of another task that went
+     * out before it on this stream: the coordinator may not have read those.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aResultThatHasToBeRevisedIsNotSentAgain(Transport transport) throws Exception {
+        try (var log = new CoordinatorLeaseFixture.CoordinatorWarnings(DelegationWorker.class);
+             Script script = new Script(transport)) {
+            script.acceptsAAndB();
+            script.step("A", "reports");
+            script.step("B", "ends");
+            script.step("is", "lost");
+            assertThat(script.lastSent()).isEqualTo("A1 A2 B1 B2");
+
+            script.say(script.response(uuid("B")).setRevisionRequested(
+                    RevisionRequested.newBuilder().setAttempt(1).setRevision(1).setFeedback("once more")));
+            script.step("is", "lost");
+            assertThat(script.lastSent()).isEqualTo("A1 A2");
+
+            script.step("is", "lost", "for", "an", "hour");
+            assertThat(log.messages).as("the revision is lost, and the first result does not hide that").hasSize(2)
+                    .anyMatch(line -> line.startsWith("attempt 1 of task " + uuid("B") + " is given up"))
+                    .anyMatch(line -> line.startsWith("attempt 1 of task " + uuid("A") + " is given up"));
+        }
+    }
+
+    /**
      * The client knows which frame it could not send, and what else went over the stream may never
      * have been read. So only that frame is to blame: it comes last, and then not at all.
      */
@@ -74,6 +104,60 @@ class DelegationWorkerKeptFramesTest {
                     + uuid("A") + " is not sent again")).hasSize(1);
             script.step("is", "lost", "for", "an", "hour");
             assertThat(script.isOver("A")).as("the attempt ends with its lease").isTrue();
+        }
+    }
+
+    /**
+     * The coordinator wants every number of a task's messages. So the later ones move up when one is
+     * dropped that was never sent, and the earlier one, which may not have arrived, keeps its number.
+     * If the dropped one was sent before, it may be recorded, and then its number is taken. The frames
+     * of another task keep their numbers in any case, also the higher ones.
+     */
+    @ParameterizedTest
+    @CsvSource({"DIRECT, false", "ASYNCHRONOUS, false", "DIRECT, true", "ASYNCHRONOUS, true"})
+    void aMessageThatCannotBeSentLeavesNoGap(Transport transport, boolean sentBefore) throws Exception {
+        try (Script script = new Script(transport)) {
+            script.acceptsAAndB();
+            script.step("B", "reports");
+            script.step("B", "reports");
+            script.step("A", "says");
+            List<String> bad = new CopyOnWriteArrayList<>();
+            Runnable others = () -> {
+                for (int i = 0; i < 2; i++) {
+                    script.worker.sendMessage(uuid("A"), TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "note", "", List.of());
+                }
+            };
+            if (sentBefore) {
+                script.step("A", "says");
+                bad.add(script.handedOver().toList().getLast().getFrameId());
+                script.step("A", "says");
+                script.step("A", "says");
+            }
+            script.network.unsendable = frame -> {
+                if (bad.isEmpty() && frame.hasTaskMessage()) {
+                    bad.add(frame.getFrameId());
+                    others.run(); // Two more, before the client knows that this one fails.
+                }
+                return bad.contains(frame.getFrameId());
+            };
+            if (sentBefore) {
+                script.step("is", "lost"); // It fails for the first time when it is sent again.
+            } else {
+                script.worker.sendMessage(uuid("A"), TaskMessageKind.TASK_MESSAGE_KIND_NOTE, "bad", "", List.of());
+                awaitTrue(() -> !script.worker.streamOpen());
+            }
+            for (int failures = 1; failures <= 2; failures++) {
+                assertThat(script.worker.streamOpen()).isFalse();
+                script.start();
+                script.say(script.admission(true));
+            }
+
+            assertThat(script.worker.streamOpen()).isTrue();
+            assertThat(script.lastSent()).isEqualTo("A1 B1 B2 B3 " + (sentBefore ? "a1 a3 a4" : "a1 a2 a3"));
+            assertThat(script.network.connections.getLast().handedOver).noneMatch(
+                    frame -> bad.contains(frame.getFrameId()));
+            script.step("A", "says");
+            assertThat(script.lastSent()).endsWith(sentBefore ? "a3 a4 a5" : "a2 a3 a4");
         }
     }
 

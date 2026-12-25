@@ -168,7 +168,7 @@ final class CoordinatorPublication {
     void deliver(Session session, DelegateResponse response) {
         if (session.connected && (session.admitted || response.hasAdmission())) {
             try {
-                session.responses.onNext(DelegationWorkerView.frame(response));
+                session.responses.onNext(DelegationWorkerView.frame(withNextNumbers(session, response)));
             } catch (RuntimeException deliveryFailure) {
                 // The transcript and live projection have already committed. A broken
                 // stream cannot undo the decision; the worker can replay the event feed.
@@ -180,6 +180,21 @@ final class CoordinatorPublication {
         }
         // A dead stream gets nothing; the recorded frame is on the event feed and the
         // next stream for this worker continues the coordinator sequence past it.
+    }
+
+    /**
+     * Adds the worker's next numbers to an offer, because an earlier program of the worker may have
+     * sent messages about the task. The recorded frame stays without them, and so does an offer that
+     * they would make too large.
+     */
+    private DelegateResponse withNextNumbers(Session session, DelegateResponse response) {
+        if (!response.hasOffer()) {
+            return response;
+        }
+        DelegateResponse numbered = response.toBuilder().setOpenTask(DelegationReplay.nextNumbers(
+                DelegationReplay.workerResumption(state.entries, session.workerId),
+                response.getTaskId(), response.getOffer().getAttempt())).build();
+        return numbered.getSerializedSize() <= DelegationValidation.MAX_FRAME_BYTES ? numbered : response;
     }
 
     boolean matchesRequest(TranscriptEntry entry) {
