@@ -174,6 +174,24 @@ class SparqlRowsTest {
         requireRows(names, pattern, rows);
     }
 
+    /** Jena puts the value into the patterns, and then the condition of the {@code OPTIONAL} does not find it any more. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
+            s o w ; ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w FILTER (?s != <urn:b>) } FILTER (?s IN (<urn:a>, <urn:b>))        ; a b ab, b a -
+            s o w ; ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w FILTER (STR(?o) != 'x') } FILTER (?s = <urn:c> || ?o = <urn:b>)   ; a b ab, c a -
+            s o w ; ?s <urn:q> ?o OPTIONAL { ?s <urn:v> ?w FILTER (?s != <urn:b> && ?o = <urn:b>) } FILTER (?s = <urn:a> || ?o = <urn:b>) ; a b ab
+            s o w ; ?s <urn:q> ?o OPTIONAL { <urn:m> <urn:n> ?w FILTER EXISTS { ?s <urn:v> ?x } } FILTER (?s IN (<urn:a>, <urn:b>)) ; a b 1, b a -
+            s o z ; ?s <urn:q> ?o OPTIONAL { { <urn:m> <urn:n> ?z FILTER (!BOUND(?o)) } FILTER (?s != <urn:b>) } FILTER (?s = <urn:a>) ; a b 1
+            s o z ; ?s <urn:q> ?o OPTIONAL { { SELECT ?z { <urn:m> <urn:n> ?z } LIMIT 1 } FILTER (?s != <urn:b>) } FILTER (?s IN (<urn:a>, <urn:b>)) \
+                    ; a b 1, b a -
+            s z   ; ?s <urn:q> ?o { <urn:a> <urn:v> ?w OPTIONAL { <urn:m> <urn:n> ?z FILTER (?s != <urn:x>) } } FILTER (?s IN (<urn:a>, <urn:b>)) ; a -, b -
+            s z w ; ?s <urn:n> ?z OPTIONAL { <urn:a> <urn:v> ?w FILTER (STR(?z) = '1') } FILTER (?z = 1.0 || ?z = 'x')        ; m 1 ab, n x -
+            s z w ; ?s <urn:n> ?z OPTIONAL { { <urn:a> <urn:v> ?w FILTER (!BOUND(?s)) } FILTER (STR(?z) = '1') } FILTER (?z = 1.0) ; m 1 ab
+            """)
+    void theConditionOfAnOptionalPatternKnowsTheValue(String names, String pattern, String rows) {
+        requireRows(names, pattern, rows);
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = ';', quoteCharacter = '"', textBlock = """
             s     ; { SELECT * { ?s <urn:q> ?o } ORDER BY ?s LIMIT 1 } FILTER (?s = <urn:b>)                 ;
@@ -286,6 +304,7 @@ class SparqlRowsTest {
             s o ; ?s <urn:q> ?o FILTER EXISTS { ?s <urn:q> ?o { ?s <urn:q> ?z BIND (EXISTS { ?o <urn:v> ?x } AS ?e) FILTER (!?e) } } ; a b
             s o ; ?s <urn:q> ?o FILTER EXISTS { ?s <urn:q> ?o { { SELECT ?s { ?s <urn:q> ?z } ORDER BY ?s LIMIT 1 } UNION { ?s <urn:x> ?z } } } \
                     ; a b, b a, c a
+            s o   ; ?s <urn:q> ?o FILTER EXISTS { OPTIONAL { ?x <urn:v> ?w } OPTIONAL { ?s <urn:n> ?z } FILTER (?s = <urn:a>) } ; a b
             s o   ; ?s <urn:q> ?o FILTER EXISTS { ?s <urn:q> ?o OPTIONAL { <urn:a> <urn:v> ?w BIND (EXISTS { ?o <urn:v> ?x } AS ?e) } FILTER (!?e) } \
                     ; a b
             """)
