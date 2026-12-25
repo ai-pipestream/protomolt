@@ -297,9 +297,23 @@ paths avoid touching unselected subjects:
   registration rather than dropped. A binary version that no longer passes
   validation, a reference into another Apicurio group, or an unreadable
   descriptor-set or compatibility answer from a peer fails that subject or the
-  run instead of being read as absent. So does an Apicurio subject or version
-  listing without a readable list, and so does a version recorded as binary
-  whose bytes are missing: its derived text never stands in for it. A write that
+  run instead of being read as absent. So does a version recorded as binary
+  whose bytes are missing: its derived text never stands in for it. When a
+  write or its compatibility check fails at the peer, that subject is reported
+  with the cause and the others go on. Only a subject that waits for a version
+  that was not written stops there too, so that nothing takes the place of its
+  own versions. The next run goes on with both once the cause is gone; as long
+  as a version is in conflict, every subject that waits for it stays behind. An
+  Apicurio subject or version listing holds every
+  entry that is there during the whole read, also while others write to the
+  registry. When it does not fit its own count, or too many entries disappear
+  between two pages, the peer reads it again, up to five times in all, and
+  then fails. An answer that is a redirect to something else, that has another
+  successful status than 200, or that gives no text or no readable references
+  fails as well. Apicurio does not give the text of a
+  disabled version, so a subject with one cannot be read until the version is
+  enabled; the error names it. The compatibility rule of an Apicurio subject is
+  the one of its artifact, then of its group, then the global one. A write that
   loses a race on the peer (HTTP 409 with `error_code` 40902) is reported as a
   race, not as an incompatible schema. A `nativePathPrefix` the peer does not
   serve fails the read: taking its 404 for "no binary" would register printed
