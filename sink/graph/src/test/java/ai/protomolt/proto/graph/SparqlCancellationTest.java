@@ -23,9 +23,13 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -65,6 +69,9 @@ class SparqlCancellationTest {
             "ASK { GRAPH <urn:g> { " + NO_ROW + " } }",
             "CONSTRUCT { ?s0 ?p0 ?o0 } { GRAPH <urn:g> { " + NO_ROW + " } }",
             "DESCRIBE ?s0 { GRAPH <urn:g> { " + NO_ROW + " } }");
+    private static final SparqlQueryCall LONG_QUERY = SparqlQueryCall.of(QUERIES.getFirst(), SCOPE);
+    private static final SparqlUpdateCall STORED = SparqlUpdateCall.of(
+            "INSERT DATA { GRAPH <urn:g> { <urn:a> <urn:q> 'ab' . <urn:b> <urn:q> <urn:a> } }");
 
     private static final List<String> UPDATES = List.of(
             "INSERT { GRAPH <urn:g> { <urn:new> ?p0 ?o0 } } WHERE { GRAPH <urn:g> { " + MANY_ROWS + " } }",
@@ -78,8 +85,7 @@ class SparqlCancellationTest {
     @BeforeEach
     void start() throws Exception {
         routes = new SparqlRoutes(SparqlRoutes.capabilities(), Set.of("urn:g"));
-        routes.update(Route.LOCAL, SparqlUpdateCall.of(
-                "INSERT DATA { GRAPH <urn:g> { <urn:a> <urn:q> 'ab' . <urn:b> <urn:q> <urn:a> } }"));
+        routes.update(Route.LOCAL, STORED);
         stored = routes.everyQuad();
     }
 
@@ -143,7 +149,7 @@ class SparqlCancellationTest {
     void anInterruptedThreadEndsItsWork(Route route) {
         Thread worker = Thread.currentThread();
         for (Runnable work : List.<Runnable>of(
-                () -> routes.query(route, SparqlQueryCall.of(QUERIES.getFirst(), SCOPE)),
+                () -> routes.query(route, LONG_QUERY),
                 () -> routes.update(route, SparqlUpdateCall.of(UPDATES.getFirst())))) {
             Thread.ofVirtual().start(() -> {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(500));
@@ -167,7 +173,7 @@ class SparqlCancellationTest {
             return false;
         };
         Throwable failure = catchThrowable(() -> routes.query(
-                route, SparqlQueryCall.of(QUERIES.getFirst(), SCOPE), broken, LONG_DEADLINE));
+                route, LONG_QUERY, broken, LONG_DEADLINE));
         if (failure instanceof GraphProviderException ended) {
             assertThat(ended.code()).isEqualTo(Status.Code.CANCELLED);
         } else {
@@ -212,7 +218,7 @@ class SparqlCancellationTest {
         var channel = InProcessChannelBuilder.forName(name).build();
         try (var client = new GrpcGraphProvider(SparqlRoutes.capabilities(), channel, true, LONG_DEADLINE)) {
             for (Consumer<Cancellation> call : List.<Consumer<Cancellation>>of(
-                    caller -> client.query(SparqlQueryCall.of(QUERIES.getFirst(), SCOPE), caller),
+                    caller -> client.query(LONG_QUERY, caller),
                     caller -> client.readGraph(new GraphReadSelection.EntireDataset(), caller))) {
                 var failure = catchThrowableOfType(
                         GraphProviderException.class, () -> call.accept(afterAMoment()));
@@ -221,6 +227,71 @@ class SparqlCancellationTest {
             }
         } finally {
             server.shutdownNow();
+        }
+    }
+
+    /**
+     * A query that computes does not leave the processor of its virtual thread. With one on each processor,
+     * no other virtual thread has a turn, so nothing that stops them can wait for one.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Status.Code.class, names = {"DEADLINE_EXCEEDED", "CANCELLED"})
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aServerWithVirtualThreadsIsFreeAgain(Status.Code end) throws Exception {
+        boolean late = end == Status.Code.DEADLINE_EXCEEDED;
+        try (var server = new SparqlRoutes(
+                SparqlRoutes.capabilities(), Set.of("urn:g"), Executors.newVirtualThreadPerTaskExecutor())) {
+            server.update(Route.LOCAL, STORED);
+            assertThat(oneOnEachProcessor(Executors.newCachedThreadPool(), () -> server.query(Route.GRPC, LONG_QUERY,
+                    late ? Cancellation.NONE : afterAMoment(), late ? Duration.ofSeconds(1) : LONG_DEADLINE)))
+                    .containsOnly(end);
+            server.query(Route.GRPC, SparqlQueryCall.of("ASK { }", SCOPE));
+        }
+    }
+
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aQueryOnEachVirtualThreadEnds() throws Exception {
+        assertThat(oneOnEachProcessor(Executors.newVirtualThreadPerTaskExecutor(),
+                () -> routes.query(Route.LOCAL, LONG_QUERY, afterAMoment(), LONG_DEADLINE)))
+                .containsOnly(Status.Code.CANCELLED);
+    }
+
+    @Test
+    @Timeout(value = SECONDS, unit = TimeUnit.SECONDS, threadMode = ThreadMode.SEPARATE_THREAD)
+    void aServerWhoseVirtualThreadsAreInterruptedEndsItsWork() throws Exception {
+        ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+        try (var server = new SparqlRoutes(SparqlRoutes.capabilities(), Set.of("urn:g"), threads)) {
+            server.update(Route.LOCAL, STORED);
+            Thread.ofPlatform().start(() -> {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(500));
+                threads.shutdownNow();
+            });
+            var failure = catchThrowableOfType(GraphProviderException.class,
+                    () -> server.query(Route.GRPC, LONG_QUERY, Cancellation.NONE, LONG_DEADLINE));
+            assertThat(failure.code()).isEqualTo(Status.Code.CANCELLED);
+            while (Thread.getAllStackTraces().keySet().stream()
+                    .anyMatch(thread -> thread.getName().equals("protomolt-jena-grpc-call"))) {
+                Thread.sleep(10);
+            }
+        }
+    }
+
+    /** Returns how each of the queries ended. */
+    private static List<Status.Code> oneOnEachProcessor(ExecutorService callers, Runnable query) throws Exception {
+        try {
+            var ends = new ArrayList<Future<Status.Code>>();
+            for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) {
+                ends.add(callers.submit(
+                        () -> catchThrowableOfType(GraphProviderException.class, query::run).code()));
+            }
+            var codes = new ArrayList<Status.Code>();
+            for (Future<Status.Code> end : ends) {
+                codes.add(end.get());
+            }
+            return codes;
+        } finally {
+            callers.shutdownNow();
         }
     }
 

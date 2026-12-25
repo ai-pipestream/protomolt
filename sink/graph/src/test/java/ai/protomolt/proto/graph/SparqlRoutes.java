@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -56,11 +57,7 @@ final class SparqlRoutes implements AutoCloseable {
     /** The number of queries and updates that reached the server. */
     private final AtomicInteger received = new AtomicInteger();
     /** The threads of the server. A call keeps one of them as long as the server works for it. */
-    private final ThreadPoolExecutor serverThreads = (ThreadPoolExecutor) Executors.newCachedThreadPool(work -> {
-        Thread thread = new Thread(work, "sparql-routes-server");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService serverThreads;
     private final JenaGraphProvider backing;
     private final JenaGrpcDatasetService service;
     private final Server server;
@@ -68,6 +65,16 @@ final class SparqlRoutes implements AutoCloseable {
 
     /** Starts a provider with {@code capabilities} whose remote callers may read {@code visible}. */
     SparqlRoutes(GraphProviderCapabilities capabilities, Set<String> visible) throws IOException {
+        this(capabilities, visible, Executors.newCachedThreadPool(work -> {
+            Thread thread = new Thread(work, "sparql-routes-server");
+            thread.setDaemon(true);
+            return thread;
+        }));
+    }
+
+    SparqlRoutes(GraphProviderCapabilities capabilities, Set<String> visible, ExecutorService serverThreads)
+            throws IOException {
+        this.serverThreads = serverThreads;
         backing = JenaGraphProvider.createInMemory(capabilities);
         service = new JenaGrpcDatasetService(
                 backing, caller -> visible, TrustedProjectorHarness.authorizer(), Duration.ofSeconds(30));
@@ -114,7 +121,7 @@ final class SparqlRoutes implements AutoCloseable {
 
     /** Whether the server still works for a call, also for one whose caller has gone. */
     boolean serverIsBusy() {
-        return serverThreads.getActiveCount() > 0;
+        return ((ThreadPoolExecutor) serverThreads).getActiveCount() > 0;
     }
 
     private <T> T answeredByTheServer(Route route, Supplier<T> call) {
