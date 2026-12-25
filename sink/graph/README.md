@@ -255,11 +255,16 @@ Alongside `SnapshotProjector`, `sink/graph` implements `GraphProvider` from `sin
   too. A process that uses only `GrpcGraphProvider` keeps it. If the program that runs the provider
   gave Jena a default base that is not a `file:` address, queries and updates take that one. The
   client cannot know it, so use full names for the graphs of such a server.
-- Optimizer: `SparqlOptimizer` is Jena's own one, except for `EXISTS`: a query with 30 of them inside
-  each other would keep a thread busy for minutes. If the program that runs the provider has set an
-  optimizer, with `Optimize.setFactory` or as `ARQConstants.sysOptimizerFactory` in the settings of
-  Jena, queries and updates use that one. Such a program has to protect itself. With an optimizer
-  that is built on Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
+- Optimizer: `SparqlOptimizer` is Jena's own one, except for two things. A query with 30 `EXISTS`
+  inside each other would keep a thread busy for minutes. And for some filters and groups, Jena gives
+  rows twice, too few of them or some that do not exist, for example for `?s = <a> || ?o = <b>`. If the
+  program that runs the provider has set an optimizer, with `Optimize.setFactory` or as
+  `ARQConstants.sysOptimizerFactory` in the settings of Jena, queries and updates use that one, with
+  the rows that it gives. Such a program has to protect itself. With an optimizer that is built on
+  Jena's `OptimizerStd`, a query of a few hundred characters takes minutes again.
+- Rows that are still wrong with Jena: `OPTIONAL { ... FILTER (?x = ?y) }`, if `?y` comes from another
+  `OPTIONAL` and has no value, and a `SELECT DISTINCT` in a group, which joins equal rows in front of
+  it only once. An `UNFOLD` fails on a TDB2 store if it has an `EXISTS`.
 - Cancellation: a query or update ends soon after its caller has gone or its deadline has passed, and
   gives back its thread and its transaction. Three things run to their end first: a single `DROP`,
   one match of a regular expression, and the wait for the server behind a `SERVICE` or `LOAD`.

@@ -1,11 +1,22 @@
 package ai.protomolt.proto.graph;
 
+import java.util.List;
+import org.apache.jena.graph.Node;
+import org.apache.jena.graph.Triple;
+import org.apache.jena.sparql.algebra.Op;
+import org.apache.jena.sparql.algebra.op.OpBGP;
+import org.apache.jena.sparql.algebra.op.OpFilter;
 import org.apache.jena.sparql.algebra.op.OpPath;
 import org.apache.jena.sparql.algebra.op.OpPropFunc;
+import org.apache.jena.sparql.algebra.op.OpQuadPattern;
+import org.apache.jena.sparql.core.BasicPattern;
+import org.apache.jena.sparql.core.Var;
 import org.apache.jena.sparql.engine.ExecutionContext;
 import org.apache.jena.sparql.engine.QueryIterator;
+import org.apache.jena.sparql.engine.binding.Binding;
 import org.apache.jena.sparql.engine.iterator.QueryIterPath;
 import org.apache.jena.sparql.engine.iterator.QueryIterProcedure;
+import org.apache.jena.sparql.engine.iterator.QueryIterProcessBinding;
 import org.apache.jena.sparql.engine.main.OpExecutor;
 import org.apache.jena.sparql.engine.main.OpExecutorFactory;
 import org.apache.jena.sparql.engine.main.QC;
@@ -39,6 +50,11 @@ final class SparqlExecutor {
         }
 
         @Override
+        protected QueryIterator exec(Op pattern, QueryIterator input) {
+            return super.exec(pattern, withPossiblePredicates(pattern, input, execCxt));
+        }
+
+        @Override
         protected QueryIterator execute(OpPath path, QueryIterator input) {
             return follow(path, input, execCxt);
         }
@@ -55,6 +71,11 @@ final class SparqlExecutor {
         }
 
         @Override
+        protected QueryIterator exec(Op pattern, QueryIterator input) {
+            return super.exec(pattern, withPossiblePredicates(pattern, input, execCxt));
+        }
+
+        @Override
         protected QueryIterator execute(OpPath path, QueryIterator input) {
             return follow(path, input, execCxt);
         }
@@ -63,6 +84,37 @@ final class SparqlExecutor {
         protected QueryIterator execute(OpPropFunc function, QueryIterator input) {
             return call(function, exec(function.getSubOp(), input), execCxt);
         }
+    }
+
+    /**
+     * Leaves out the rows with which {@code pattern} matches nothing, because one of its predicates would
+     * be a text or a number. Jena fails on such a predicate when it looks for the best order of the triples.
+     */
+    private static QueryIterator withPossiblePredicates(
+            Op pattern, QueryIterator input, ExecutionContext execution) {
+        Op found = pattern instanceof OpFilter filter ? filter.getSubOp() : pattern;
+        BasicPattern triples = found instanceof OpBGP graph ? graph.getPattern()
+                : found instanceof OpQuadPattern quads ? quads.getBasicPattern() : null;
+        if (triples == null || triples.size() < 2) {
+            return input;
+        }
+        List<Node> predicates = triples.getList().stream().map(Triple::getPredicate)
+                .filter(predicate -> !predicate.isURI()).toList();
+        if (predicates.isEmpty() || input.isJoinIdentity() && predicates.stream().allMatch(Var::isVar)) {
+            return input;
+        }
+        return new QueryIterProcessBinding(input, execution) {
+            @Override
+            public Binding accept(Binding row) {
+                for (Node predicate : predicates) {
+                    Node value = Var.isVar(predicate) ? row.get(Var.alloc(predicate)) : predicate;
+                    if (value != null && !value.isURI()) {
+                        return null;
+                    }
+                }
+                return row;
+            }
+        };
     }
 
     private static QueryIterator follow(OpPath path, QueryIterator input, ExecutionContext execution) {
