@@ -19,7 +19,7 @@ command -v curl >/dev/null || fail "curl is required"
 say "model list at $ENDPOINT"
 models="$(curl -fsS --max-time 15 "$ENDPOINT/v1/models")" \
   || fail "model list request failed"
-printf '%s' "$models" | grep -q "$MODEL" \
+[[ $models == *"$MODEL"* ]] \
   || fail "model $MODEL is not served: $(printf '%s' "$models" | head -c 200)"
 echo "model list OK: $MODEL is served"
 
@@ -30,7 +30,7 @@ completion="$(curl -fsS --max-time "$TURN_SECONDS" \
   -H 'content-type: application/json' \
   -d "$payload" "$ENDPOINT/v1/chat/completions")" \
   || fail "chat completion request failed"
-printf '%s' "$completion" | grep -q '"content"' \
+[[ $completion == *'"content"'* ]] \
   || fail "chat completion returned no message content"
 echo "chat completion OK"
 
@@ -38,13 +38,13 @@ say "B70/XPU load evidence"
 evidence=""
 if command -v docker >/dev/null && [ -f "$COMPOSE_FILE" ]; then
   if docker compose -f "$COMPOSE_FILE" logs glimmer-vllm 2>/dev/null \
-      | grep -Eiq 'xpu|b70|battlemage|level_zero'; then
+      | grep -aEi 'xpu|b70|battlemage|level_zero' >/dev/null; then
     evidence="container logs report the XPU/B70 backend"
   fi
 fi
 if [ -z "$evidence" ]; then
   if metrics="$(curl -fsS --max-time 15 "$ENDPOINT/metrics" 2>/dev/null)" \
-      && printf '%s' "$metrics" | grep -q 'vllm:'; then
+      && [[ $metrics == *vllm:* ]]; then
     evidence="metrics endpoint exposes the running vllm engine"
   fi
 fi

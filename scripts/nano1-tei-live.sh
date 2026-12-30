@@ -22,7 +22,7 @@ grpcurl() {
   docker run --rm --network host "$grpcurl_image" "$@"
 }
 
-grpcurl -plaintext "$endpoint" list | grep -qx 'tei.v1.Embed'
+grpcurl -plaintext "$endpoint" list | grep -aFx 'tei.v1.Embed' >/dev/null
 health_dir="$(mktemp -d)"
 trap 'rm -rf "$health_dir"' EXIT
 printf '%s\n' \
@@ -48,7 +48,14 @@ docker run --rm --network host \
   "$grpcurl_image" -plaintext -import-path /proto -proto health.proto \
   -d '{"service":"tei.v1.Embed"}' \
   "$endpoint" grpc.health.v1.Health/Check \
-  | grep -q 'SERVING'
+  | python3 -c '
+import json
+import sys
+
+status = json.load(sys.stdin).get("status")
+if status != "SERVING":
+    raise SystemExit(f"TEI health check failed: {status!r}")
+'
 info="$(grpcurl -plaintext -d '{}' "$endpoint" tei.v1.Info/Info)"
 first="$(grpcurl -plaintext -d \
   '{"inputs":"gRPC routes typed requests between services"}' \
@@ -98,7 +105,7 @@ print(json.dumps({
 }, indent=2))
 PYEOF
 
-docker logs protomolt-tei-jetson 2>&1 | grep -Eiq 'cuda|candle.*gpu' || {
+docker logs protomolt-tei-jetson 2>&1 | grep -aEi 'cuda|candle.*gpu' >/dev/null || {
   printf 'TEI logs do not contain CUDA device evidence\n' >&2
   exit 1
 }

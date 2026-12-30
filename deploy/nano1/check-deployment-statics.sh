@@ -38,6 +38,9 @@ grep -q 'mem_limit: 3g' compose.yml \
 printf '%s' "$compose" | grep -q 'no-new-privileges:true' \
   || fail "inference services must prevent privilege escalation"
 
+say "TEI service discovery and health checks"
+python3 ../../scripts/test_nano1_tei_live.py || fail "TEI health contract test must pass"
+
 say "health-gated mesh publisher"
 PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/protomolt-pycache" \
   python3 -m py_compile ../../scripts/nano1-mesh-publisher.py \

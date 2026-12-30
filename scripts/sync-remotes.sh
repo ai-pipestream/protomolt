@@ -78,7 +78,8 @@ fi
 # usable because the run only fetches main. Main itself is never pushed.
 git push --force "$GITHUB_REMOTE" "$BRANCH:refs/heads/$BRANCH"
 
-if gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -q .; then
+open_pr="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+if [ -n "$open_pr" ]; then
   echo "sync PR for $BRANCH already open"
 else
   gh pr create \
