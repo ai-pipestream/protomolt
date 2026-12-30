@@ -6,12 +6,25 @@ from message contents with CEL selectors.
 
 ## Declared metadata (`protomolt-protobuf-metadata`)
 
-The metadata standard defines `FieldOptions` / `MessageOptions` extensions
-under `ai.protomolt.proto.meta.v1` for descriptive and operational
-metadata: ownership, sensitivity, descriptions:
+Use `ai.protomolt.proto.meta.v1` to describe a file, message, field or
+enum value. File metadata records who maintains the schema, the license
+and what changed in the current version.
 
 ```protobuf
 import "ai/protomolt/proto/meta/v1/metadata.proto";
+
+option (ai.protomolt.proto.meta.v1.file) = {
+  owner: "search-platform"
+  license: "Apache-2.0"
+  version_notes: "Added the document state"
+};
+
+enum State {
+  STATE_UNSPECIFIED = 0;
+  STATE_READY = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {
+    description: "The document can be indexed"
+  }];
+}
 
 message Doc {
   option (ai.protomolt.proto.meta.v1.message) = {
@@ -31,8 +44,20 @@ options materialize:
 
 ```java
 DescriptorMetadata.registerExtensions(extensionRegistry);
+var file = Doc.getDescriptor().getFile();
+var metadata = DescriptorMetadata.file(file);
+var state = file.findEnumTypeByName("State").findValueByName("STATE_READY");
+var valueMetadata = DescriptorMetadata.enumValue(state);
+var coverage = DocumentationCoverage.measure(file);
 Map<String, Object> bag = DescriptorMetadata.asBag(Doc.getDescriptor());
 ```
+
+`coverage.documented()` counts messages, message fields and named enum
+values with a nonblank description. `coverage.total()` counts all such
+declarations, including nested declarations and each enum alias. Each map
+counts as one field. Synthetic map entries and imported declarations are
+excluded. An empty file has zero eligible declarations. File metadata stays
+separate from description coverage and from the message and field bag.
 
 ## Extracted metadata (`protomolt-mapper-metadata`)
 

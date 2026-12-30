@@ -107,6 +107,26 @@ public final class DescriptorMetadata {
     }
 
     /**
+     * Reads the documentation declared on the selected file, excluding its imports.
+     *
+     * @param file schema file to inspect
+     * @return file metadata when the option is present
+     */
+    public static Optional<FileMeta> file(FileDescriptor file) {
+        return readExtension(file.getOptions(), MetadataProto.file, DescriptorProtos.FileOptions.parser());
+    }
+
+    /**
+     * Reads the documentation declared on a named enum value.
+     *
+     * @param value enum value to inspect
+     * @return value metadata when the option is present
+     */
+    public static Optional<EnumValueMeta> enumValue(EnumValueDescriptor value) {
+        return readExtension(value.getOptions(), MetadataProto.enumValue, DescriptorProtos.EnumValueOptions.parser());
+    }
+
+    /**
      * The field's metadata option. A descriptor compiled or parsed without the metadata
      * extensions registered keeps the option as an unknown field; it is read from there
      * too, so callers such as {@link SensitivityMasker} never treat an annotated field as

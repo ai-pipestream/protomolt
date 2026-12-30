@@ -60,6 +60,38 @@ class ProtoSourceCompilerOptionsTest {
     private final ProtoSourceCompiler compiler = new ProtoSourceCompiler();
 
     @Test
+    void fileAndEnumDocumentationSurvivesSourceCompilation() throws Exception {
+        var sources = ProtoSourceSet.builder()
+                .add(METADATA, resource(METADATA), "test")
+                .add("codes.proto", """
+                        syntax = "proto3";
+                        package codes;
+                        import "ai/protomolt/proto/meta/v1/metadata.proto";
+                        option (ai.protomolt.proto.meta.v1.file) = {
+                          owner: "catalog" license: "Apache-2.0" version_notes: "Initial release"
+                        };
+                        enum Code {
+                          option allow_alias = true;
+                          CODE_UNSPECIFIED = 0;
+                          CODE_ACTIVE = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Active"}];
+                          CODE_ENABLED = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Enabled"}];
+                        }
+                        """, "test")
+                .build();
+        var file = fileProto(compile(sources), "codes.proto");
+        var meta = file.getOptions().getExtension(MetadataProto.file);
+        assertThat(meta.getOwner()).isEqualTo("catalog");
+        assertThat(meta.getLicense()).isEqualTo("Apache-2.0");
+        assertThat(meta.getVersionNotes()).isEqualTo("Initial release");
+        var codes = file.getEnumType(0);
+        assertThat(codes.getValue(0).getOptions().hasExtension(MetadataProto.enumValue)).isFalse();
+        assertThat(codes.getValue(1).getOptions().getExtension(MetadataProto.enumValue).getDescription())
+                .isEqualTo("Active");
+        assertThat(codes.getValue(2).getOptions().getExtension(MetadataProto.enumValue).getDescription())
+                .isEqualTo("Enabled");
+    }
+
+    @Test
     void oneBracketListKeepsEveryFamily() throws Exception {
         ProtoSourceSet set = ProtoSourceSet.builder()
                 .add(VALIDATE, resource(VALIDATE), "test")
