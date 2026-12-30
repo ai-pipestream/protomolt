@@ -1,5 +1,5 @@
-# Forwards the newest Forgejo main head to GitHub main as a fast-forward. Runs
-# wait for each other; one that starts after main has moved on ends at once.
+# Each run checks the newest head once. A pending PR releases the runner
+# until the next scheduled check or push.
 #
 # Forgejo is canonical. The forward never forces and never merges on GitHub:
 # it opens a pull request only so GitHub's required checks run on the exact
@@ -12,6 +12,8 @@ name: Forward main to GitHub
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -20,13 +22,23 @@ concurrency:
 
 jobs:
   forward:
-    # A short shell job: the arm64 runners take it, so it does not wait behind x64 builds.
     runs-on: ubuntu-24.04-arm
     steps:
+      - name: Skip the checkout when the public mirror is current
+        id: mirror
+        if: github.event_name == 'schedule'
+        run: |
+          set -eo pipefail
+          mirror=$(git ls-remote --exit-code https://github.com/ai-pipestream/protomolt.git refs/heads/main | cut -f1)
+          if [ "$mirror" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
+        if: steps.mirror.outputs.current != 'true'
         with:
           fetch-depth: 0
-      - name: Fast-forward GitHub main to this commit after its required checks pass
+      - name: Open or check the forward PR and fast-forward only after required checks pass
+        if: steps.mirror.outputs.current != 'true'
         env:
           GITHUB_FORWARD_TOKEN: ${{ secrets.GH_FORWARD_TOKEN }}
           GITHUB_REPOSITORY_SLUG: ai-pipestream/protomolt

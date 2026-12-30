@@ -390,6 +390,21 @@ to `main` and on pull requests:
   `:protomolt-iceberg`, `:protomolt-iceberg-s3`,
   `:protomolt-kafka-connect-iceberg`, and `:protomolt-kafka-serde`.
 
+### Forwarding Forgejo main to GitHub
+
+The Forgejo **Forward main to GitHub** workflow checks once on each push
+and every ten minutes. It advances the same `forward/main` branch while
+the mirror is behind. Each new head needs its own checks on the open
+GitHub PR. Pending checks release the runner. A successful workflow run
+can therefore mean that checks are pending. Verify the two main refs
+before closing a covered dependency update.
+
+After 90 minutes from PR creation, a pending check fails the workflow
+and leaves the PR open. Inspect the named GitHub PR and rerun failed
+checks there. The next scheduled run can still fast-forward a green
+head. To check immediately, dispatch the Forgejo workflow on `main`.
+Never merge the GitHub PR.
+
 ## Releasing to Maven Central
 
 Releases are cut from the `Release and Publish` workflow

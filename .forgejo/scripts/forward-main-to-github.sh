@@ -13,11 +13,10 @@
 #      protection or branch rules, must have a successful check run. A missing
 #      protection configuration does not waive them. An API or auth failure
 #      stops the forward. GitHub main is then pushed to the head without force.
-#   4. The pull request is closed and the forward branch deleted.
+#   4. GitHub marks the PR merged when its head reaches the default branch.
 #
 # Environment: see github-main.sh. Optional:
-#   FORWARD_WAIT_MINUTES   how long to wait for the checks (default 90)
-#   FORWARD_POLL_SECONDS   polling interval (default 60)
+#   FORWARD_WAIT_MINUTES   age at which pending checks fail the workflow (default 90)
 set -euo pipefail
 source "$(dirname "$0")/github-main.sh"
 source "$(dirname "$0")/forward-main-checks.sh"
@@ -39,14 +38,22 @@ gh_http() { # outfile method path
 head=$(git rev-parse HEAD)
 short=${head:0:12}
 wait_minutes=${FORWARD_WAIT_MINUTES:-90}
-poll_seconds=${FORWARD_POLL_SECONDS:-60}
 
-newer=$(newer_forgejo_main "$head")
-if [ -n "$newer" ]; then
-  echo "Forgejo main is already at ${newer:0:12}; the next forward takes ${short} with it"
-  exit 0
-fi
+require_current_main() {
+  local newer
+  newer=$(newer_forgejo_main "$head")
+  if [ -n "$newer" ]; then
+    echo "Forgejo main is already at ${newer:0:12}; the next forward takes ${short} with it"
+    exit 0
+  fi
 
+  # A dispatch on another branch must never advance the shared forward branch.
+  if [ "$(git rev-parse FETCH_HEAD)" != "$head" ]; then
+    echo "::error::This checkout is outside Forgejo main. GitHub main was not moved." >&2
+    exit 1
+  fi
+}
+require_current_main
 require_github_main_ancestor "$head"
 github_main=$(git rev-parse refs/remotes/github-main/main)
 if [ "$github_main" = "$head" ]; then
@@ -54,26 +61,32 @@ if [ "$github_main" = "$head" ]; then
   exit 0
 fi
 
-branch="forward/${short}"
-echo "Pushing ${short} to GitHub branch ${branch}"
+# A newer merge advances the same PR. GitHub starts fresh checks on its new
+# head, and the PR creation time still measures how long the mirror has lagged.
+branch=forward/main
 git "${GIT_AUTH[@]}" push --quiet "$GITHUB_URL" "${head}:refs/heads/${branch}"
-
-body_file=$(mktemp)
-jq -n --arg title "Forward Forgejo main ${short} to GitHub main" --arg head "$branch" \
-  --arg body "Automated forward from Forgejo main. This pull request only attaches the required check runs to commit ${head}; it is not merged. When the checks pass, GitHub main is fast-forwarded to the same commit and this pull request is closed." \
-  '{title:$title, head:$head, base:"main", body:$body}' > "$body_file"
-existing=$(gh_api GET "/pulls?state=open&head=${GITHUB_REPOSITORY_SLUG%%/*}:${branch}" | jq -r '.[0].number // empty')
-if [ -n "$existing" ]; then
-  pr_number=$existing
-else
-  pr_number=$(gh_api POST /pulls "$body_file" | jq -r '.number // empty')
+pr=$(gh_api GET "/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_SLUG%%/*}:${branch}" |
+  jq -ce 'if type == "array" and length <= 1 then .[0] // {} else error("invalid forward PR list") end')
+if [ "$pr" = '{}' ]; then
+  body_file=$(mktemp)
+  jq -n --arg head "$branch" '{
+    title:"Forward Forgejo main to GitHub main", head:$head, base:"main",
+    body:"CI only. Each Forgejo merge advances this branch. The forward checks the latest head before fast-forwarding GitHub main. Do not merge this PR."
+  }' > "$body_file"
+  pr=$(gh_api POST /pulls "$body_file")
+  rm -f "$body_file"
 fi
-rm -f "$body_file"
-if [ -z "$pr_number" ]; then
-  echo "::error::could not open the forward pull request on GitHub" >&2
+forward_pr_number() {
+  jq -er --arg head "$head" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY_SLUG" '
+    select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
+      and .head.ref == $branch and .head.sha == $head) | .number | numbers' <<< "$1"
+}
+if ! pr_number=$(forward_pr_number "$pr"); then
+  echo "::error::Expected an open forward PR for ${short}. GitHub main was not moved." >&2
   exit 1
 fi
-echo "Forward pull request #${pr_number} open; waiting for required checks on ${short}"
+opened=$(jq -er '.created_at | fromdateiso8601' <<< "$pr")
+echo "Checking forward pull request #${pr_number} on ${short}"
 
 protection_file=$(mktemp)
 rules_file=$(mktemp)
@@ -89,8 +102,9 @@ if [ "$protection_status" = 404 ]; then
 fi
 echo "Required checks:"
 printf '%s\n' "$contexts" | sed 's/^/  /'
-deadline=$(( $(date +%s) + wait_minutes * 60 ))
-while :; do
+
+check_forward() {
+  local runs_file combined page page_file runs_status count
   # filter=latest keeps one completed attempt per name and omits a queued
   # rerun, so the gate would see the previous success and move main. Read
   # every page before deciding.
@@ -133,27 +147,30 @@ while :; do
     echo "::error::required checks failed on ${short}:${failed_checks}. GitHub main was not moved; pull request #${pr_number} stays open for inspection." >&2
     exit 1
   fi
-  if [ "$pending_checks" -eq 0 ]; then
-    echo "All required checks passed on ${short}"
-    break
+  if [ "$pending_checks" -gt 0 ]; then
+    if [ "$(date +%s)" -ge "$((opened + wait_minutes * 60))" ]; then
+      echo "::error::Forward PR #${pr_number} has waited at least ${wait_minutes} minutes. Pending checks on ${short}: ${pending_checks}. GitHub main was not moved." >&2
+      exit 1
+    fi
+    echo "Pending checks for forward PR #${pr_number}: ${pending_checks}. The next scheduled run will check again."
+    exit 0
   fi
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "::error::required checks did not finish within ${wait_minutes} minutes on ${short}; pull request #${pr_number} stays open." >&2
-    exit 1
-  fi
-  echo "${pending_checks} required check(s) still running; next poll in ${poll_seconds}s"
-  sleep "$poll_seconds"
-done
+}
+check_forward
 
+# A push can supersede this run while GitHub is returning check pages.
+require_current_main
+latest_pr=$(gh_api GET "/pulls/${pr_number}")
+if ! latest_number=$(forward_pr_number "$latest_pr") || [ "$latest_number" != "$pr_number" ]; then
+  echo "::error::Forward PR #${pr_number} changed during checks. GitHub main was not moved." >&2
+  exit 1
+fi
 echo "Fast-forwarding GitHub main to ${short}"
 if ! git "${GIT_AUTH[@]}" push --quiet "$GITHUB_URL" "${head}:refs/heads/main"; then
   echo "::error::GitHub refused the fast-forward of main to ${short}. Nothing was forced. Inspect GitHub main and pull request #${pr_number}." >&2
   exit 1
 fi
 
-close_file=$(mktemp)
-jq -n '{state:"closed"}' > "$close_file"
-gh_api PATCH "/pulls/${pr_number}" "$close_file" > /dev/null
-rm -f "$close_file"
-git "${GIT_AUTH[@]}" push --quiet "$GITHUB_URL" ":refs/heads/${branch}" || echo "forward branch ${branch} was already gone"
-echo "GitHub main is at ${short}; forward pull request #${pr_number} closed"
+# GitHub marks a PR merged when its head reaches main. An explicit close or
+# branch deletion here could discard a newer head pushed by a concurrent run.
+echo "GitHub main advanced to ${short} after checks on PR #${pr_number}"
