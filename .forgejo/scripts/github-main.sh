@@ -19,19 +19,8 @@ if [ -z "${GITHUB_FORWARD_TOKEN:-}" ]; then
 fi
 
 GITHUB_URL="https://github.com/${GITHUB_REPOSITORY_SLUG}.git"
-GITHUB_API="https://api.github.com/repos/${GITHUB_REPOSITORY_SLUG}"
 # The token travels in a header git never echoes, not in the remote URL.
 GIT_AUTH=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_FORWARD_TOKEN" | base64 -w0)")
-
-gh_api() { # method path [json-body-file]
-  local method=$1 path=$2 body=${3:-}
-  if [ -n "$body" ]; then
-    curl -sS -X "$method" -H "Authorization: token $GITHUB_FORWARD_TOKEN" -H 'Accept: application/vnd.github+json' \
-      -H 'Content-Type: application/json' --data @"$body" "${GITHUB_API}${path}"
-  else
-    curl -sS -X "$method" -H "Authorization: token $GITHUB_FORWARD_TOKEN" -H 'Accept: application/vnd.github+json' "${GITHUB_API}${path}"
-  fi
-}
 
 # Fetches GitHub main into refs/remotes/github-main and prints its hash.
 fetch_github_main() {

@@ -20,7 +20,7 @@ git config "url.$scratch/github.insteadOf" "$GITHUB_URL"
 
 # Only the REST API is simulated. Save the PR creation time between processes.
 curl() {
-  local out='' method='' body='' result url=${!#}
+  local out='' method='' body='' result status=200 url=${!#}
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -o) out=$2; shift ;;
@@ -31,28 +31,31 @@ curl() {
   done
   case "$method $url" in
     'GET '*/pulls\?state=open\&base=main\&head=local:forward/main)
-      if [ ! -f opened ]; then echo '[]'; return; fi
-      if [ -f stale-list ]; then
+      if [ ! -f opened ]; then
+        result='[]'
+      elif [ -f stale-list ]; then
         if [ -f moved-ref ]; then
           git -C ../github update-ref refs/heads/forward/main "$(git rev-parse HEAD^)"
         fi
-        jq -s '.' stale-list
+        result=$(jq -s '.' stale-list)
       else
-        jq -s '.' current-pr
+        result=$(jq -s '.' current-pr)
       fi
-      return ;;
+      if [ -f fail-list ]; then status=503; fi ;;
     'POST '*/pulls)
       jq -e '.base=="main" and .head=="forward/main"' "$body" >/dev/null
       test ! -f opened
       date -u +%FT%TZ > opened
       jq -n --argjson number "$(cat number)" --arg sha "$(git rev-parse HEAD)" --arg date "$(cat opened)" \
         '{number:$number,state:"open",created_at:$date,base:{ref:"main"},
-          head:{ref:"forward/main",sha:$sha,repo:{full_name:"local/test"}}}' | tee current-pr
-      return ;;
+          head:{ref:"forward/main",sha:$sha,repo:{full_name:"local/test"}}}' > current-pr
+      result=$(cat current-pr)
+      status=201
+      if [ -f fail-create ]; then status=403; fi ;;
     'GET '*/pulls/42)
       echo read >> detail-reads
-      if [ -f change-pr ]; then jq '.state="closed"' current-pr; else cat current-pr; fi
-      return ;;
+      if [ -f change-pr ]; then result=$(jq '.state="closed"' current-pr); else result=$(cat current-pr); fi
+      if [ -f fail-detail ]; then status=404; fi ;;
     'PATCH '*)
       touch close-attempt
       echo '{"message":"Forbidden"}'
@@ -70,7 +73,7 @@ curl() {
     *) echo "unexpected request $method $url" >&2; return 1 ;;
   esac
   printf '%s' "$result" > "$out"
-  printf '200'
+  printf '%s' "$status"
 }
 export -f curl
 
@@ -97,6 +100,19 @@ git checkout -q -B main "$base"
 echo 42 > number
 merge_next "First merge"
 echo '{"check_runs":[]}' > checks
+# A plausible response body cannot authorize use of an unsuccessful request.
+touch fail-list
+if forward 2>failure; then exit 1; fi
+grep -q 'HTTP 503' failure
+test ! -f opened
+still_waiting
+rm fail-list
+
+touch fail-create
+if forward 2>failure; then exit 1; fi
+grep -q 'HTTP 403' failure
+still_waiting
+rm fail-create opened current-pr
 forward
 grep -q 'Pending checks for forward PR #42: 6' log
 still_waiting
@@ -136,6 +152,15 @@ test "$(git -C ../github rev-parse main)" = "$base"
 test "$(git -C ../github rev-parse forward/main)" = "$(git rev-parse HEAD^)"
 rm moved-ref
 
+# A fresh body on a failed detail read cannot authorize even a pending check.
+touch fail-detail
+if forward 2>failure; then exit 1; fi
+grep -q 'HTTP 404' failure
+test "$(wc -l < detail-reads)" -eq 1
+still_waiting
+rm fail-detail
+: > detail-reads
+
 # A valid detail response can recover the exact new head, but the previous
 # commit's green checks are still ineligible and the runner exits immediately.
 forward
@@ -159,6 +184,11 @@ grep -q 'waited at least 90 minutes.*: 1[.]' failure
 still_waiting
 
 cp green checks
+touch fail-detail
+if forward 2>failure; then exit 1; fi
+grep -q 'HTTP 404' failure
+still_waiting
+rm fail-detail
 touch change-pr
 if forward 2>failure; then exit 1; fi
 grep -q 'changed during checks' failure
