@@ -22,7 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Renders protobuf schemas as an Open Knowledge Format (OKF v0.1) bundle: plain markdown
+ * Renders protobuf schemas as an Open Knowledge Format (OKF v0.3) bundle: plain markdown
  * files with YAML frontmatter, one concept per message, enum, and service, cross-linked into
  * the knowledge graph agents and catalogs consume. The schema is the source of truth — the
  * {@code ai.protomolt.proto.meta.v1} annotations become frontmatter (description, owner,
@@ -40,8 +40,13 @@ public final class OkfRenderer {
      * @param title the root index heading
      * @param registryUrl base URL of the registry the bundle describes; fills subject
      *                    {@code resource} frontmatter when present
+     * @param nested omit root metadata when embedding the output in a larger bundle
      */
-    public record Options(String title, String registryUrl) {
+    public record Options(String title, String registryUrl, boolean nested) {
+
+        public Options(String title, String registryUrl) {
+            this(title, registryUrl, false);
+        }
 
         public Options {
             title = title == null || title.isBlank() ? "Schema knowledge bundle" : title;
@@ -81,7 +86,8 @@ public final class OkfRenderer {
             StringBuilder index = new StringBuilder("# Subjects\n\n");
             subjectDocs.forEach((path, content) -> {
                 bundle.add(path, content);
-                index.append("* [").append(titleOf(content)).append("](/").append(path)
+                index.append("* [").append(titleOf(content)).append("](")
+                        .append(path.substring("subjects/".length()))
                         .append(") - ").append(descriptionOf(content)).append('\n');
             });
             bundle.add("subjects/index.md", index.toString());
@@ -93,7 +99,7 @@ public final class OkfRenderer {
     private void renderKinds(Model model, Bundle.Builder bundle) {
         if (!model.messages.isEmpty()) {
             bundle.add("messages/index.md", kindIndex("Messages", model.messages.values(),
-                    d -> conceptPath(d.getFullName(), "messages"),
+                    Descriptor::getFullName,
                     d -> DescriptorMetadata.message(d).map(MessageMeta::getDescription)
                             .filter(s -> !s.isBlank()).orElse("Protobuf message type.")));
             for (Descriptor message : model.messages.values()) {
@@ -103,7 +109,7 @@ public final class OkfRenderer {
         }
         if (!model.enums.isEmpty()) {
             bundle.add("enums/index.md", kindIndex("Enums", model.enums.values(),
-                    e -> conceptPath(e.getFullName(), "enums"),
+                    EnumDescriptor::getFullName,
                     e -> "Protobuf enum type."));
             for (EnumDescriptor enumType : model.enums.values()) {
                 bundle.add(conceptPath(enumType.getFullName(), "enums"), enumConcept(enumType));
@@ -111,7 +117,7 @@ public final class OkfRenderer {
         }
         if (!model.services.isEmpty()) {
             bundle.add("services/index.md", kindIndex("Services", model.services.values(),
-                    s -> conceptPath(s.getFullName(), "services"),
+                    ServiceDescriptor::getFullName,
                     s -> "gRPC service."));
             for (ServiceDescriptor service : model.services.values()) {
                 bundle.add(conceptPath(service.getFullName(), "services"),
@@ -221,14 +227,12 @@ public final class OkfRenderer {
     }
 
     private <T> String kindIndex(String heading, Iterable<T> concepts,
-                                 java.util.function.Function<T, String> path,
+                                 java.util.function.Function<T, String> fullName,
                                  java.util.function.Function<T, String> description) {
         StringBuilder index = new StringBuilder("# ").append(heading).append("\n\n");
         for (T concept : concepts) {
-            String conceptPath = path.apply(concept);
-            String name = conceptPath.substring(conceptPath.lastIndexOf('/') + 1,
-                    conceptPath.length() - ".md".length());
-            index.append("* [").append(name).append("](/").append(conceptPath).append(") - ")
+            String name = fullName.apply(concept);
+            index.append("* [").append(name).append("](").append(fileStem(name)).append(".md) - ")
                     .append(firstSentence(description.apply(concept))).append('\n');
         }
         return index.toString();
@@ -236,22 +240,24 @@ public final class OkfRenderer {
 
     private String rootIndex(Model model, Options options, Map<String, String> subjectDocs) {
         StringBuilder index = new StringBuilder();
-        index.append("---\nokf_version: \"0.1\"\n---\n\n");
+        if (!options.nested()) {
+            index.append("---\nokf_version: \"0.3\"\n---\n\n");
+        }
         index.append("# ").append(options.title()).append("\n\n");
         if (!subjectDocs.isEmpty()) {
-            index.append("* [Subjects](/subjects/index.md) - ").append(subjectDocs.size())
+            index.append("* [Subjects](subjects/index.md) - ").append(subjectDocs.size())
                     .append(" registry subject(s) and their version history\n");
         }
         if (!model.messages.isEmpty()) {
-            index.append("* [Messages](/messages/index.md) - ").append(model.messages.size())
+            index.append("* [Messages](messages/index.md) - ").append(model.messages.size())
                     .append(" message type(s) with schema tables\n");
         }
         if (!model.enums.isEmpty()) {
-            index.append("* [Enums](/enums/index.md) - ").append(model.enums.size())
+            index.append("* [Enums](enums/index.md) - ").append(model.enums.size())
                     .append(" enum type(s)\n");
         }
         if (!model.services.isEmpty()) {
-            index.append("* [Services](/services/index.md) - ").append(model.services.size())
+            index.append("* [Services](services/index.md) - ").append(model.services.size())
                     .append(" gRPC service(s)\n");
         }
         return index.toString();
@@ -273,7 +279,7 @@ public final class OkfRenderer {
         if (field.getJavaType() == FieldDescriptor.JavaType.ENUM) {
             String fullName = field.getEnumType().getFullName();
             return model.enums.containsKey(fullName)
-                    ? "[`" + fullName + "`](/" + conceptPath(fullName, "enums") + ")"
+                    ? "[`" + fullName + "`](../" + conceptPath(fullName, "enums") + ")"
                     : "`" + fullName + "`";
         }
         return "`" + scalarName(field) + "`";
@@ -281,7 +287,7 @@ public final class OkfRenderer {
 
     private String typeLink(String fullName, Model model) {
         return model.messages.containsKey(fullName)
-                ? "[`" + fullName + "`](/" + conceptPath(fullName, "messages") + ")"
+                ? "[`" + fullName + "`](../" + conceptPath(fullName, "messages") + ")"
                 : "`" + fullName + "`";
     }
 
@@ -300,7 +306,13 @@ public final class OkfRenderer {
     }
 
     static String conceptPath(String fullName, String kind) {
-        return kind + "/" + fullName + ".md";
+        return kind + "/" + fileStem(fullName) + ".md";
+    }
+
+    /** OKF reserves index.md and log.md in every folder and ignores hidden files. */
+    static String fileStem(String name) {
+        return name.startsWith(".") || name.equals("index") || name.equals("log")
+                ? "-" + name : name;
     }
 
     static String cell(String text) {

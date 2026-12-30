@@ -1,5 +1,5 @@
 /**
- * Renders protobuf schemas as Open Knowledge Format (OKF v0.1) bundles.
+ * Renders protobuf schemas as Open Knowledge Format (OKF v0.3) bundles.
  *
  * <p>{@link OkfRenderer} converts a set of file descriptors into markdown concept documents with
  * YAML frontmatter — one per message, enum, and service — cross-linked into the knowledge graph

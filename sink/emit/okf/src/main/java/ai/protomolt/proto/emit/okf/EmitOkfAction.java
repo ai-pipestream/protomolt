@@ -17,7 +17,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import java.util.Base64;
 
 /**
- * The {@code emit-okf} verb: render a schema as an Open Knowledge Format (OKF v0.1) bundle —
+ * The {@code emit-okf} verb: render a schema as an Open Knowledge Format (OKF v0.3) bundle —
  * markdown concept documents with YAML frontmatter for every message, enum, and service,
  * cross-linked into a knowledge graph, with schema tables carrying the descriptions and
  * sensitivity classes declared in the contract. The response returns the bundle inline (a
@@ -39,7 +39,7 @@ public final class EmitOkfAction implements ProtoAction {
 
     @Override
     public String description() {
-        return "Renders a schema as an Open Knowledge Format (OKF v0.1) bundle: one markdown "
+        return "Renders a schema as an Open Knowledge Format (OKF v0.3) bundle: one markdown "
                 + "concept document per message, enum, and service with YAML frontmatter, "
                 + "schema tables (field descriptions and sensitivity classes from the "
                 + "contract's metadata annotations), cross-links between types, and index "
@@ -64,7 +64,7 @@ public final class EmitOkfAction implements ProtoAction {
         String title = Fields.string(input, "title");
 
         Bundle bundle = new OkfRenderer().render(resolved.files(),
-                new OkfRenderer.Options(title.isEmpty() ? null : title, null));
+                new OkfRenderer.Options(title, null, Fields.flag(input, "nested")));
 
         Reply result = Reply.of(responseType())
                 .set("ok", true)

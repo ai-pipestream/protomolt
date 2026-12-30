@@ -16,8 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The OKF bundle must conform to the v0.1 spec (frontmatter with a type on every concept,
- * reserved index files, bundle-relative links) and must carry the schema's own metadata:
+ * The OKF bundle must conform to the v0.3 spec (frontmatter with a type on every concept,
+ * reserved filenames, file-relative links) and must carry the schema's own metadata:
  * descriptions and sensitivity classes come from the meta.v1 annotations, and message-typed
  * fields link to their type's concept document.
  */
@@ -82,11 +82,11 @@ class OkfRendererTest {
 
         // Root index declares the OKF version and links every kind index.
         String root = bundle.text("index.md");
-        assertThat(root).startsWith("---\nokf_version: \"0.1\"\n---");
+        assertThat(root).startsWith("---\nokf_version: \"0.3\"\n---");
         assertThat(root).contains("# Shop schemas")
-                .contains("(/messages/index.md)")
-                .contains("(/enums/index.md)")
-                .contains("(/services/index.md)");
+                .contains("(messages/index.md)")
+                .contains("(enums/index.md)")
+                .contains("(services/index.md)");
 
         // Every concept document has frontmatter with a non-empty type (the only
         // conformance requirement) and index files have none.
@@ -111,8 +111,8 @@ class OkfRendererTest {
         // Cross-links: Order.customer links to the Customer concept, the enum to enums/.
         String order = bundle.text("messages/okf.shop.v1.Order.md");
         assertThat(order)
-                .contains("[`okf.shop.v1.Customer`](/messages/okf.shop.v1.Customer.md)")
-                .contains("[`okf.shop.v1.Status`](/enums/okf.shop.v1.Status.md)")
+                .contains("[`okf.shop.v1.Customer`](../messages/okf.shop.v1.Customer.md)")
+                .contains("[`okf.shop.v1.Status`](../enums/okf.shop.v1.Status.md)")
                 .contains("map<`string`, `int64`>")
                 .contains("| `tags` | `string` | repeated |");
         // No sensitivity column when no field in the type carries a class.
@@ -122,7 +122,7 @@ class OkfRendererTest {
         String service = bundle.text("services/okf.shop.v1.Orders.md");
         assertThat(service)
                 .contains("type: gRPC Service")
-                .contains("| `Get` | [`okf.shop.v1.Order`](/messages/okf.shop.v1.Order.md) |")
+                .contains("| `Get` | [`okf.shop.v1.Order`](../messages/okf.shop.v1.Order.md) |")
                 .contains("| unary |")
                 .contains("| server |");
 
@@ -132,6 +132,24 @@ class OkfRendererTest {
         // Enum values table.
         assertThat(bundle.text("enums/okf.shop.v1.Status.md"))
                 .contains("| `STATUS_SHIPPED` | 2 |");
+    }
+
+    @Test
+    void reservedNamesStillHaveDistinctConceptsAndWorkingLinks() {
+        InMemorySchemaRegistryStore store = new InMemorySchemaRegistryStore();
+        store.register("index", """
+                syntax = "proto3";
+                message index { log entry = 1; }
+                message log { string line = 1; }
+                """, List.of());
+
+        Bundle bundle = OkfRegistryBundles.render(store, new OkfRenderer.Options("Shop", null, true));
+        assertThat(bundle.text("subjects/index.md")).contains("[index](-index.md)");
+        assertThat(bundle.text("subjects/-index.md")).contains("[index](../messages/-index.md)");
+        assertThat(bundle.text("messages/index.md")).contains("[index](-index.md)", "[log](-log.md)");
+        assertThat(bundle.text("messages/-index.md")).contains("](../messages/-log.md)");
+        assertThat(bundle.text("messages/-log.md")).contains("type: Protobuf Message");
+        assertThat(bundle.paths()).doesNotContain("messages/log.md");
     }
 
     @Test
@@ -216,6 +234,11 @@ class OkfRendererTest {
         Bundle bundle = OkfRegistryBundles.render(store,
                 new OkfRenderer.Options("Registry", "http://reg.example:8081"));
 
+        Bundle nested = OkfRegistryBundles.render(store, new OkfRenderer.Options("Registry", null, true));
+        assertThat(nested.text("index.md")).startsWith("# Registry").doesNotContain("okf_version");
+        assertThat(nested.text("subjects/okf_reg_v1_reading.proto.md"))
+                .contains("](../messages/okf.reg.v1.Reading.md)");
+
         String subject = bundle.text("subjects/okf_reg_v1_reading.proto.md");
         assertThat(subject)
                 .contains("type: Registry Subject")
@@ -223,7 +246,7 @@ class OkfRendererTest {
                 .contains("resource: \"http://reg.example:8081/subjects/"
                         + "okf%2Freg%2Fv1%2Freading.proto/versions/latest\"")
                 .contains("Latest version 2")
-                .contains("[okf.reg.v1.Reading](/messages/okf.reg.v1.Reading.md)")
+                .contains("[okf.reg.v1.Reading](../messages/okf.reg.v1.Reading.md)")
                 .contains("| 2 | ")
                 .contains("| 1 | ");
 
@@ -231,8 +254,8 @@ class OkfRendererTest {
         assertThat(bundle.text("messages/okf.reg.v1.Reading.md"))
                 .contains("| `value` | `double` |");
         assertThat(bundle.text("subjects/index.md"))
-                .contains("* [okf/reg/v1/reading.proto](/subjects/okf_reg_v1_reading.proto.md)");
-        assertThat(bundle.text("index.md")).contains("(/subjects/index.md)");
+                .contains("* [okf/reg/v1/reading.proto](okf_reg_v1_reading.proto.md)");
+        assertThat(bundle.text("index.md")).contains("(subjects/index.md)");
     }
 
     /**

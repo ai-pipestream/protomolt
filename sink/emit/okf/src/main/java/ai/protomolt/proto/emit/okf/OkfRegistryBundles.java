@@ -87,7 +87,7 @@ public final class OkfRegistryBundles {
         if (!declared.isEmpty()) {
             doc.append("\n# Types\n\n");
             for (Descriptor message : declared) {
-                doc.append("* [").append(message.getFullName()).append("](/")
+                doc.append("* [").append(message.getFullName()).append("](../")
                         .append(OkfRenderer.conceptPath(message.getFullName(), "messages"))
                         .append(") - ").append(OkfRenderer.firstSentence(
                                 DescriptorMetadata.message(message)
@@ -162,7 +162,7 @@ public final class OkfRegistryBundles {
      * replace the first one's, dropping it from the bundle.
      */
     private static String docPath(Map<String, String> taken, String subject) {
-        String base = "subjects/" + sanitize(subject);
+        String base = "subjects/" + OkfRenderer.fileStem(sanitize(subject));
         String path = base + ".md";
         for (int i = 2; taken.containsKey(path); i++) {
             path = base + "-" + i + ".md";

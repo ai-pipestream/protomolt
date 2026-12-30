@@ -70,6 +70,23 @@ class DemoModeTest {
     }
 
     @Test
+    void exportsDemoSchemaAsStandaloneAndNestedOkf() throws Exception {
+        for (boolean nested : List.of(false, true)) {
+            JsonNode files = post("/grpc-json/ProtoMoltService/EmitOkf", """
+                    {"schema":{"type":"demo.shop.v1.Order"},"title":"Shop","nested":%s}
+                    """.formatted(nested)).path("files");
+            String root = files.path("index.md").asText();
+            assertThat(root).startsWith(nested ? "# Shop" : "---\nokf_version: \"0.3\"\n---")
+                    .contains("](messages/index.md)", "](enums/index.md)", "](services/index.md)");
+            assertThat(files.path("messages/demo.shop.v1.Order.md").asText())
+                    .contains("](../enums/demo.shop.v1.Order.Status.md)");
+            assertThat(files.path("enums/demo.shop.v1.Order.Status.md").asText()).contains("type: ");
+            assertThat(files.path("services/demo.shop.v1.OrderService.md").asText())
+                    .contains("](../messages/demo.shop.v1.Order.md)");
+        }
+    }
+
+    @Test
     void demoTypesResolveByName() throws Exception {
         JsonNode result = post("/grpc-json/ProtoMoltService/ListTypes", """
                 {"filter": "demo.shop"}

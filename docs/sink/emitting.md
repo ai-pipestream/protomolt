@@ -104,8 +104,8 @@ An S3 sink is planned as the next destination.
 
 ## Open Knowledge Format bundles
 
-[OKF v0.1](https://github.com/GoogleCloudPlatform/knowledge-catalog/tree/main/okf)
-is Google's open, vendor-neutral format for the curated knowledge agents and
+[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+is an open, vendor-neutral format for the curated knowledge agents and
 data catalogs consume: plain markdown files with YAML frontmatter, one file
 per concept, cross-linked into a knowledge graph.
 
@@ -119,10 +119,10 @@ carries the knowledge:
 - the `# Schema` table lists each field with its type, label, declared
   description, and sensitivity class, a column generic producers
   cannot offer because their metadata does not travel with the schema;
-- message-typed fields become bundle-relative links to their type's concept
+- message-typed fields become file-relative links to their type's concept
   document, so the descriptor graph *is* the knowledge graph;
 - `index.md` files provide progressive disclosure, and the bundle root
-  declares `okf_version: "0.1"`.
+  declares `okf_version: "0.3"`.
 
 The `emit-okf` verb (available on gRPC, REST, MCP, and the registry's action
 mount like every other verb) takes the standard schema envelope and returns
@@ -131,6 +131,10 @@ the bundle inline plus as one base64 zip:
 ```json
 {"schema": {"sources": {"shop/v1/shop.proto": "..."}}, "title": "Shop schemas"}
 ```
+
+Set `nested` to `true` to place the returned files in a subdirectory of a
+larger bundle. Its index has no frontmatter, so the parent supplies the
+bundle metadata. Links resolve from each containing file in either mode.
 
 No destination rides in the request: a remote caller gets bytes, never a
 say in server filesystem paths. Delivery is the caller's move through a sink.
