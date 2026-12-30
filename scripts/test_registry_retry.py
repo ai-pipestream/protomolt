@@ -76,6 +76,37 @@ class RegistryRetryTest(unittest.TestCase):
                          docker.call_args.args[0])
         self.assertEqual(OK.stdout, output.getvalue())
 
+    def test_ci_logout_preserves_the_restore_status_in_both_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "docker"
+            stub.write_text("""#!/bin/bash
+if [[ -v REGISTRY_TOKEN ]]; then echo leaked >> "$LOG"; fi
+echo "$1" >> "$LOG"
+case "$1" in
+  login) read -r password && [[ "$password" == test-secret ]] ;;
+  tag) exit "$TAG_EXIT" ;;
+  logout) exit "$LOGOUT_EXIT" ;;
+esac
+""")
+            stub.chmod(0o755)
+            log = Path(tmp) / "calls"
+            for job in ("build", "integration"):
+                for tag, logout, expected in [(0, 0, 0), (1, 0, 123), (0, 1, 1), (1, 1, 123)]:
+                    with self.subTest(job=job, tag=tag, logout=logout):
+                        log.write_text("")
+                        env = dict(PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), TAG_EXIT=str(tag),
+                                   LOGOUT_EXIT=str(logout), REGISTRY_USER="test-user",
+                                   REGISTRY_TOKEN="test-secret")
+                        result = subprocess.run(["bash", Path(__file__).with_name("ci-images.sh"),
+                                                 "restore-ci", job], env=env, capture_output=True,
+                                                text=True, timeout=30)
+                        self.assertEqual(expected, result.returncode, result.stderr)
+                        calls = log.read_text().splitlines()
+                        self.assertEqual("login", calls[0])
+                        self.assertIn("tag", calls)
+                        self.assertNotIn("leaked", calls)
+                        self.assertEqual("logout", calls[-1])
+
     def test_restore_pulls_missing_images_and_propagates_docker_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "docker"

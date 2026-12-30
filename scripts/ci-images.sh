@@ -10,6 +10,7 @@
 #                                them their own names, so that Compose and
 #                                Testcontainers find them locally. Pull missing copies from
 #                                Docker Hub before Compose starts.
+#   ci-images.sh restore-ci <job>  Log in for one restore and always log out.
 #   ci-images.sh save            Copy every listed image that has no copy yet.
 #   ci-images.sh check           Fail when a Docker Hub image that the
 #                                integration stack or a test names is not listed.
@@ -65,9 +66,23 @@ save_one() {
   echo "copied: $image"
 }
 
+logout_ghcr() {
+  local status=$?
+  if ! docker logout ghcr.io && (( status == 0 )); then
+    exit 1
+  fi
+  exit "$status"
+}
+
 case "${1:-}" in
-  restore)
+  restore|restore-ci)
     job="${2:?Name the job}"
+    if [[ "$1" == restore-ci ]]; then
+      trap logout_ghcr EXIT
+      python3 scripts/registry_retry.py login ghcr.io \
+        || echo "::warning::No access to the image copies. Trying public pulls."
+      unset REGISTRY_USER REGISTRY_TOKEN
+    fi
     export -f restore_one copy_of
     export repository
     images "$job" | xargs -r -P 4 -I {} bash -c 'restore_one "$1"' _ {}
