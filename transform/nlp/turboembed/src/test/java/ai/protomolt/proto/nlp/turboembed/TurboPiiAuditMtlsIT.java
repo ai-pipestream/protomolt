@@ -313,6 +313,45 @@ class TurboPiiAuditMtlsIT {
     }
 
     @Test
+    void changedPolicyDigestRequiresANewEventIdBeforeRelease() throws Exception {
+        int port = auditServer.getPort();
+        var profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        var config = pki.tlsConfig(PROFILE_NAME, ENDPOINT_NAME, port,
+                pki.auditProducer.certPem(), pki.auditProducer.keyPem());
+        var original = canonicalEvent("op-policy", "attempt-1",
+                pki.grantedRecipient.sha256Fingerprint(), PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        var stale = original.toBuilder()
+                .setPolicyDigest(ByteString.copyFrom(HexAndDigestSupport.sha256Utf8("policy-v2")))
+                .build();
+        var updated = stale.toBuilder().setEventId(TurboAuditEventId.compute(stale)).build();
+        assertThat(updated.getEventId()).isNotEqualTo(original.getEventId());
+
+        try (var channel = new TurboMtlsChannelSupport(profile, profile.getEndpoints(0),
+                ProfileTlsConfigs.toResolver(config, pki.pkiDir))) {
+            var gate = new PiiReleaseAuditGate(channel);
+            var timeout = Duration.ofSeconds(5);
+            assertThat(gate.authorizeAndRecord(original, timeout).getEventId()).isEqualTo(original.getEventId());
+
+            AtomicBoolean released = new AtomicBoolean();
+            assertThatThrownBy(() -> gate.releaseProtected(stale, timeout, () -> released.getAndSet(true)))
+                    .isInstanceOfSatisfying(NlpRetentionException.class, failure -> {
+                        assertThat(failure.code()).isEqualTo(NlpRetentionException.Code.AUDIT_FAILED);
+                        assertThat(Status.fromThrowable(failure).getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+                    });
+            assertThat(released).isFalse();
+            assertThat(new FilePiiAuditStore(auditStoreDir).listAll()).containsExactly(original);
+
+            var release = gate.releaseProtected(updated, timeout, () -> "token");
+            assertThat(release.payload()).isEqualTo("token");
+            assertThat(release.ackRecord().getEventId()).isEqualTo(updated.getEventId());
+            assertThat(release.ackRecord().getPolicyDigest()).isEqualTo(updated.getPolicyDigest());
+            var retry = updated.toBuilder().setAttemptId("attempt-2").setTimeUnixNanos(200L).build();
+            assertThat(gate.authorizeAndRecord(retry, timeout).getEventId()).isEqualTo(updated.getEventId());
+        }
+        assertThat(new FilePiiAuditStore(auditStoreDir).listAll()).containsExactlyInAnyOrder(original, updated);
+    }
+
+    @Test
     void identicalEffectiveGrantsInDifferentOrderReplayOneEvent() {
         var base = canonicalEvent("grants", "attempt-1",
                 pki.grantedRecipient.sha256Fingerprint(), PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
