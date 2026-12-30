@@ -8,8 +8,8 @@
 #
 #   ci-images.sh restore <job>   Pull the job's images from the copies and give
 #                                them their own names, so that Compose and
-#                                Testcontainers find them locally. An image with
-#                                no copy is left to be pulled from Docker Hub.
+#                                Testcontainers find them locally. Pull missing copies from
+#                                Docker Hub before Compose starts.
 #   ci-images.sh save            Copy every listed image that has no copy yet.
 #   ci-images.sh check           Fail when a Docker Hub image that the
 #                                integration stack or a test names is not listed.
@@ -38,11 +38,15 @@ copy_of() {
 restore_one() {
   local image="$1" copy
   copy=$(copy_of "$image")
-  if docker pull --quiet "$copy" >/dev/null 2>&1; then
-    docker tag "$copy" "$image"
+  if python3 scripts/registry_retry.py pull "$copy"; then
+    docker tag "$copy" "$image" || return 1
     echo "from the copy: $image"
   else
-    echo "no copy, left to Docker Hub: $image"
+    # The pinned Redpanda fixture has its own pull and diagnostics step.
+    if [[ "$image" != docker.redpanda.com/* ]]; then
+      echo "pulling from Docker Hub: $image"
+      python3 scripts/registry_retry.py pull "$image"
+    fi
   fi
 }
 
@@ -53,7 +57,7 @@ save_one() {
     echo "already copied: $image"
     return
   fi
-  docker pull --quiet "$image" >/dev/null &&
+  python3 scripts/registry_retry.py pull "$image" &&
     docker tag "$image" "$copy" &&
     docker push --quiet "$copy" >/dev/null || return 1
   # Hosted runners have too little disk for all of them at once.

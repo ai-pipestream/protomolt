@@ -59,9 +59,10 @@ jobs:
 
       - name: Restore the copies of the test images
         env:
+          REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
-          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
+          python3 scripts/registry_retry.py login ghcr.io \
             || echo "::warning::No access to the image copies; Docker Hub is used"
           scripts/ci-images.sh restore build
           docker logout ghcr.io
@@ -453,9 +454,10 @@ jobs:
 
       - name: Restore the copies of the test images
         env:
+          REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
-          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
+          python3 scripts/registry_retry.py login ghcr.io \
             || echo "::warning::No access to the image copies; Docker Hub is used"
           scripts/ci-images.sh restore integration
           docker logout ghcr.io
