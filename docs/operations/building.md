@@ -206,6 +206,19 @@ requests.
 
 ## Integration tests
 
+### Valkey readiness on ARM64
+
+Run **Valkey ARM64 readiness** from GitHub Actions to repeat the four
+repository service suites from #792 and `TemporaryDriveStorageIT` on native
+ARM64. The job runs five times with two Gradle workers and the pinned Valkey
+fixture. It rejects skipped
+tests, missing suites and missing SIGKILL recovery coverage. Download the
+numbered JUnit reports from the workflow artifacts to compare attempts.
+The fixture captures container output in each XML report when
+`PROTOMOLT_VALKEY_TEST_LOGS=true`. Normal test runs leave that logging off.
+
+### Schema registries and service fixtures
+
 The schema-registry loader modules include integration tests (JUnit
 `@Tag("integration")`) that exercise real registries: Apicurio Registry's
 native v3 API, and the Confluent subjects API against Apicurio's

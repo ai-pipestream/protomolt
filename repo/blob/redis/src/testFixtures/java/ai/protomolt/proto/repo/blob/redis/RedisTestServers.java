@@ -46,7 +46,12 @@ public final class RedisTestServers {
      * still hits an unexpected end of stream.
      */
     public static GenericContainer<?> container() {
-        return new GenericContainer<>(image()).withExposedPorts(PORT).waitingFor(new RespPingWait());
+        var container = new GenericContainer<>(image()).withExposedPorts(PORT).waitingFor(new RespPingWait());
+        // Testcontainers removes the server before a failing CI job can collect docker logs.
+        if (Boolean.parseBoolean(System.getenv("PROTOMOLT_VALKEY_TEST_LOGS"))) {
+            container.withLogConsumer(frame -> System.out.print(frame.getUtf8String()));
+        }
+        return container;
     }
 
     /**
