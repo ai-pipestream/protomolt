@@ -54,6 +54,9 @@ jobs:
       - name: Main forwarding check policy
         run: bash .forgejo/scripts/forward-main-checks-test.sh
 
+      - name: Snapshot registry metadata checks
+        run: python3 .forgejo/scripts/test_registry_metadata.py
+
       - name: Restore the copies of the test images
         env:
           REGISTRY_TOKEN: ${{ github.token }}

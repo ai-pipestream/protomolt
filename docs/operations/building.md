@@ -167,6 +167,26 @@ rm -rf ~/.m2/repository/ai/pipestream
 ./gradlew build --refresh-dependencies
 ```
 
+## Snapshot publication
+
+The Forgejo snapshot job checks each Maven publication's version metadata
+before the first upload. The check reads public metadata without the publish
+token. A missing version (HTTP 404) can be published for the first time.
+An empty response, invalid XML, an unexpected document root or another HTTP
+status stops the job. To run the read-only check from a checkout of main
+with the Registry repository configured (`FORGEJO_TOKEN` set), use
+
+```shell
+./gradlew -I gradle/registry-metadata.init.gradle checkRegistryMetadata
+```
+
+Compare any empty response with the corresponding file in Forgejo's package
+index. If the index reports nonzero size, check the package storage and
+restore affected files from a verified backup. Check the associated JARs,
+POM and Gradle module metadata against the indexed sizes and checksums before
+retrying publication. The preflight checks XML availability, not artifact
+integrity.
+
 ## Proto linting
 
 All ProtoMolt standard `.proto` files (and their test fixtures) are linted

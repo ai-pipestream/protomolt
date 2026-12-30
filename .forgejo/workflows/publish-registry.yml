@@ -46,7 +46,8 @@ jobs:
         # default, the client gave up on uploads the server still stored,
         # and the retry of the same file got HTTP 409 Conflict (#857).
         run: >-
-          ./gradlew -I gradle/public-maven.init.gradle publishMavenPublicationToRegistryRepository
+          ./gradlew -I gradle/public-maven.init.gradle -I gradle/registry-metadata.init.gradle
+          publishMavenPublicationToRegistryRepository
           --no-daemon --console=plain --no-parallel --max-workers=1
           -Dorg.gradle.internal.http.connectionTimeout=180000
           -Dorg.gradle.internal.http.socketTimeout=180000
