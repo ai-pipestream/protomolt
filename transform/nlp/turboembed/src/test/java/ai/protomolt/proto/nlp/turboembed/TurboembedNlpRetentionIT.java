@@ -27,9 +27,11 @@ import ai.protomolt.proto.repo.semantic.v1.SourceTextBinding;
 import ai.protomolt.proto.repo.v1.NodeAddress;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -37,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -455,6 +458,115 @@ class TurboembedNlpRetentionIT {
             }
             assertThat(new FileNlpEnvelopeStore(storeDir).findByOperationKey(DOC_ADDRESS, "op-1"))
                     .contains(complete);
+        }
+    }
+
+    @Test
+    void separateProcessesRacingOneKeyKeepExactlyTheAcknowledgedPayload() throws Exception {
+        List<Process> writers = new ArrayList<>();
+        try {
+            for (int id = 0; id < 4; id++) {
+                writers.add(new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-Xmx128m", "-cp", System.getProperty("protomolt.test.runtimeClasspath"),
+                        Writer.class.getName(), tempDir.toString(), Integer.toString(id))
+                        .inheritIO().start());
+            }
+            for (int id = 0; id < writers.size(); id++) {
+                awaitMarker(tempDir.resolve("ready-" + id));
+            }
+            Files.createFile(tempDir.resolve("start"));
+
+            // The first writer has flushed its temporary file but has not renamed it.
+            // Probe from a different JVM so an in-process lock cannot satisfy this check.
+            awaitMarker(tempDir.resolve("committing"));
+            try (var channel = FileChannel.open(tempDir.resolve("store/.store.lock"), StandardOpenOption.WRITE);
+                 var lock = channel.tryLock()) {
+                assertThat(lock).as("writer holds the operation lock through commit").isNull();
+            }
+            Files.createFile(tempDir.resolve("resume"));
+            for (Process writer : writers) {
+                assertThat(writer.waitFor(30, TimeUnit.SECONDS)).isTrue();
+                assertThat(writer.exitValue()).isZero();
+            }
+        } finally {
+            for (Process writer : writers) {
+                if (writer.isAlive()) writer.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+            }
+        }
+
+        var reopened = new FileNlpEnvelopeStore(tempDir.resolve("store"));
+        var stored = reopened.findByOperationKey(DOC_ADDRESS, "op-race").orElseThrow();
+        assertThat(reopened.listByAddress(DOC_ADDRESS)).containsExactly(stored);
+        int acknowledgements = 0;
+        try (var repo = new InProcessDocumentRepository()) {
+            var service = new NlpEnvelopeRetentionService(reopened, repo.lookup());
+            for (int id = 0; id < writers.size(); id++) {
+                var input = writerEnvelope(repo, id);
+                Path ack = tempDir.resolve("ack-" + id);
+                if (Files.exists(ack)) {
+                    acknowledgements++;
+                    assertThat(RetainedNlpEnvelope.parseFrom(Files.readAllBytes(ack))).isEqualTo(input);
+                    assertThat(input).isEqualTo(stored);
+                    assertThat(service.retain(input)).isEqualTo(stored);
+                } else {
+                    assertThat(tempDir.resolve("conflict-" + id)).exists();
+                    assertThatThrownBy(() -> service.retain(input))
+                            .isInstanceOf(NlpRetentionException.class)
+                            .extracting(e -> ((NlpRetentionException) e).code())
+                            .isEqualTo(NlpRetentionException.Code.OPERATION_KEY_CONFLICT);
+                }
+            }
+        }
+        assertThat(acknowledgements).isOne();
+        assertThat(reopened.listByAddress(DOC_ADDRESS)).containsExactly(stored);
+    }
+
+    static class Writer {
+        public static void main(String[] args) throws Exception {
+            Path dir = Path.of(args[0]);
+            int id = Integer.parseInt(args[1]);
+            try (var repo = new InProcessDocumentRepository()) {
+                var input = writerEnvelope(repo, id);
+                var store = new FileNlpEnvelopeStore(dir.resolve("store"), stage -> {
+                    if (stage == DurableFileSupport.Stage.TEMP_WRITTEN) {
+                        Files.writeString(dir.resolve("committing"), "");
+                        awaitMarker(dir.resolve("resume"));
+                    }
+                });
+                var service = new NlpEnvelopeRetentionService(store, repo.lookup());
+                Files.createFile(dir.resolve("ready-" + id));
+                awaitMarker(dir.resolve("start"));
+                try {
+                    Files.write(dir.resolve("ack-" + id), service.retain(input).toByteArray());
+                } catch (NlpRetentionException ex) {
+                    if (ex.code() != NlpRetentionException.Code.OPERATION_KEY_CONFLICT) throw ex;
+                    Files.createFile(dir.resolve("conflict-" + id));
+                }
+            }
+        }
+    }
+
+    private static RetainedNlpEnvelope writerEnvelope(InProcessDocumentRepository repo, int id) {
+        String text = "Shared input";
+        byte[] digest = repo.putRevision(DOC_ADDRESS, 1L, "parse", text);
+        var chain = NlpEditChain.newBuilder().setMappingSchemaVersion(1)
+                .addViews(NlpViewChain.newBuilder().setViewId(0).setTextLen(text.getBytes(StandardCharsets.UTF_8).length)).build();
+        return buildEnvelope(1, "parse", digest, text, "op-race", "attempt-" + id,
+                "model-" + id, "shared-config", NlpProcessingStatus.NLP_PROCESSING_STATUS_COMPLETE,
+                true, 0, chain, List.of());
+    }
+
+    private static void awaitMarker(Path marker) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!Files.exists(marker)) {
+            if (System.nanoTime() >= deadline) throw new IOException("Timed out waiting for " + marker);
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted waiting for " + marker, interrupted);
+            }
         }
     }
 
