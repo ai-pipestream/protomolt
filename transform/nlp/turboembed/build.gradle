@@ -24,3 +24,8 @@ dependencies {
 
     testImplementation libs.grpc.inprocess
 }
+
+// The competing writer JVMs need the same fixtures and protobuf types as the parent test.
+tasks.named('integrationTest') {
+    doFirst { systemProperty 'protomolt.test.runtimeClasspath', sourceSets.test.runtimeClasspath.asPath }
+}
