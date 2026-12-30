@@ -87,9 +87,14 @@ public final class OkfRegistryBundles {
         if (!declared.isEmpty()) {
             doc.append("\n# Types\n\n");
             for (Descriptor message : declared) {
-                doc.append("* [").append(message.getFullName()).append("](../")
-                        .append(OkfRenderer.conceptPath(message.getFullName(), "messages"))
-                        .append(") - ").append(OkfRenderer.firstSentence(
+                String name = message.getFullName();
+                if (OkfRenderer.Model.internal(message.getFile().getPackage())) {
+                    doc.append("* `").append(name).append("`");
+                } else {
+                    doc.append("* [").append(name).append("](../")
+                            .append(OkfRenderer.conceptPath(name, "messages")).append(')');
+                }
+                doc.append(" - ").append(OkfRenderer.firstSentence(
                                 DescriptorMetadata.message(message)
                                         .map(meta -> meta.getDescription())
                                         .filter(s -> !s.isBlank())

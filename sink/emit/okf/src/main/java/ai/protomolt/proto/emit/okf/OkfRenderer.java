@@ -437,7 +437,7 @@ public final class OkfRenderer {
             message.getEnumTypes().forEach(e -> enums.putIfAbsent(e.getFullName(), e));
         }
 
-        private static boolean internal(String packageName) {
+        static boolean internal(String packageName) {
             return INTERNAL_PACKAGES.stream().anyMatch(prefix ->
                     packageName.equals(prefix) || packageName.startsWith(prefix + "."));
         }
