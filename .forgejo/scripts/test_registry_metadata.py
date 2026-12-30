@@ -11,12 +11,24 @@ ROOT = Path(__file__).resolve().parents[2]
 PUBLISH = "publishMavenPublicationToRegistryRepository"
 FIRST = "/example/first/1-SNAPSHOT/maven-metadata.xml"
 LAST = "/example/last/1-SNAPSHOT/maven-metadata.xml"
+FIRST_ARTIFACT = "/example/first/maven-metadata.xml"
+LAST_ARTIFACT = "/example/last/maven-metadata.xml"
+LOCATIONS = [FIRST, FIRST_ARTIFACT, LAST, LAST_ARTIFACT]
 
 
 class Registry(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append(self.path)
         status, data = self.server.replies.get(self.path, (404, b""))
+        if data is None:
+            self.send_response(status)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"<")
+            self.connection.settimeout(35)
+            if self.connection.recv(1) == b"":
+                self.server.disconnected.set()
+            return
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -34,6 +46,7 @@ class SnapshotCheck(unittest.TestCase):
     def setUp(self):
         self.registry = ThreadingHTTPServer(("127.0.0.1", 0), Registry)
         self.addCleanup(self.registry.server_close)
+        self.registry.disconnected = threading.Event()
         self.registry.requests = []
         self.registry.writes = []
         self.registry.replies = {}
@@ -76,14 +89,31 @@ subprojects {
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("Empty Maven metadata", run.stdout)
         self.assertIn(LAST, run.stdout)
-        self.assertEqual([FIRST, LAST], self.registry.requests)
+        self.assertEqual(LOCATIONS, self.registry.requests)
+        self.assertEqual([], self.registry.writes)
+
+    def test_broken_artifact_metadata_prevents_module_uploads(self):
+        self.registry.replies = {path: (200, b"<metadata/>") for path in LOCATIONS}
+        self.registry.replies[LAST_ARTIFACT] = (200, b"")
+        run = self.gradle(PUBLISH)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Empty Maven metadata", run.stdout)
+        self.assertIn(LAST_ARTIFACT, run.stdout)
+        self.assertEqual([], self.registry.writes)
+
+    def test_body_stall_cancels_request_before_upload(self):
+        self.registry.replies = {FIRST: (200, None)}
+        run = self.gradle(PUBLISH)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Timed out reading Maven metadata", run.stdout)
+        self.assertTrue(self.registry.disconnected.wait(2))
         self.assertEqual([], self.registry.writes)
 
     def test_new_version_and_valid_metadata(self):
         self.registry.replies = {LAST: (200, b"<metadata/>")}
         run = self.gradle("checkRegistryMetadata")
         self.assertEqual(0, run.returncode, run.stdout)
-        self.assertEqual([FIRST, LAST], self.registry.requests)
+        self.assertEqual(LOCATIONS, self.registry.requests)
 
     def test_collects_broken_xml_and_wrong_root(self):
         self.registry.replies = {FIRST: (200, b"<metadata>"), LAST: (200, b"<html/>")}

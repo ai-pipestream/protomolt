@@ -169,9 +169,10 @@ rm -rf ~/.m2/repository/ai/pipestream
 
 ## Snapshot publication
 
-The Forgejo snapshot job checks each Maven publication's version metadata
+The Forgejo snapshot job checks each Maven publication's artifact and version metadata
 before the first upload. The check reads public metadata without the publish
-token. A missing version (HTTP 404) can be published for the first time.
+token and limits each response to 15 seconds, including the body.
+A missing version (HTTP 404) can be published for the first time.
 An empty response, invalid XML, an unexpected document root or another HTTP
 status stops the job. To run the read-only check from a checkout of main
 with the Registry repository configured (`FORGEJO_TOKEN` set), use

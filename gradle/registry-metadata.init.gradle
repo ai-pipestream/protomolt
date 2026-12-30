@@ -3,6 +3,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 // Forgejo exposes the Maven metadata publicly. Read it without sending the
 // publisher's credentials. A single dependency gates every write in this job.
@@ -18,9 +20,18 @@ gradle.projectsEvaluated {
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build().withCloseable { client ->
                 locations.eachWithIndex { location, index ->
                     // The registry rate-limits bursts across the whole repository.
-                    if (index > 0) Thread.sleep(500)
-                    def request = HttpRequest.newBuilder(location).timeout(Duration.ofSeconds(30)).build()
-                    def response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+                    if (index > 0) Thread.sleep(350)
+                    // The JDK 25 request timeout ends at the headers. Bound the body too.
+                    def request = HttpRequest.newBuilder(location).version(HttpClient.Version.HTTP_1_1).build()
+                    def pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray())
+                    def response
+                    try {
+                        response = pending.get(15, TimeUnit.SECONDS)
+                    } catch (TimeoutException e) {
+                        throw new GradleException("Timed out reading Maven metadata at ${location}", e)
+                    } finally {
+                        if (!pending.isDone()) pending.cancel(true)
+                    }
                     if (response.statusCode() == 404) return // First snapshot of this module or version.
                     if (response.statusCode() != 200) {
                         throw new GradleException("HTTP ${response.statusCode()} reading ${location}")
@@ -45,7 +56,10 @@ gradle.projectsEvaluated {
         if (publish != null) {
             def pub = publish.publication
             def groupPath = pub.groupId.replace('.', '/')
-            locations.add(URI.create("${publish.repository.url}/${groupPath}/${pub.artifactId}/${pub.version}/maven-metadata.xml"))
+            // Gradle reads version metadata before uploading files and artifact metadata afterwards.
+            def artifact = "${publish.repository.url}/${groupPath}/${pub.artifactId}"
+            locations.add(URI.create("${artifact}/${pub.version}/maven-metadata.xml"))
+            locations.add(URI.create("${artifact}/maven-metadata.xml"))
             publish.dependsOn(verify)
         }
     }
