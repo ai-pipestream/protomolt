@@ -8,6 +8,8 @@ import ai.protomolt.proto.graph.SparqlRoutes.Route;
 import ai.protomolt.proto.graph.spi.RdfTerm;
 import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfQuad;
 import ai.protomolt.proto.graph.spi.SparqlContracts.SparqlQueryCall;
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -281,7 +283,9 @@ class SparqlOptimizerTest {
         "?s ?p ?o FILTER (?o IN ('ab', 'b')) FILTER EXISTS { %s }",
         "?s ?p ?o FILTER (?o = 'ab' || ?o = 'b') FILTER NOT EXISTS { %s }",
         "{ ?s ?p ?o } UNION { ?o ?p ?s } FILTER EXISTS { %s }",
-        "GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b')"
+        "GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b')",
+        "{ GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b') } UNION { ?s ?p 2 }",
+        "?s ?p ?v OPTIONAL { { GRAPH ?g { ?s ?p ?o FILTER EXISTS { %s } } FILTER (?o = 'ab' || ?o = 'b') } }"
     })
     void aStepCopiesFewExists(String level) {
         for (int levels : new int[] {4, 8, 12, LEVELS}) {
@@ -307,6 +311,43 @@ class SparqlOptimizerTest {
         assertThat(existsIn(optimizedByJena(text))).isEqualTo(copiesOfJena);
     }
 
+    /** The inner list has made 7,470 copies. It takes gigabytes to copy these for each value of the outer one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"%s", "%s FILTER (?p = <urn:q>)", "FILTER (?p IN (<urn:q>, <urn:r>)) %s FILTER (?p != <urn:s>)"})
+    void copiesThatAreTooManyAreNotMadeAtAll(String filters) {
+        String list = "FILTER (%s IN (" + repeated(249, ", ", "<urn:s#>") + "))";
+        Op query = compiled("SELECT * { GRAPH ?g { ?s ?p ?o FILTER EXISTS { GRAPH ?g { ?s ?p ?o "
+                + repeated(30, " ", "FILTER EXISTS { ?s ?p # }") + " } " + list.replace("%s", "?s") + " } } "
+                + filters.replace("%s", list.replace("%s", "?o")) + " }");
+        var memory = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long before = memory.getCurrentThreadAllocatedBytes();
+        Op plan = Algebra.optimize(query, SparqlFunctions.contextFor(DatasetGraphFactory.empty()));
+        assertThat(memory.getCurrentThreadAllocatedBytes() - before).isLessThan(200_000_000);
+        assertThat(existsIn(plan)).isEqualTo(1 + 30 * 249);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{ %s OPTIONAL { ?s <urn:p#> ?x# } FILTER (?x# != 1) }",
+        "{ %s OPTIONAL { { ?s <urn:p#> ?x# } UNION { ?s <urn:q#> ?x# } } FILTER (?x# IN (1, 2)) }"
+    })
+    void thePlanOfADeepQueryTakesFewMemory(String level) {
+        String text = "?s <urn:p> ?x";
+        for (int i = 0; i < 400; i++) {
+            text = level.replace("#", "" + i).replace("%s", text);
+        }
+        Op query = compiled("SELECT * { " + text + " }");
+        assertThat(allocatedBytes(() -> Algebra.optimize(query, SparqlFunctions.contextFor(DatasetGraphFactory.empty()))))
+                .isLessThan(200_000_000);
+    }
+
+    private static long allocatedBytes(Runnable work) {
+        var memory = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long before = memory.getCurrentThreadAllocatedBytes();
+        work.run();
+        return memory.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void onlyTheExistsStaysWhereItIsIfItHasTooManyCopies() {
         String filters = "FILTER (?o != 'a') FILTER EXISTS { { "
@@ -324,6 +365,18 @@ class SparqlOptimizerTest {
                 + "?s ?p ?v FILTER (?v IN ('ab', " + repeated(40, ", ", "'#'") + ")) FILTER EXISTS { ?s ?p ?v } }";
         assertThat(routes.select(Route.LOCAL, query(pattern + " } }")).rows()).hasSize(1);
         assertThat(routes.select(Route.LOCAL, query(pattern + " FILTER (BOUND(?none)) } }")).rows()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+            'ab', 'b' | 1
+            'a', 'b'  | 0
+            """)
+    void aListThatIsNotCopiedStillCounts(String values, int rows) {
+        String copies = "GRAPH ?g { ?s ?p ?v FILTER NOT EXISTS { { GRAPH ?h { ?s ?q ?r FILTER NOT EXISTS { ?r ?a ?b } } } "
+                + "FILTER (?r IN (" + repeated(40, ", ", "'#'") + ")) } }";
+        assertThat(routes.select(Route.LOCAL, query("SELECT ?x { VALUES ?x { 'row' } FILTER EXISTS { " + copies
+                + " FILTER (?v IN (" + values + ")) FILTER EXISTS { GRAPH ?g { ?s ?p ?v } } } }")).rows()).hasSize(rows);
     }
 
     /** Three copies of 99 values would be nearly a million EXISTS, made by the last filter alone. */
