@@ -247,25 +247,25 @@ class TurboembedNlpRetentionIT {
             service.retain(op1);
             service.retain(op2);
 
-            // Reopen after restart: BOTH op-1 and op-2 are preserved independently
             FileNlpEnvelopeStore reopened = new FileNlpEnvelopeStore(storeDir);
             assertThat(reopened.listByAddressAndRevision(DOC_ADDRESS, 1L, "parse-shared"))
-                    .extracting(e -> e.getReceipt().getOperationKey())
-                    .containsExactly("op-1", "op-2");
-            assertThat(reopened.findByOperationKey(DOC_ADDRESS, "op-1"))
-                    .isPresent()
-                    .get()
-                    .extracting(e -> e.getModels(0).getBundleId())
-                    .isEqualTo("model-a");
-            assertThat(reopened.findByOperationKey(DOC_ADDRESS, "op-2"))
-                    .isPresent()
-                    .get()
-                    .extracting(e -> e.getModels(0).getBundleId())
-                    .isEqualTo("model-b");
+                    .containsExactly(op1, op2);
+            var restarted = new NlpEnvelopeRetentionService(reopened, repoLookup);
+            var retry = op1.toBuilder()
+                    .setReceipt(op1.getReceipt().toBuilder().setAttemptId("attempt-3"))
+                    .build();
+            assertThat(restarted.retain(retry)).isEqualTo(op1);
+
+            // A replay must leave both original receipts and their model outputs intact on disk.
+            var verified = new FileNlpEnvelopeStore(storeDir);
+            assertThat(verified.listByAddressAndRevision(DOC_ADDRESS, 1L, "parse-shared"))
+                    .containsExactly(op1, op2);
+            assertThat(verified.findByOperationKey(DOC_ADDRESS, "op-1")).contains(op1);
+            assertThat(verified.findByOperationKey(DOC_ADDRESS, "op-2")).contains(op2);
 
             // Without an operation key the shared revision is ambiguous: refused, not
             // answered with whichever operation sorts first.
-            HistoricalNlpEnvelopeReader reader = new HistoricalNlpEnvelopeReader(reopened, repoLookup);
+            HistoricalNlpEnvelopeReader reader = new HistoricalNlpEnvelopeReader(verified, repoLookup);
             assertThatThrownBy(() -> reader.readHistorical(
                     DOC_ADDRESS, 1L, "parse-shared", 0, text, OffsetUnit.OFFSET_UNIT_UTF8_BYTE))
                     .isInstanceOf(NlpRetentionException.class)
