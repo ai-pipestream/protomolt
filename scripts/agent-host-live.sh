@@ -209,7 +209,7 @@ WORKER_PID="$(start_agent worker "$WORK/logs/worker.log" \
 echo "worker pid $WORKER_PID, log $WORK/logs/worker.log"
 
 deadline=$((SECONDS + 180))
-until mcp_call delegation-worker-list '{}' 2>/dev/null | grep -q "\"$WORKER_ID\""; do
+until mcp_call delegation-worker-list '{}' 2>/dev/null | grep -aF "\"$WORKER_ID\"" >/dev/null; do
   [ $SECONDS -lt $deadline ] || { tail -20 "$WORK/logs/worker.log" >&2; fail "worker did not register within 180s"; }
   kill -0 "$WORKER_PID" 2>/dev/null || { tail -20 "$WORK/logs/worker.log" >&2; fail "worker process died before registering"; }
   sleep 3
@@ -405,7 +405,7 @@ print("PROOF transcript: %d frames, kinds %s, no duplicate frame ids, cursors or
 PYEOF
 
 say "STEP transcript-resource: protomolt://delegation/tasks/$TASK_ID/transcript"
-mcp_read "protomolt://delegation/tasks/$TASK_ID/transcript" | grep -q "$TASK_ID" \
+mcp_read "protomolt://delegation/tasks/$TASK_ID/transcript" | grep -aF -- "$TASK_ID" >/dev/null \
   || fail "the transcript resource did not answer for $TASK_ID"
 echo "PROOF resource: protomolt://delegation/tasks/$TASK_ID/transcript answers over resources/read"
 

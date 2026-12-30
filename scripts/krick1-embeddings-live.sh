@@ -20,7 +20,7 @@ command -v curl >/dev/null || fail "curl is required"
 say "model status at $ENDPOINT"
 status="$(curl -fsS --max-time 15 "$ENDPOINT/v1/models/$PIPELINE")" \
   || fail "model status request failed"
-printf '%s' "$status" | grep -q '"AVAILABLE"' \
+[[ $status == *'"AVAILABLE"'* ]] \
   || fail "pipeline $PIPELINE is not AVAILABLE: $(printf '%s' "$status" | head -c 200)"
 echo "model status OK: $PIPELINE is AVAILABLE"
 
@@ -52,7 +52,7 @@ say "B70/GPU compile evidence"
 evidence=""
 if command -v docker >/dev/null && [ -f "$COMPOSE_FILE" ]; then
   if docker compose -f "$COMPOSE_FILE" logs embedder-ovms 2>/dev/null \
-      | grep -Eiq 'target device: GPU|Plugin config for device: GPU'; then
+      | grep -aEi 'target device: GPU|Plugin config for device: GPU' >/dev/null; then
     evidence="container logs report the GPU target device"
   fi
 fi

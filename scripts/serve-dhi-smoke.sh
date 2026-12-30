@@ -69,7 +69,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
   # docker/setup-buildx-action); otherwise docker run cannot see the image.
   # Older docker-without-buildx rejects the flag, so fall back.
   build_args=(-f apps/serve/Dockerfile.dhi -t "$IMAGE" apps/serve)
-  if docker build --help 2>&1 | grep -q -- '--load'; then
+  if docker build --help 2>&1 | grep -aF -- '--load' >/dev/null; then
     build_args=(--load "${build_args[@]}")
   fi
   if ! docker build "${build_args[@]}"; then
@@ -87,7 +87,7 @@ docker run -d --name "$NAME" \
 say "Waiting for GET /health"
 status=""
 for _ in $(seq 1 60); do
-  if status="$(curl -fsS "${HTTP}/health" 2>/dev/null)" && printf '%s' "$status" | grep -q UP; then
+  if status="$(curl -fsS "${HTTP}/health" 2>/dev/null)" && [[ $status == *UP* ]]; then
     break
   fi
   status=""

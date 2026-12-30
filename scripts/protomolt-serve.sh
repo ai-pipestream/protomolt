@@ -40,7 +40,7 @@ mcp_check() {
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"protomolt-serve.sh","version":"1"}}}' \
-    | grep -q '"serverInfo"'
+    | grep -aF '"serverInfo"' >/dev/null
 }
 
 case "${1:-start}" in
