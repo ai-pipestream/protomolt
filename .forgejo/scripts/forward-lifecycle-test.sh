@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Exercise distinct workflow invocations against local Forgejo and GitHub repositories.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+export GIT_ALLOW_PROTOCOL=file GITHUB_REPOSITORY_SLUG=local/test GITHUB_FORWARD_TOKEN=fixture
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+git init -q -b main "$scratch/forgejo"
+cd "$scratch/forgejo"
+git config user.name "Forward test"
+git config user.email "forward@example.invalid"
+git commit -q --allow-empty -m "Initially mirrored"
+base=$(git rev-parse HEAD)
+git clone -q --bare . "$scratch/github"
+git clone -q . "$scratch/checkout"
+cd "$scratch/checkout"
+source "$here/github-main.sh"
+git config "url.$scratch/github.insteadOf" "$GITHUB_URL"
+
+# Only the REST API is simulated. Save the PR creation time between processes.
+curl() {
+  local out='' method='' body='' result url=${!#}
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -o) out=$2; shift ;;
+      -X) method=$2; shift ;;
+      --data) body=${2#@}; shift ;;
+    esac
+    shift
+  done
+  case "$method $url" in
+    'GET '*/pulls\?state=open\&base=main\&head=local:forward/main)
+      if [ ! -f opened ]; then echo '[]'; return; fi
+      jq -s '.' current-pr
+      return ;;
+    'POST '*/pulls)
+      jq -e '.base=="main" and .head=="forward/main"' "$body" >/dev/null
+      test ! -f opened
+      date -u +%FT%TZ > opened
+      jq -n --arg sha "$(git rev-parse HEAD)" --arg date "$(cat opened)" \
+        '{number:42,state:"open",created_at:$date,base:{ref:"main"},
+          head:{ref:"forward/main",sha:$sha,repo:{full_name:"local/test"}}}' | tee current-pr
+      return ;;
+    'PATCH '*/pulls/42)
+      jq -e '.state=="closed"' "$body" >/dev/null
+      touch closed
+      echo '{"state":"closed"}'
+      return ;;
+    'GET '*/protection/required_status_checks) result='{"contexts":["extra"]}' ;;
+    'GET '*/rules/branches/main) result='[]' ;;
+    'GET '*/check-runs\?*)
+      result=$(cat checks) ;;
+    *) echo "unexpected request $method $url" >&2; return 1 ;;
+  esac
+  printf '%s' "$result" > "$out"
+  printf '200'
+}
+export -f curl
+
+merge_next() {
+  git -C ../forgejo commit -q --allow-empty -m "$1"
+  git pull -q --ff-only
+  head=$(git rev-parse HEAD)
+}
+forward() {
+  timeout 15 bash "$here/forward-main-to-github.sh" >log 2>&1 || { cat log >&2; return 1; }
+}
+still_waiting() {
+  test "$(git -C ../github rev-parse main)" = "$base"
+  test "$(git -C ../github rev-parse forward/main)" = "$head"
+  test ! -f closed
+}
+
+git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "Unmerged branch"
+if forward 2>failure; then exit 1; fi
+grep -q 'outside Forgejo main' failure
+test ! -f opened
+git checkout -q -B main "$base"
+
+merge_next "First merge"
+echo '{"check_runs":[]}' > checks
+forward
+grep -q 'Pending checks for forward PR #42: 6' log
+still_waiting
+
+# A new merge advances the same PR. Its previous green checks cannot authorize a new commit.
+jq -n --arg sha "$head" '{check_runs: (["build (25)", "conformance", "integration", "console",
+  "mcp-inspector", "extra"] | map({name:., status:"completed", conclusion:"success",
+    head_sha:$sha, pull_requests:[{number:42,head:{sha:$sha}}]}))}' > checks
+merge_next "Second merge"
+if forward 2>failure; then exit 1; fi
+grep -q 'Expected an open forward PR' failure
+still_waiting
+jq --arg sha "$head" '.head.sha=$sha' current-pr > updated
+mv updated current-pr
+forward
+grep -q 'Pending checks for forward PR #42: 6' log
+still_waiting
+
+jq --arg sha "$head" '.check_runs[] |= (.head_sha=$sha | .pull_requests[0].head.sha=$sha)' checks > green
+jq '.check_runs[-1].conclusion="failure"' green > checks
+if forward 2>failure; then exit 1; fi
+grep -q 'extra(failure)' failure
+still_waiting
+
+# Pending time is measured from creation even after the PR receives a new head.
+jq '.created_at="2000-01-01T00:00:00Z"' current-pr > updated
+mv updated current-pr
+jq 'del(.check_runs[-1])' green > checks
+if forward 2>failure; then exit 1; fi
+grep -q 'waited at least 90 minutes.*: 1[.]' failure
+still_waiting
+
+cp green checks
+forward
+test "$(git -C ../github rev-parse main)" = "$head"
+test -f closed
+if git -C ../github show-ref --verify --quiet refs/heads/forward/main; then exit 1; fi
+forward
+grep -q 'nothing to forward' log
+echo 'ok successive merges release the runner and only a fully checked head advances main'

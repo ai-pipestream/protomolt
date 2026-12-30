@@ -27,7 +27,7 @@ assert_fail() {
     failures=$((failures + 1))
   else
     echo "ok ${label}"
-    printf '%s\n' "$err" | grep -q 'GitHub main was not moved' || {
+    grep -Fq 'GitHub main was not moved' <<< "$err" || {
       echo "FAIL ${label}: missing explicit stop" >&2
       failures=$((failures + 1))
     }
@@ -253,4 +253,5 @@ if [ "$failures" -ne 0 ]; then
   echo "${failures} failed" >&2
   exit 1
 fi
+bash "$here/forward-lifecycle-test.sh"
 echo "all forward check tests passed"
