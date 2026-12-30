@@ -37,7 +37,7 @@ public final class OkfRegistryBundles {
         Objects.requireNonNull(store, "store");
         Objects.requireNonNull(options, "options");
         ProtoSourceCompiler compiler = new ProtoSourceCompiler();
-        Map<String, String> subjectDocs = new LinkedHashMap<>();
+        Map<String, OkfRenderer.SubjectDoc> subjectDocs = new LinkedHashMap<>();
         List<FileDescriptor> allFiles = new ArrayList<>();
         for (String subject : store.subjects()) {
             StoredSchema latest = store.latest(subject).orElse(null);
@@ -64,7 +64,7 @@ public final class OkfRegistryBundles {
         return new OkfRenderer().render(OkfRenderer.Model.of(allFiles), options, subjectDocs);
     }
 
-    private static String subjectConcept(String subject, SchemaRegistryStore store,
+    private static OkfRenderer.SubjectDoc subjectConcept(String subject, SchemaRegistryStore store,
                                          StoredSchema latest, FileDescriptor root,
                                          OkfRenderer.Options options) {
         List<Integer> versions = store.versions(subject);
@@ -76,10 +76,9 @@ public final class OkfRegistryBundles {
                 : stripTrailingSlashRun(options.registryUrl()) + "/subjects/"
                         + URLEncoder.encode(subject, StandardCharsets.UTF_8)
                         + "/versions/latest";
-        OkfRenderer.frontmatter(doc, "Registry Subject", subject,
-                versions.size() + " version(s); the latest declares "
-                        + declared.size() + " message type(s).",
-                Map.of(), "", resource);
+        String description = versions.size() + " version(s); the latest declares "
+                + declared.size() + " message type(s).";
+        OkfRenderer.frontmatter(doc, "Registry Subject", subject, description, Map.of(), "", resource);
 
         doc.append("Latest version ").append(latest.version())
                 .append(" (global id ").append(latest.globalId()).append(").\n");
@@ -87,9 +86,14 @@ public final class OkfRegistryBundles {
         if (!declared.isEmpty()) {
             doc.append("\n# Types\n\n");
             for (Descriptor message : declared) {
-                doc.append("* [").append(message.getFullName()).append("](/")
-                        .append(OkfRenderer.conceptPath(message.getFullName(), "messages"))
-                        .append(") - ").append(OkfRenderer.firstSentence(
+                String name = message.getFullName();
+                if (OkfRenderer.Model.internal(message.getFile().getPackage())) {
+                    doc.append("* `").append(name).append("`");
+                } else {
+                    doc.append("* [").append(name).append("](../")
+                            .append(OkfRenderer.conceptPath(name, "messages")).append(')');
+                }
+                doc.append(" - ").append(OkfRenderer.firstSentence(
                                 DescriptorMetadata.message(message)
                                         .map(meta -> meta.getDescription())
                                         .filter(s -> !s.isBlank())
@@ -110,7 +114,7 @@ public final class OkfRegistryBundles {
                     .append(hash.length() > 12 ? hash.substring(0, 12) : hash)
                     .append("` |\n");
         }
-        return doc.toString();
+        return new OkfRenderer.SubjectDoc(subject, description, doc.toString());
     }
 
     /** Re-links the compiled set with the metadata extensions readable, dependencies first. */
@@ -161,8 +165,8 @@ public final class OkfRegistryBundles {
      * to {@code orders_value} — and without the suffix the second subject's document would
      * replace the first one's, dropping it from the bundle.
      */
-    private static String docPath(Map<String, String> taken, String subject) {
-        String base = "subjects/" + sanitize(subject);
+    private static String docPath(Map<String, OkfRenderer.SubjectDoc> taken, String subject) {
+        String base = "subjects/" + OkfRenderer.fileStem(sanitize(subject));
         String path = base + ".md";
         for (int i = 2; taken.containsKey(path); i++) {
             path = base + "-" + i + ".md";

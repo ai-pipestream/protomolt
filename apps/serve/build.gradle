@@ -54,6 +54,7 @@ dependencies {
     runtimeOnly libs.slf4j.simple
 
     testImplementation testFixtures(project(':protomolt-http-client'))
+    testImplementation project(':protomolt-emit-okf')
     testImplementation project(':protomolt-grpc-invoke')
     testImplementation project(':protomolt-record-verifier')
     testImplementation libs.grpc.inprocess

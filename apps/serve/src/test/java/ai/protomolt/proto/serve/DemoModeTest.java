@@ -1,5 +1,8 @@
 package ai.protomolt.proto.serve;
 
+import ai.protomolt.proto.descriptors.DescriptorRegistry;
+import ai.protomolt.proto.emit.okf.OkfRegistryBundles;
+import ai.protomolt.proto.emit.okf.OkfRenderer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
@@ -10,7 +13,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.List;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -67,6 +72,44 @@ class DemoModeTest {
         assertThat(run.path("ok").asBoolean()).as(run.toString()).isTrue();
         assertThat(run.path("output").path("types").findValuesAsText("fullName"))
                 .contains("d.Demo");
+    }
+
+    @Test
+    void demoRegistryLinksResolveInsideTheExport(@TempDir Path dir) {
+        try (var store = RegistryStoreMount.openStore(dir, true)) {
+            DemoSchemas.seed(DescriptorRegistry.create(), store);
+            for (boolean nested : List.of(false, true)) {
+                var bundle = OkfRegistryBundles.render(store, new OkfRenderer.Options("Demo", null, nested));
+                assertThat(bundle.text("subjects/demo_shop_v1_shop.proto.md"))
+                        .contains("](../messages/demo.shop.v1.Order.md)");
+                for (String path : bundle.paths()) {
+                    String text = bundle.text(path);
+                    for (int i = text.indexOf("]("); i >= 0; i = text.indexOf("](", i + 2)) {
+                        String target = text.substring(i + 2, text.indexOf(')', i + 2));
+                        String resolved = Path.of(path).resolveSibling(target).normalize().toString()
+                                .replace(java.io.File.separatorChar, '/');
+                        assertThat(bundle.paths()).as("%s links to %s", path, target).contains(resolved);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void exportsDemoSchemaAsStandaloneAndNestedOkf() throws Exception {
+        for (boolean nested : List.of(false, true)) {
+            JsonNode files = post("/grpc-json/ProtoMoltService/EmitOkf", """
+                    {"schema":{"type":"demo.shop.v1.Order"},"title":"Shop","nested":%s}
+                    """.formatted(nested)).path("files");
+            String root = files.path("index.md").asText();
+            assertThat(root).startsWith(nested ? "# Shop" : "---\nokf_version: \"0.3\"\n---")
+                    .contains("](messages/index.md)", "](enums/index.md)", "](services/index.md)");
+            assertThat(files.path("messages/demo.shop.v1.Order.md").asText())
+                    .contains("](../enums/demo.shop.v1.Order.Status.md)");
+            assertThat(files.path("enums/demo.shop.v1.Order.Status.md").asText()).contains("type: ");
+            assertThat(files.path("services/demo.shop.v1.OrderService.md").asText())
+                    .contains("](../messages/demo.shop.v1.Order.md)");
+        }
     }
 
     @Test

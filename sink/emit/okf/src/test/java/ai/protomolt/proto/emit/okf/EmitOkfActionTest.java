@@ -36,7 +36,7 @@ class EmitOkfActionTest {
                 .contains("okf_version")
                 .contains("# Tick feed");
         assertThat(result.get("files").get("messages/tick.v1.Tick.md").asText())
-                .contains("type: Protobuf Message")
+                .contains("type: \"Protobuf Message\"")
                 .contains("| `price` | `double` |");
         assertThat(result.get("files").get("services/tick.v1.Feed.md").asText())
                 .contains("| server |");
