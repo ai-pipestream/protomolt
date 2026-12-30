@@ -1,0 +1,66 @@
+import groovy.xml.XmlSlurper
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+// Forgejo exposes the Maven metadata publicly. Read it without sending the
+// publisher's credentials. A single dependency gates every write in this job.
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def locations = new LinkedHashSet<URI>()
+    def verify = root.tasks.register('checkRegistryMetadata') {
+        doLast {
+            if (locations.isEmpty()) {
+                throw new GradleException('No Maven snapshot publications configured for Registry')
+            }
+            def failures = []
+            HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build().withCloseable { client ->
+                locations.eachWithIndex { location, index ->
+                    // The registry rate-limits bursts across the whole repository.
+                    if (index > 0) Thread.sleep(350)
+                    // The JDK 25 request timeout ends at the headers. Bound the body too.
+                    def request = HttpRequest.newBuilder(location).version(HttpClient.Version.HTTP_1_1).build()
+                    def pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray())
+                    def response
+                    try {
+                        response = pending.get(15, TimeUnit.SECONDS)
+                    } catch (TimeoutException e) {
+                        throw new GradleException("Timed out reading Maven metadata at ${location}", e)
+                    } finally {
+                        if (!pending.isDone()) pending.cancel(true)
+                    }
+                    if (response.statusCode() == 404) return // First snapshot of this module or version.
+                    if (response.statusCode() != 200) {
+                        throw new GradleException("HTTP ${response.statusCode()} reading ${location}")
+                    }
+                    if (!response.body().length) {
+                        failures.add("Empty Maven metadata at ${location}")
+                        return
+                    }
+                    try {
+                        def xml = new XmlSlurper().parse(new ByteArrayInputStream(response.body()))
+                        if (xml.name() != 'metadata') failures.add("Expected Maven metadata at ${location}")
+                    } catch (org.xml.sax.SAXException e) {
+                        failures.add("Invalid Maven metadata at ${location}: ${e.message}")
+                    }
+                }
+            }
+            if (failures) throw new GradleException(failures.join('\n'))
+        }
+    }
+    root.allprojects.each { project ->
+        def publish = project.tasks.findByName('publishMavenPublicationToRegistryRepository')
+        if (publish != null) {
+            def pub = publish.publication
+            def groupPath = pub.groupId.replace('.', '/')
+            // Gradle reads version metadata before uploading files and artifact metadata afterwards.
+            def artifact = "${publish.repository.url}/${groupPath}/${pub.artifactId}"
+            locations.add(URI.create("${artifact}/${pub.version}/maven-metadata.xml"))
+            locations.add(URI.create("${artifact}/maven-metadata.xml"))
+            publish.dependsOn(verify)
+        }
+    }
+}
