@@ -18,6 +18,8 @@ part of the contributor workflow.
 | `service-workspace-smoke.mjs` | Rehearses the service-workspace tutorial against the published authoring starter (Node 22+). |
 | `check-deployment-statics.sh` | Static checks for the deployment package: shell syntax, YAML, secret placeholders, Dockerfile layout, no em dashes. |
 | `prepull-redpanda-image.sh` | Verifies the pinned Redpanda image tag agrees across the version catalog, Compose stack, and Java tests, and pre-pulls it with bounded retries and Registry V2 HTTP diagnostics. |
+| `registry_retry.py` | Retries transient registry failures on login, pull and digest inspection. Uses stdin for the password. |
+| `test_registry_retry.py` | Exercises registry retries and image restore with a local Docker stub. |
 | `ci-images.sh` | Copies the Docker Hub images that CI starts (`.github/ci-images.txt`) to GHCR once, pulls a job's images from there, and checks that the list is complete. |
 | `check-http-requests.sh` | Refuses two traps of the JDK HTTP client in production Java sources: `HttpRequest.newBuilder`, which asks for an upgrade to HTTP/2 on an `http` URL, and `ofString()` and `ofByteArray()` of `BodyHandlers` and `BodySubscribers`, which wait without a limit for an answer that stops in the middle. Part of `./gradlew check`. |
 | `check-buf-pin.sh` | Verify the Buf CLI pins and installed version. |

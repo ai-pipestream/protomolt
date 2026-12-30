@@ -59,12 +59,9 @@ jobs:
 
       - name: Restore the copies of the test images
         env:
+          REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
-            || echo "::warning::No access to the image copies; Docker Hub is used"
-          scripts/ci-images.sh restore build
-          docker logout ghcr.io
+        run: scripts/ci-images.sh restore-ci build
 
       - name: Pre-pull pinned Redpanda fixture image
         run: bash scripts/prepull-redpanda-image.sh
@@ -453,12 +450,9 @@ jobs:
 
       - name: Restore the copies of the test images
         env:
+          REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN" \
-            || echo "::warning::No access to the image copies; Docker Hub is used"
-          scripts/ci-images.sh restore integration
-          docker logout ghcr.io
+        run: scripts/ci-images.sh restore-ci integration
 
       - name: Pre-pull pinned Redpanda fixture image
         run: bash scripts/prepull-redpanda-image.sh

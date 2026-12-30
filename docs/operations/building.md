@@ -238,6 +238,19 @@ comes from Docker Hub. Add an image that a test starts to the list;
 replaced: delete it on GHCR to take a newer build of a tag that moves, such as
 `postgres:19-alpine`. Local runs do not use the copies.
 
+The build and integration jobs pull missing copies from Docker Hub before
+starting tests. Redpanda retains its own pull step. Registry login, fixture
+pulls and DHI digest inspection retry HTTP 429, 5xx and timeouts up to twice
+after delays of 5 and 10 seconds. Each pull has a 240-second limit, each
+login and inspection 60 seconds. Access refusals and unrecognized failures
+stop immediately. A failed GHCR restore can still fall back to the source.
+Diagnostics omit the raw registry response to keep token data out of logs.
+
+Before retrying a failed Docker Hub publication, compare the revision label
+of both platforms on `pipestreamai/protomolt-serve:latest` with GitHub main.
+If main has advanced, run the workflow on current main instead of rerunning
+an older push that would overwrite the latest image.
+
 The OpenSearch index lane (`:protomolt-search-index-opensearch`) also provisions
 its own engine: a Testcontainers container running the
 `opensearchproject/opensearch` image whose tag comes from `opensearch-image`

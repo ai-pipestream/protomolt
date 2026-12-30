@@ -29,6 +29,7 @@ fi
 
 say "CI image list: covers the integration stack and the test fixtures"
 scripts/ci-images.sh check
+python3 -B scripts/test_registry_retry.py
 
 say "yaml parses: compose files and workflows"
 python3 - <<'PYEOF'
