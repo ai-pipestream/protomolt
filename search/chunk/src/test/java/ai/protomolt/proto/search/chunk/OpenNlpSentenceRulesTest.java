@@ -8,7 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The {@code opennlp-v1} boundary rule set: OpenNLP sentence detection over
+ * The {@code opennlp-v2} boundary rule set: OpenNLP sentence detection over
  * the pinned English UD-EWT model, tokenized on Unicode whitespace.
  */
 class OpenNlpSentenceRulesTest {
@@ -77,7 +77,7 @@ class OpenNlpSentenceRulesTest {
     }
 
     @Test
-    void theChunkerExecutesOpenNlpV1Policies() {
+    void theChunkerExecutesOpenNlpV2Policies() {
         String text = "Alpha one two. Beta three four. Gamma five six. Delta seven eight.";
         List<Chunk> chunks = CHUNKER.chunk(text, openNlpSpec(4, 0, 0, 0));
         assertThat(chunks).hasSize(4);
@@ -90,7 +90,7 @@ class OpenNlpSentenceRulesTest {
     }
 
     @Test
-    void openNlpV1SplitsOversizeSentencesAtTokenBoundaries() {
+    void openNlpV2SplitsOversizeSentencesAtTokenBoundaries() {
         String text = "one two three four five six seven eight nine ten";
         List<Chunk> chunks = CHUNKER.chunk(text, openNlpSpec(4, 0, 0, 4));
         assertThat(chunks).isNotEmpty();
@@ -108,7 +108,16 @@ class OpenNlpSentenceRulesTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("rules-v99")
                 .hasMessageContaining("rules-v1")
-                .hasMessageContaining("opennlp-v1");
+                .hasMessageContaining("opennlp-v2");
+    }
+
+    @Test
+    void refusesTheRetiredModelInsteadOfChangingBoundariesUnderItsDigest() {
+        var spec = new ChunkingPolicy.ChunkingSpec("sentence-packed", 1, 10, 0, 0, 0, "opennlp-v1");
+        assertThatThrownBy(() -> CHUNKER.chunk("The court affirmed.", spec))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("opennlp-v1")
+                .hasMessageContaining("opennlp-v2");
     }
 
     @Test
@@ -119,8 +128,11 @@ class OpenNlpSentenceRulesTest {
                 new ChunkingPolicy.ChunkingSpec("sentence-packed", 1, 10, 0, 0, 0, "rules-v1"),
                 embedding, "", false);
         ChunkingPolicy openNlp = new ChunkingPolicy(
+                new ChunkingPolicy.ChunkingSpec("sentence-packed", 1, 10, 0, 0, 0, "opennlp-v2"),
+                embedding, "", false);
+        ChunkingPolicy retired = new ChunkingPolicy(
                 new ChunkingPolicy.ChunkingSpec("sentence-packed", 1, 10, 0, 0, 0, "opennlp-v1"),
                 embedding, "", false);
-        assertThat(rulesV1.digest()).isNotEqualTo(openNlp.digest());
+        assertThat(openNlp.digest()).isNotEqualTo(rulesV1.digest()).isNotEqualTo(retired.digest());
     }
 }
