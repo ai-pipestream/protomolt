@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProtoMolt lint-schema CLI report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["issues"],
+  "properties": {
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ruleId", "severity", "message", "file", "path"],
+        "properties": {
+          "ruleId": {"type": "string", "minLength": 1},
+          "severity": {"enum": ["LINT_SEVERITY_FATAL", "LINT_SEVERITY_ERROR", "LINT_SEVERITY_WARNING"]},
+          "message": {"type": "string", "minLength": 1},
+          "file": {"type": "string", "minLength": 1},
+          "path": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

@@ -158,11 +158,11 @@ class ActionCatalogScopeTest {
         catalog.register(stub("undeclared", "", new AtomicBoolean()));
         Caller everything = Caller.scoped("everything", Scopes.VOCABULARY);
 
-        assertThat(catalog.list(READER)).hasSize(17);
+        assertThat(catalog.list(READER)).hasSize(18);
         assertThat(catalog.list(INVOKER)).isEmpty();
-        assertThat(catalog.list(everything)).hasSize(17);
-        assertThat(catalog.list()).hasSize(18);
-        assertThat(catalog.list(Caller.operator())).hasSize(18);
+        assertThat(catalog.list(everything)).hasSize(18);
+        assertThat(catalog.list()).hasSize(19);
+        assertThat(catalog.list(Caller.operator())).hasSize(19);
     }
 
     @Test

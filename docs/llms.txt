@@ -12,6 +12,7 @@ This file lives at `docs/llms.txt` rather than the repository root because `docs
 ## Surfaces and Agent Protocols
 
 - [Actions](surface/actions.md): Self-describing verb catalog, JSON Schema input manifests, error codes, and authorization scopes.
+- [Schema lint](surface/schema-lint.md): Rule IDs, field locations, CLI exit codes and the JSON report contract.
 - [MCP server](surface/mcp.md): Model Context Protocol stdio and streamable HTTP surfaces, workspace resources, and the gRPC agent workflow.
 - [ACP agent](surface/acp.md): Stdio integration for Agent Client Protocol hosts with streaming action execution.
 - [gRPC service](surface/grpc-service.md): Typed `ProtoMoltService` RPCs, server reflection, JSON/REST transcoding, OpenAPI, and launcher wiring.

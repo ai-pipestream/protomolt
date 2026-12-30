@@ -116,7 +116,7 @@ class ScopedRegistryTest {
     @Test
     void theActionEndpointServesEachCallerItsOwnCatalog() throws Exception {
         HttpResponse<String> readerList = send("GET", "/protomolt/actions", null, READER);
-        assertThat(MAPPER.readTree(readerList.body())).hasSize(17);
+        assertThat(MAPPER.readTree(readerList.body())).hasSize(18);
 
         HttpResponse<String> writerList = send("GET", "/protomolt/actions", null, WRITER);
         assertThat(MAPPER.readTree(writerList.body())).isEmpty();

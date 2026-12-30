@@ -22,6 +22,7 @@ public final class ToolkitActions implements ActionProvider {
                 new CheckRulesAction(),
                 new InferSchemaAction(),
                 new MaskMessageAction(),
+                new LintSchemaAction(),
                 new ExtractMetadataAction(),
                 new ListTypesAction());
     }

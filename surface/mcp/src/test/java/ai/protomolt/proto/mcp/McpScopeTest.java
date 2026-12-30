@@ -51,9 +51,9 @@ class McpScopeTest {
         McpServer.Session session =
                 ready(Caller.scoped("ci-reader", Set.of(Scopes.SCHEMA_READ)));
         ObjectNode listed = session.handle(request(2, "tools/list", null)).orElseThrow();
-        assertThat(listed.path("result").path("tools")).hasSize(17);
+        assertThat(listed.path("result").path("tools")).hasSize(18);
         assertThat(listed.path("result").path("_meta")
-                .path("ai.protomolt/toolCount").asInt()).isEqualTo(17);
+                .path("ai.protomolt/toolCount").asInt()).isEqualTo(18);
     }
 
     @Test
@@ -81,7 +81,7 @@ class McpScopeTest {
                 ? Optional.of(caller.name() + " is not on the list") : Optional.empty());
 
         ObjectNode listed = session.handle(request(2, "tools/list", null)).orElseThrow();
-        assertThat(listed.path("result").path("tools")).hasSize(16);
+        assertThat(listed.path("result").path("tools")).hasSize(17);
         assertThat(listed.path("result").path("tools").findValuesAsText("name"))
                 .doesNotContain("list-types");
 
@@ -103,6 +103,6 @@ class McpScopeTest {
         initialize.put("protocolVersion", "2025-06-18");
         ObjectNode result = session.handle(request(1, "initialize", initialize)).orElseThrow();
         assertThat(result.path("result").path("_meta")
-                .path("ai.protomolt/toolCount").asInt()).isEqualTo(17);
+                .path("ai.protomolt/toolCount").asInt()).isEqualTo(18);
     }
 }

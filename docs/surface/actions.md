@@ -53,6 +53,7 @@ the actions installed in that process:
 | Action | Does |
 |---|---|
 | `compile` | Compile inline `.proto` sources; returns file names and a base64 descriptor set |
+| [`lint-schema`](schema-lint.md) | Inspect a schema or subject for documentation, index, reachability and validation issues |
 | `list-types` | Enumerate messages, enums, and services with fields: the introspection/grounding verb |
 | `validate-message` | Validate a JSON message against the rules on its schema; returns structured violations |
 | `diff-schemas` | Typed change list between two schemas (rule, path, impacts) |

@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class McpHttpTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final int EXPECTED_TOOL_COUNT = 67;
+    private static final int EXPECTED_TOOL_COUNT = 68;
 
     private static ProtoMoltServe serve;
     private static HttpClient http;
@@ -148,7 +148,7 @@ class McpHttpTest {
                 .doesNotContain("")
                 .contains("reflect", "grpc-invoke",
                 "generate-stubs", "join-messages", "synthesize-shape", "merge-schemas",
-                "check-rules", "run-workflow", "check-workflow", "infer-schema", "mask-message",
+                "check-rules", "lint-schema", "run-workflow", "check-workflow", "infer-schema", "mask-message",
                 "submit-workflow", "submit-pipeline", "get-job", "list-jobs", "complete-step",
                 "service-register", "service-list", "service-inspect", "service-refresh",
                 "service-invoke", "suggest-mappings",

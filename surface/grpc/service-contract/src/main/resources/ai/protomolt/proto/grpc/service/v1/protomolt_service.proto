@@ -33,6 +33,9 @@ service ProtoMoltService {
   // given) — the grounding verb: call it first to discover exact names.
   rpc ListTypes(ListTypesRequest) returns (ListTypesResponse);
 
+  // Reports documentation, reachability, index and constraint issues.
+  rpc LintSchema(LintSchemaRequest) returns (LintSchemaResponse);
+
   // Validates a message against the validation rules declared on its schema.
   rpc ValidateMessage(ValidateMessageRequest) returns (ValidateMessageResponse);
 
@@ -526,6 +529,50 @@ message CompileResponse {
   // The serialized google.protobuf.FileDescriptorSet of the compiled
   // sources, base64-encoded.
   string descriptor_set_base64 = 4;
+}
+
+// Lint a schema or one subject identified by its exact import path.
+message LintSchemaRequest {
+  // Without an inline schema, subject selects a registered file.
+  SchemaSource schema = 1;
+  // Select a single file in the schema closure or shared descriptor registry.
+  string subject = 2;
+  // Public message or enum names in addition to RPC inputs and outputs.
+  repeated string entry_types = 3;
+  // Fully qualified fields expected to have explicit indexing hints.
+  repeated string searchable_fields = 4;
+}
+
+// The severity is independent of the caller's warning policy.
+enum LintSeverity {
+  // Reserved for absent severity.
+  LINT_SEVERITY_UNSPECIFIED = 0;
+  // An advisory finding.
+  LINT_SEVERITY_WARNING = 1;
+  // A conflicting declaration.
+  LINT_SEVERITY_ERROR = 2;
+  // The schema or requested target could not be analyzed.
+  LINT_SEVERITY_FATAL = 3;
+}
+
+// A single finding. Rule IDs remain stable when wording changes.
+message SchemaLintIssue {
+  // Machine-readable rule identifier.
+  string rule_id = 1;
+  // Importance of the finding.
+  LintSeverity severity = 2;
+  // Human-readable diagnostic.
+  string message = 3;
+  // Import path or a source label for an unresolved schema.
+  string file = 4;
+  // Fully qualified declaration name or request path.
+  string path = 5;
+}
+
+// Findings in deterministic file and declaration order.
+message LintSchemaResponse {
+  // An empty list indicates a clean report.
+  repeated SchemaLintIssue issues = 1;
 }
 
 // The input of list-types: which schema to introspect and an optional name

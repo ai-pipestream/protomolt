@@ -4,6 +4,7 @@ dependencies {
     api project(':protomolt-actions')
     runtimeOnly project(':protomolt-actions-schema')
     implementation project(':protomolt-sources')
+    implementation project(':protomolt-search-index-spi')
     implementation project(':protomolt-compat')
     implementation project(':protomolt-protobuf-validation')
     implementation project(':protomolt-protobuf-metadata')
