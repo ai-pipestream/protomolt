@@ -32,7 +32,14 @@ curl() {
   case "$method $url" in
     'GET '*/pulls\?state=open\&base=main\&head=local:forward/main)
       if [ ! -f opened ]; then echo '[]'; return; fi
-      jq -s '.' current-pr
+      if [ -f stale-list ]; then
+        if [ -f moved-ref ]; then
+          git -C ../github update-ref refs/heads/forward/main "$(git rev-parse HEAD^)"
+        fi
+        jq -s '.' stale-list
+      else
+        jq -s '.' current-pr
+      fi
       return ;;
     'POST '*/pulls)
       jq -e '.base=="main" and .head=="forward/main"' "$body" >/dev/null
@@ -43,6 +50,7 @@ curl() {
           head:{ref:"forward/main",sha:$sha,repo:{full_name:"local/test"}}}' | tee current-pr
       return ;;
     'GET '*/pulls/42)
+      echo read >> detail-reads
       if [ -f change-pr ]; then jq '.state="closed"' current-pr; else cat current-pr; fi
       return ;;
     'PATCH '*)
@@ -101,11 +109,40 @@ merge_next "Second merge"
 if forward 2>failure; then exit 1; fi
 grep -q 'Expected an open forward PR' failure
 still_waiting
-jq --arg sha "$head" '.head.sha=$sha' current-pr > updated
+# The list still points at the first merge. A detail response for another
+# PR or a list entry from a fork must never authorize the second merge.
+cp current-pr stale-list
+jq --arg sha "$head" '.head.sha=$sha | .number=43' stale-list > current-pr
+if forward 2>failure; then exit 1; fi
+grep -q 'Expected an open forward PR' failure
+still_waiting
+jq '.number=42' current-pr > updated
 mv updated current-pr
+cp stale-list previous-pr
+jq '.head.repo.full_name="fork/test"' previous-pr > stale-list
+: > detail-reads
+if forward 2>failure; then exit 1; fi
+test ! -s detail-reads
+still_waiting
+
+# A changed live ref must stop the forward before an apparently fresh PR
+# response can be used. The next invocation will push the candidate again.
+mv previous-pr stale-list
+touch moved-ref
+if forward 2>failure; then exit 1; fi
+grep -q 'Could not verify the updated branch' failure
+test ! -s detail-reads
+test "$(git -C ../github rev-parse main)" = "$base"
+test "$(git -C ../github rev-parse forward/main)" = "$(git rev-parse HEAD^)"
+rm moved-ref
+
+# A valid detail response can recover the exact new head, but the previous
+# commit's green checks are still ineligible and the runner exits immediately.
 forward
+test "$(wc -l < detail-reads)" -eq 1
 grep -q 'Pending checks for forward PR #42: 6' log
 still_waiting
+rm stale-list
 
 jq --arg sha "$head" '.check_runs[] |= (.head_sha=$sha | .pull_requests[0].head.sha=$sha)' checks > green
 jq '.check_runs[-1].conclusion="failure"' green > checks

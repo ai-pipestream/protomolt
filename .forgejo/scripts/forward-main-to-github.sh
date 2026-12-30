@@ -67,6 +67,31 @@ branch=forward/main
 git "${GIT_AUTH[@]}" push --quiet "$GITHUB_URL" "${head}:refs/heads/${branch}"
 pr=$(gh_api GET "/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_SLUG%%/*}:${branch}" |
   jq -ce 'if type == "array" and length <= 1 then .[0] // {} else error("invalid forward PR list") end')
+forward_pr_number() {
+  jq -er --arg head "${2:-$head}" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY_SLUG" '
+    select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
+      and .head.ref == $branch and .head.sha == $head)
+    | .number | numbers | select(. > 0 and . == floor)' <<< "$1"
+}
+
+# The open PR list can still describe the previous commit just after the push.
+# Consult the individual PR once, only for an older head of this same branch.
+refresh_forward_pr() {
+  local previous number live refreshed current
+  previous=$(jq -er '.head.sha | strings' <<< "$1") || return 1
+  number=$(forward_pr_number "$1" "$previous") || return 1
+  case "$previous" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#previous}" -eq "${#head}" ] || return 1
+  [ "$previous" != "$head" ] || return 1
+  git merge-base --is-ancestor "$previous" "$head" || return 1
+  live=$(git "${GIT_AUTH[@]}" ls-remote --exit-code --refs "$GITHUB_URL" "refs/heads/$branch") || return 1
+  [ "$live" = "$head"$'\t'"refs/heads/$branch" ] || return 1
+  refreshed=$(gh_api GET "/pulls/${number}") || return 1
+  current=$(forward_pr_number "$refreshed") || return 1
+  [ "$current" = "$number" ] || return 1
+  printf '%s' "$refreshed"
+}
+
 if [ "$pr" = '{}' ]; then
   body_file=$(mktemp)
   jq -n --arg head "$branch" '{
@@ -75,14 +100,14 @@ if [ "$pr" = '{}' ]; then
   }' > "$body_file"
   pr=$(gh_api POST /pulls "$body_file")
   rm -f "$body_file"
+elif ! forward_pr_number "$pr" >/dev/null; then
+  if ! pr=$(refresh_forward_pr "$pr"); then
+    echo "::error::Expected an open forward PR for ${short}. Could not verify the updated branch and PR. GitHub main was not moved." >&2
+    exit 1
+  fi
 fi
-forward_pr_number() {
-  jq -er --arg head "$head" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY_SLUG" '
-    select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
-      and .head.ref == $branch and .head.sha == $head) | .number | numbers' <<< "$1"
-}
 if ! pr_number=$(forward_pr_number "$pr"); then
-  echo "::error::Expected an open forward PR for ${short}. GitHub main was not moved." >&2
+  echo "::error::Unexpected response when creating the forward PR for ${short}. GitHub main was not moved." >&2
   exit 1
 fi
 opened=$(jq -er '.created_at | fromdateiso8601' <<< "$pr")
