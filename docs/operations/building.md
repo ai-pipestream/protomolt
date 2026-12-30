@@ -187,10 +187,20 @@ requests.
 
 The schema-registry loader modules include integration tests (JUnit
 `@Tag("integration")`) that exercise real registries: Apicurio Registry's
-native v3 API, and the Confluent subjects API against both Apicurio's
-ccompat facade and a Redpanda container.
+native v3 API, and the Confluent subjects API against Apicurio's
+ccompat facade, Redpanda and Confluent Schema Registry.
 
-The Confluent lanes (the `:protomolt-schema-confluent` Confluent suites and
+CI runs the publisher suite against the Compose Confluent Schema Registry
+on `127.0.0.1:18781`. To run just this suite locally, start the fixture
+and set both integration flags. An unreachable registry fails the suite.
+
+```shell
+docker compose -f docker-compose.integration.yml up -d --wait schema-registry
+PROTOMOLT_INTEGRATION_REGISTRIES=true PROTOMOLT_INTEGRATION_CONFLUENT_COMPOSE=true \
+  ./gradlew :protomolt-schema-confluent:integrationTest --tests '*ComposeConfluentPublisherIntegrationTest' --rerun
+```
+
+The Redpanda lanes (the `:protomolt-schema-confluent` Redpanda suites and
 the `:protomolt-kafka-serde` registry suite) and the Kafka broker suites
 provision their own Testcontainers Redpanda (serving both the Kafka broker and
 the Confluent Schema Registry API) whose image comes from `redpanda-image` in
@@ -246,7 +256,7 @@ that property yourself. They need Docker and fail
 without it, so the compose stack's `apicurio` service is not needed for tests:
 
 ```shell
-./gradlew :protomolt-schema-apicurio:integrationTest \
+PROTOMOLT_INTEGRATION_REGISTRIES=true ./gradlew :protomolt-schema-apicurio:integrationTest \
           :protomolt-schema-confluent:integrationTest
 ```
 
@@ -261,7 +271,7 @@ compose stack's, with a system property or environment variable:
 | `protomolt.it.apicurio.url` | `PROTOMOLT_IT_APICURIO_URL` | the suite's Testcontainers registry |
 
 ```shell
-./gradlew :protomolt-schema-apicurio:integrationTest \
+PROTOMOLT_INTEGRATION_REGISTRIES=true ./gradlew :protomolt-schema-apicurio:integrationTest \
           -Dprotomolt.it.apicurio.url=http://my-registry:8080
 ```
 

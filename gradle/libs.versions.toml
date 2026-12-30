@@ -14,7 +14,7 @@ kafka = "4.4.0"
 # org.apache.kafka.common.utils.internals, and Confluent 8.4.0 is compiled for that
 # layout (8.3.x for the old one), so bumping only one of them breaks the interop tests.
 # Test-scoped interop only.
-confluent = "8.4.1"
+confluent = "8.4.2"
 # Container image for the Redpanda broker and registry integration suites and
 # docker-compose.integration.yml.
 redpanda-image = "docker.redpanda.com/redpandadata/redpanda:v26.3.2"

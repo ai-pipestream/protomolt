@@ -47,7 +47,7 @@ services:
       retries: 30
 
   schema-registry:
-    image: confluentinc/cp-schema-registry:8.4.1
+    image: confluentinc/cp-schema-registry:8.4.2
     depends_on:
       kafka:
         condition: service_healthy

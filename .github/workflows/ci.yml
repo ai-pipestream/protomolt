@@ -468,6 +468,7 @@ jobs:
         # the registries, so it opts in. Without the flag the build job leaves them out.
         env:
           PROTOMOLT_INTEGRATION_REGISTRIES: 'true'
+          PROTOMOLT_INTEGRATION_CONFLUENT_COMPOSE: 'true'
         run: >
           ./gradlew -I gradle/public-maven.init.gradle -Dmaven.repo.local="$RUNNER_TEMP/integration-m2"
           :protomolt-schema-apicurio:test :protomolt-schema-apicurio:integrationTest
@@ -479,6 +480,11 @@ jobs:
           :protomolt-kafka-connect-iceberg:test :protomolt-kafka-connect-iceberg:integrationTest
           :protomolt-kafka-serde:test :protomolt-kafka-serde:integrationTest
           --max-workers=2 --rerun-tasks --console=plain
+
+      - name: Verify the Compose Confluent publisher suite ran
+        run: |
+          report=schema/confluent/build/test-results/integrationTest/TEST-ai.protomolt.proto.schema.confluent.ComposeConfluentPublisherIntegrationTest.xml
+          grep -q '<testcase ' "$report"
 
       - name: Redis 7.2 compatibility
         # The build job runs the Redis-compatible suites on the pinned Valkey image.
