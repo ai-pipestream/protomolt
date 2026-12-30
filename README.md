@@ -79,8 +79,8 @@ What you get, all from `apps/serve`
 
 | Endpoint | Default | What it serves |
 |---|---|---|
-| gRPC | `localhost:9090` | `ProtoMoltService`, 45 typed RPCs, with server reflection |
-| `POST /grpc-json/{Service}/{Method}` | `localhost:8080` | The same 45 RPCs as JSON over HTTP |
+| gRPC | `localhost:9090` | `ProtoMoltService`, 46 typed RPCs, with server reflection |
+| `POST /grpc-json/{Service}/{Method}` | `localhost:8080` | The same 46 RPCs as JSON over HTTP |
 | `GET /openapi.json` | `localhost:8080` | OpenAPI 3.0.3 for the REST mount |
 | `GET /docs` | `localhost:8080` | Swagger UI over that document |
 | `GET /health` | `localhost:8080` | Liveness |

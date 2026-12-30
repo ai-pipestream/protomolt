@@ -9,6 +9,7 @@ import ai.protomolt.proto.validate.spi.TaxonomyCatalog;
 import ai.protomolt.proto.validate.spi.ValidationRuleSource;
 import ai.protomolt.proto.validate.spi.ValidationRuleSources;
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
 
 import java.time.Instant;
@@ -76,6 +77,19 @@ public final class ProtoValidator {
     private ProtoValidator(RuleCompiler compiler, CatalogChecks catalogs) {
         this.compiler = Objects.requireNonNull(compiler, "compiler");
         this.catalogs = Objects.requireNonNull(catalogs, "catalogs");
+    }
+
+    /**
+     * Returns the type used to dispatch value constraints after unwrapping scalar wrappers.
+     *
+     * @param field scalar, message or repeated element descriptor
+     * @return the scalar family for a well-known wrapper, otherwise the declared Java type
+     */
+    public static FieldDescriptor.JavaType validationType(FieldDescriptor field) {
+        var type = field.getJavaType();
+        return type == FieldDescriptor.JavaType.MESSAGE
+                ? WellKnownValues.WRAPPER_TYPES.getOrDefault(field.getMessageType().getFullName(), type)
+                : type;
     }
 
     /**

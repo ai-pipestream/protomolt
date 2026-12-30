@@ -153,7 +153,7 @@ class McpServerTest {
     void toolsListExposesEveryCatalogActionWithInputSchema() {
         JsonNode result = respond(request(2, "tools/list", null)).get("result");
         JsonNode tools = result.get("tools");
-        assertThat(tools.size()).isEqualTo(17);
+        assertThat(tools.size()).isEqualTo(18);
         for (JsonNode tool : tools) {
             assertThat(tool.get("name").asText()).isNotEmpty();
             assertThat(tool.get("description").asText()).isNotEmpty();

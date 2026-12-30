@@ -53,7 +53,7 @@ class McpMainTest {
             "compile", "validate-message", "diff-schemas", "check-compat", "render-json-schema",
             "render-prompt", "render-index-mappings", "eval-cel", "map-message",
             "synthesize-shape", "join-messages", "merge-schemas", "check-rules", "infer-schema",
-            "mask-message", "extract-metadata", "list-types", "grpc-invoke", "reflect",
+            "mask-message", "lint-schema", "extract-metadata", "list-types", "grpc-invoke", "reflect",
             "generate-stubs", "gather-git", "service-register", "service-list",
             "service-inspect", "service-refresh", "service-invoke", "compile-workflow", "suggest-mappings",
             "record-workflow-run", "replay-workflow", "promote-workflow",

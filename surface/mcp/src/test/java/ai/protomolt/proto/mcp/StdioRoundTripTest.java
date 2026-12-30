@@ -63,7 +63,7 @@ class StdioRoundTripTest {
         assertThat(init.get("result").get("capabilities").has("resources")).isTrue();
 
         JsonNode tools = byId(responses, 2);
-        assertThat(tools.get("result").get("tools").size()).isEqualTo(17);
+        assertThat(tools.get("result").get("tools").size()).isEqualTo(18);
 
         JsonNode resources = byId(responses, 3);
         assertThat(resources.get("result").get("resources").findValuesAsText("uri"))

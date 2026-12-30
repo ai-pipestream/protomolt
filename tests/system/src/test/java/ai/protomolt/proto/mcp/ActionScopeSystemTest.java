@@ -30,7 +30,7 @@ class ActionScopeSystemTest {
             Scopes.SCHEMA_READ, List.of(
                     "check-compat", "check-rules", "compile", "compile-workflow",
                     "diff-schemas", "eval-cel", "extract-metadata", "gather-git",
-                    "generate-stubs", "infer-schema", "join-messages", "list-types",
+                    "generate-stubs", "infer-schema", "join-messages", "lint-schema", "list-types",
                     "map-message", "mask-message", "merge-schemas", "render-index-mappings",
                     "render-json-schema", "render-prompt", "suggest-mappings",
                     "synthesize-shape", "validate-message"),

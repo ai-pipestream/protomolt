@@ -24,7 +24,7 @@ class ActionCatalogTest {
             "compile", "validate-message", "diff-schemas", "check-compat", "render-json-schema",
             "render-prompt", "render-index-mappings", "eval-cel", "map-message",
             "synthesize-shape", "join-messages", "merge-schemas", "check-rules", "infer-schema",
-            "mask-message", "extract-metadata", "list-types");
+            "mask-message", "lint-schema", "extract-metadata", "list-types");
 
     private final ActionCatalog catalog = ActionCatalog.defaults(TestFixtures.personContext());
 

@@ -50,6 +50,14 @@ class SurfaceParityTest {
     }
 
     @Test
+    void lintIssuesKeepLocationsAndSeveritiesOverGrpc() throws Exception {
+        assertParity("lint-schema", "LintSchema", """
+                {"schema": {"sources": {"a.proto":
+                  "syntax = \\"proto3\\"; package p; message A { string s = 1; }"}}}
+                """);
+    }
+
+    @Test
     void aVerbWithNestedRepliesAnswersTheSameOverBoth() throws Exception {
         assertParity("list-types", "ListTypes", """
                 {"schema": {"sources": {"a.proto":

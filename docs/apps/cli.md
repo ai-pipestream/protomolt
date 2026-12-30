@@ -72,6 +72,10 @@ A malformed list exits 2 before any verb runs.
 
 ## Output and exit codes
 
+[Schema lint](../surface/schema-lint.md) also accepts `--format plain` or `--format terminal`.
+Findings go to stdout, including fatal and error reports. Those return 1.
+Use `--strict` to return 1 for warnings as well.
+
 Results go to stdout as pretty-printed JSON. Failures go to stderr as
 `code: message`, using the catalog's stable kebab-case error codes
 (`unknown-type`, `invalid-input`, `compile-failed`, …), so a shell can

@@ -8,6 +8,7 @@ description = 'The ProtoMolt command line: run any verb from the terminal (JSON 
 dependencies {
     api project(':protomolt-grpc-service')
     implementation libs.jackson.databind
+    testImplementation libs.networknt.json.schema.validator
 
     runtimeOnly libs.slf4j.nop
 }
@@ -38,4 +39,10 @@ graalvmNative {
             ])
         }
     }
+}
+
+// Exercise the served demo and the published report contract directly in CLI tests.
+tasks.named('processTestResources') {
+    from(rootProject.file('apps/serve/src/main/resources/ai/protomolt/proto/serve/demo_shop.proto'))
+    from(rootProject.file('docs/surface/lint-report.schema.json'))
 }
