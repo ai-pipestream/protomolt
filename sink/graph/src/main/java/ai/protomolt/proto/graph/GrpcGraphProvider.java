@@ -284,7 +284,7 @@ public final class GrpcGraphProvider implements GraphProvider {
         }
 
         Context.CancellableContext callCtx = Context.current().withCancellation();
-        try {
+        try (CallerWatch caller = new CallerWatch(cancellation, () -> callCtx.cancel(null))) {
             var prefixes = new LinkedHashMap<String, String>();
             var triples = new ArrayList<RdfTriple>();
             var quads = new ArrayList<RdfQuad>();
@@ -320,7 +320,7 @@ public final class GrpcGraphProvider implements GraphProvider {
             if (sre.getStatus().getCode() == Status.Code.NOT_FOUND && singleGraph && !failIfAbsent) {
                 return GraphReadResult.absent();
             }
-            throw GraphProviderException.fromGrpc(sre);
+            throw failed(sre, cancellation);
         } catch (GraphProviderException gpe) {
             throw gpe;
         } catch (Exception ex) {
@@ -431,7 +431,7 @@ public final class GrpcGraphProvider implements GraphProvider {
         ExecuteQueryRequest request = req.build();
         GraphCapabilityGuards.requireRequestBudget(capabilities, request.getSerializedSize());
         Context.CancellableContext callCtx = Context.current().withCancellation();
-        try {
+        try (CallerWatch caller = new CallerWatch(cancellation, () -> callCtx.cancel(null))) {
             Iterator<ExecuteQueryResponse> stream = callCtx.call(
                     () -> blockingWithDeadline().executeQuery(request));
             List<String> selectVars = null;
@@ -521,7 +521,7 @@ public final class GrpcGraphProvider implements GraphProvider {
             }
             return new SparqlQueryResult.Construct(triples, prefixes);
         } catch (StatusRuntimeException sre) {
-            throw GraphProviderException.fromGrpc(sre);
+            throw failed(sre, cancellation);
         } catch (GraphProviderException gpe) {
             throw gpe;
         } catch (Exception ex) {
@@ -560,6 +560,14 @@ public final class GrpcGraphProvider implements GraphProvider {
             stream.onError(ex);
             throw ex;
         }
+    }
+
+    /** For the server, each caller that has gone is {@code CANCELLED}. The caller itself can have another reason. */
+    private static GraphProviderException failed(StatusRuntimeException answer, Cancellation caller) {
+        if (answer.getStatus().getCode() == Status.Code.CANCELLED) {
+            caller.check();
+        }
+        return GraphProviderException.fromGrpc(answer);
     }
 
     private RdfDatasetServiceGrpc.RdfDatasetServiceBlockingStub blockingWithDeadline() {

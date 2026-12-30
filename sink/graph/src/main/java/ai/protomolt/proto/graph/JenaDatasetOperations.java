@@ -22,11 +22,13 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.jena.graph.Graph;
 import org.apache.jena.graph.Node;
 import org.apache.jena.graph.NodeFactory;
 import org.apache.jena.graph.Triple;
 import org.apache.jena.query.Query;
+import org.apache.jena.query.QueryCancelledException;
 import org.apache.jena.query.QueryException;
 import org.apache.jena.query.Syntax;
 import org.apache.jena.sparql.core.DatasetGraph;
@@ -34,8 +36,10 @@ import org.apache.jena.sparql.core.Quad;
 import org.apache.jena.sparql.engine.binding.Binding;
 import org.apache.jena.sparql.exec.QueryExec;
 import org.apache.jena.sparql.exec.RowSet;
-import org.apache.jena.sparql.exec.UpdateExec;
 import org.apache.jena.sparql.modify.UsingList;
+import org.apache.jena.sparql.modify.request.UpdateVisitor;
+import org.apache.jena.sparql.util.Context;
+import org.apache.jena.update.Update;
 import org.apache.jena.update.UpdateException;
 import org.apache.jena.update.UpdateFactory;
 import org.apache.jena.update.UpdateRequest;
@@ -195,56 +199,77 @@ final class JenaDatasetOperations {
             Cancellation cancellation) {
         DatasetGraph restricted = SparqlDatasetAuthorizer.restrictDataset(dsg, authorized);
         Query query = authorized.parsedQuery();
-        long responseBytes = 0L;
         try (QueryExec qExec = QueryExec.dataset(restricted).query(query)
-                .context(SparqlFunctions.contextFor(restricted)).build()) {
-            if (query.isSelectType()) {
-                List<String> vars = List.copyOf(query.getResultVars());
-                RowSet rowSet = qExec.select();
-                var rows = new ArrayList<Map<String, RdfTerm>>();
-                while (rowSet.hasNext()) {
-                    cancellation.check();
-                    Binding binding = rowSet.next();
-                    var row = new LinkedHashMap<String, RdfTerm>();
-                    for (String varName : vars) {
-                        Node val = binding.get(varName);
-                        if (val != null) {
-                            RdfTerm term = PbRdfCodec.fromJenaNode(val);
-                            responseBytes += term.estimatedBytes() + varName.getBytes(StandardCharsets.UTF_8).length;
-                            row.put(varName, term);
-                        }
-                    }
-                    GraphCapabilityGuards.requireResponseBudget(capabilities, responseBytes);
-                    rows.add(row);
-                }
-                return new SparqlQueryResult.Select(vars, rows);
-            }
-            if (query.isAskType()) {
-                return new SparqlQueryResult.Ask(qExec.ask());
-            }
-            if (query.isConstructType() || query.isDescribeType()) {
-                Iterator<Triple> iter = query.isDescribeType()
-                        ? qExec.describeTriples()
-                        : qExec.constructTriples();
-                var triples = new ArrayList<RdfTriple>();
-                while (iter.hasNext()) {
-                    cancellation.check();
-                    RdfTriple triple = PbRdfCodec.fromJenaTriple(iter.next());
-                    responseBytes += triple.estimatedBytes();
-                    GraphCapabilityGuards.requireResponseBudget(capabilities, responseBytes);
-                    triples.add(triple);
-                }
-                return new SparqlQueryResult.Construct(
-                        triples, Map.copyOf(query.getPrefixMapping().getNsPrefixMap()));
-            }
-            throw GraphProviderException.invalidArgument("Unsupported SPARQL query type: " + query, null);
+                .context(SparqlFunctions.contextFor(restricted)).build();
+                CallerWatch caller = new CallerWatch(cancellation, qExec::abort)) {
+            SparqlQueryResult result = readResult(qExec, query, capabilities, cancellation);
+            caller.check();
+            return result;
+        } catch (QueryCancelledException ex) {
+            throw CallerWatch.stopped(cancellation, ex);
         } catch (QueryException ex) {
             throw GraphProviderException.invalidArgument("SPARQL query execution failed: " + ex.getMessage(), ex);
         }
     }
 
-    static void executeUpdateInActiveTxn(DatasetGraph dsg, UpdateRequest update) {
-        UpdateExec.dataset(dsg).update(update).context(SparqlFunctions.contextFor(dsg)).execute();
+    private static SparqlQueryResult readResult(
+            QueryExec qExec, Query query, GraphProviderCapabilities capabilities, Cancellation cancellation) {
+        long responseBytes = 0L;
+        if (query.isSelectType()) {
+            List<String> vars = List.copyOf(query.getResultVars());
+            RowSet rowSet = qExec.select();
+            var rows = new ArrayList<Map<String, RdfTerm>>();
+            while (rowSet.hasNext()) {
+                cancellation.check();
+                Binding binding = rowSet.next();
+                var row = new LinkedHashMap<String, RdfTerm>();
+                for (String varName : vars) {
+                    Node val = binding.get(varName);
+                    if (val != null) {
+                        RdfTerm term = PbRdfCodec.fromJenaNode(val);
+                        responseBytes += term.estimatedBytes() + varName.getBytes(StandardCharsets.UTF_8).length;
+                        row.put(varName, term);
+                    }
+                }
+                GraphCapabilityGuards.requireResponseBudget(capabilities, responseBytes);
+                rows.add(row);
+            }
+            return new SparqlQueryResult.Select(vars, rows);
+        }
+        if (query.isAskType()) {
+            return new SparqlQueryResult.Ask(qExec.ask());
+        }
+        if (query.isConstructType() || query.isDescribeType()) {
+            Iterator<Triple> iter = query.isDescribeType()
+                    ? qExec.describeTriples()
+                    : qExec.constructTriples();
+            var triples = new ArrayList<RdfTriple>();
+            while (iter.hasNext()) {
+                cancellation.check();
+                RdfTriple triple = PbRdfCodec.fromJenaTriple(iter.next());
+                responseBytes += triple.estimatedBytes();
+                GraphCapabilityGuards.requireResponseBudget(capabilities, responseBytes);
+                triples.add(triple);
+            }
+            return new SparqlQueryResult.Construct(
+                    triples, Map.copyOf(query.getPrefixMapping().getNsPrefixMap()));
+        }
+        throw GraphProviderException.invalidArgument("Unsupported SPARQL query type: " + query, null);
+    }
+
+    /** Runs one operation after the other, because Jena goes on with the next one after it was stopped. */
+    static void executeUpdateInActiveTxn(DatasetGraph dsg, UpdateRequest update, Cancellation cancellation) {
+        Context context = SparqlFunctions.contextFor(dsg);
+        AtomicBoolean stop = Context.getOrSetCancelSignal(context);
+        try (CallerWatch caller = new CallerWatch(cancellation, () -> stop.set(true))) {
+            UpdateVisitor worker = new StoppableUpdate(dsg, context);
+            for (Update operation : update) {
+                operation.visit(worker);
+                caller.check();
+            }
+        } catch (QueryCancelledException ex) {
+            throw CallerWatch.stopped(cancellation, ex);
+        }
     }
 
     static void validateWriteBudget(GraphProviderCapabilities capabilities, GraphWriteCommand command) {

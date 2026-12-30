@@ -7,6 +7,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import org.apache.jena.graph.Triple;
 import org.apache.jena.query.ARQ;
 import org.apache.jena.sparql.algebra.Op;
 import org.apache.jena.sparql.algebra.OpLib;
@@ -17,6 +18,7 @@ import org.apache.jena.sparql.algebra.Transform;
 import org.apache.jena.sparql.algebra.TransformCopy;
 import org.apache.jena.sparql.algebra.TransformWrapper;
 import org.apache.jena.sparql.algebra.Transformer;
+import org.apache.jena.sparql.algebra.op.OpBGP;
 import org.apache.jena.sparql.algebra.op.OpFilter;
 import org.apache.jena.sparql.algebra.op.OpLeftJoin;
 import org.apache.jena.sparql.algebra.op.OpUnfold;
@@ -26,6 +28,8 @@ import org.apache.jena.sparql.algebra.optimize.TransformExpandOneOf;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterDisjunction;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterPlacement;
 import org.apache.jena.sparql.algebra.optimize.TransformFilterPlacementConservative;
+import org.apache.jena.sparql.core.BasicPattern;
+import org.apache.jena.sparql.core.Var;
 import org.apache.jena.sparql.expr.Expr;
 import org.apache.jena.sparql.expr.ExprFunction1;
 import org.apache.jena.sparql.expr.ExprFunction2;
@@ -159,23 +163,62 @@ final class SparqlOptimizer extends OptimizerStd {
                 return super.transform(filter, pattern);
             }
             int most = inside ? before : Math.max(before, many);
-            // A step may write into the filters that it is given, so it gets a new one.
             OpFilter whole = OpFilter.tidy(filter);
-            Op result = super.transform(whole, whole.getSubOp());
-            if (result == whole) {
-                return filter;
-            }
-            if (existsIn(result) <= most) {
-                return result;
+            Op result = step(whole, most);
+            if (result != null) {
+                return result == whole ? filter : result;
             }
             var withExists = new ExprList();
             var others = new ExprList();
-            for (Expr condition : OpFilter.tidy(filter).getExprs()) {
+            for (Expr condition : whole.getExprs()) {
                 (existsIn(new ExprList(condition)) > 0 ? withExists : others).add(condition);
             }
-            result = super.transform(OpFilter.filterDirect(others, whole.getSubOp()), whole.getSubOp());
-            result = OpFilter.filterBy(withExists, result);
-            return existsIn(result) <= most ? result : filter;
+            if (withExists.isEmpty()) {
+                return filter;
+            }
+            OpFilter first = OpFilter.filterDirect(others, whole.getSubOp());
+            result = step(first, most - existsIn(withExists));
+            return OpFilter.filterBy(withExists, result == null ? first : result);
+        }
+
+        /**
+         * Returns {@code filter} if the step changes nothing, and null if it would have more than
+         * {@code most} EXISTS after it.
+         */
+        private Op step(OpFilter filter, int most) {
+            // Each copy with a value in it takes memory, so too many are not even made.
+            if (transform instanceof TransformFilterDisjunction
+                    && (long) copiesFor(filter) * existsIn(filter.getSubOp()) > most) {
+                return null;
+            }
+            // A step may write into the filter that it is given, so it gets a new one.
+            OpFilter own = OpFilter.tidy(filter);
+            Op result = super.transform(own, own.getSubOp());
+            if (result == own) {
+                return filter;
+            }
+            return existsIn(result) <= most ? result : null;
+        }
+
+        /** How many copies {@link TransformFilterDisjunction} makes. It does so for one condition of a filter only. */
+        private static int copiesFor(OpFilter filter) {
+            int most = 1;
+            for (Expr condition : filter.getExprs()) {
+                var triples = new BasicPattern();
+                for (Var variable : condition.getVarsMentioned()) {
+                    triples.add(Triple.create(variable, variable, variable));
+                }
+                int[] copies = new int[1];
+                OpWalker.walk(TransformFilterDisjunction.expandDisjunction(condition, new OpBGP(triples)),
+                        new OpVisitorBase() {
+                            @Override
+                            public void visit(OpBGP copy) {
+                                copies[0]++;
+                            }
+                        });
+                most = Math.max(most, copies[0]);
+            }
+            return most;
         }
 
         @Override

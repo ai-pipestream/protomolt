@@ -155,7 +155,7 @@ pin down because the Jena contract does not state it.
 | GSP `POST` | `WriteRdf` `APPEND` | Append-only | Blank-node scope across batches of one stream |
 | GSP `DELETE` | `WriteRdf` `CLEAR` | GSP removes the graph and answers 404 when it is absent | Whether `CLEAR` removes the graph or leaves it empty |
 | Malformed query or update | `INVALID_ARGUMENT` | No partial execution | Error detail format |
-| Client disconnect | gRPC cancellation | Server stops work and releases the transaction | Cancellation of a running query in Jena |
+| Client disconnect | gRPC cancellation | Server stops work and releases the transaction | A wait for the server behind a `SERVICE` or `LOAD` runs to its end |
 | Server limits | `RESOURCE_EXHAUSTED` | Declared limits, enforced before results stream | Where the Jena service enforces them |
 
 Provider-specific query extensions and transaction modes are not part of the

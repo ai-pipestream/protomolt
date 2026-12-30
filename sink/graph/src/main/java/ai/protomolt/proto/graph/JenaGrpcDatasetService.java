@@ -253,7 +253,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                         String txnId = resolveTxnId(
                                 header != null ? header.getTxnId() : null, metadataTxnId);
                         GraphWriteSummary summary = sessions.runInOptionalTxn(
-                                txnId, () -> provider.writeGraph(cmd, Cancellation.NONE));
+                                txnId, () -> provider.writeGraph(cmd, observerCancellation(responseObserver)));
                         responseObserver.onNext(WriteRdfResponse.newBuilder()
                                 .setQuadCount(summary.quadCount())
                                 .setPrefixCount(prefixCount)
@@ -314,6 +314,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                 return discarding();
             }
             String metadataTxnId = CTX_TXN_ID.get();
+            Cancellation cancellation = observerCancellation(responseObserver);
             return new StreamObserver<>() {
                 private final AtomicBoolean closed = new AtomicBoolean();
                 private final List<ExecuteUpdateRequest> requests = new ArrayList<>();
@@ -355,7 +356,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                             if (txnId != null) {
                                 long n = 0L;
                                 for (ExecuteUpdateRequest r : requests) {
-                                    provider.update(JenaGrpcServerSessions.toUpdateCall(r), Cancellation.NONE);
+                                    provider.update(JenaGrpcServerSessions.toUpdateCall(r), cancellation);
                                     n++;
                                 }
                                 return n;
@@ -363,11 +364,11 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
                             return provider.inWriteTransaction(session -> {
                                 long n = 0L;
                                 for (ExecuteUpdateRequest r : requests) {
-                                    session.update(JenaGrpcServerSessions.toUpdateCall(r), Cancellation.NONE);
+                                    session.update(JenaGrpcServerSessions.toUpdateCall(r), cancellation);
                                     n++;
                                 }
                                 return n;
-                            }, Cancellation.NONE);
+                            }, cancellation);
                         });
                         responseObserver.onNext(
                                 ExecuteUpdateResponse.newBuilder().setUpdateCount(count).build());
@@ -542,7 +543,7 @@ public final class JenaGrpcDatasetService implements BindableService, AutoClosea
         return (requestTxnId != null && !requestTxnId.isEmpty()) ? requestTxnId : headerTxnId;
     }
 
-    private static Cancellation observerCancellation(StreamObserver<?> observer) {
+    static Cancellation observerCancellation(StreamObserver<?> observer) {
         if (observer instanceof ServerCallStreamObserver<?> scso) {
             return scso::isCancelled;
         }

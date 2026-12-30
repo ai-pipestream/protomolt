@@ -98,7 +98,10 @@ public final class JenaGraphProvider implements GraphProvider {
         return new JenaGraphProvider(tdb2, capabilities, true);
     }
 
-    /** Returns the underlying Jena {@link Dataset}. */
+    /**
+     * Returns the underlying Jena {@link Dataset}. Use {@link #inWriteTransaction} to write. A write
+     * transaction that is begun here lets writers of the provider wait after their caller has gone, too.
+     */
     public Dataset dataset() {
         return dataset;
     }
@@ -114,7 +117,7 @@ public final class JenaGraphProvider implements GraphProvider {
         Objects.requireNonNull(selection, "selection");
         Objects.requireNonNull(cancellation, "cancellation").check();
         return executeTxn(
-                ReadWrite.READ,
+                ReadWrite.READ, cancellation,
                 () -> JenaDatasetOperations.readInActiveTxn(
                         dataset.asDatasetGraph(), capabilities, selection, cancellation));
     }
@@ -127,7 +130,7 @@ public final class JenaGraphProvider implements GraphProvider {
         Objects.requireNonNull(cancellation, "cancellation").check();
         JenaDatasetOperations.validateWriteBudget(capabilities, command);
         return executeTxn(
-                ReadWrite.WRITE,
+                ReadWrite.WRITE, cancellation,
                 () -> JenaDatasetOperations.writeInActiveTxn(dataset.asDatasetGraph(), command, cancellation));
     }
 
@@ -136,7 +139,7 @@ public final class JenaGraphProvider implements GraphProvider {
         Objects.requireNonNull(cancellation, "cancellation").check();
         AuthorizedQuery authorized = SparqlDatasetAuthorizer.authorizeAndParse(capabilities, call);
         return executeTxn(
-                ReadWrite.READ,
+                ReadWrite.READ, cancellation,
                 () -> JenaDatasetOperations.evaluateQueryInActiveTxn(
                         dataset.asDatasetGraph(), capabilities, authorized, cancellation));
     }
@@ -148,10 +151,11 @@ public final class JenaGraphProvider implements GraphProvider {
         Objects.requireNonNull(call, "call");
         Objects.requireNonNull(cancellation, "cancellation").check();
         UpdateRequest updateRequest = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
-        executeTxn(ReadWrite.WRITE, () -> {
+        executeTxn(ReadWrite.WRITE, cancellation, () -> {
             cancellation.check();
             try {
-                JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), updateRequest);
+                JenaDatasetOperations.executeUpdateInActiveTxn(
+                        dataset.asDatasetGraph(), updateRequest, cancellation);
             } catch (UpdateException ex) {
                 throw GraphProviderException.invalidArgument("SPARQL Update failed: " + ex.getMessage(), ex);
             }
@@ -165,7 +169,7 @@ public final class JenaGraphProvider implements GraphProvider {
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS);
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(cancellation, "cancellation").check();
-        return executeTxn(ReadWrite.READ, () -> work.apply(new LocalSession(false)));
+        return executeTxn(ReadWrite.READ, cancellation, () -> work.apply(new LocalSession(false)));
     }
 
     @Override
@@ -173,7 +177,7 @@ public final class JenaGraphProvider implements GraphProvider {
         GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_TRANSACTIONS);
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(cancellation, "cancellation").check();
-        return executeTxn(ReadWrite.WRITE, () -> work.apply(new LocalSession(true)));
+        return executeTxn(ReadWrite.WRITE, cancellation, () -> work.apply(new LocalSession(true)));
     }
 
     @Override
@@ -264,12 +268,12 @@ public final class JenaGraphProvider implements GraphProvider {
                     capabilities, GraphCapability.GRAPH_CAPABILITY_SPARQL_UPDATE);
             cancellation.check();
             UpdateRequest req = JenaDatasetOperations.parseUpdateWithUsing(capabilities, call);
-            JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), req);
+            JenaDatasetOperations.executeUpdateInActiveTxn(dataset.asDatasetGraph(), req, cancellation);
             return 1L;
         }
     }
 
-    private <T> T executeTxn(ReadWrite mode, Supplier<T> body) {
+    private <T> T executeTxn(ReadWrite mode, Cancellation cancellation, Supplier<T> body) {
         if (dataset.isInTransaction()) {
             if (mode == ReadWrite.WRITE && dataset.transactionMode() == ReadWrite.READ) {
                 throw GraphProviderException.failedPrecondition(
@@ -277,16 +281,32 @@ public final class JenaGraphProvider implements GraphProvider {
             }
             return body.get();
         }
+        if (mode == ReadWrite.READ) {
+            return executeOwnTxn(mode, body);
+        }
+        try (var turn = WriterTurn.await(dataset, cancellation)) {
+            return executeOwnTxn(mode, body);
+        }
+    }
+
+    /**
+     * Ends the transaction without the interrupt of the thread, and gives it back afterwards. TDB2 would
+     * close its files and never let another writer in.
+     */
+    private <T> T executeOwnTxn(ReadWrite mode, Supplier<T> body) {
         dataset.begin(mode);
         Throwable primary = null;
+        boolean interrupted = false;
         try {
             T result = body.get();
+            interrupted = Thread.interrupted();
             if (mode == ReadWrite.WRITE) {
                 dataset.commit();
             }
             return result;
         } catch (Throwable failure) {
             primary = failure;
+            interrupted |= Thread.interrupted();
             try {
                 dataset.abort();
             } catch (Throwable abortErr) {
@@ -311,6 +331,10 @@ public final class JenaGraphProvider implements GraphProvider {
                 } else {
                     throw new GraphProviderException(
                             io.grpc.Status.Code.INTERNAL, "Jena transaction end failed", endErr);
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
