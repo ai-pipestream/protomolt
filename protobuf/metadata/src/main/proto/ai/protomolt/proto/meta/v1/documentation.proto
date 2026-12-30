@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.meta.v1;
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.meta";
+option java_outer_classname = "DocumentationProto";
+
+import "google/protobuf/descriptor.proto";
+
+// Documentation shared by the declarations in a single schema file.
+message FileMeta {
+  // Team responsible for maintaining this file.
+  string owner = 1;
+  // License governing use of this schema.
+  string license = 2;
+  // Changes readers should know about in this version.
+  string version_notes = 3;
+}
+
+// Documentation for one named enum constant.
+message EnumValueMeta {
+  // Meaning of the value for producers and consumers.
+  string description = 1;
+}
+
+extend google.protobuf.FileOptions {
+  // Ownership, licensing and version notes for this file.
+  FileMeta file = 59100563;
+}
+
+extend google.protobuf.EnumValueOptions {
+  // Description attached to a single declaration, including an alias.
+  EnumValueMeta enum_value = 59100564;
+}

@@ -4,7 +4,7 @@
 
 import type { GenExtension, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { extDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
-import type { EnumValueOptions, FieldOptions, FileOptions, MessageOptions } from "@bufbuild/protobuf/wkt";
+import type { FieldOptions, MessageOptions } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_descriptor } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file ai/protomolt/proto/meta/v1/metadata.proto.
  */
 export const file_ai_protomolt_proto_meta_v1_metadata: GenFile = /*@__PURE__*/
-  fileDesc("CilhaS9wcm90b21vbHQvcHJvdG8vbWV0YS92MS9tZXRhZGF0YS5wcm90bxIaYWkucHJvdG9tb2x0LnByb3RvLm1ldGEudjEi3wEKCUZpZWxkTWV0YRITCgtkZXNjcmlwdGlvbhgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSDQoFb3duZXIYAyABKAkSEwoLc2Vuc2l0aXZpdHkYBCABKAkSQQoGbGFiZWxzGAUgAygLMjEuYWkucHJvdG9tb2x0LnByb3RvLm1ldGEudjEuRmllbGRNZXRhLkxhYmVsc0VudHJ5EhEKCWpzb25fbmFtZRgGIAEoCRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIroBCgtNZXNzYWdlTWV0YRITCgtkZXNjcmlwdGlvbhgBIAEoCRINCgVvd25lchgCIAEoCRITCgtzZW5zaXRpdml0eRgDIAEoCRJDCgZsYWJlbHMYBCADKAsyMy5haS5wcm90b21vbHQucHJvdG8ubWV0YS52MS5NZXNzYWdlTWV0YS5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIkEKCEZpbGVNZXRhEg0KBW93bmVyGAEgASgJEg8KB2xpY2Vuc2UYAiABKAkSFQoNdmVyc2lvbl9ub3RlcxgDIAEoCSIkCg1FbnVtVmFsdWVNZXRhEhMKC2Rlc2NyaXB0aW9uGAEgASgJOl0KBWZpZWxkEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxjLmpccIAEoCzIlLmFpLnByb3RvbW9sdC5wcm90by5tZXRhLnYxLkZpZWxkTWV0YVIFZmllbGQ6ZQoHbWVzc2FnZRIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxjMmpccIAEoCzInLmFpLnByb3RvbW9sdC5wcm90by5tZXRhLnYxLk1lc3NhZ2VNZXRhUgdtZXNzYWdlOlkKBGZpbGUSHC5nb29nbGUucHJvdG9idWYuRmlsZU9wdGlvbnMYk5uXHCABKAsyJC5haS5wcm90b21vbHQucHJvdG8ubWV0YS52MS5GaWxlTWV0YVIEZmlsZTpuCgplbnVtX3ZhbHVlEiEuZ29vZ2xlLnByb3RvYnVmLkVudW1WYWx1ZU9wdGlvbnMYlJuXHCABKAsyKS5haS5wcm90b21vbHQucHJvdG8ubWV0YS52MS5FbnVtVmFsdWVNZXRhUgllbnVtVmFsdWVCKgoXYWkucHJvdG9tb2x0LnByb3RvLm1ldGFCDU1ldGFkYXRhUHJvdG9QAWIGcHJvdG8z", [file_google_protobuf_descriptor]);
+  fileDesc("CilhaS9wcm90b21vbHQvcHJvdG8vbWV0YS92MS9tZXRhZGF0YS5wcm90bxIaYWkucHJvdG9tb2x0LnByb3RvLm1ldGEudjEi3wEKCUZpZWxkTWV0YRITCgtkZXNjcmlwdGlvbhgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSDQoFb3duZXIYAyABKAkSEwoLc2Vuc2l0aXZpdHkYBCABKAkSQQoGbGFiZWxzGAUgAygLMjEuYWkucHJvdG9tb2x0LnByb3RvLm1ldGEudjEuRmllbGRNZXRhLkxhYmVsc0VudHJ5EhEKCWpzb25fbmFtZRgGIAEoCRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIroBCgtNZXNzYWdlTWV0YRITCgtkZXNjcmlwdGlvbhgBIAEoCRINCgVvd25lchgCIAEoCRITCgtzZW5zaXRpdml0eRgDIAEoCRJDCgZsYWJlbHMYBCADKAsyMy5haS5wcm90b21vbHQucHJvdG8ubWV0YS52MS5NZXNzYWdlTWV0YS5MYWJlbHNFbnRyeRotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBOl0KBWZpZWxkEh0uZ29vZ2xlLnByb3RvYnVmLkZpZWxkT3B0aW9ucxjLmpccIAEoCzIlLmFpLnByb3RvbW9sdC5wcm90by5tZXRhLnYxLkZpZWxkTWV0YVIFZmllbGQ6ZQoHbWVzc2FnZRIfLmdvb2dsZS5wcm90b2J1Zi5NZXNzYWdlT3B0aW9ucxjMmpccIAEoCzInLmFpLnByb3RvbW9sdC5wcm90by5tZXRhLnYxLk1lc3NhZ2VNZXRhUgdtZXNzYWdlQioKF2FpLnByb3RvbW9sdC5wcm90by5tZXRhQg1NZXRhZGF0YVByb3RvUAFiBnByb3RvMw", [file_google_protobuf_descriptor]);
 
 /**
  * Descriptive and operational metadata for one field: docs, ownership,
@@ -119,62 +119,6 @@ export const MessageMetaSchema: GenMessage<MessageMeta> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_proto_meta_v1_metadata, 1);
 
 /**
- * Documentation shared by the declarations in a single schema file.
- *
- * @generated from message ai.protomolt.proto.meta.v1.FileMeta
- */
-export type FileMeta = Message<"ai.protomolt.proto.meta.v1.FileMeta"> & {
-  /**
-   * Team responsible for maintaining this file.
-   *
-   * @generated from field: string owner = 1;
-   */
-  owner: string;
-
-  /**
-   * License governing use of this schema.
-   *
-   * @generated from field: string license = 2;
-   */
-  license: string;
-
-  /**
-   * Changes readers should know about in this version.
-   *
-   * @generated from field: string version_notes = 3;
-   */
-  versionNotes: string;
-};
-
-/**
- * Describes the message ai.protomolt.proto.meta.v1.FileMeta.
- * Use `create(FileMetaSchema)` to create a new message.
- */
-export const FileMetaSchema: GenMessage<FileMeta> = /*@__PURE__*/
-  messageDesc(file_ai_protomolt_proto_meta_v1_metadata, 2);
-
-/**
- * Documentation for one named enum constant.
- *
- * @generated from message ai.protomolt.proto.meta.v1.EnumValueMeta
- */
-export type EnumValueMeta = Message<"ai.protomolt.proto.meta.v1.EnumValueMeta"> & {
-  /**
-   * Meaning of the value for producers and consumers.
-   *
-   * @generated from field: string description = 1;
-   */
-  description: string;
-};
-
-/**
- * Describes the message ai.protomolt.proto.meta.v1.EnumValueMeta.
- * Use `create(EnumValueMetaSchema)` to create a new message.
- */
-export const EnumValueMetaSchema: GenMessage<EnumValueMeta> = /*@__PURE__*/
-  messageDesc(file_ai_protomolt_proto_meta_v1_metadata, 3);
-
-/**
  * Field-level metadata option: attach a FieldMeta to any field.
  *
  * @generated from extension: ai.protomolt.proto.meta.v1.FieldMeta field = 59100491;
@@ -189,20 +133,4 @@ export const field: GenExtension<FieldOptions, FieldMeta> = /*@__PURE__*/
  */
 export const message: GenExtension<MessageOptions, MessageMeta> = /*@__PURE__*/
   extDesc(file_ai_protomolt_proto_meta_v1_metadata, 1);
-
-/**
- * Ownership, licensing and version notes for this file.
- *
- * @generated from extension: ai.protomolt.proto.meta.v1.FileMeta file = 59100563;
- */
-export const file: GenExtension<FileOptions, FileMeta> = /*@__PURE__*/
-  extDesc(file_ai_protomolt_proto_meta_v1_metadata, 2);
-
-/**
- * Description attached to a single declaration, including an alias.
- *
- * @generated from extension: ai.protomolt.proto.meta.v1.EnumValueMeta enum_value = 59100564;
- */
-export const enum_value: GenExtension<EnumValueOptions, EnumValueMeta> = /*@__PURE__*/
-  extDesc(file_ai_protomolt_proto_meta_v1_metadata, 3);
 

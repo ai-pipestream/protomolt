@@ -8,9 +8,11 @@ from message contents with CEL selectors.
 
 Use `ai.protomolt.proto.meta.v1` to describe a file, message, field or
 enum value. File metadata records who maintains the schema, the license
-and what changed in the current version.
+and what changed in the current version. Import `documentation.proto` for
+file and enum value options. Message and field options use `metadata.proto`.
 
 ```protobuf
+import "ai/protomolt/proto/meta/v1/documentation.proto";
 import "ai/protomolt/proto/meta/v1/metadata.proto";
 
 option (ai.protomolt.proto.meta.v1.file) = {

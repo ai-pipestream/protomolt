@@ -15,9 +15,9 @@ class DocumentationCoverageTest {
 
         var raw = FileDescriptorProto.parseFrom(file.toProto().toByteString());
         var unregistered = FileDescriptor.buildFrom(raw, file.getDependencies().toArray(FileDescriptor[]::new));
-        assertThat(unregistered.getOptions().hasExtension(MetadataProto.file)).isFalse();
+        assertThat(unregistered.getOptions().hasExtension(DocumentationProto.file)).isFalse();
         assertThat(unregistered.getEnumTypes().getFirst().getValues().getLast().getOptions()
-                .hasExtension(MetadataProto.enumValue)).isFalse();
+                .hasExtension(DocumentationProto.enumValue)).isFalse();
         verifyCatalog(unregistered);
     }
 

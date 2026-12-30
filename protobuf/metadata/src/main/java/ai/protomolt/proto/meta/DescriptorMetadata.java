@@ -50,9 +50,7 @@ public final class DescriptorMetadata {
             Collections.synchronizedMap(new WeakHashMap<>());
 
     static {
-        MetadataProto.registerAllExtensions(EXTENSIONS);
-        StabilityProto.registerAllExtensions(EXTENSIONS);
-        PropagationProto.registerAllExtensions(EXTENSIONS);
+        registerExtensions(EXTENSIONS);
     }
 
     private DescriptorMetadata() {
@@ -67,6 +65,7 @@ public final class DescriptorMetadata {
     public static void registerExtensions(ExtensionRegistry registry) {
         Objects.requireNonNull(registry, "registry");
         MetadataProto.registerAllExtensions(registry);
+        DocumentationProto.registerAllExtensions(registry);
         StabilityProto.registerAllExtensions(registry);
         PropagationProto.registerAllExtensions(registry);
     }
@@ -113,7 +112,7 @@ public final class DescriptorMetadata {
      * @return file metadata when the option is present
      */
     public static Optional<FileMeta> file(FileDescriptor file) {
-        return readExtension(file.getOptions(), MetadataProto.file, DescriptorProtos.FileOptions.parser());
+        return readExtension(file.getOptions(), DocumentationProto.file, DescriptorProtos.FileOptions.parser());
     }
 
     /**
@@ -123,7 +122,7 @@ public final class DescriptorMetadata {
      * @return value metadata when the option is present
      */
     public static Optional<EnumValueMeta> enumValue(EnumValueDescriptor value) {
-        return readExtension(value.getOptions(), MetadataProto.enumValue, DescriptorProtos.EnumValueOptions.parser());
+        return readExtension(value.getOptions(), DocumentationProto.enumValue, DescriptorProtos.EnumValueOptions.parser());
     }
 
     /**
