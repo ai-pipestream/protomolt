@@ -102,10 +102,10 @@ class OkfRendererTest {
         // The message concept carries the schema's own metadata.
         String customer = bundle.text("messages/okf.shop.v1.Customer.md");
         assertThat(customer)
-                .contains("type: Protobuf Message")
-                .contains("title: Customer")
-                .contains("description: A shop customer.")
-                .contains("tags: [owner:accounts]")
+                .contains("type: \"Protobuf Message\"")
+                .contains("title: \"Customer\"")
+                .contains("description: \"A shop customer.\"")
+                .contains("tags: [\"owner:accounts\"]")
                 .contains("| `email` | `string` |  | Contact address. | `pii` |");
 
         // Cross-links: Order.customer links to the Customer concept, the enum to enums/.
@@ -121,7 +121,7 @@ class OkfRendererTest {
         // The service concept lists methods with streaming shape and request links.
         String service = bundle.text("services/okf.shop.v1.Orders.md");
         assertThat(service)
-                .contains("type: gRPC Service")
+                .contains("type: \"gRPC Service\"")
                 .contains("| `Get` | [`okf.shop.v1.Order`](../messages/okf.shop.v1.Order.md) |")
                 .contains("| unary |")
                 .contains("| server |");
@@ -148,7 +148,7 @@ class OkfRendererTest {
         assertThat(bundle.text("subjects/-index.md")).contains("[index](../messages/-index.md)");
         assertThat(bundle.text("messages/index.md")).contains("[index](-index.md)", "[log](-log.md)");
         assertThat(bundle.text("messages/-index.md")).contains("](../messages/-log.md)");
-        assertThat(bundle.text("messages/-log.md")).contains("type: Protobuf Message");
+        assertThat(bundle.text("messages/-log.md")).contains("type: \"Protobuf Message\"");
         assertThat(bundle.paths()).doesNotContain("messages/log.md");
     }
 
@@ -211,8 +211,8 @@ class OkfRendererTest {
                 java.util.Map.of("domain", "shop"), "accounts", null);
         assertThat(doc.toString())
                 .contains("title: \"Order: v2\"")
-                .contains("description: First sentence.")
-                .contains("tags: [owner:accounts, domain:shop]");
+                .contains("description: \"First sentence.\"")
+                .contains("tags: [\"owner:accounts\", \"domain:shop\"]");
     }
 
     @Test
@@ -241,8 +241,8 @@ class OkfRendererTest {
 
         String subject = bundle.text("subjects/okf_reg_v1_reading.proto.md");
         assertThat(subject)
-                .contains("type: Registry Subject")
-                .contains("title: okf/reg/v1/reading.proto")
+                .contains("type: \"Registry Subject\"")
+                .contains("title: \"okf/reg/v1/reading.proto\"")
                 .contains("resource: \"http://reg.example:8081/subjects/"
                         + "okf%2Freg%2Fv1%2Freading.proto/versions/latest\"")
                 .contains("Latest version 2")

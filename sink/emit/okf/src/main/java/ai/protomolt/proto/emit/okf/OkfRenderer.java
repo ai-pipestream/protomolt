@@ -79,16 +79,18 @@ public final class OkfRenderer {
         return bundle.build();
     }
 
-    Bundle render(Model model, Options options, Map<String, String> subjectDocs) {
+    record SubjectDoc(String title, String description, String markdown) {}
+
+    Bundle render(Model model, Options options, Map<String, SubjectDoc> subjectDocs) {
         Bundle.Builder bundle = Bundle.builder();
         bundle.add("index.md", rootIndex(model, options, subjectDocs));
         if (!subjectDocs.isEmpty()) {
             StringBuilder index = new StringBuilder("# Subjects\n\n");
             subjectDocs.forEach((path, content) -> {
-                bundle.add(path, content);
-                index.append("* [").append(titleOf(content)).append("](")
+                bundle.add(path, content.markdown());
+                index.append("* [").append(linkLabel(content.title())).append("](")
                         .append(path.substring("subjects/".length()))
-                        .append(") - ").append(descriptionOf(content)).append('\n');
+                        .append(") - ").append(content.description()).append('\n');
             });
             bundle.add("subjects/index.md", index.toString());
         }
@@ -238,7 +240,7 @@ public final class OkfRenderer {
         return index.toString();
     }
 
-    private String rootIndex(Model model, Options options, Map<String, String> subjectDocs) {
+    private String rootIndex(Model model, Options options, Map<String, SubjectDoc> subjectDocs) {
         StringBuilder index = new StringBuilder();
         if (!options.nested()) {
             index.append("---\nokf_version: \"0.3\"\n---\n\n");
@@ -319,86 +321,38 @@ public final class OkfRenderer {
         return text == null ? "" : text.replace("|", "\\|").replace("\n", " ").trim();
     }
 
+    /** Keep every value a single YAML string, including numbers and document markers. */
     static String yaml(String value) {
-        // A plain scalar is safe without quotes; "key: value"-looking content is not.
-        if (isPlainScalar(value) && !value.isBlank()
-                && !value.contains(": ") && !value.startsWith(" ") && !value.endsWith(" ")) {
-            return value;
-        }
-        return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
+        StringBuilder out = new StringBuilder().append('"');
+        value.codePoints().forEach(c -> {
+            if (c == '"' || c == '\\') {
+                out.append('\\').appendCodePoint(c);
+            } else if (Character.isISOControl(c) || c == 0x2028 || c == 0x2029
+                    || c == 0xfffe || c == 0xffff || c == 0xfeff) {
+                out.append("\\u").append(java.util.HexFormat.of().toHexDigits((char) c));
+            } else {
+                out.appendCodePoint(c);
+            }
+        });
+        return out.append('"').toString();
     }
 
-    /** Every char is one of {@code A-Z a-z 0-9} space {@code . _ : / -}; empty passes. */
-    private static boolean isPlainScalar(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == ' ' || c == '.' || c == '_' || c == ':' || c == '/' || c == '-')) {
-                return false;
+    private static String linkLabel(String title) {
+        StringBuilder label = new StringBuilder();
+        title.codePoints().forEach(c -> {
+            if (c < 128 && !Character.isLetterOrDigit(c) && !Character.isWhitespace(c)
+                    && c != '/' && c != '.' && c != '-') {
+                label.append('\\');
             }
-        }
-        return true;
+            label.appendCodePoint(c == '\n' || c == '\r' ? ' ' : c);
+        });
+        return label.toString();
     }
 
     static String firstSentence(String text) {
         String flattened = text.replace('\n', ' ').trim();
         int period = flattened.indexOf(". ");
         return period > 0 ? flattened.substring(0, period + 1) : flattened;
-    }
-
-    private static String titleOf(String conceptDoc) {
-        return frontmatterField(conceptDoc, "title");
-    }
-
-    private static String descriptionOf(String conceptDoc) {
-        String description = frontmatterField(conceptDoc, "description");
-        return description.isBlank() ? "Registry subject." : description;
-    }
-
-    static String frontmatterField(String doc, String key) {
-        boolean inFrontmatter = false;
-        for (String line : splitOnNewline(doc)) {
-            if (line.equals("---")) {
-                if (inFrontmatter) {
-                    break; // the block ended without the key
-                }
-                inFrontmatter = true;
-                continue;
-            }
-            if (inFrontmatter && line.startsWith(key + ": ")) {
-                String value = line.substring(key.length() + 2).trim();
-                if (value.startsWith("\"") && value.endsWith("\"") && value.length() > 1) {
-                    value = value.substring(1, value.length() - 1)
-                            .replace("\\\"", "\"").replace("\\\\", "\\");
-                }
-                return value;
-            }
-        }
-        return "";
-    }
-
-    /**
-     * {@link String#split(String)} (limit 0) on {@code '\n'} without regex: an empty input
-     * is one empty line, a {@code '\r'} stays on its line, trailing empty lines are dropped,
-     * leading and interior empty lines are kept.
-     */
-    private static List<String> splitOnNewline(String doc) {
-        if (doc.isEmpty()) {
-            return List.of("");
-        }
-        List<String> lines = new ArrayList<>();
-        int start = 0;
-        int newline;
-        while ((newline = doc.indexOf('\n', start)) >= 0) {
-            lines.add(doc.substring(start, newline));
-            start = newline + 1;
-        }
-        lines.add(doc.substring(start));
-        int end = lines.size();
-        while (end > 0 && lines.get(end - 1).isEmpty()) {
-            end--;
-        }
-        return lines.subList(0, end);
     }
 
     /** The renderable types and services, in file order, internal option carriers excluded. */

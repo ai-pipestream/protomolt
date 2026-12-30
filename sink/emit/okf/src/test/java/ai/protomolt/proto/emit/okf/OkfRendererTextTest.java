@@ -1,64 +1,47 @@
 package ai.protomolt.proto.emit.okf;
 
+import ai.protomolt.proto.registry.InMemorySchemaRegistryStore;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * The regex-free text helpers behind yaml rendering and frontmatter parsing, checked
- * against the regexes they replaced: the plain-scalar class
- * {@code matches("[A-Za-z0-9 ._:/-]*")} and the line walk over {@code split("\n")}.
- */
 class OkfRendererTextTest {
 
     @Test
-    void yamlQuotingMatchesTheFormerPattern() {
-        for (String value : new String[]{
-                "plain", "a b", "a.b_c-d", "a:b", "a/b", "", " ", " a", "a ",
-                "key: value", "a\"b", "a\\b", "a\nb", "émigré", "a=b", "a,b", "a|b"}) {
-            boolean plain = value.matches("[A-Za-z0-9 ._:/-]*") && !value.isBlank()
-                    && !value.contains(": ") && !value.startsWith(" ") && !value.endsWith(" ");
-            String oracle = plain ? value
-                    : '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
-            assertThat(OkfRenderer.yaml(value))
-                    .as("yaml of '%s'", value.replace("\n", "\\n"))
-                    .isEqualTo(oracle);
+    void frontmatterKeepsYamlIndicatorsAndImplicitTypesAsStrings() {
+        StringBuilder doc = new StringBuilder();
+        OkfRenderer.frontmatter(doc, "Protobuf Message", "Null", "Caution:",
+                Map.of("id", "2018"), "true", null);
+        assertThat(doc.toString()).isEqualTo("""
+                ---
+                type: "Protobuf Message"
+                title: "Null"
+                description: "Caution:"
+                tags: ["owner:true", "id:2018"]
+                ---
+
+                """);
+        for (String value : List.of("- example", "true", "2018", "---", "a: b", "null")) {
+            assertThat(OkfRenderer.yaml(value)).isEqualTo("\"" + value + "\"");
         }
     }
 
     @Test
-    void frontmatterParsingMatchesTheFormerSplit() {
-        for (String doc : new String[]{
-                "---\ntitle: One\n---\nbody", "---\ntitle: \"Qu\\\"oted\"\n---\n",
-                "no frontmatter", "", "---\n---\ntitle: after block",
-                "---\ntitle: trailing  \n---\n", "---\r\ntitle: crlf\r\n---\r\n",
-                "---\ndescription: d\ntitle: t\n---\n", "---\ntitle: a\n\n\n"}) {
-            assertThat(OkfRenderer.frontmatterField(doc, "title"))
-                    .as("title of '%s'", doc.replace("\n", "\\n").replace("\r", "\\r"))
-                    .isEqualTo(oracleField(doc, "title"));
-        }
+    void lineBreaksAndControlsCannotEndTheFrontmatter() {
+        assertThat(OkfRenderer.yaml("a\r\n---\n\"\\\t\u0085\u2028😀"))
+                .isEqualTo("\"a\\u000d\\u000a---\\u000a\\\"\\\\\\u0009\\u0085\\u2028😀\"");
     }
 
-    /** The former implementation, regex split kept here as the oracle. */
-    private static String oracleField(String doc, String key) {
-        boolean inFrontmatter = false;
-        for (String line : doc.split("\n")) {
-            if (line.equals("---")) {
-                if (inFrontmatter) {
-                    break;
-                }
-                inFrontmatter = true;
-                continue;
-            }
-            if (inFrontmatter && line.startsWith(key + ": ")) {
-                String value = line.substring(key.length() + 2).trim();
-                if (value.startsWith("\"") && value.endsWith("\"") && value.length() > 1) {
-                    value = value.substring(1, value.length() - 1)
-                            .replace("\\\"", "\"").replace("\\\\", "\\");
-                }
-                return value;
-            }
+    @Test
+    void subjectPunctuationCannotCloseTheIndexLink() {
+        var store = new InMemorySchemaRegistryStore();
+        store.register("a]b", "syntax = \"proto3\"; message Example {}", List.of());
+        for (boolean nested : List.of(false, true)) {
+            var bundle = OkfRegistryBundles.render(store, new OkfRenderer.Options("Demo", null, nested));
+            assertThat(bundle.text("subjects/index.md")).contains("[a\\]b](a_b.md)");
+            assertThat(bundle.text("subjects/a_b.md")).contains("title: \"a]b\"");
         }
-        return "";
     }
 }
