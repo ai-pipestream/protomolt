@@ -5,6 +5,9 @@ import ai.protomolt.proto.grpc.service.ProtoMoltCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
@@ -13,6 +16,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -172,6 +176,28 @@ class LintSchemaCliTest {
                 .extracting(i -> i.path("path").asText()).containsExactly("t.Doc.names", "t.Doc.ids");
         assertThat(issues).filteredOn(i -> i.path("path").asText().equals("t.Doc.title"))
                 .extracting(i -> i.path("ruleId").asText()).containsExactly("meta.description", "index.missing");
+    }
+
+    @Test
+    void blankAndDuplicateFileNamesGiveFatalReports() throws Exception {
+        var blank = JSON.createObjectNode();
+        blank.putObject("schema").putObject("sources").put("  ", "syntax = \"proto3\"; message T {}");
+        assertThat(report(1, blank).findValuesAsText("file")).containsExactly("<schema>");
+
+        var unnamed = FileDescriptorProto.newBuilder().addMessageType(DescriptorProto.newBuilder().setName("T")).build();
+        var first = FileDescriptorProto.newBuilder().setName("a.proto").build();
+        var second = unnamed.toBuilder().setName("a.proto").build();
+        for (var files : List.of(FileDescriptorSet.newBuilder().addFile(FileDescriptorProto.getDefaultInstance()).build(),
+                FileDescriptorSet.newBuilder().addFile(unnamed).build(),
+                FileDescriptorSet.newBuilder().addFile(first).addFile(second).build())) {
+            var input = JSON.createObjectNode();
+            input.putObject("schema").put("descriptorSetBase64",
+                    Base64.getEncoder().encodeToString(files.toByteArray()));
+            var issues = report(1, input);
+            assertThat(issues.findValuesAsText("ruleId")).containsExactly("source.unresolved");
+            assertThat(issues.findValuesAsText("severity")).containsExactly("LINT_SEVERITY_FATAL");
+            assertThat(issues.findValuesAsText("path")).containsExactly("/schema");
+        }
     }
 
     @Test

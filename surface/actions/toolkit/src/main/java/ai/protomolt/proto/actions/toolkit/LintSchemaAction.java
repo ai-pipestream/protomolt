@@ -12,6 +12,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Message;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -35,6 +36,9 @@ final class LintSchemaAction implements ProtoAction {
         if (Fields.has(input, "schema")) {
             Message source = Fields.message(input, "schema");
             String root = Fields.string(source, "root");
+            if (Fields.map(source, "sources").keySet().stream().anyMatch(String::isBlank)) {
+                return lint.unresolved("", "Every source must have an import path.");
+            }
             SchemaResolver.ResolvedSchema schema;
             try {
                 schema = SchemaResolver.resolve(input, "schema", context);
@@ -43,6 +47,16 @@ final class LintSchemaAction implements ProtoAction {
                     throw failure;
                 }
                 return lint.unresolved(root, failure.getMessage());
+            }
+            // Linked files are keyed by path. Check the original set before selecting a target.
+            var paths = new HashSet<String>();
+            for (var file : schema.descriptorSet().getFileList()) {
+                if (file.getName().isBlank()) {
+                    return lint.unresolved("", "Every descriptor must have an import path.");
+                }
+                if (!paths.add(file.getName())) {
+                    return lint.unresolved(file.getName(), "Duplicate descriptor import path.");
+                }
             }
             if (subject.isEmpty() && !Fields.string(source, "type").isEmpty()) {
                 subject = schema.defaultMessage().getFile().getName();
@@ -56,6 +70,9 @@ final class LintSchemaAction implements ProtoAction {
         }
         if (files.isEmpty()) {
             return lint.unresolved(subject, "No matching file in the schema or descriptor registry.");
+        }
+        if (!subject.isEmpty() && files.size() > 1) {
+            return lint.unresolved(subject, "Multiple registered files have this import path.");
         }
         return lint.inspect(files, Fields.strings(input, "entryTypes"), Fields.strings(input, "searchableFields"));
     }
