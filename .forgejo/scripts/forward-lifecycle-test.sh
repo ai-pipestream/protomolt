@@ -38,19 +38,27 @@ curl() {
       jq -e '.base=="main" and .head=="forward/main"' "$body" >/dev/null
       test ! -f opened
       date -u +%FT%TZ > opened
-      jq -n --arg sha "$(git rev-parse HEAD)" --arg date "$(cat opened)" \
-        '{number:42,state:"open",created_at:$date,base:{ref:"main"},
+      jq -n --argjson number "$(cat number)" --arg sha "$(git rev-parse HEAD)" --arg date "$(cat opened)" \
+        '{number:$number,state:"open",created_at:$date,base:{ref:"main"},
           head:{ref:"forward/main",sha:$sha,repo:{full_name:"local/test"}}}' | tee current-pr
       return ;;
-    'PATCH '*/pulls/42)
-      jq -e '.state=="closed"' "$body" >/dev/null
-      touch closed
-      echo '{"state":"closed"}'
+    'GET '*/pulls/42)
+      if [ -f change-pr ]; then jq '.state="closed"' current-pr; else cat current-pr; fi
+      return ;;
+    'PATCH '*)
+      touch close-attempt
+      echo '{"message":"Forbidden"}'
       return ;;
     'GET '*/protection/required_status_checks) result='{"contexts":["extra"]}' ;;
     'GET '*/rules/branches/main) result='[]' ;;
     'GET '*/check-runs\?*)
-      result=$(cat checks) ;;
+      result=$(cat checks)
+      if [ -f advance ]; then
+        git -C ../forgejo commit -q --allow-empty -m "Concurrent merge"
+        git -C ../forgejo push -q ../github HEAD:refs/heads/forward/main
+        jq --arg sha "$(git -C ../forgejo rev-parse HEAD)" '.head.sha=$sha' current-pr > updated
+        mv updated current-pr
+      fi ;;
     *) echo "unexpected request $method $url" >&2; return 1 ;;
   esac
   printf '%s' "$result" > "$out"
@@ -69,7 +77,7 @@ forward() {
 still_waiting() {
   test "$(git -C ../github rev-parse main)" = "$base"
   test "$(git -C ../github rev-parse forward/main)" = "$head"
-  test ! -f closed
+  test ! -f close-attempt
 }
 
 git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "Unmerged branch"
@@ -78,6 +86,7 @@ grep -q 'outside Forgejo main' failure
 test ! -f opened
 git checkout -q -B main "$base"
 
+echo 42 > number
 merge_next "First merge"
 echo '{"check_runs":[]}' > checks
 forward
@@ -113,10 +122,35 @@ grep -q 'waited at least 90 minutes.*: 1[.]' failure
 still_waiting
 
 cp green checks
+touch change-pr
+if forward 2>failure; then exit 1; fi
+grep -q 'changed during checks' failure
+still_waiting
+rm change-pr
+
+# Another workflow pushes a new head while this one reads green check results.
+touch advance
+forward
+rm advance
+git pull -q --ff-only
+head=$(git rev-parse HEAD)
+test "$head" = "$(jq -r '.head.sha' current-pr)"
+still_waiting
+
+jq --arg sha "$head" '.check_runs[] |= (.head_sha=$sha | .pull_requests[0].head.sha=$sha)' green > checks
 forward
 test "$(git -C ../github rev-parse main)" = "$head"
-test -f closed
-if git -C ../github show-ref --verify --quiet refs/heads/forward/main; then exit 1; fi
+test "$(git -C ../github rev-parse forward/main)" = "$head"
+test ! -f close-attempt
 forward
 grep -q 'nothing to forward' log
+# On the next merge the old PR is no longer open. The retained branch can
+# advance again, but stale green checks from the previous PR cannot be used.
+base=$head
+rm opened
+echo 43 > number
+merge_next "Next forward"
+forward
+grep -q 'Pending checks for forward PR #43: 6' log
+still_waiting
 echo 'ok successive merges release the runner and only a fully checked head advances main'
