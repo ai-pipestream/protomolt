@@ -34,12 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * registry, run once per endpoint via the concrete subclasses, mirroring
  * {@link AbstractConfluentCompatIntegrationTest}.
  *
- * <p>Both concrete subclasses provision their own registry and skip when Docker is
- * unavailable: {@link ConfluentSchemaRegistryPublisherIntegrationTest} a Testcontainers
- * Redpanda serving the Confluent Schema Registry API,
- * {@link ApicurioCcompatPublisherIntegrationTest} a Testcontainers Apicurio Registry (its
- * ccompat v7 facade). The Apicurio lane still honors an endpoint override and skips via a
- * JUnit assumption when the overridden registry is not reachable.</p>
+ * <p>The Redpanda and Apicurio suites use Testcontainers by default. The Compose
+ * suite connects to the Confluent Schema Registry started by the integration job.
+ * An unreachable registry fails the suite.</p>
  *
  * <p>Subjects are registered under unique per-run prefixes so reruns never collide; a
  * best-effort cleanup deletes them afterwards.</p>
@@ -77,7 +74,7 @@ abstract class AbstractConfluentPublisherIntegrationTest {
             }
             """;
 
-    /** Field 1 changes type (string -> int32): backward-incompatible for both registries. */
+    /** Field 1 changes type (string -> int32): backward-incompatible for all three registries. */
     private static final String INCOMPAT_V2_PROTO = """
             syntax = "proto3";
             package protomolt.it.pub.v1;

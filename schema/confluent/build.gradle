@@ -16,8 +16,7 @@ dependencies {
 }
 
 // Forward the Apicurio integration-test endpoint override (see docs/operations/building.md
-// "Integration tests") to the test JVM. All lanes self-provision Testcontainers
-// registries; the override only retargets the Apicurio ccompat lanes.
+// "Integration tests") to the test JVM. Only the Apicurio ccompat lanes use this override.
 tasks.withType(Test).configureEach {
     def value = providers.systemProperty('protomolt.it.apicurio.url')
     if (value.isPresent()) {
@@ -34,3 +33,5 @@ tasks.withType(Test).configureEach {
 
 // Opt-in suites (root build.gradle optInSuite): left out of the plain test task unless their environment is set.
 optInSuite('**/*IntegrationTest*', ['PROTOMOLT_INTEGRATION_REGISTRIES=true'])
+// The Compose fixture is independent of the self-provisioned Testcontainers registries.
+optInSuite('**/ComposeConfluentPublisherIntegrationTest*', ['PROTOMOLT_INTEGRATION_CONFLUENT_COMPOSE=true'])
