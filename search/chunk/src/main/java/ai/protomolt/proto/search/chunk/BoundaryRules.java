@@ -26,8 +26,8 @@ enum BoundaryRules {
         }
     },
 
-    /** {@code opennlp-v1}: OpenNLP sentence detection, see {@link OpenNlpSentenceRules}. */
-    OPENNLP_V1(OpenNlpSentenceRules.ID) {
+    /** {@code opennlp-v2}: OpenNLP sentence detection, see {@link OpenNlpSentenceRules}. */
+    OPENNLP_V2(OpenNlpSentenceRules.ID) {
         @Override
         List<SentenceRules.Sentence> segment(String text) {
             return OpenNlpSentenceRules.segment(text);
