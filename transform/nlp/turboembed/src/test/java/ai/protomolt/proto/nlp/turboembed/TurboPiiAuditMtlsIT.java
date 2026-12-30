@@ -2,6 +2,7 @@ package ai.protomolt.proto.nlp.turboembed;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import ai.protomolt.proto.grpc.profile.v1.ServiceEndpoint;
 import ai.protomolt.proto.grpc.profile.v1.ServiceProfile;
@@ -21,6 +22,7 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.TlsServerCredentials;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -37,6 +39,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,6 +67,7 @@ class TurboPiiAuditMtlsIT {
     private PiiServiceGrantPolicy grantPolicy;
     private List<byte[]> allowedProducers;
     private Server auditServer;
+    private final AtomicReference<DurableFileSupport.Stage> failOnceAt = new AtomicReference<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -523,6 +528,45 @@ class TurboPiiAuditMtlsIT {
     }
 
     @Test
+    void failedAuditPersistenceReleasesNoValue() throws Exception {
+        int port = auditServer.getPort();
+        ServiceProfile profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
+        ProfileTlsConfig config = pki.tlsConfig(
+                PROFILE_NAME, ENDPOINT_NAME, port, pki.auditProducer.certPem(), pki.auditProducer.keyPem());
+        PiiAccessEvent event = canonicalEvent(
+                "op-storage", "attempt-1", pki.grantedRecipient.sha256Fingerprint(),
+                PiiAccessForm.PII_ACCESS_FORM_TOKEN, 100L);
+        AtomicInteger releases = new AtomicInteger();
+        try (TurboMtlsChannelSupport channel = new TurboMtlsChannelSupport(
+                profile, profile.getEndpoints(0), ProfileTlsConfigs.toResolver(config, pki.pkiDir))) {
+            PiiReleaseAuditGate gate = new PiiReleaseAuditGate(channel);
+            // Fail before the rename, then fail directory sync on both the first write and replay.
+            for (var stage : List.of(DurableFileSupport.Stage.TEMP_WRITTEN,
+                    DurableFileSupport.Stage.DIRECTORY_SYNC, DurableFileSupport.Stage.DIRECTORY_SYNC)) {
+                failOnceAt.set(stage);
+                var failure = assertThrows(NlpRetentionException.class, () ->
+                        gate.releaseProtected(event, Duration.ofSeconds(5), releases::incrementAndGet));
+                assertThat(failOnceAt.get()).as("injected failure reached at %s", stage).isNull();
+                assertThat(failure.code()).isEqualTo(NlpRetentionException.Code.AUDIT_FAILED);
+                assertThat(Status.fromThrowable(failure).getCode()).isEqualTo(Status.Code.INTERNAL);
+                assertThat(releases.get()).isZero();
+                var stored = new FilePiiAuditStore(auditStoreDir).listAll();
+                if (stage == DurableFileSupport.Stage.TEMP_WRITTEN) {
+                    assertThat(stored).isEmpty();
+                } else {
+                    assertThat(stored).containsExactly(event);
+                }
+            }
+
+            var recovered = gate.releaseProtected(event, Duration.ofSeconds(5), releases::incrementAndGet);
+            assertThat(recovered.ackRecord().getEventId()).isEqualTo(event.getEventId());
+            assertThat(recovered.payload()).isEqualTo(1);
+            assertThat(releases.get()).isOne();
+            assertThat(new FilePiiAuditStore(auditStoreDir).listAll()).containsExactly(event);
+        }
+    }
+
+    @Test
     void rejectsMentionsOutsideTheEffectiveReleaseEvenWhenTheCertificateAllowsBothForms() throws Exception {
         int port = auditServer.getPort();
         ServiceProfile profile = TurboTestPki.serviceProfile(PROFILE_NAME, ENDPOINT_NAME, port);
@@ -580,8 +624,12 @@ class TurboPiiAuditMtlsIT {
     }
 
     private Server startAuditServer(int port) throws Exception {
-        TurboAuditGrpcService service = new TurboAuditGrpcService(
-                new FilePiiAuditStore(auditStoreDir), grantPolicy, allowedProducers);
+        var store = new FilePiiAuditStore(auditStoreDir, stage -> {
+            if (failOnceAt.compareAndSet(stage, null)) {
+                throw new IOException("Injected audit store failure at " + stage);
+            }
+        });
+        TurboAuditGrpcService service = new TurboAuditGrpcService(store, grantPolicy, allowedProducers);
         return Grpc.newServerBuilderForPort(port, TlsServerCredentials.newBuilder()
                         .keyManager(pki.serverCertPem.toFile(), pki.serverKeyPem.toFile())
                         .trustManager(pki.caCertPem.toFile())
