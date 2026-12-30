@@ -47,8 +47,8 @@ class ScopedServeTest {
     private static final String CAPPED = "capped-sekret";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** The schema-read slice of the serve catalog (45 typed verbs + delegation + mesh). */
-    private static final int READER_TOOLS = 21;
+    /** The schema-read slice of the serve catalog (46 typed verbs + delegation + mesh). */
+    private static final int READER_TOOLS = 22;
 
     private static ProtoMoltServe serve;
     private static HttpClient http;

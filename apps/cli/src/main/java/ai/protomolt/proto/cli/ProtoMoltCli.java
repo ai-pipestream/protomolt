@@ -87,9 +87,10 @@ public final class ProtoMoltCli {
             err.println("Unknown verb '" + verb + "'. Run 'protomolt list' to see them.");
             return 2;
         }
+        LintOutput lint = verb.equals("lint-schema") ? new LintOutput() : null;
         ObjectNode input;
         try {
-            input = readInput(args, stdin);
+            input = readInput(args, stdin, lint);
         } catch (IllegalArgumentException e) {
             return usageError(err, catalog, e.getMessage());
         } catch (Exception e) {
@@ -98,6 +99,9 @@ public final class ProtoMoltCli {
         }
         try {
             ObjectNode result = catalog.execute(verb, input);
+            if (lint != null) {
+                return lint.write(result, out, MAPPER);
+            }
             out.println(MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(result));
             return 0;
         } catch (ActionException e) {
@@ -115,9 +119,20 @@ public final class ProtoMoltCli {
      * source, or an extra positional argument is refused rather than silently ignored, so a
      * mistyped flag can never run the verb against stdin or the wrong payload.
      */
-    private static ObjectNode readInput(String[] args, InputStream stdin) throws IOException {
+    private static ObjectNode readInput(String[] args, InputStream stdin, LintOutput lint) throws IOException {
         String json = null;
         for (int i = 1; i < args.length; i++) {
+            if (lint != null && args[i].equals("--strict")) {
+                lint.strict();
+                continue;
+            }
+            if (lint != null && args[i].equals("--format")) {
+                if (++i == args.length) {
+                    throw new IllegalArgumentException("--format needs json, plain or terminal");
+                }
+                lint.format(args[i]);
+                continue;
+            }
             switch (args[i]) {
                 case "-i", "--input" -> {
                     if (json != null) {
@@ -173,6 +188,7 @@ public final class ProtoMoltCli {
         out.println("Usage:");
         out.println("  protomolt <verb> [<json>|--input <json>|--input-file <path>]"
                 + "   run a verb (JSON in and out; reads stdin if no input is given)");
+        out.println("  protomolt lint-schema [--strict] [--format json|plain|terminal] [<json>|--input-file <path>]");
         out.println("  protomolt list"
                 + "                                              list every verb");
         out.println("  protomolt console"

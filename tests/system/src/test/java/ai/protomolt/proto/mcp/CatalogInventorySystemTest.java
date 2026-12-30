@@ -32,9 +32,9 @@ class CatalogInventorySystemTest {
                 .resolve("docs/generated/action-inventory.json").toFile());
         ActionContext context = ActionContext.create();
 
-        assertCatalog(inventory, "defaults", ActionCatalog.defaults(context), 17);
-        assertCatalog(inventory, "standaloneMcp", McpMain.catalog(context), 34);
-        assertCatalog(inventory, "full", ProtoMoltCatalog.full(context), 45);
+        assertCatalog(inventory, "defaults", ActionCatalog.defaults(context), 18);
+        assertCatalog(inventory, "standaloneMcp", McpMain.catalog(context), 35);
+        assertCatalog(inventory, "full", ProtoMoltCatalog.full(context), 46);
     }
 
     @Test
