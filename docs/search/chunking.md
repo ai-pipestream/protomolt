@@ -21,13 +21,17 @@ are carried:
   rules are hand-rolled and frozen under the rule-set id, so a JDK
   upgrade can never silently move a boundary (`java.text.BreakIterator`
   is deliberately not used).
-- `opennlp-v1`: sentence detection by OpenNLP's sentence detector over
+- `opennlp-v2`: sentence detection by OpenNLP's sentence detector over
   the pinned English UD-EWT model
-  (`org.apache.opennlp:opennlp-models-sentdetect-en:1.3.0`, loaded from
+  (`org.apache.opennlp:opennlp-models-sentdetect-en:1.4.0`, loaded from
   the classpath, never downloaded), with tokens delimited by Unicode
   whitespace — the rule set for text whose whitespace is not ASCII
   (non-breaking spaces, Unicode line separators). A different model,
   model version, or language is a new rule-set id.
+
+Policies that name `opennlp-v1` are refused. To use the 1.4.0 model,
+select `opennlp-v2` and derive the chunks and embeddings again. The new
+policy digest identifies a separate generation.
 
 Under either rule set: sentences pack greedily toward `target_tokens`;
 the next chunk re-includes trailing sentences of the previous one up to

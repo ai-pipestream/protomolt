@@ -11,9 +11,9 @@ import opennlp.tools.util.Span;
 import opennlp.tools.util.StringUtil;
 
 /**
- * Boundary rule set {@code opennlp-v1}: sentence segmentation by OpenNLP's
+ * Boundary rule set {@code opennlp-v2}: sentence segmentation by OpenNLP's
  * sentence detector over the pinned English UD-EWT model
- * ({@code org.apache.opennlp:opennlp-models-sentdetect-en:1.3.0}, loaded from
+ * ({@code org.apache.opennlp:opennlp-models-sentdetect-en:1.4.0}, loaded from
  * the classpath, never downloaded), with tokens delimited by Unicode
  * whitespace ({@link StringUtil#isUnicodeWhitespace(int)}) so non-ASCII text
  * tokenizes by the Unicode White_Space property rather than the JDK's
@@ -27,10 +27,10 @@ import opennlp.tools.util.StringUtil;
 final class OpenNlpSentenceRules {
 
     /** The pinned rule-set id. */
-    static final String ID = "opennlp-v1";
+    static final String ID = "opennlp-v2";
 
     /** The model resource, bundled at the jar root by the pinned models artifact. */
-    private static final String MODEL_RESOURCE = "opennlp-en-ud-ewt-sentence-1.3-2.5.4.bin";
+    private static final String MODEL_RESOURCE = "opennlp-en-ud-ewt-sentence-1.4-3.0.1.bin";
 
     /** Process-wide detector; the model is immutable and the detector thread-safe. */
     private static volatile ThreadSafeSentenceDetectorME detector;

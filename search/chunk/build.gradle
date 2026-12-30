@@ -4,7 +4,7 @@ dependencies {
     api project(':protomolt-search-index-spi')
     api project(':protomolt-search-embedding')
 
-    // The opennlp-v1 boundary rule set: OpenNLP sentence detection over the
+    // The opennlp-v2 boundary rule set: OpenNLP sentence detection over the
     // pinned English UD-EWT model, loaded from the classpath (never downloaded).
     implementation libs.opennlp.api
     implementation libs.opennlp.runtime
