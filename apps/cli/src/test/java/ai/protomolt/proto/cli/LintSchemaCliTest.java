@@ -179,6 +179,28 @@ class LintSchemaCliTest {
     }
 
     @Test
+    void followsValidatorDispatchForWrappedStringsAndBytes() throws Exception {
+        var input = request("""
+                syntax = "proto3"; package t;
+                import "ai/protomolt/proto/validate/v1/validate.proto";
+                import "google/protobuf/wrappers.proto";
+                message Doc {
+                  google.protobuf.StringValue title = 1 [(ai.protomolt.proto.validate.v1.field) = {
+                    string: {min_len: 5 max_len: 2}}];
+                  google.protobuf.BytesValue id = 2 [(ai.protomolt.proto.validate.v1.field) = {
+                    bytes: {len: 4 max_len: 1}}];
+                  repeated google.protobuf.StringValue tags = 3 [(ai.protomolt.proto.validate.v1.field) = {
+                    repeated: {items: {string: {min_len: 5 max_len: 2}}}}];
+                  map<string, google.protobuf.BytesValue> by_name = 4 [(ai.protomolt.proto.validate.v1.field) = {
+                    map: {values: {bytes: {len: 4 max_len: 1}}}}];
+                }
+                """, VALIDATE);
+        assertThat(report(1, input)).filteredOn(i -> i.path("ruleId").asText().equals("validation.bounds"))
+                .extracting(i -> i.path("path").asText())
+                .containsExactly("t.Doc.title", "t.Doc.id", "t.Doc.tags", "t.Doc.by_name");
+    }
+
+    @Test
     void sizeRulesRespectTheFieldTypeAndNonnegativeDomain() throws Exception {
         var input = request("""
                 syntax = "proto3"; package t;

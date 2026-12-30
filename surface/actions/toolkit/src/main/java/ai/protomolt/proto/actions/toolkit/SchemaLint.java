@@ -6,6 +6,7 @@ import ai.protomolt.proto.search.index.spi.IndexMappingException;
 import ai.protomolt.proto.search.index.spi.MapMode;
 import ai.protomolt.proto.search.index.spi.ProtoOptionsIndexingHintSource;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
+import ai.protomolt.proto.validate.ProtoValidator;
 import ai.protomolt.proto.validate.RuleCompilationException;
 import ai.protomolt.proto.validate.model.FieldConstraints;
 import ai.protomolt.proto.validate.model.IgnoreMode;
@@ -208,7 +209,7 @@ final class SchemaLint {
         if (c.ignore() == IgnoreMode.ALWAYS) {
             return;
         }
-        switch (scalar.getJavaType()) {
+        switch (ProtoValidator.validationType(scalar)) {
             case STRING -> c.string().ifPresent(s -> {
                 size(location, target + "character count", s.len(), s.minLen(), s.maxLen());
                 size(location, target + "UTF-8 byte count", s.lenBytes(), s.minBytes(), s.maxBytes());
