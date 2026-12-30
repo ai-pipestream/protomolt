@@ -36,8 +36,8 @@ import static org.assertj.core.api.Assertions.*;
 class TemporaryDriveStorageIT {
     @Container static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:19-alpine");
     @Container static final LocalStackContainer S3 = LocalStackTestImages.s3Container();
-    @Container static final GenericContainer<?> VALKEY = new GenericContainer<>(RedisTestServers.image())
-            .withExposedPorts(6379).withCommand(RedisTestServers.server(), "--appendonly", "yes");
+    @Container static final GenericContainer<?> VALKEY = RedisTestServers.container()
+            .withCommand(RedisTestServers.server(), "--appendonly", "yes");
     private static final ByteString RAW = ByteString.copyFromUtf8("temporary drive source bytes");
 
     @Test

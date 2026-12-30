@@ -1,4 +1,4 @@
-"""Repeat the four Valkey suites and retain each run's XML, including server logs."""
+"""Repeat the five Valkey suites and retain each run's XML, including server logs."""
 
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ import subprocess
 from xml.etree import ElementTree
 
 SUITES = ("BoundedArchiveHostIT", "BoundedArchiveProcessIT",
-          "BoundedArchiveEmbeddingIT", "RedisServiceCompositionIT")
+          "BoundedArchiveEmbeddingIT", "RedisServiceCompositionIT", "TemporaryDriveStorageIT")
 CRASH_TEST = "sigkillDuringPublicationPreservesHeadAndRestartReclaimsUnpublishedBytes()"
 
 

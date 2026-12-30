@@ -7,6 +7,7 @@ on:
       - '.github/workflows/valkey-arm64.yml'
       - '.github/scripts/valkey-readiness.py'
       - 'repo/blob/redis/src/testFixtures/**/RedisTestServers.java'
+      - 'repo/service/src/test/**/TemporaryDriveStorageIT.java'
 
 permissions:
   contents: read
