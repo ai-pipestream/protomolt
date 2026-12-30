@@ -2,9 +2,10 @@ package ai.protomolt.proto.actions.toolkit;
 
 import ai.protomolt.proto.actions.Reply;
 import ai.protomolt.proto.meta.DescriptorMetadata;
-import ai.protomolt.proto.search.index.spi.IndexFieldKind;
 import ai.protomolt.proto.search.index.spi.IndexMappingException;
+import ai.protomolt.proto.search.index.spi.MapMode;
 import ai.protomolt.proto.search.index.spi.ProtoOptionsIndexingHintSource;
+import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.validate.RuleCompilationException;
 import ai.protomolt.proto.validate.model.FieldConstraints;
 import ai.protomolt.proto.validate.spi.ValidationRuleSource;
@@ -18,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
@@ -148,16 +150,7 @@ final class SchemaLint {
             issue(Rule.DESCRIPTION, field, "field");
         }
         if (searchable || meta.map(m -> m.getLabelsOrDefault("searchable", "").equals("true")).orElse(false)) {
-            try {
-                var hint = hints.resolve(field);
-                if (hint.isEmpty()) {
-                    issue(Rule.INDEX, field);
-                } else if (!hint.get().indexed() || hint.get().type() == IndexFieldKind.SKIP) {
-                    issue(Rule.DISABLED, field);
-                }
-            } catch (IndexMappingException e) {
-                issue(Rule.INVALID_INDEX, field, e.getMessage());
-            }
+            inspectIndex(field);
         }
         for (var source : rules) {
             try {
@@ -165,6 +158,25 @@ final class SchemaLint {
             } catch (RuleCompilationException e) {
                 issue(Rule.INVALID_RULE, field, e.getMessage());
             }
+        }
+    }
+
+    private void inspectIndex(FieldDescriptor field) {
+        Optional<ResolvedFieldHint> hint;
+        try {
+            hint = hints.resolve(field);
+        } catch (IndexMappingException | IllegalArgumentException e) {
+            issue(Rule.INVALID_INDEX, field, e.getMessage());
+            return;
+        }
+        if (hint.isEmpty()) {
+            issue(Rule.INDEX, field);
+            return;
+        }
+        var resolved = hint.get();
+        if (!resolved.indexed() || resolved.isSkip()
+                || (field.isMapField() && resolved.mapMode() == MapMode.SKIP)) {
+            issue(Rule.DISABLED, field);
         }
     }
 

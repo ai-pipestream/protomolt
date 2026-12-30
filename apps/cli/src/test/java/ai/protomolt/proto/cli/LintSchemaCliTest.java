@@ -119,6 +119,40 @@ class LintSchemaCliTest {
     }
 
     @Test
+    void malformedIndexHintsDoNotHideLaterSearchableFields() throws Exception {
+        var input = request("""
+                syntax = "proto3"; package t;
+                import "ai/protomolt/proto/index/hints/v1/indexing_hints.proto";
+                message Doc {
+                  string name = 1 [(ai.protomolt.proto.index.hints.v1.index) = {
+                    sub_fields: {type: INDEX_FIELD_TYPE_KEYWORD}}];
+                  string title = 2 [(ai.protomolt.proto.index.hints.v1.index) = {vector_dims: -1}];
+                  string body = 3;
+                }
+                """, INDEX);
+        input.putArray("searchableFields").add("t.Doc.name").add("t.Doc.title").add("t.Doc.body");
+        var issues = report(1, input);
+        assertThat(issues).filteredOn(i -> i.path("ruleId").asText().equals("index.invalid"))
+                .extracting(i -> i.path("path").asText()).containsExactly("t.Doc.name", "t.Doc.title");
+        assertThat(issues).filteredOn(i -> i.path("ruleId").asText().equals("index.missing"))
+                .extracting(i -> i.path("path").asText()).containsExactly("t.Doc.body");
+    }
+
+    @Test
+    void skippedSearchableMapFailsWithoutStrict() throws Exception {
+        var input = request("""
+                syntax = "proto3"; package t;
+                import "ai/protomolt/proto/index/hints/v1/indexing_hints.proto";
+                message Doc {
+                  map<string, string> tags = 1 [(ai.protomolt.proto.index.hints.v1.index) = {map_mode: MAP_MODE_SKIP}];
+                }
+                """, INDEX);
+        input.putArray("searchableFields").add("t.Doc.tags");
+        assertThat(report(1, input)).filteredOn(i -> i.path("ruleId").asText().equals("index.disabled"))
+                .extracting(i -> i.path("path").asText()).containsExactly("t.Doc.tags");
+    }
+
+    @Test
     void rejectsConflictingRulesInsideCollectionsAndChecksSearchableLabels() throws Exception {
         var input = request("""
                 syntax = "proto3"; package t;
