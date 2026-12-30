@@ -179,6 +179,28 @@ class LintSchemaCliTest {
     }
 
     @Test
+    void sizeRulesRespectTheFieldTypeAndNonnegativeDomain() throws Exception {
+        var input = request("""
+                syntax = "proto3"; package t;
+                import "ai/protomolt/proto/validate/v1/validate.proto";
+                message Doc {
+                  string impossible = 1 [(ai.protomolt.proto.validate.v1.field) = {
+                    string: {min_len: -4 max_len: -2}}];
+                  string empty = 2 [(ai.protomolt.proto.validate.v1.field) = {
+                    string: {min_len: -4 max_len: 0}}];
+                  int32 number = 3 [(ai.protomolt.proto.validate.v1.field) = {
+                    string: {min_len: 5 max_len: 2}}];
+                  repeated int32 numbers = 4 [(ai.protomolt.proto.validate.v1.field) = {
+                    repeated: {items: {string: {min_len: 5 max_len: 2}}}}];
+                  map<string, int32> counts = 5 [(ai.protomolt.proto.validate.v1.field) = {
+                    map: {keys: {string: {len: 2 min_len: 5}} values: {bytes: {len: 2 min_len: 5}}}}];
+                }
+                """, VALIDATE);
+        assertThat(report(1, input)).filteredOn(i -> i.path("ruleId").asText().equals("validation.bounds"))
+                .extracting(i -> i.path("path").asText()).containsExactly("t.Doc.impossible", "t.Doc.counts");
+    }
+
+    @Test
     void blankAndDuplicateFileNamesGiveFatalReports() throws Exception {
         var blank = JSON.createObjectNode();
         blank.putObject("schema").putObject("sources").put("  ", "syntax = \"proto3\"; message T {}");

@@ -8,6 +8,7 @@ import ai.protomolt.proto.search.index.spi.ProtoOptionsIndexingHintSource;
 import ai.protomolt.proto.search.index.spi.ResolvedFieldHint;
 import ai.protomolt.proto.validate.RuleCompilationException;
 import ai.protomolt.proto.validate.model.FieldConstraints;
+import ai.protomolt.proto.validate.model.IgnoreMode;
 import ai.protomolt.proto.validate.spi.ValidationRuleSource;
 import ai.protomolt.proto.validate.spi.ValidationRuleSources;
 import com.google.protobuf.Descriptors.Descriptor;
@@ -152,12 +153,16 @@ final class SchemaLint {
         if (searchable || meta.map(m -> m.getLabelsOrDefault("searchable", "").equals("true")).orElse(false)) {
             inspectIndex(field);
         }
+        var applicable = new ArrayList<FieldConstraints>();
         for (var source : rules) {
             try {
-                source.fieldConstraints(field).ifPresent(c -> bounds(field, c, ""));
+                source.fieldConstraints(field).ifPresent(applicable::add);
             } catch (RuleCompilationException e) {
                 issue(Rule.INVALID_RULE, field, e.getMessage());
             }
+        }
+        if (applicable.stream().noneMatch(c -> c.ignore() == IgnoreMode.ALWAYS)) {
+            applicable.forEach(c -> bounds(field, c));
         }
     }
 
@@ -180,25 +185,42 @@ final class SchemaLint {
         }
     }
 
-    private void bounds(FieldDescriptor field, FieldConstraints c, String target) {
-        c.string().ifPresent(s -> {
-            size(field, target + "character count", s.len(), s.minLen(), s.maxLen());
-            size(field, target + "UTF-8 byte count", s.lenBytes(), s.minBytes(), s.maxBytes());
-        });
-        c.bytes().ifPresent(b -> size(field, target + "byte count", b.len(), b.minLen(), b.maxLen()));
-        c.repeated().ifPresent(r -> {
-            size(field, target + "item count", OptionalLong.empty(), r.minItems(), r.maxItems());
-            r.items().ifPresent(item -> bounds(field, item, target + "item "));
-        });
-        c.map().ifPresent(m -> {
-            size(field, target + "pair count", OptionalLong.empty(), m.minPairs(), m.maxPairs());
-            m.keys().ifPresent(key -> bounds(field, key, target + "key "));
-            m.values().ifPresent(value -> bounds(field, value, target + "value "));
-        });
+    private void bounds(FieldDescriptor field, FieldConstraints c) {
+        if (field.isMapField()) {
+            c.map().ifPresent(m -> {
+                size(field, "pair count", OptionalLong.empty(), m.minPairs(), m.maxPairs());
+                var entry = field.getMessageType();
+                m.keys().ifPresent(key -> scalarBounds(field, entry.findFieldByNumber(1), key, "key "));
+                m.values().ifPresent(value -> scalarBounds(field, entry.findFieldByNumber(2), value, "value "));
+            });
+        } else if (field.isRepeated()) {
+            c.repeated().ifPresent(r -> {
+                size(field, "item count", OptionalLong.empty(), r.minItems(), r.maxItems());
+                r.items().ifPresent(item -> scalarBounds(field, field, item, "item "));
+            });
+        } else {
+            scalarBounds(field, field, c, "");
+        }
+    }
+
+    // Report map key and value diagnostics against the declared field, never a synthetic entry.
+    private void scalarBounds(FieldDescriptor location, FieldDescriptor scalar, FieldConstraints c, String target) {
+        if (c.ignore() == IgnoreMode.ALWAYS) {
+            return;
+        }
+        switch (scalar.getJavaType()) {
+            case STRING -> c.string().ifPresent(s -> {
+                size(location, target + "character count", s.len(), s.minLen(), s.maxLen());
+                size(location, target + "UTF-8 byte count", s.lenBytes(), s.minBytes(), s.maxBytes());
+            });
+            case BYTE_STRING -> c.bytes().ifPresent(b ->
+                    size(location, target + "byte count", b.len(), b.minLen(), b.maxLen()));
+            default -> { }
+        }
     }
 
     private void size(FieldDescriptor field, String unit, OptionalLong exact, OptionalLong min, OptionalLong max) {
-        long low = min.orElse(0);
+        long low = Math.max(0, min.orElse(0));
         long high = max.orElse(Long.MAX_VALUE);
         if (low > high || exact.isPresent() && (exact.getAsLong() < low || exact.getAsLong() > high)) {
             issue(Rule.BOUNDS, field, unit);
