@@ -181,7 +181,7 @@ final class ScopedGitRegistryStore implements ConfigDocumentStore, WorkflowDocum
             List<StoredSchema> history = RegistrationSupport.history(view, subject);
             RegistrationSupport.enforceWriteGate(
                     owner.writeGate(), view, subject, history, schemaText, refs);
-            var score = RegistrationSupport.compileCandidate(view, subject, schemaText, refs);
+            var score = RegistrationSupport.scoreText(view, subject, schemaText, refs);
 
             int version = history.isEmpty() ? 1 : history.getLast().version() + 1;
             StoredSchema stored = new StoredSchema(

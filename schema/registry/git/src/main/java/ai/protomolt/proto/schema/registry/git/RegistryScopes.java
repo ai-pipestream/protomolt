@@ -463,7 +463,7 @@ final class RegistryScopes {
                     histories.getOrDefault(subject, List.of()));
             RegistrationSupport.enforceWriteGate(
                     effectiveGate, this, subject, history, sourceSchema.schemaText(), remapped);
-            var score = RegistrationSupport.compileCandidate(
+            var score = RegistrationSupport.scoreText(
                     this, subject, sourceSchema.schemaText(), remapped);
 
             int targetVersion = history.size() + 1;

@@ -344,7 +344,7 @@ public final class InMemorySchemaRegistryStore implements SchemaRegistryStore {
             }
             List<StoredSchema> history = RegistrationSupport.history(this, subject);
             RegistrationSupport.enforceWriteGate(writeGate, this, subject, history, schemaText, refs);
-            var score = RegistrationSupport.compileCandidate(this, subject, schemaText, refs);
+            var score = RegistrationSupport.scoreText(this, subject, schemaText, refs);
 
             Subject state = subjects.computeIfAbsent(subject, name -> new Subject());
             StoredSchema stored = new StoredSchema(subject, state.versions.size() + 1, nextGlobalId++,

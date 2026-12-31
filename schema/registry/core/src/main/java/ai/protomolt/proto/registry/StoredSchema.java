@@ -24,6 +24,12 @@ public record StoredSchema(String subject,
                            String contentHash,
                            Optional<DocumentationScore> documentationScore) {
 
+    /** A schema version supplied without a registration score. */
+    public StoredSchema(String subject, int version, int globalId, String schemaText,
+                        List<SchemaReference> references, String contentHash) {
+        this(subject, version, globalId, schemaText, references, contentHash, Optional.empty());
+    }
+
     public StoredSchema {
         Objects.requireNonNull(subject, "subject");
         Objects.requireNonNull(schemaText, "schemaText");

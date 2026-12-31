@@ -176,7 +176,7 @@ class BranchPerScopeWorkflowTest {
             var tip = store.repository().resolve(ref);
             var refs = List.of(new SchemaReference("order.proto", "order.proto", 1));
             var cyclic = new StoredSchema("base.proto", 1, 1, BASE_ID_PROTO, refs,
-                    SchemaContents.contentHash(BASE_ID_PROTO, refs), Optional.empty());
+                    SchemaContents.contentHash(BASE_ID_PROTO, refs));
             var spec = new RegistryGitObjects.CommitSpec(ref, tip, tip, store.author(), "Import cyclic scope", false);
             String path = store.layout().subjectDir("base.proto") + "/v1.json";
             String imported = RegistryGitObjects.commitToRef(store.repository(), spec,

@@ -314,7 +314,7 @@ public final class GitSchemaRegistryStore
             }
             List<StoredSchema> history = RegistrationSupport.history(view, subject);
             RegistrationSupport.enforceWriteGate(writeGate, view, subject, history, schemaText, refs);
-            var score = RegistrationSupport.compileCandidate(view, subject, schemaText, refs);
+            var score = RegistrationSupport.scoreText(view, subject, schemaText, refs);
 
             int version = history.isEmpty() ? 1 : history.getLast().version() + 1;
             StoredSchema stored = new StoredSchema(subject, version, fresh.nextGlobalId(),

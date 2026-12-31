@@ -31,8 +31,20 @@ import java.util.Optional;
  */
 public interface SchemaRegistryStore extends SchemaVersionView, AutoCloseable {
 
+    /** All subjects holding at least one version, sorted lexicographically. */
+    @Override
+    List<String> subjects();
+
     /** Versions of the subject in ascending order; empty for an unknown subject. */
     List<Integer> versions(String subject);
+
+    /** The given version of the subject, when both exist. */
+    @Override
+    Optional<StoredSchema> version(String subject, int version);
+
+    /** The subject's highest version, when the subject exists. */
+    @Override
+    Optional<StoredSchema> latest(String subject);
 
     /** The schema registered under the given store-wide id. */
     Optional<StoredSchema> byGlobalId(int globalId);

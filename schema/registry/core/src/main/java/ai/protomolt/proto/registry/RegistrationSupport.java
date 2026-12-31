@@ -1,6 +1,7 @@
 package ai.protomolt.proto.registry;
 
 import ai.protomolt.proto.registry.SchemaRegistryStore.WriteGate;
+import ai.protomolt.proto.sources.CompiledProtos;
 import ai.protomolt.proto.sources.ProtoCompilationException;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import com.google.protobuf.Descriptors.FileDescriptor;
@@ -132,19 +133,28 @@ public final class RegistrationSupport {
      * Compiles the candidate together with its resolved transitive reference texts, rejecting
      * syntactically invalid or unlinkable schemas.
      *
-     * @return the documentation score of the linked entry file
-     * @throws InvalidSchemaException if compilation or metadata reading fails
+     * @throws InvalidSchemaException carrying the compiler's message
      */
-    public static DocumentationScore compileCandidate(
+    public static void compileCandidate(SchemaRegistryStore store, String subject, String schemaText,
+                                        List<SchemaReference> references)
+            throws InvalidSchemaException, ReferenceNotFoundException {
+        compile(subject, StoredSchemaSources.resolve(store, subject, schemaText, references));
+    }
+
+    /** Compiles a text registration and measures the entry file from the same compilation. */
+    public static DocumentationScore scoreText(
             SchemaVersionView store, String subject, String schemaText, List<SchemaReference> references)
             throws InvalidSchemaException, ReferenceNotFoundException {
-        StoredSchemaSources.Resolved resolved =
-                StoredSchemaSources.resolve(store, subject, schemaText, references);
+        var resolved = StoredSchemaSources.resolveText(store, subject, schemaText, references);
+        var compiled = compile(subject, resolved);
+        var file = compiled.descriptorFor(resolved.rootPath()).orElseThrow(() ->
+                new InvalidSchemaException(subject, "Missing compiled entry " + resolved.rootPath()));
+        return score(store, subject, file, compiled.fileDescriptors());
+    }
+
+    private static CompiledProtos compile(String subject, StoredSchemaSources.Resolved resolved) {
         try {
-            var compiled = COMPILER.compile(resolved.sources());
-            var file = compiled.descriptorFor(resolved.rootPath()).orElseThrow(() ->
-                    new InvalidSchemaException(subject, "Missing compiled entry " + resolved.rootPath()));
-            return score(store, subject, file, compiled.fileDescriptors());
+            return COMPILER.compile(resolved.sources());
         } catch (ProtoCompilationException e) {
             throw new InvalidSchemaException(subject, e.getMessage(), e);
         }

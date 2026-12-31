@@ -86,6 +86,28 @@ public abstract class SchemaRegistryStoreContractTest {
     }
 
     @Test
+    protected void candidateCompilationResolvesReferencesWithoutRegisteringAVersion() throws Exception {
+        var store = store();
+        var refs = List.of(new SchemaReference(CORE_SUBJECT, CORE_SUBJECT, 1));
+        assertThatThrownBy(() -> RegistrationSupport.compileCandidate(store, USER_SUBJECT, USER_PROTO, refs))
+                .isInstanceOf(ReferenceNotFoundException.class);
+        store.register(CORE_SUBJECT, CORE_PROTO, List.of());
+        RegistrationSupport.compileCandidate(store, USER_SUBJECT, USER_PROTO, refs);
+        assertThatThrownBy(() -> RegistrationSupport.compileCandidate(store, USER_SUBJECT, "invalid", refs))
+                .isInstanceOf(InvalidSchemaException.class)
+                .hasCauseInstanceOf(ai.protomolt.proto.sources.ProtoCompilationException.class);
+        assertThat(store.subjects()).containsExactly(CORE_SUBJECT);
+        assertThat(store.latest(USER_SUBJECT)).isEmpty();
+        var supplied = new StoredSchema(USER_SUBJECT, 1, 2, USER_PROTO, refs,
+                SchemaContents.contentHash(USER_PROTO, refs));
+        assertThat(supplied.documentationScore()).isEmpty();
+        var registered = store.register(USER_SUBJECT, USER_PROTO, refs);
+        assertThat(registered.globalId()).isEqualTo(supplied.globalId());
+        assertThat(registered.contentHash()).isEqualTo(supplied.contentHash());
+        assertThat(registered.documentationScore()).isPresent();
+    }
+
+    @Test
     protected void scoresTextAndBinaryEntryDeclarationsWithoutCountingImports() throws Exception {
         var store = store();
         String meta = "ai/protomolt/proto/meta/v1/metadata.proto";

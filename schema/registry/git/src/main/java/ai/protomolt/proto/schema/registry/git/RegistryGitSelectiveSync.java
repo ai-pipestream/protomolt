@@ -320,7 +320,7 @@ final class RegistryGitSelectiveSync {
                 }
             }
             List<SchemaReference> schemaRefs = parseSchemaReferences(subject, references);
-            var score = RegistrationSupport.compileCandidate(this, subject, schemaText, schemaRefs);
+            var score = RegistrationSupport.scoreText(this, subject, schemaText, schemaRefs);
             int versionNum = current.size() + 1;
             int globalId = nextGlobalId++;
             StoredSchema stored = new StoredSchema(

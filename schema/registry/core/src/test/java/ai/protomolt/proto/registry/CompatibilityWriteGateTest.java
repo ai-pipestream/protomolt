@@ -9,7 +9,6 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -161,10 +160,10 @@ class CompatibilityWriteGateTest {
 
             String garbage = "this is not a proto file";
             StoredSchema uncompilable = new StoredSchema("person", 7, 99, garbage, List.of(),
-                    SchemaContents.contentHash(garbage, List.of()), Optional.empty());
+                    SchemaContents.contentHash(garbage, List.of()));
             StoredSchema unresolvable = new StoredSchema("person", 8, 98, V1,
                     List.of(new SchemaReference("gone.proto", "gone.proto", 3)),
-                    SchemaContents.contentHash(V1, List.of()), Optional.empty());
+                    SchemaContents.contentHash(V1, List.of()));
 
             List<String> violations = new CompatibilityWriteGate().validate(
                     "person", "BACKWARD_TRANSITIVE",
