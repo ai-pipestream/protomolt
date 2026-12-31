@@ -1,6 +1,6 @@
 # Docker Hub images that CI's tests start, for scripts/ci-images.sh.
 # <jobs of ci.yml that use the image, separated by commas>  <image>
-build,integration  apache/gravitino-iceberg-rest:1.3.1
+build,integration  apache/gravitino-iceberg-rest:2.0.0
 build,integration  apache/iceberg-rest-fixture:1.10.1
 build,integration  apicurio/apicurio-registry:3.4.1
 integration        confluentinc/cp-schema-registry:8.4.2
