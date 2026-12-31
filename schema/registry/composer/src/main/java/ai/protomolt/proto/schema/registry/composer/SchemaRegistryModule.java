@@ -13,6 +13,7 @@ import ai.protomolt.proto.registry.ConfigDocumentStore;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.registry.SchemaRegistryStores;
 import ai.protomolt.proto.registry.WorkflowDocumentStore;
+import ai.protomolt.proto.registry.service.DocumentationScoreAction;
 import ai.protomolt.proto.registry.service.PublishConfigAction;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
@@ -76,6 +77,7 @@ public final class SchemaRegistryModule implements ServiceModule {
         var store = providers.get().open(provider, options, gate);
         context.onClose(store);
         context.contributions().contribute(SchemaRegistryStore.class, store);
+        context.contributions().contribute(ProtoAction.class, new DocumentationScoreAction(store));
         if (store instanceof ConfigDocumentStore configs) {
             context.contributions().contribute(ConfigDocumentStore.class, configs);
             context.contributions().contribute(ProtoAction.class, new PublishConfigAction(configs));

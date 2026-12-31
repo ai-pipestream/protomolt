@@ -70,6 +70,7 @@
         <thead>
           <tr>
             <th>Subject</th>
+            <th>Documentation at registration</th>
             <th class="text-right">Versions</th>
             <th class="text-right">Latest</th>
             <th class="text-right" style="width: 1%"></th>
@@ -92,6 +93,14 @@
                 <span class="font-mono">{{ row.subject }}</span>
               </router-link>
             </td>
+            <td>
+              <DocumentationScore
+                v-if="row.latestVersion !== null"
+                :subject="row.subject"
+                :version="row.latestVersion"
+                compact
+              />
+            </td>
             <td class="text-right">
               <v-skeleton-loader v-if="row.versionCount === null" type="text" width="40" class="d-inline-block" />
               <v-chip v-else size="x-small" variant="tonal">{{ row.versionCount }}</v-chip>
@@ -110,6 +119,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentationScore from '../components/DocumentationScore.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import RegistryHeaderBar from '../components/RegistryHeaderBar.vue'

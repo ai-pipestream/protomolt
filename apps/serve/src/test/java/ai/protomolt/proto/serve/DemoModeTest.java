@@ -154,6 +154,35 @@ class DemoModeTest {
     }
 
     @Test
+    void everyDemoSubjectExposesItsRegistrationBreakdown() throws Exception {
+        String registry = base + "/api/protomolt";
+        var subjects = http.send(HttpRequest.newBuilder(URI.create(registry + "/subjects")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        var names = MAPPER.readTree(subjects.body());
+        assertThat(names).hasSize(DemoSchemas.OPTION_SUBJECTS.size() + 1);
+        for (var name : names) {
+            var query = MAPPER.createObjectNode().put("subject", name.asText()).put("version", 1);
+            var response = http.send(HttpRequest.newBuilder(
+                            URI.create(registry + "/protomolt/actions/documentation-score"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(query.toString())).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            var result = MAPPER.readTree(response.body());
+            assertThat(result.path("subject")).isEqualTo(name);
+            assertThat(result.path("version").asInt()).isOne();
+            var score = result.path("score");
+            assertThat(score.path("eligible").asInt()).as(name.asText()).isPositive();
+            assertThat(score.path("total").asInt()).isEqualTo(score.path("coveragePoints").asInt()
+                    + score.path("metadataPoints").asInt() + score.path("reusePoints").asInt());
+            if (DemoSchemas.SHOP_SUBJECT.equals(name.asText())) {
+                assertThat(score.path("documented").asInt()).isPositive();
+                assertThat(score.path("coveragePoints").asInt()).isPositive();
+            }
+        }
+    }
+
+    @Test
     void metadataBagCarriesTheDeclaredOptions() throws Exception {
         JsonNode result = post("/grpc-json/ProtoMoltService/ExtractMetadata", """
                 {"schema": {"type": "demo.shop.v1.Customer"}}

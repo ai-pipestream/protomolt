@@ -1,5 +1,6 @@
 package ai.protomolt.proto.schema.registry.git.service;
 
+import ai.protomolt.proto.registry.service.DocumentationScoreAction;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
 import ai.protomolt.proto.registry.service.PublishConfigAction;
@@ -135,6 +136,7 @@ public final class RegistryModule implements ServiceModule {
                 RegistryFederation federation = RegistryFederation.over(store, effectivePolicy);
                 catalog = catalog.register(new RegistryRemotesAction(federation))
                         .register(new RegistrySyncAction(federation))
+                        .register(new DocumentationScoreAction(store))
                         .register(new PublishConfigAction(store));
                 server = new SchemaRegistryServer(serverConfig, store, catalog, callers);
                 httpPort = server.start();

@@ -239,9 +239,9 @@ final class NativeDocumentHandler {
             http.writeJson(exchange, 200, actions.execute(name, (ObjectNode) body, caller));
         } catch (ActionException e) {
             int status = switch (e.code()) {
-                case "unknown-action" -> 404;
+                case "unknown-action", "version-not-found" -> 404;
                 case "invalid-input" -> 400;
-                case "invalid-response" -> 500;
+                case "invalid-response", "score-read-failed" -> 500;
                 case "permission-denied" -> 403;
                 case "request-too-large" -> 413;
                 case "resource-exhausted" -> 429;

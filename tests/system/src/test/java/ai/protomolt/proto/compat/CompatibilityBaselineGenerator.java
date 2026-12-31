@@ -40,6 +40,7 @@ import ai.protomolt.proto.metric.service.MetricActions;
 import ai.protomolt.proto.receipt.SignedWorkRecord;
 import ai.protomolt.proto.receipt.TrustSnapshot;
 import ai.protomolt.proto.registry.ConfigDocumentStore;
+import ai.protomolt.proto.registry.service.DocumentationScoreAction;
 import ai.protomolt.proto.registry.service.PublishConfigAction;
 import ai.protomolt.proto.registry.service.SchemaRegistryServer;
 import ai.protomolt.proto.registry.service.SchemaRegistryServerConfig;
@@ -230,6 +231,7 @@ public final class CompatibilityBaselineGenerator {
                 new InMemoryClusterEventRepository());
         ClusterActions.register(catalog, clusterDirectory);
 
+        catalog.register(new DocumentationScoreAction(gitStore));
         catalog.register(new PublishConfigAction(stubInterface(ConfigDocumentStore.class)));
         RegistryFederation federation = RegistryFederation.over(gitStore);
         catalog.register(new RegistryRemotesAction(federation));

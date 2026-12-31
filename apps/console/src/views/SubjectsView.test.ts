@@ -14,6 +14,7 @@ vi.mock('../services/api', async (importOriginal) => {
       globalConfig: vi.fn(),
       listSubjects: vi.fn(),
       listVersions: vi.fn(),
+      documentationScore: vi.fn(),
     },
   }
 })
@@ -23,6 +24,7 @@ const api = registryApi as unknown as {
   globalConfig: ReturnType<typeof vi.fn>
   listSubjects: ReturnType<typeof vi.fn>
   listVersions: ReturnType<typeof vi.fn>
+  documentationScore: ReturnType<typeof vi.fn>
 }
 
 installDomStubs()
@@ -40,6 +42,7 @@ async function mountView() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  api.documentationScore.mockResolvedValue(undefined)
   api.health.mockResolvedValue(true)
   api.globalConfig.mockResolvedValue('BACKWARD')
 })
@@ -62,6 +65,30 @@ describe('SubjectsView', () => {
     // Subject links carry the percent-encoded subject as a single segment.
     const link = rows[0].find('a')
     expect(link.attributes('href')).toContain('/schema-registry/subjects/example%2Fperson.proto')
+  })
+
+  it('shows the latest breakdown per row and retries unavailable scores without opening the subject', async () => {
+    api.listSubjects.mockResolvedValue(['a', 'b', 'c'])
+    api.listVersions.mockResolvedValue([1, 2])
+    api.documentationScore.mockResolvedValueOnce({
+      total: 47, coveragePoints: 17, metadataPoints: 20, reusePoints: 10,
+    }).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Failed to read score'))
+    const wrapper = await mountView()
+    const rows = wrapper.findAll('tbody tr')
+    expect(api.documentationScore).toHaveBeenCalledWith('a', 2, expect.any(AbortSignal))
+    expect(rows[0].text()).toContain('47/100')
+    expect(rows[0].text()).toContain('Coverage 17/60 · Metadata 20/30 · Reuse 10/10')
+    expect(rows[1].text()).toContain('No score recorded')
+    expect(rows[2].text()).toContain('Score unavailable')
+    api.documentationScore.mockResolvedValueOnce({
+      total: 0, coveragePoints: 0, metadataPoints: 0, reusePoints: 0,
+    })
+    await rows[2].get('button').trigger('click')
+    await flushPromises()
+    expect(rows[2].text()).toContain('0/100')
+    expect(rows[2].text()).not.toContain('Score unavailable')
+    expect(wrapper.vm.$route.path).toBe('/schema-registry')
+    wrapper.unmount()
   })
 
   it('shows the registry health and global mode in the header', async () => {

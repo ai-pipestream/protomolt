@@ -67,6 +67,21 @@ Each newly registered version records a score out of 100 in its version metadata
 Read the breakdown with `StoredSchema.documentationScore()`. A version without
 a recorded score returns an empty optional. A malformed score fails the read.
 
+With `schema-read`, call the `documentation-score` action on the registry.
+For example, on a demo registry send `POST /protomolt/actions/documentation-score`
+with `Content-Type: application/json` and this body.
+
+```json
+{"subject":"demo/shop/v1/shop.proto","version":1}
+```
+
+The response echoes the exact subject and version. Its `score` contains the total,
+component points and registration evidence. Proto3 JSON can omit zero and false
+fields. An empty score object means a measured zero. An absent score means the
+version has no snapshot. Unknown versions return HTTP 404. The console's Subjects
+table shows the latest version's points. Select a version in the Schema tab to
+inspect its counts and metadata.
+
 | Component | Points | Rule |
 | --- | --- | --- |
 | Descriptions | 0–60 | Multiply the share of documented declarations by 60 and round down. An empty entry file earns zero. |

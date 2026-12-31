@@ -1,0 +1,59 @@
+// Registration-time documentation evidence for a schema in this registry.
+syntax = "proto3";
+
+package ai.protomolt.proto.schema.registry.v1;
+
+import "ai/protomolt/proto/validate/v1/validate.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.schema.registry.v1";
+option java_outer_classname = "DocumentationScoreProto";
+
+// Identify the exact version being displayed, even if a new one arrives.
+message DocumentationScoreRequest {
+  // Subject name as registered, including any path separators.
+  string subject = 1 [(ai.protomolt.proto.validate.v1.field) = {
+    required: true
+    string: {min_len: 1}
+  }];
+  // One-based version within the subject.
+  int32 version = 2 [(ai.protomolt.proto.validate.v1.field) = {
+    required: true
+    int32: {gte: 1}
+  }];
+}
+
+// The version exists. A missing score means no measurement was recorded.
+// A present score with all default values is a measured zero.
+message DocumentationScoreResponse {
+  // Subject name as registered, including any path separators.
+  string subject = 1;
+  // One-based version within the subject.
+  int32 version = 2;
+  // Stored measurement, absent for versions without a snapshot.
+  DocumentationBreakdown score = 3;
+}
+
+// Points and the evidence behind them at registration in the local registry.
+message DocumentationBreakdown {
+  // Eligible declarations with a nonblank description.
+  int32 documented = 1;
+  // Messages, fields and enum values in the entry file.
+  int32 eligible = 2;
+  // Whether the file declares a nonblank owner.
+  bool owner = 3;
+  // Whether the file declares a nonblank license.
+  bool license = 4;
+  // Whether the file declares nonblank version notes.
+  bool version_notes = 5;
+  // Other subjects whose latest version directly referenced this subject.
+  int32 reused_by = 6;
+  // Up to 60 points for the share of declarations with descriptions.
+  int32 coverage_points = 7;
+  // Up to 30 points for populated file metadata.
+  int32 metadata_points = 8;
+  // Ten points if another subject used this one, zero otherwise.
+  int32 reuse_points = 9;
+  // Sum of the three components, out of 100.
+  int32 total = 10;
+}

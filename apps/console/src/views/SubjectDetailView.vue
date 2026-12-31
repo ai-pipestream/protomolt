@@ -105,6 +105,7 @@
                   </v-btn>
                 </div>
 
+                <DocumentationScore :subject="envelope.subject" :version="envelope.version" />
                 <template v-if="envelope.references.length">
                   <div class="text-caption text-medium-emphasis mb-1">References</div>
                   <div class="d-flex flex-wrap ga-2 mb-3">
@@ -174,6 +175,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentationScore from '../components/DocumentationScore.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CompatCheckPanel from '../components/CompatCheckPanel.vue'
