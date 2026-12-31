@@ -10,7 +10,6 @@ import ai.protomolt.proto.graph.spi.jena.v1.ApplyPatchRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.ApplyPatchResponse;
 import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc;
 import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesRequest;
-import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesResponse;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionCommand;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.TransactionResponse;
@@ -18,11 +17,8 @@ import ai.protomolt.proto.graph.spi.jena.v1.TransactionType;
 import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_Patch_Row;
 import ai.protomolt.proto.graph.v1.GraphCapability;
 import ai.protomolt.proto.graph.v1.GraphProviderCapabilities;
-import io.grpc.Context;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
-import io.grpc.stub.ClientCallStreamObserver;
-import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,8 +31,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -175,67 +169,13 @@ final class GrpcRemoteTransactionRunner {
         }
     }
 
-    AutoCloseable subscribePatches(
-            GraphTargetSpec graphFilter, Consumer<List<RdfPatchOperation>> subscriber) {
-        GraphCapabilityGuards.requireCapability(capabilities, GraphCapability.GRAPH_CAPABILITY_PATCH_FEED);
-        Objects.requireNonNull(subscriber, "subscriber");
+    void subscribePatches(GraphTargetSpec graphFilter, GrpcPatchSubscription subscription) {
         SubscribePatchesRequest.Builder req = SubscribePatchesRequest.newBuilder();
         if (graphFilter != null) {
             req.setGraphFilter(PbRdfCodec.toPbGraphTarget(graphFilter));
         }
-        var ready = new CompletableFuture<Void>();
-        var callRef = new AtomicReference<ClientCallStreamObserver<SubscribePatchesRequest>>();
-        Context.CancellableContext subCtx = Context.current().withCancellation();
-        subCtx.run(() -> asyncStub.subscribePatches(
-                req.build(),
-                new ClientResponseObserver<SubscribePatchesRequest, SubscribePatchesResponse>() {
-                    @Override
-                    public void beforeStart(ClientCallStreamObserver<SubscribePatchesRequest> requestStream) {
-                        callRef.set(requestStream);
-                    }
-
-                    @Override
-                    public void onNext(SubscribePatchesResponse value) {
-                        if (value.hasSubscribed()) {
-                            ready.complete(null);
-                            return;
-                        }
-                        if (value.hasPatch()) {
-                            var ops = new ArrayList<RdfPatchOperation>();
-                            for (RDF_Patch_Row row : value.getPatch().getRowList()) {
-                                RdfPatchOperation decoded = PbRdfCodec.fromPbPatchRow(row);
-                                if (decoded != null) {
-                                    ops.add(decoded);
-                                }
-                            }
-                            if (!ops.isEmpty()) {
-                                subscriber.accept(List.copyOf(ops));
-                            }
-                        }
-                    }
-
-                    @Override
-                    public void onError(Throwable t) {
-                        if (!ready.isDone()) {
-                            ready.completeExceptionally(t);
-                        }
-                    }
-
-                    @Override
-                    public void onCompleted() {
-                        if (!ready.isDone()) {
-                            ready.complete(null);
-                        }
-                    }
-                }));
-        awaitFuture(ready, Cancellation.NONE);
-        return () -> {
-            ClientCallStreamObserver<SubscribePatchesRequest> stream = callRef.get();
-            if (stream != null) {
-                stream.cancel("Subscription closed", null);
-            }
-            subCtx.cancel(null);
-        };
+        subscription.start(asyncStub, req.build());
+        awaitFuture(subscription.ready(), Cancellation.NONE);
     }
 
     <T> T awaitFuture(CompletableFuture<T> future, Cancellation cancellation) {
