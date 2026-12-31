@@ -84,17 +84,21 @@ if [[ -v REGISTRY_TOKEN ]]; then echo leaked >> "$LOG"; fi
 echo "$1" >> "$LOG"
 case "$1" in
   login) read -r password && [[ "$password" == test-secret ]] ;;
-  tag) exit "$TAG_EXIT" ;;
+  tag) echo "$3" >> "$IMAGES"; exit "$TAG_EXIT" ;;
   logout) exit "$LOGOUT_EXIT" ;;
 esac
 """)
             stub.chmod(0o755)
             log = Path(tmp) / "calls"
+            images = Path(tmp) / "images"
+            restored = {}
             for job in ("build", "integration"):
                 for tag, logout, expected in [(0, 0, 0), (1, 0, 123), (0, 1, 1), (1, 1, 123)]:
                     with self.subTest(job=job, tag=tag, logout=logout):
                         log.write_text("")
-                        env = dict(PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), TAG_EXIT=str(tag),
+                        images.write_text("")
+                        env = dict(PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), IMAGES=str(images),
+                                   TAG_EXIT=str(tag),
                                    LOGOUT_EXIT=str(logout), REGISTRY_USER="test-user",
                                    REGISTRY_TOKEN="test-secret")
                         result = subprocess.run(["bash", Path(__file__).with_name("ci-images.sh"),
@@ -106,6 +110,16 @@ esac
                         self.assertIn("tag", calls)
                         self.assertNotIn("leaked", calls)
                         self.assertEqual("logout", calls[-1])
+                        if not tag and not logout:
+                            restored[job] = images.read_text().splitlines()
+
+            # The Iceberg and Redis suites use these fixtures in both workflow jobs.
+            for image in ("localstack/localstack", "postgres", "apache/gravitino-iceberg-rest"):
+                with self.subTest(image=image):
+                    build = [name for name in restored["build"] if name.startswith(image + ":")]
+                    integration = [name for name in restored["integration"] if name.startswith(image + ":")]
+                    self.assertEqual(1, len(build))
+                    self.assertEqual(build, integration)
 
     def test_restore_pulls_missing_images_and_propagates_docker_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
