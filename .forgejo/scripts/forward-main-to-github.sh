@@ -21,18 +21,44 @@ set -euo pipefail
 source "$(dirname "$0")/github-main.sh"
 source "$(dirname "$0")/forward-main-checks.sh"
 
+GITHUB_API="https://api.github.com/repos/${GITHUB_REPOSITORY_SLUG}"
+
 # Writes the response body to the given file and prints the HTTP status.
 # A transport failure stops the forward; an HTTP error status is returned.
-gh_http() { # outfile method path
+gh_http() { # outfile method path [json-body-file]
   local out=$1 method=$2 path=$3 status
+  local -a data=()
+  if [ -n "${4:-}" ]; then
+    data=(-H 'Content-Type: application/json' --data "@$4")
+  fi
   status=$(curl -sS -o "$out" -w '%{http_code}' -X "$method" \
     -H "Authorization: token $GITHUB_FORWARD_TOKEN" \
     -H 'Accept: application/vnd.github+json' \
-    "${GITHUB_API}${path}") || {
+    "${data[@]}" "${GITHUB_API}${path}") || {
     echo "::error::GitHub API request failed (${method} ${path}). GitHub main was not moved." >&2
     exit 1
   }
   printf '%s' "$status"
+}
+
+# PR identity is authoritative only on a successful GitHub read or creation.
+pr_api() { # method path [json-body-file]
+  local response status expected=200
+  if [ "$1" = POST ]; then expected=201; fi
+  response=$(mktemp) || return 1
+  if ! status=$(gh_http "$response" "$@"); then
+    rm -f "$response"
+    return 1
+  fi
+  if [ "$status" != "$expected" ]; then
+    rm -f "$response"
+    echo "::error::GitHub PR request failed ($1 $2, HTTP $status). GitHub main was not moved." >&2
+    return 1
+  fi
+  local result
+  result=$(cat "$response") || return 1
+  rm -f "$response"
+  printf '%s' "$result"
 }
 
 head=$(git rev-parse HEAD)
@@ -65,24 +91,52 @@ fi
 # head, and the PR creation time still measures how long the mirror has lagged.
 branch=forward/main
 git "${GIT_AUTH[@]}" push --quiet "$GITHUB_URL" "${head}:refs/heads/${branch}"
-pr=$(gh_api GET "/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_SLUG%%/*}:${branch}" |
+pr=$(pr_api GET "/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_SLUG%%/*}:${branch}" |
   jq -ce 'if type == "array" and length <= 1 then .[0] // {} else error("invalid forward PR list") end')
+forward_pr_number() {
+  jq -er --arg head "${2:-$head}" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY_SLUG" '
+    select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
+      and .head.ref == $branch and .head.sha == $head)
+    | .number | numbers | select(. > 0 and . == floor)' <<< "$1"
+}
+
+# The open PR list can still describe the previous commit just after the push.
+# Consult the individual PR once, only for an older head of this same branch.
+refresh_forward_pr() {
+  local previous number live refreshed current
+  previous=$(jq -er '.head.sha | strings' <<< "$1") || return 1
+  number=$(forward_pr_number "$1" "$previous") || return 1
+  case "$previous" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#previous}" -eq "${#head}" ] || return 1
+  [ "$previous" != "$head" ] || return 1
+  git merge-base --is-ancestor "$previous" "$head" || return 1
+  live=$(git "${GIT_AUTH[@]}" ls-remote --exit-code --refs "$GITHUB_URL" "refs/heads/$branch") || return 1
+  [ "$live" = "$head"$'\t'"refs/heads/$branch" ] || return 1
+  refreshed=$(pr_api GET "/pulls/${number}") || return 1
+  current=$(forward_pr_number "$refreshed") || return 1
+  [ "$current" = "$number" ] || return 1
+  printf '%s' "$refreshed"
+}
+
 if [ "$pr" = '{}' ]; then
   body_file=$(mktemp)
   jq -n --arg head "$branch" '{
     title:"Forward Forgejo main to GitHub main", head:$head, base:"main",
     body:"CI only. Each Forgejo merge advances this branch. The forward checks the latest head before fast-forwarding GitHub main. Do not merge this PR."
   }' > "$body_file"
-  pr=$(gh_api POST /pulls "$body_file")
+  if ! pr=$(pr_api POST /pulls "$body_file"); then
+    rm -f "$body_file"
+    exit 1
+  fi
   rm -f "$body_file"
+elif ! forward_pr_number "$pr" >/dev/null; then
+  if ! pr=$(refresh_forward_pr "$pr"); then
+    echo "::error::Expected an open forward PR for ${short}. Could not verify the updated branch and PR. GitHub main was not moved." >&2
+    exit 1
+  fi
 fi
-forward_pr_number() {
-  jq -er --arg head "$head" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY_SLUG" '
-    select(.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
-      and .head.ref == $branch and .head.sha == $head) | .number | numbers' <<< "$1"
-}
 if ! pr_number=$(forward_pr_number "$pr"); then
-  echo "::error::Expected an open forward PR for ${short}. GitHub main was not moved." >&2
+  echo "::error::Unexpected response when creating the forward PR for ${short}. GitHub main was not moved." >&2
   exit 1
 fi
 opened=$(jq -er '.created_at | fromdateiso8601' <<< "$pr")
@@ -160,7 +214,7 @@ check_forward
 
 # A push can supersede this run while GitHub is returning check pages.
 require_current_main
-latest_pr=$(gh_api GET "/pulls/${pr_number}")
+latest_pr=$(pr_api GET "/pulls/${pr_number}")
 if ! latest_number=$(forward_pr_number "$latest_pr") || [ "$latest_number" != "$pr_number" ]; then
   echo "::error::Forward PR #${pr_number} changed during checks. GitHub main was not moved." >&2
   exit 1
