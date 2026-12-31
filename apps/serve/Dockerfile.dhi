@@ -30,7 +30,7 @@
 # GHCR / NAS keeps apps/serve/Dockerfile (uid 10001, bash HEALTHCHECK). Do
 # not fold this file into that path: Portainer chowns /data to 10001.
 
-FROM dhi.io/eclipse-temurin:25-jdk-debian13-dev@sha256:6ffc483ea85d59518fc0fa22299406ba3de4443d5288432600ceb2044792e5d4 AS staged
+FROM dhi.io/eclipse-temurin:25-jdk-debian13-dev@sha256:b575f150ee7c077a6a29ba7a7e9419b78cf025262a9515daf2814d28846de1f2 AS staged
 COPY build/install/protomolt-serve /opt/protomolt-serve
 # Jars inherit the build host's cache permissions (some are 0600). The -dev
 # variant has a shell so we can normalize read bits before the runtime COPY.
