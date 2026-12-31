@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package ai.protomolt.proto.meta.testdata.v1;
+
+import "ai/protomolt/proto/meta/v1/documentation.proto";
+import "ai/protomolt/proto/meta/v1/metadata.proto";
+
+option java_multiple_files = true;
+option java_package = "ai.protomolt.proto.meta.testdata";
+option (ai.protomolt.proto.meta.v1.file) = {
+  owner: "catalog"
+  license: "Apache-2.0"
+  version_notes: "Added status"
+};
+
+// A documented root with a nested message and a recursive reference.
+message Catalog {
+  option (ai.protomolt.proto.meta.v1.message) = {description: "Product catalog"};
+
+  // A blank description must count the same as an absent one.
+  message Entry {
+    option (ai.protomolt.proto.meta.v1.message) = {description: "   "};
+
+    // Each value is a separately documented declaration.
+    enum Status {
+      // A status has yet to be assigned.
+      STATUS_UNSPECIFIED = 0;
+      // The product can be sold.
+      STATUS_ACTIVE = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Available"}];
+    }
+
+    // Parent of this entry.
+    Catalog parent = 1;
+    // Current status.
+    Status status = 2 [(ai.protomolt.proto.meta.v1.field) = {description: " "}];
+  }
+
+  // Entries by product identifier.
+  map<string, Entry> entries = 1 [(ai.protomolt.proto.meta.v1.field) = {description: "Entries"}];
+}
+
+// Top-level values are also eligible for documentation.
+enum Region {
+  // Default region.
+  REGION_UNSPECIFIED = 0 [(ai.protomolt.proto.meta.v1.enum_value) = {description: " "}];
+  // Sales within one country.
+  REGION_DOMESTIC = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Domestic"}];
+}

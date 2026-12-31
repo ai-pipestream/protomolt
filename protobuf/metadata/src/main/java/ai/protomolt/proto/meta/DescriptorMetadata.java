@@ -50,9 +50,7 @@ public final class DescriptorMetadata {
             Collections.synchronizedMap(new WeakHashMap<>());
 
     static {
-        MetadataProto.registerAllExtensions(EXTENSIONS);
-        StabilityProto.registerAllExtensions(EXTENSIONS);
-        PropagationProto.registerAllExtensions(EXTENSIONS);
+        registerExtensions(EXTENSIONS);
     }
 
     private DescriptorMetadata() {
@@ -67,6 +65,7 @@ public final class DescriptorMetadata {
     public static void registerExtensions(ExtensionRegistry registry) {
         Objects.requireNonNull(registry, "registry");
         MetadataProto.registerAllExtensions(registry);
+        DocumentationProto.registerAllExtensions(registry);
         StabilityProto.registerAllExtensions(registry);
         PropagationProto.registerAllExtensions(registry);
     }
@@ -104,6 +103,26 @@ public final class DescriptorMetadata {
         for (var nested : message.getNestedTypeBuilderList()) {
             materialize(nested);
         }
+    }
+
+    /**
+     * Reads the documentation declared on the selected file, excluding its imports.
+     *
+     * @param file schema file to inspect
+     * @return file metadata when the option is present
+     */
+    public static Optional<FileMeta> file(FileDescriptor file) {
+        return readExtension(file.getOptions(), DocumentationProto.file, DescriptorProtos.FileOptions.parser());
+    }
+
+    /**
+     * Reads the documentation declared on a named enum value.
+     *
+     * @param value enum value to inspect
+     * @return value metadata when the option is present
+     */
+    public static Optional<EnumValueMeta> enumValue(EnumValueDescriptor value) {
+        return readExtension(value.getOptions(), DocumentationProto.enumValue, DescriptorProtos.EnumValueOptions.parser());
     }
 
     /**

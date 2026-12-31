@@ -1,6 +1,8 @@
 package ai.protomolt.proto.sources;
 
 import ai.protomolt.proto.llm.LlmProto;
+import ai.protomolt.proto.meta.DescriptorMetadata;
+import ai.protomolt.proto.meta.DocumentationProto;
 import ai.protomolt.proto.meta.MetadataProto;
 import ai.protomolt.proto.quality.QualityProto;
 import ai.protomolt.proto.validate.ValidateProto;
@@ -52,12 +54,45 @@ class ProtoSourceCompilerOptionsTest {
 
     static {
         ValidateProto.registerAllExtensions(REGISTRY);
-        MetadataProto.registerAllExtensions(REGISTRY);
+        DescriptorMetadata.registerExtensions(REGISTRY);
         LlmProto.registerAllExtensions(REGISTRY);
         QualityProto.registerAllExtensions(REGISTRY);
     }
 
     private final ProtoSourceCompiler compiler = new ProtoSourceCompiler();
+
+    @Test
+    void fileAndEnumDocumentationSurvivesSourceCompilation() throws Exception {
+        String documentation = "ai/protomolt/proto/meta/v1/documentation.proto";
+        var sources = ProtoSourceSet.builder()
+                .add(documentation, resource(documentation), "test")
+                .add("codes.proto", """
+                        syntax = "proto3";
+                        package codes;
+                        import "ai/protomolt/proto/meta/v1/documentation.proto";
+                        option (ai.protomolt.proto.meta.v1.file) = {
+                          owner: "catalog" license: "Apache-2.0" version_notes: "Initial release"
+                        };
+                        enum Code {
+                          option allow_alias = true;
+                          CODE_UNSPECIFIED = 0;
+                          CODE_ACTIVE = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Active"}];
+                          CODE_ENABLED = 1 [(ai.protomolt.proto.meta.v1.enum_value) = {description: "Enabled"}];
+                        }
+                        """, "test")
+                .build();
+        var file = fileProto(compile(sources), "codes.proto");
+        var meta = file.getOptions().getExtension(DocumentationProto.file);
+        assertThat(meta.getOwner()).isEqualTo("catalog");
+        assertThat(meta.getLicense()).isEqualTo("Apache-2.0");
+        assertThat(meta.getVersionNotes()).isEqualTo("Initial release");
+        var codes = file.getEnumType(0);
+        assertThat(codes.getValue(0).getOptions().hasExtension(DocumentationProto.enumValue)).isFalse();
+        assertThat(codes.getValue(1).getOptions().getExtension(DocumentationProto.enumValue).getDescription())
+                .isEqualTo("Active");
+        assertThat(codes.getValue(2).getOptions().getExtension(DocumentationProto.enumValue).getDescription())
+                .isEqualTo("Enabled");
+    }
 
     @Test
     void oneBracketListKeepsEveryFamily() throws Exception {
