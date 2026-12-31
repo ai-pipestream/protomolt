@@ -45,6 +45,12 @@
   ],
   "packageRules": [
     {
+      "description": "WasmProvenancePatchTest verifies this upstream protobuf4j input by Git blob ID before applying the generator patch.",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["core/codegen/src/test/resources/ai/protomolt/proto/codegen/provenance/base/buildtools-v4/Dockerfile"],
+      "enabled": false
+    },
+    {
       "description": "Nano1 uses JetPack 7.2 with the CUDA 13.2 and TensorRT 10.16 runtime line. Newer NGC TensorRT images require a newer host runtime.",
       "matchPackageNames": ["nvcr.io/nvidia/tensorrt"],
       "allowedVersions": "/^26\\.05-py3$/"
