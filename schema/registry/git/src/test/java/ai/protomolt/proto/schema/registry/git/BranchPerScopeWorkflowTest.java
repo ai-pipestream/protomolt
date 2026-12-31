@@ -143,12 +143,16 @@ class BranchPerScopeWorkflowTest {
                     import "b.proto";
                     message Receipt { scoped.orders.v1.Order order = 1; }
                     """, List.of(new SchemaReference("b.proto", "b.proto", 1)));
+            assertThat(team.latest("a.proto").orElseThrow().documentationScore().orElseThrow().reusedBy())
+                    .isOne();
             var request = ScopePromotionRequest.selectedSubjects("team-a", List.of("a.proto"));
             var before = store.repository().resolve(Constants.HEAD);
             var promoted = store.promoteScope(request);
             assertThat(promoted.promoted()).extracting(v -> v.subject() + ":" + v.scopeVersion())
                     .containsExactly("a.proto:1", "b.proto:1", "a.proto:2");
             assertThat(store.repository().resolve("HEAD^")).isEqualTo(before);
+            assertThat(store.latest("a.proto").orElseThrow().documentationScore().orElseThrow().reusedBy())
+                    .isOne();
             assertThat(store.version("a.proto", 2).orElseThrow().references())
                     .containsExactly(new SchemaReference("b.proto", "b.proto", 1));
             assertThat(store.version("b.proto", 1).orElseThrow().references())
@@ -172,7 +176,7 @@ class BranchPerScopeWorkflowTest {
             var tip = store.repository().resolve(ref);
             var refs = List.of(new SchemaReference("order.proto", "order.proto", 1));
             var cyclic = new StoredSchema("base.proto", 1, 1, BASE_ID_PROTO, refs,
-                    SchemaContents.contentHash(BASE_ID_PROTO, refs));
+                    SchemaContents.contentHash(BASE_ID_PROTO, refs), Optional.empty());
             var spec = new RegistryGitObjects.CommitSpec(ref, tip, tip, store.author(), "Import cyclic scope", false);
             String path = store.layout().subjectDir("base.proto") + "/v1.json";
             String imported = RegistryGitObjects.commitToRef(store.repository(), spec,

@@ -104,6 +104,7 @@ final class RegistryBinaryRegistrations {
         RegistrationSupport.enforceDescriptorWriteGate(
                 ctx.writeGate(), view, request.subject(), history, validated);
 
+        var score = RegistrationSupport.scoreBinary(view, request.subject(), validated);
         int version = history.isEmpty() ? 1 : history.getLast().version() + 1;
         StoredSchema stored = new StoredSchema(
                 request.subject(),
@@ -111,7 +112,7 @@ final class RegistryBinaryRegistrations {
                 fresh.nextGlobalId(),
                 validated.entrySchemaText(),
                 List.of(),
-                artifact.descriptorSha256());
+                artifact.descriptorSha256(), Optional.of(score));
 
         PendingCommit pending = new PendingCommit(expectedHead, fresh, request, artifact, stored);
         Map<String, Optional<byte[]>> changes = buildAtomicCommitChanges(ctx, pending);

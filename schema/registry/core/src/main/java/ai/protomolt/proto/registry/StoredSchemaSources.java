@@ -52,7 +52,7 @@ public final class StoredSchemaSources {
      *
      * @throws ReferenceNotFoundException when a (transitive) reference is missing
      */
-    public static Resolved resolve(SchemaRegistryStore store, String subject, String schemaText,
+    public static Resolved resolve(SchemaVersionView store, String subject, String schemaText,
                                    List<SchemaReference> references)
             throws ReferenceNotFoundException {
         Map<String, String> files = new LinkedHashMap<>();
@@ -64,7 +64,7 @@ public final class StoredSchemaSources {
         return new Resolved(rootPath, sources.build());
     }
 
-    private static void collect(SchemaRegistryStore store, List<SchemaReference> references,
+    private static void collect(SchemaVersionView store, List<SchemaReference> references,
                                 Map<String, String> files, Set<String> visited)
             throws ReferenceNotFoundException {
         for (SchemaReference reference : references) {

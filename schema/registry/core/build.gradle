@@ -10,6 +10,7 @@ dependencies {
     api project(':protomolt-grpc-channel-policy')
     implementation project(':protomolt-formats')
     implementation project(':protomolt-helpers')
+    implementation project(':protomolt-protobuf-metadata')
     // The config gate parses proto3-JSON documents and runs the type's own
     // declared rules before anything reaches Git.
     implementation project(':protomolt-protobuf-validation')

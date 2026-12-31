@@ -3,8 +3,10 @@ package ai.protomolt.proto.registry;
 import ai.protomolt.proto.registry.SchemaRegistryStore.WriteGate;
 import ai.protomolt.proto.sources.ProtoCompilationException;
 import ai.protomolt.proto.sources.ProtoSourceCompiler;
+import com.google.protobuf.Descriptors.FileDescriptor;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
@@ -130,17 +132,41 @@ public final class RegistrationSupport {
      * Compiles the candidate together with its resolved transitive reference texts, rejecting
      * syntactically invalid or unlinkable schemas.
      *
-     * @throws InvalidSchemaException carrying the compiler's message
+     * @return the documentation score of the linked entry file
+     * @throws InvalidSchemaException if compilation or metadata reading fails
      */
-    public static void compileCandidate(SchemaRegistryStore store, String subject, String schemaText,
-                                 List<SchemaReference> references)
+    public static DocumentationScore compileCandidate(
+            SchemaVersionView store, String subject, String schemaText, List<SchemaReference> references)
             throws InvalidSchemaException, ReferenceNotFoundException {
         StoredSchemaSources.Resolved resolved =
                 StoredSchemaSources.resolve(store, subject, schemaText, references);
         try {
-            COMPILER.compile(resolved.sources());
+            var compiled = COMPILER.compile(resolved.sources());
+            var file = compiled.descriptorFor(resolved.rootPath()).orElseThrow(() ->
+                    new InvalidSchemaException(subject, "Missing compiled entry " + resolved.rootPath()));
+            return score(store, subject, file, compiled.fileDescriptors());
         } catch (ProtoCompilationException e) {
             throw new InvalidSchemaException(subject, e.getMessage(), e);
+        }
+    }
+
+    /** Measures a binary entry directly from the validated descriptor graph. */
+    public static DocumentationScore scoreBinary(
+            SchemaVersionView store, String subject, BinaryDescriptorValidator.ValidatedDescriptorSet candidate) {
+        String entry = candidate.artifact().entryFile();
+        var file = candidate.linkedFiles().get(entry);
+        if (file == null) {
+            throw new InvalidSchemaException(subject, "Missing linked entry " + entry);
+        }
+        return score(store, subject, file, candidate.linkedFiles().values());
+    }
+
+    private static DocumentationScore score(
+            SchemaVersionView store, String subject, FileDescriptor file, Collection<FileDescriptor> linked) {
+        try {
+            return DocumentationScore.measure(store, subject, file, new DescriptorUniverse(linked));
+        } catch (IllegalArgumentException e) {
+            throw new InvalidSchemaException(subject, "Invalid documentation metadata", e);
         }
     }
 }

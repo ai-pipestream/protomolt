@@ -97,6 +97,32 @@ class SelectiveGitFederationTest {
     Path tempDir;
 
     @Test
+    void selectivePushMeasuresReuseOnTheReceivingBranchAndPersistsIt() throws Exception {
+        var destination = tempDir.resolve("receiving");
+        String subject = "mesh/v1/id.proto";
+        try (var source = GitSchemaRegistryStore.builder().repositoryDir(tempDir.resolve("sending")).build();
+             var target = GitSchemaRegistryStore.builder().repositoryDir(destination).bareInit(true).build()) {
+            source.register(subject, SHARED_ID_PROTO, List.of());
+            var next = source.register(subject, SHARED_ID_PROTO.replace("uuid", "identifier"), List.of());
+            assertThat(next.documentationScore().orElseThrow().reusedBy()).isZero();
+            target.register(subject, SHARED_ID_PROTO, List.of());
+            target.register("consumer.proto", ASSET_PROTO_V1, List.of(new SchemaReference(subject, subject, 1)));
+            var federation = RegistryFederation.over(source,
+                    OutboundChannelPolicy.builder().allowScheme("file").build());
+            federation.addRemote("destination", destination.toUri().toString());
+            var report = federation.pushSelected("destination", Set.of(subject));
+            assertThat(report.hasConflicts()).isFalse();
+            assertThat(report.totalVersionsMirrored()).isOne();
+        }
+        try (var reopened = GitSchemaRegistryStore.builder().repositoryDir(destination).bareInit(true).build()) {
+            assertThat(reopened.version(subject, 1).orElseThrow().documentationScore().orElseThrow().total()).isZero();
+            var score = reopened.version(subject, 2).orElseThrow().documentationScore().orElseThrow();
+            assertThat(score.reusedBy()).isOne();
+            assertThat(score.total()).isEqualTo(10);
+        }
+    }
+
+    @Test
     void gitRemotePushAndPullMirrorSelectedSubjectsPreserveExactBinaryBytesAndIsolateUnselected()
             throws Exception {
         Path dirA = tempDir.resolve("git-a");
@@ -145,6 +171,8 @@ class SelectiveGitFederationTest {
                     "mesh/v1/asset.proto",
                     "mesh/v1/id.proto");
             assertThat(storeB.subjects()).doesNotContain("internal/a-only.proto");
+            assertThat(storeB.latest("binary-asset-bundle").orElseThrow().documentationScore())
+                    .isPresent().isEqualTo(binaryReg.schema().documentationScore());
             assertThat(storeB.workflow("keep-me")).contains("{\"name\":\"keep-me\"}");
             assertThat(storeB.versionDescriptorSet("binary-asset-bundle", 1))
                     .contains(binarySet);

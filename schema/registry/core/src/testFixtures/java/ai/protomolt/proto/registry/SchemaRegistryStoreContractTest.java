@@ -1,5 +1,6 @@
 package ai.protomolt.proto.registry;
 
+import ai.protomolt.proto.sources.ProtoSourceCompiler;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.ExtensionRangeOptions;
@@ -8,6 +9,7 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -81,6 +83,69 @@ public abstract class SchemaRegistryStoreContractTest {
     protected void closeStores() {
         opened.forEach(SchemaRegistryStore::close);
         opened.clear();
+    }
+
+    @Test
+    protected void scoresTextAndBinaryEntryDeclarationsWithoutCountingImports() throws Exception {
+        var store = store();
+        String meta = "ai/protomolt/proto/meta/v1/metadata.proto";
+        String docs = "ai/protomolt/proto/meta/v1/documentation.proto";
+        for (String path : List.of(meta, docs)) {
+            try (var source = getClass().getResourceAsStream("/" + path)) {
+                assertThat(source).as(path).isNotNull();
+                store.register(path, new String(source.readAllBytes(), StandardCharsets.UTF_8), List.of());
+            }
+        }
+        String schema = """
+                syntax = "proto3";
+                package catalog;
+                import "ai/protomolt/proto/meta/v1/metadata.proto";
+                import "ai/protomolt/proto/meta/v1/documentation.proto";
+                option (ai.protomolt.proto.meta.v1.file) = {
+                  owner: "search" license: "  " version_notes: "Initial release"
+                };
+                message Item {
+                  option (ai.protomolt.proto.meta.v1.message).description = "Catalog entry";
+                  map<string, string> labels = 1 [(ai.protomolt.proto.meta.v1.field).description = "Tags"];
+                  message Detail {}
+                  enum Status {
+                    UNKNOWN = 0 [(ai.protomolt.proto.meta.v1.enum_value).description = " "];
+                    ACTIVE = 1 [(ai.protomolt.proto.meta.v1.enum_value).description = "Available"];
+                  }
+                }
+                """;
+        var text = store.register("item.proto", schema,
+                List.of(new SchemaReference(meta, meta, 1), new SchemaReference(docs, docs, 1)));
+        var expected = new DocumentationScore(3, 5, true, false, true, 0);
+        assertThat(text.documentationScore()).contains(expected);
+        assertThat(expected.total()).isEqualTo(56);
+        assertThat(store.byGlobalId(text.globalId()).orElseThrow()).isEqualTo(text);
+
+        var sources = StoredSchemaSources.resolve(store, text);
+        var bytes = new ProtoSourceCompiler().compile(sources.sources()).descriptorSet().toByteString();
+        var request = new DescriptorRegistrationRequest("bundle", bytes, "item.proto", "doc-test");
+        var binary = store.registerDescriptorSet(request);
+        assertThat(binary.schema().documentationScore()).contains(expected);
+        assertThat(store.registerDescriptorSet(request).schema()).isEqualTo(binary.schema());
+        assertThat(store.versionDescriptorSet("bundle", 1)).contains(bytes);
+    }
+
+    @Test
+    protected void reuseCountsOnlyLatestDependentsAndPreservesScoresOnReplay() throws Exception {
+        var store = store();
+        var first = store.register(CORE_SUBJECT, CORE_PROTO, List.of());
+        var refs = List.of(new SchemaReference(CORE_SUBJECT, CORE_SUBJECT, 1));
+        store.register(USER_SUBJECT, USER_PROTO, refs);
+        store.register("second.proto", USER_PROTO, refs);
+        store.register("retired.proto", USER_PROTO, refs);
+        store.register("retired.proto", CORE_PROTO, List.of());
+        assertThat(store.register(CORE_SUBJECT, CORE_PROTO, List.of())).isEqualTo(first);
+        assertThat(first.documentationScore().orElseThrow().total()).isZero();
+        var next = store.register(CORE_SUBJECT, CORE_PROTO_V2, List.of());
+        var score = next.documentationScore().orElseThrow();
+        assertThat(score.reusedBy()).isEqualTo(2);
+        assertThat(score.total()).isEqualTo(10);
+        assertThat(store.version(CORE_SUBJECT, 1)).contains(first);
     }
 
     // ---------------------------------------------------------------- versions & lookups

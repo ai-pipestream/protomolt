@@ -61,6 +61,31 @@ already exist in the store; the schema must compile (with its transitive
 references, through the shared [compiler](../core/descriptor-sources.md)); and the
 write gate must pass.
 
+## Documentation scores
+
+Each newly registered version records a score out of 100 in its version metadata.
+Read the breakdown with `StoredSchema.documentationScore()`. A version without
+a recorded score returns an empty optional. A malformed score fails the read.
+
+| Component | Points | Rule |
+| --- | --- | --- |
+| Descriptions | 0–60 | Multiply the share of documented declarations by 60 and round down. An empty entry file earns zero. |
+| File metadata | 0–30 | Award 10 each for nonblank `owner`, `license` and `version_notes` in the `ai.protomolt.proto.meta.v1.file` option. |
+| Reuse | 0 or 10 | Award 10 if any other subject’s latest version directly references this subject. |
+
+A declaration is a message, field or enum value in the entry file, including
+nested declarations. Its corresponding `meta.v1` option must have a nonblank
+`description`. A map counts as one field. Imported types and synthetic map
+entries contribute nothing. Text uses the compiled entry file and binary
+registrations use the linked entry descriptor.
+
+Reuse counts distinct subjects with explicit registry references to any
+version of this subject. Import names alone do not identify a registry
+subject. Selective federation and scope promotion measure reuse at the
+destination, including versions already staged there. The score is a snapshot.
+Adding a dependent later leaves existing scores unchanged, as does replaying
+an identical registration. Scores do not enter schema hashes or descriptor bytes.
+
 ## Compatibility gating
 
 `CompatibilityWriteGate` connects [`protomolt-compat`](compatibility.md)

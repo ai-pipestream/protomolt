@@ -29,19 +29,10 @@ import java.util.Optional;
  * ({@link CompatibilityModes}); setters throw {@link IllegalArgumentException} for anything
  * else.</p>
  */
-public interface SchemaRegistryStore extends AutoCloseable {
-
-    /** All subjects holding at least one version, sorted lexicographically. */
-    List<String> subjects();
+public interface SchemaRegistryStore extends SchemaVersionView, AutoCloseable {
 
     /** Versions of the subject in ascending order; empty for an unknown subject. */
     List<Integer> versions(String subject);
-
-    /** The given version of the subject, when both exist. */
-    Optional<StoredSchema> version(String subject, int version);
-
-    /** The subject's highest version, when the subject exists. */
-    Optional<StoredSchema> latest(String subject);
 
     /** The schema registered under the given store-wide id. */
     Optional<StoredSchema> byGlobalId(int globalId);

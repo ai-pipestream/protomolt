@@ -47,7 +47,7 @@ class ConfigSupportTest {
 
     @Test
     void anUncompilableSubjectIsNotReportedAsTypeNotFound() {
-        var invalid = new StoredSchema("broken.proto", 1, 1, "not protobuf", List.of(), "unused");
+        var invalid = new StoredSchema("broken.proto", 1, 1, "not protobuf", List.of(), "unused", Optional.empty());
         assertThatThrownBy(() -> ConfigSupport.resolveType(store(Optional.of(invalid)), "test.Config"))
                 .isInstanceOf(RegistryStoreException.class)
                 .hasMessageContaining("broken.proto")

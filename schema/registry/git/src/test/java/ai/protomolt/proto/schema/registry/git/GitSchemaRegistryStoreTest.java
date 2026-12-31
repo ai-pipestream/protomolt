@@ -4,12 +4,14 @@ import ai.protomolt.proto.registry.SchemaRegistryStoreContractTest;
 
 import ai.protomolt.proto.registry.DescriptorRegistrationRequest;
 import ai.protomolt.proto.registry.InvalidSchemaException;
+import ai.protomolt.proto.registry.RegistryStoreException;
 import ai.protomolt.proto.registry.SchemaContents;
 import ai.protomolt.proto.registry.SchemaReference;
 import ai.protomolt.proto.registry.SchemaRegistryStore;
 import ai.protomolt.proto.registry.StoredSchema;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.junit.jupiter.api.Test;
@@ -100,6 +102,38 @@ class GitSchemaRegistryStoreTest extends SchemaRegistryStoreContractTest {
             assertThatThrownBy(() -> store.compatibilityMode("sample.proto"))
                     .isInstanceOf(ai.protomolt.proto.registry.RegistryStoreException.class)
                     .hasMessageContaining("config.json");
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "null", "{}", "negative", "fractional", "overflow", "inconsistent", "coerced", "wrong-total"
+    })
+    void corruptCommittedScoreFailsOnRead(String mutation) throws Exception {
+        Path dir = tempDir.resolve("corrupt-score");
+        try (var store = storeAt(dir)) {
+            store.register("sample.proto", CORE_PROTO, List.of());
+            RegistryGitTestSupport.checkoutHead(dir);
+            var path = dir.resolve("subjects/sample.proto/v1.json");
+            var metadata = JSON.readValue(path.toFile(), ObjectNode.class);
+            var score = (ObjectNode) metadata.required("documentationScore");
+            switch (mutation) {
+                case "null" -> metadata.putNull("documentationScore");
+                case "{}" -> score.removeAll();
+                case "negative" -> score.put("reusedBy", -1);
+                case "fractional" -> score.put("eligible", 2.5);
+                case "overflow" -> score.put("documented", 1L << 32);
+                case "inconsistent" -> score.put("documented", 3);
+                case "coerced" -> score.put("owner", "false");
+                case "wrong-total" -> score.put("total", 100);
+                default -> throw new AssertionError(mutation);
+            }
+            JSON.writeValue(path.toFile(), metadata);
+            RegistryGitTestSupport.commitWorkingTree(dir, "Commit corrupt documentation score");
+            store.refresh();
+            assertThatThrownBy(() -> store.latest("sample.proto"))
+                    .isInstanceOf(RegistryStoreException.class)
+                    .hasMessageContaining("documentation score").hasMessageContaining("sample.proto");
         }
     }
 
