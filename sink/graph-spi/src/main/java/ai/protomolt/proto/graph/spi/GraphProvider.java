@@ -109,7 +109,10 @@ public interface GraphProvider extends AutoCloseable {
          */
         CompletionStage<Void> completion();
 
-        /** Stops delivery. Repeated calls leave the first terminal result intact. */
+        /**
+         * Prevents new deliveries without waiting for an active subscriber callback. Completion
+         * follows that callback's return. Repeated calls leave the first terminal result intact.
+         */
         @Override
         void close();
     }

@@ -6,6 +6,8 @@ import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
 import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc.RdfDatasetServiceStub;
 import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesResponse;
+import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.PatchTxn;
+import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_Patch;
 import io.grpc.Context;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -14,7 +16,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** The registration deadline ends at the acknowledgment. The feed can fail at any later point. */
@@ -22,7 +23,10 @@ final class GrpcPatchSubscription implements PatchSubscription, StreamObserver<S
     private final Context.CancellableContext context = Context.current().withCancellation();
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private final CompletableFuture<Void> finished = new CompletableFuture<>();
-    private final AtomicBoolean terminated = new AtomicBoolean();
+    private final Object lifecycle = new Object();
+    private volatile boolean terminated;
+    private boolean delivering;
+    private Runnable afterDelivery;
     private final Consumer<List<RdfPatchOperation>> subscriber;
 
     GrpcPatchSubscription(Consumer<List<RdfPatchOperation>> subscriber) {
@@ -44,7 +48,7 @@ final class GrpcPatchSubscription implements PatchSubscription, StreamObserver<S
 
     @Override
     public void onNext(SubscribePatchesResponse response) {
-        if (terminated.get()) {
+        if (terminated) {
             return;
         }
         if (response.getSubscribed() && ready.complete(null)) {
@@ -56,29 +60,62 @@ final class GrpcPatchSubscription implements PatchSubscription, StreamObserver<S
             return;
         }
         try {
-            var operations = new ArrayList<RdfPatchOperation>();
-            for (var row : response.getPatch().getRowList()) {
-                RdfPatchOperation operation = PbRdfCodec.fromPbPatchRow(row);
-                if (operation != null) {
-                    operations.add(operation);
-                }
-            }
-            if (!operations.isEmpty()) {
-                subscriber.accept(List.copyOf(operations));
-            }
+            deliver(decodeCommittedPatch(response.getPatch()));
         } catch (RuntimeException failure) {
             onError(failure);
         }
     }
 
+    /** A response contains plain operations or one complete TX ... TC transaction. */
+    private static List<RdfPatchOperation> decodeCommittedPatch(RDF_Patch patch) {
+        var rows = patch.getRowList();
+        int start = 0;
+        int end = rows.size();
+        if (!rows.isEmpty() && rows.getFirst().hasTxn()) {
+            if (rows.getFirst().getTxn() != PatchTxn.TX
+                    || !rows.getLast().hasTxn() || rows.getLast().getTxn() != PatchTxn.TC) {
+                throw new GraphProviderException(Status.Code.DATA_LOSS, "Incomplete or aborted patch transaction");
+            }
+            start++;
+            end--;
+        }
+        var operations = new ArrayList<RdfPatchOperation>();
+        for (int i = start; i < end; i++) {
+            RdfPatchOperation operation = PbRdfCodec.fromPbPatchRow(rows.get(i));
+            if (operation == null) {
+                throw new GraphProviderException(Status.Code.DATA_LOSS, "Expected a patch operation at row " + i);
+            }
+            operations.add(operation);
+        }
+        return List.copyOf(operations);
+    }
+
+    private void deliver(List<RdfPatchOperation> operations) {
+        // gRPC serializes onNext calls. Only close can race with decoding or delivery.
+        synchronized (lifecycle) {
+            if (terminated || operations.isEmpty()) {
+                return;
+            }
+            delivering = true;
+        }
+        try {
+            subscriber.accept(operations);
+        } finally {
+            Runnable pending;
+            synchronized (lifecycle) {
+                delivering = false;
+                pending = afterDelivery;
+                afterDelivery = null;
+            }
+            if (pending != null) {
+                pending.run();
+            }
+        }
+    }
+
     @Override
     public void onError(Throwable cause) {
-        if (terminated.compareAndSet(false, true)) {
-            GraphProviderException failure = GrpcRemoteTransactionRunner.translateThrowable(cause);
-            ready.completeExceptionally(failure);
-            context.cancel(failure);
-            finished.completeExceptionally(failure);
-        }
+        terminate(GrpcRemoteTransactionRunner.translateThrowable(cause));
     }
 
     @Override
@@ -93,14 +130,35 @@ final class GrpcPatchSubscription implements PatchSubscription, StreamObserver<S
 
     @Override
     public void close() {
-        // Cancellation may synchronously call onError. Claim the outcome before cancelling
-        // and release the RPC before running completion callbacks supplied by the caller.
-        if (terminated.compareAndSet(false, true)) {
-            if (!ready.isDone()) {
-                ready.completeExceptionally(GraphProviderException.cancelled("Patch subscription closed", null));
+        terminate(null);
+    }
+
+    private void terminate(GraphProviderException failure) {
+        synchronized (lifecycle) {
+            if (terminated) {
+                return;
             }
-            context.cancel(null);
-            finished.complete(null);
+            terminated = true;
         }
+        if (!ready.isDone()) {
+            ready.completeExceptionally(failure != null ? failure
+                    : GraphProviderException.cancelled("Patch subscription closed", null));
+        }
+        // Cancellation can synchronously call onError. Release the RPC before notifying observers.
+        context.cancel(failure);
+        Runnable notifyCompletion = () -> {
+            if (failure == null) {
+                finished.complete(null);
+            } else {
+                finished.completeExceptionally(failure);
+            }
+        };
+        synchronized (lifecycle) {
+            if (delivering) {
+                afterDelivery = notifyCompletion;
+                return;
+            }
+        }
+        notifyCompletion.run();
     }
 }

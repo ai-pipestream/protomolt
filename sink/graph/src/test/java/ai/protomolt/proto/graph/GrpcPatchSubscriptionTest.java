@@ -9,7 +9,9 @@ import ai.protomolt.proto.graph.spi.RdfDatasetModels.RdfPatchOperation;
 import ai.protomolt.proto.graph.spi.jena.v1.RdfDatasetServiceGrpc.RdfDatasetServiceImplBase;
 import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesRequest;
 import ai.protomolt.proto.graph.spi.jena.v1.SubscribePatchesResponse;
+import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.PatchTxn;
 import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_Patch;
+import ai.protomolt.proto.graph.spi.jena.wire.PbRdf.RDF_Patch_Row;
 import ai.protomolt.proto.graph.v1.GraphCapability;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
@@ -27,10 +29,14 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** A controlled gRPC service supplies registration and stream outcomes independently of the Jena capability gate. */
@@ -38,8 +44,10 @@ class GrpcPatchSubscriptionTest {
     private static final SubscribePatchesResponse READY =
             SubscribePatchesResponse.newBuilder().setSubscribed(true).build();
     private static final RdfPatchOperation PREFIX = new RdfPatchOperation.AddPrefix(null, "ex", "urn:example:");
-    private static final SubscribePatchesResponse PATCH = SubscribePatchesResponse.newBuilder()
-            .setPatch(RDF_Patch.newBuilder().addRow(PbRdfCodec.toPbPatchRow(PREFIX))).build();
+    private static final RDF_Patch_Row ROW = PbRdfCodec.toPbPatchRow(PREFIX);
+    private static final RDF_Patch_Row TX = RDF_Patch_Row.newBuilder().setTxn(PatchTxn.TX).build();
+    private static final RDF_Patch_Row TC = RDF_Patch_Row.newBuilder().setTxn(PatchTxn.TC).build();
+    private static final SubscribePatchesResponse PATCH = patch(ROW);
     private final CompletableFuture<StreamObserver<SubscribePatchesResponse>> replies = new CompletableFuture<>();
     private final CompletableFuture<Void> cancelled = new CompletableFuture<>();
     private Server server;
@@ -89,7 +97,7 @@ class GrpcPatchSubscriptionTest {
         var received = new CompletableFuture<List<RdfPatchOperation>>();
         var subscription = client.subscribePatches(null, received::complete);
         var output = replies.get(5, TimeUnit.SECONDS);
-        output.onNext(PATCH);
+        output.onNext(patch(TX, ROW, TC));
         assertThat(received.get(5, TimeUnit.SECONDS)).containsExactly(PREFIX);
         output.onError(Status.RESOURCE_EXHAUSTED.withDescription("row budget").asRuntimeException());
         var failure = failureOf(subscription);
@@ -209,6 +217,73 @@ class GrpcPatchSubscriptionTest {
         assertThat(subscription.completion().toCompletableFuture()).isNotDone();
         replies.get(5, TimeUnit.SECONDS).onCompleted();
         subscription.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    private static SubscribePatchesResponse patch(RDF_Patch_Row... rows) {
+        return SubscribePatchesResponse.newBuilder().setPatch(RDF_Patch.newBuilder().addAllRow(List.of(rows))).build();
+    }
+
+    static Stream<SubscribePatchesResponse> invalidPatches() {
+        return Stream.of(
+                patch(ROW, RDF_Patch_Row.getDefaultInstance()),
+                patch(TX, ROW, RDF_Patch_Row.newBuilder().setTxn(PatchTxn.TA).build()),
+                patch(TX, ROW, RDF_Patch_Row.newBuilder().setTxnValue(42).build(), TC),
+                patch(TX, ROW),
+                patch(ROW, TC),
+                patch(ROW, TX, ROW, TC),
+                patch(TX, ROW, TC, ROW),
+                patch(TX, ROW, TX, TC));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidPatches")
+    void rejectsTheWholeMalformedCommitBeforeDeliveringAnyRows(SubscribePatchesResponse malformed) throws Exception {
+        start(false, Duration.ofSeconds(5), output -> output.onNext(READY));
+        var delivered = new AtomicBoolean();
+        var subscription = client.subscribePatches(null, operations -> delivered.set(true));
+        replies.get(5, TimeUnit.SECONDS).onNext(malformed);
+        assertThat(delivered).isFalse();
+        assertThat(failureOf(subscription).code()).isEqualTo(Status.Code.DATA_LOSS);
+        cancelled.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void closeDefersCompletionUntilAnActiveSubscriberReturns() throws Exception {
+        start(false, Duration.ofSeconds(5), output -> output.onNext(READY));
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var subscription = client.subscribePatches(null, operations -> {
+            entered.complete(null);
+            release.orTimeout(10, TimeUnit.SECONDS).join();
+        });
+        var output = replies.get(5, TimeUnit.SECONDS);
+        var sending = CompletableFuture.runAsync(() -> output.onNext(PATCH));
+        try {
+            entered.get(5, TimeUnit.SECONDS);
+            subscription.close();
+            assertThat(subscription.completion().toCompletableFuture()).isNotDone();
+        } finally {
+            release.complete(null);
+        }
+        sending.get(5, TimeUnit.SECONDS);
+        subscription.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        cancelled.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void subscriberCanCloseItsOwnFeed() throws Exception {
+        start(false, Duration.ofSeconds(5), output -> output.onNext(READY));
+        var handle = new AtomicReference<GraphProvider.PatchSubscription>();
+        var observed = new CompletableFuture<List<RdfPatchOperation>>();
+        handle.set(client.subscribePatches(null, operations -> {
+            handle.get().close();
+            assertThat(handle.get().completion().toCompletableFuture()).isNotDone();
+            observed.complete(operations);
+        }));
+        replies.get(5, TimeUnit.SECONDS).onNext(PATCH);
+        assertThat(observed.get(5, TimeUnit.SECONDS)).containsExactly(PREFIX);
+        handle.get().completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        cancelled.get(5, TimeUnit.SECONDS);
     }
 
     private void assertRegistrationFails(Status.Code expected) {
