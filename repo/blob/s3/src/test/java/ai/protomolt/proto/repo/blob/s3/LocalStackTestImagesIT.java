@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
+import org.testcontainers.utility.DockerImageName;
 
 /** Constructing a LocalStack container discovers the Docker socket, even before startup. */
 class LocalStackTestImagesIT {
@@ -26,6 +27,7 @@ class LocalStackTestImagesIT {
         try {
             System.setProperty(LocalStackTestImages.IMAGE_PROPERTY,
                     "registry.example.internal/localstack-mirror:custom-4");
+            LocalStackTestImages.image().assertCompatibleWith(DockerImageName.parse("localstack/localstack"));
             try (var container = LocalStackTestImages.s3Container()) {
                 assertThat(container.getStartupAttempts()).isEqualTo(2);
             }
